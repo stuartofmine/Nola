@@ -6,6 +6,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 . "$ROOT/scripts/lib/rust_build_cache.sh"
+if nola_xcode_indexing_only; then exit 0; fi
 
 CARGO_BIN="${CARGO:-}"
 if [[ -n "$CARGO_BIN" ]]; then

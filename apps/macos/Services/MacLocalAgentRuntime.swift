@@ -975,6 +975,8 @@ protocol MacLocalAgentRuntime: Actor {
     func resume(conversationID: String, expectedRunID: String, assistantMessageID: String, revalidate: @escaping @MainActor @Sendable () async throws -> MacLocalAgentResumeAuthorization, transportReady: (@MainActor @Sendable () async -> Void)?) -> AsyncThrowingStream<MacLocalAgentEvent, Error>
     func run(_ request: MacLocalAgentRunRequest) -> AsyncThrowingStream<MacLocalAgentEvent, Error>
     func cancel(conversationID: String)
+    func sendGuidance(conversationID: String, runID: String, input: String) async throws -> CoreSlashCommandResult
+    func sendGoalControl(conversationID: String, control: AppleGoalControl) async throws -> Bool
     func resolvePermission(conversationID: String, request: MacRemotePermissionRequest, allow: Bool, scope: MacPermissionGrantScope) async throws
     func updatePermissionMode(conversationID: String, mode: MacPermissionMode) async
     func providePermissionInstruction(conversationID: String, request: MacRemotePermissionRequest, instruction: String) async throws
@@ -1215,6 +1217,12 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
     private var startingConversations: Set<String> = []
     private var processSessions: [String: MacLocalAgentProcessSession] = [:]
     private var controlInputs: [String: FileHandle] = [:]
+    private struct GoalControlWaiter {
+        let owner: String
+        let operation: String
+        let continuation: AsyncThrowingStream<Void, Error>.Continuation
+    }
+    private var goalControlWaiters: [String: GoalControlWaiter] = [:]
     private var toolPlans: [String: MacCoreToolPlanReceipt] = [:]
     private var projectURLs: [String: URL] = [:]
     private var executableURLs: [String: URL] = [:]
@@ -1391,12 +1399,78 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
     }
 
 
+    private struct GuidanceWaiter {
+        let owner: String
+        let runID: String
+        let continuation: AsyncThrowingStream<CoreSlashCommandResult, Error>.Continuation
+    }
+    private var guidanceWaiters: [String: GuidanceWaiter] = [:]
+
+    private struct GuidanceReceipt: Decodable {
+        let type: String
+        let request_id: String
+        let conversation_id: String
+        let run_id: String
+        let result: CoreSlashCommandResult
+    }
+
+    private func consumeGuidanceReceipt(_ line: String, conversationID: String, process: Process) -> Bool {
+        guard line.contains("slash_command_result"),
+              let receipt = try? JSONDecoder().decode(GuidanceReceipt.self, from: Data(line.utf8)),
+              receipt.type == "slash_command_result" else { return false }
+        if processes[conversationID] === process,
+           let waiter = guidanceWaiters[receipt.request_id], waiter.owner == conversationID,
+           receipt.conversation_id == conversationID, receipt.run_id == waiter.runID,
+           receipt.result.command == "/guide" {
+            waiter.continuation.yield(receipt.result)
+            waiter.continuation.finish()
+        }
+        return true
+    }
+
+    func sendGuidance(conversationID: String, runID: String, input: String) async throws -> CoreSlashCommandResult {
+        guard let launch = ownedLaunches[conversationID],
+              let admitted = admittedCoreSessions[conversationID], admitted.runID == runID,
+              try launchOwnsRun(launch, conversationID: conversationID, runID: runID),
+              processes[conversationID]?.isRunning == true,
+              let pipe = controlInputs[conversationID] else { throw ComposerCommand.GuidanceUnavailable() }
+        let requestID = UUID().uuidString
+        let (stream, continuation) = AsyncThrowingStream<CoreSlashCommandResult, Error>.makeStream()
+        guidanceWaiters[requestID] = .init(owner: conversationID, runID: runID, continuation: continuation)
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(10))
+            continuation.finish(throwing: ComposerCommand.GuidanceUnavailable())
+        }
+        defer {
+            deadline.cancel()
+            guidanceWaiters.removeValue(forKey: requestID)
+        }
+        try await writeControlFrame(["type": "slash_command_execute", "conversation_id": conversationID,
+            "run_id": runID, "request_id": requestID, "input": input, "locale": ComposerCommand.locale], to: pipe)
+        for try await result in stream { return result }
+        throw ComposerCommand.GuidanceUnavailable()
+    }
+
     func sendGoalControl(conversationID: String, control: AppleGoalControl) async throws -> Bool {
         try control.validate()
         guard let process = processes[conversationID], process.isRunning,
               let input = controlInputs[conversationID] else { return false }
         let value = try JSONSerialization.jsonObject(with: JSONEncoder().encode(control))
-        try await writeControlFrame(["type": "goal_control", "session_id": conversationID, "payload": value], to: input)
+        let requestID = UUID().uuidString
+        let (responses, continuation) = AsyncThrowingStream<Void, Error>.makeStream()
+        goalControlWaiters[requestID] = .init(owner: conversationID, operation: control.operationId, continuation: continuation)
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(10))
+            continuation.finish(throwing: AppleGoalControlOutbox.Failure.invalidResponse)
+        }
+        defer {
+            deadline.cancel()
+            goalControlWaiters.removeValue(forKey: requestID)
+        }
+        try await writeControlFrame(["type": "goal_control", "session_id": conversationID,
+            "request_id": requestID, "payload": value], to: input)
+        for try await _ in responses { }
+        try Task.checkCancellation()
         return true
     }
 
@@ -1664,7 +1738,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 // Browser transport is an optional capability, not chat
                 // admission. Its own tool call must report unavailability.
                 chromeConfiguration = nil
-                await Logger.shared.log("Browser bridge unavailable; continuing conversation",
+                Logger.shared.log("Browser bridge unavailable; continuing conversation",
                     level: .warn, category: "MacChromeBridge",
                     metadata: ["error": error.localizedDescription])
             }
@@ -1806,7 +1880,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                     from: errorHandle,
                     processID: process.processIdentifier
                 ) {
-                    await Logger.shared.log(
+                    Logger.shared.log(
                         line,
                         level: .debug,
                         category: "MacAgentHostProcess",
@@ -1849,6 +1923,20 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             if resumeSnapshot != nil { await transportReady?() }
             for try await line in outputLines {
                 guard !Task.isCancelled else { break }
+                if consumeGuidanceReceipt(line, conversationID: request.conversationID, process: process) { continue }
+                if !goalControlWaiters.isEmpty, line.contains("goal_control_result"),
+                   let frame = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                   frame["type"] as? String == "goal_control_result",
+                   let id = frame["request_id"] as? String, let waiter = goalControlWaiters[id],
+                   waiter.owner == request.conversationID {
+                    if frame["ok"] as? Bool == true, frame["session_id"] as? String == waiter.owner,
+                       frame["operationId"] as? String == waiter.operation {
+                        waiter.continuation.finish()
+                    } else {
+                        waiter.continuation.finish(throwing: AppleGoalControlOutbox.Failure.invalidResponse)
+                    }
+                    continue
+                }
                 if request.goalExecutionID == nil, let decision = try MacHostSubmissionDecision.decode(line,
                     conversationID: request.conversationID, runID: request.submissionID,
                     assistantMessageID: request.assistantMessageID) {
@@ -2045,7 +2133,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                     event = event.bindingCanonicalRun(currentRunID)
                     if !didLogFirstProtocolEvent {
                         didLogFirstProtocolEvent = true
-                        await Logger.shared.log(
+                        Logger.shared.log(
                             "Agent Host first protocol event",
                             level: .info,
                             category: "MacAgentHost",
@@ -2068,7 +2156,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                     }
                     if event.assistantJournalCursor != nil, !didLogFirstAssistantDelta {
                         didLogFirstAssistantDelta = true
-                        await Logger.shared.log(
+                        Logger.shared.log(
                             "Agent Host first committed assistant publication",
                             level: .info,
                             category: "MacAgentHost",
@@ -2197,6 +2285,12 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         }
         processes.removeValue(forKey: conversationID)
         controlInputs.removeValue(forKey: conversationID)
+        for waiter in guidanceWaiters.values where waiter.owner == conversationID {
+            waiter.continuation.finish(throwing: ComposerCommand.GuidanceUnavailable())
+        }
+        for waiter in goalControlWaiters.values where waiter.owner == conversationID {
+            waiter.continuation.finish(throwing: AppleGoalControlOutbox.Failure.invalidResponse)
+        }
         toolPlans.removeValue(forKey: conversationID)
         projectURLs.removeValue(forKey: conversationID)
         executableURLs.removeValue(forKey: conversationID)

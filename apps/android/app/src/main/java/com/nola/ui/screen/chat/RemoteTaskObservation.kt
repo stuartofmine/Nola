@@ -30,6 +30,7 @@ internal class RemoteTaskObservation {
         provider: WebAgentProvider,
         configuration: WebAgentProvider.Config,
         conversationId: String,
+        sourceEpoch: suspend () -> String?,
         isOwnerActive: () -> Boolean,
         shouldReconnect: () -> Boolean,
         onProjection: (SseEvent.TaskProjection) -> Unit,
@@ -45,7 +46,9 @@ internal class RemoteTaskObservation {
             var retryDelayMillis = INITIAL_RETRY_DELAY_MILLIS
             while (isActive && isOwnerActive()) {
                 try {
-                    provider.taskProjectionEvents(conversationId, cursor, configuration).collect { event ->
+                    val epoch = sourceEpoch()
+                    if (!isActive || !isOwnerActive()) break
+                    provider.taskProjectionEvents(conversationId, cursor, configuration, epoch).collect { event ->
                         if (!isActive || !isOwnerActive()) throw kotlinx.coroutines.CancellationException("Task observation owner changed")
                         when (event) {
                             is SseEvent.TaskProjection -> if (event.conversationId == conversationId && event.cursor >= cursor) onProjection(event)

@@ -7,7 +7,7 @@ import Observation
 import UserNotifications
 
 extension Notification.Name {
-    static let nolaMacPersistentDataDidChange = Notification.Name("nola.mac.persistentDataDidChange")
+    nonisolated static let nolaMacPersistentDataDidChange = Notification.Name("nola.mac.persistentDataDidChange")
 }
 
 nonisolated struct MacBackupSetting: Codable, Sendable {

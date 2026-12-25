@@ -434,24 +434,25 @@ final class MacTranscriptScrollController {
             let animationGeneration = generation
             programmaticAnimationGeneration = animationGeneration
             isProgrammaticScroll = true
+            let finish: @MainActor @Sendable () -> Void = { [weak self, weak scrollView, weak clip] in
+                guard let self, let scrollView, let clip,
+                      self.scrollView === scrollView, self.generation == animationGeneration,
+                      self.programmaticAnimationGeneration == animationGeneration else { return }
+                self.programmaticAnimationGeneration = nil
+                self.isProgrammaticScroll = true
+                scrollView.reflectScrolledClipView(clip)
+                self.lastObservedOrigin = clip.bounds.origin
+                self.lastObservedDocumentHeight = scrollView.documentView?.bounds.height ?? self.lastObservedDocumentHeight
+                self.isProgrammaticScroll = false
+                // Catch up once if streaming changed the target during the animation.
+                self.contentChanged()
+            }
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = MacDesignTokens.Motion.selection
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 clip.animator().setBoundsOrigin(targetPoint)
-            } completionHandler: { [weak self, weak scrollView, weak clip] in
-                Task { @MainActor in
-                    guard let self, let scrollView, let clip,
-                          self.scrollView === scrollView, self.generation == animationGeneration,
-                          self.programmaticAnimationGeneration == animationGeneration else { return }
-                    self.programmaticAnimationGeneration = nil
-                    self.isProgrammaticScroll = true
-                    scrollView.reflectScrolledClipView(clip)
-                    self.lastObservedOrigin = clip.bounds.origin
-                    self.lastObservedDocumentHeight = scrollView.documentView?.bounds.height ?? self.lastObservedDocumentHeight
-                    self.isProgrammaticScroll = false
-                    // Catch up once if streaming changed the target during the animation.
-                    self.contentChanged()
-                }
+            } completionHandler: {
+                Task { @MainActor in finish() }
             }
             lastObservedOrigin = clip.bounds.origin
             lastObservedDocumentHeight = document.bounds.height

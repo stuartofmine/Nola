@@ -6,6 +6,15 @@ import com.nola.R
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Help
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.StarHalf
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeMute
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -26,8 +35,8 @@ import kotlinx.serialization.json.*
 internal fun catalogIcon(name: String): ImageVector? = when (name) {
     "accountCircle" -> Icons.Filled.AccountCircle
     "add" -> Icons.Filled.Add
-    "arrowBack" -> Icons.Filled.ArrowBack
-    "arrowForward" -> Icons.Filled.ArrowForward
+    "arrowBack" -> Icons.AutoMirrored.Filled.ArrowBack
+    "arrowForward" -> Icons.AutoMirrored.Filled.ArrowForward
     "attachFile" -> Icons.Filled.AttachFile
     "calendarToday" -> Icons.Filled.CalendarToday
     "call" -> Icons.Filled.Call
@@ -43,7 +52,7 @@ internal fun catalogIcon(name: String): ImageVector? = when (name) {
     "favorite" -> Icons.Filled.Favorite
     "favoriteOff" -> Icons.Filled.FavoriteBorder
     "folder" -> Icons.Filled.Folder
-    "help" -> Icons.Filled.Help
+    "help" -> Icons.AutoMirrored.Filled.Help
     "home" -> Icons.Filled.Home
     "info" -> Icons.Filled.Info
     "locationOn" -> Icons.Filled.LocationOn
@@ -65,23 +74,23 @@ internal fun catalogIcon(name: String): ImageVector? = when (name) {
     "refresh" -> Icons.Filled.Refresh
     "rewind" -> Icons.Filled.FastRewind
     "search" -> Icons.Filled.Search
-    "send" -> Icons.Filled.Send
+    "send" -> Icons.AutoMirrored.Filled.Send
     "settings" -> Icons.Filled.Settings
     "share" -> Icons.Filled.Share
     "shoppingCart" -> Icons.Filled.ShoppingCart
     "skipNext" -> Icons.Filled.SkipNext
     "skipPrevious" -> Icons.Filled.SkipPrevious
     "star" -> Icons.Filled.Star
-    "starHalf" -> Icons.Filled.StarHalf
+    "starHalf" -> Icons.AutoMirrored.Filled.StarHalf
     "starOff" -> Icons.Filled.StarBorder
     "stop" -> Icons.Filled.Stop
     "upload" -> Icons.Filled.FileUpload
     "visibility" -> Icons.Filled.Visibility
     "visibilityOff" -> Icons.Filled.VisibilityOff
-    "volumeDown" -> Icons.Filled.VolumeDown
-    "volumeMute" -> Icons.Filled.VolumeMute
-    "volumeOff" -> Icons.Filled.VolumeOff
-    "volumeUp" -> Icons.Filled.VolumeUp
+    "volumeDown" -> Icons.AutoMirrored.Filled.VolumeDown
+    "volumeMute" -> Icons.AutoMirrored.Filled.VolumeMute
+    "volumeOff" -> Icons.AutoMirrored.Filled.VolumeOff
+    "volumeUp" -> Icons.AutoMirrored.Filled.VolumeUp
     "warning" -> Icons.Filled.Warning
     else -> null
 }

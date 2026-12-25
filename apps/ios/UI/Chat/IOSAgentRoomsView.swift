@@ -431,7 +431,7 @@ struct IOSAgentRoomsView: View {
                 if active { showArchiveConfirmation = true } else { requestEditorAction(.archive) }
             } label: {
                 HStack {
-                    Label(String(localized: active ? "experts.archive" : "experts.restore"), systemImage: active ? "archivebox" : "arrow.uturn.backward")
+                    Label(active ? String(localized: "experts.archive") : String(localized: "experts.restore"), systemImage: active ? "archivebox" : "arrow.uturn.backward")
                     Spacer()
                 }
                 .frame(minHeight: 44).contentShape(Rectangle())

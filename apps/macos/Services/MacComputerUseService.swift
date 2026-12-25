@@ -96,12 +96,12 @@ enum MacComputerUseService {
             "screen_recording_permission": screenRecording.isAuthorized, "screen_recording_system_preflight": screenRecording.systemPreflight,
             "screen_recording_runtime_observed": screenRecording.runtimeCaptureSucceeded,
             "permission_subject": MacSystemPermissionProbe.permissionSubject(),
-        ], "Mac displays listed")
+        ], String(localized: "mac.desktop.displays"))
     }
 
     private static func screenshot(_ arguments: [String: Any]) async -> Result {
         if MacProcessRuntimePolicy.isRunningTests, !MacProcessRuntimePolicy.allowsSystemPermissionPrompts {
-            return .failure("Screen capture is disabled in the default XCTest runtime. Set NOLA_REQUIRE_MAC_SYSTEM_PERMISSIONS=1 for an explicit system-permission integration run.")
+            return .failure(String(localized: "mac.desktop.captureTest"))
         }
         do {
             let shareable = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -186,7 +186,7 @@ enum MacComputerUseService {
         case "computer_accessibility_snapshot", "computer_observe":
             guard nodes.contains(where: { $0.depth > 0 }) else { return .failure(MacAccessibilityGuidance.unavailableTarget(applicationName)) }
             return .ok(["node_count": nodes.count, "nodes": nodes.map(\.payload), "accessibility_permission": true,
-                        "accessibility_tree_readable": true, "application": applicationName], "Accessibility snapshot")
+                        "accessibility_tree_readable": true, "application": applicationName], String(localized: "mac.desktop.snapshot"))
         case "computer_read_text":
             let text = nodes.compactMap { nodeText($0.payload) }.filter { !$0.isEmpty }
             return .ok(["text": text.joined(separator: "\n"), "node_count": nodes.count], String(localized: "Accessible text read"))
@@ -508,7 +508,7 @@ enum MacComputerUseService {
         }
         let clipped = String(value.prefix(integer(arguments["max_chars"], default: 4_000, range: 1...50_000)))
         MacRuntimePermissionEvidence.recordAccessibilitySuccess()
-        return .ok(["text": clipped, "character_count": value.count, "truncated": clipped.count < value.count], "Copied selected text")
+        return .ok(["text": clipped, "character_count": value.count, "truncated": clipped.count < value.count], String(localized: "mac.desktop.copied"))
     }
 
     private static func postKeyChord(keys: [String]) -> Result {
@@ -575,7 +575,7 @@ enum MacComputerUseService {
         case "scroll": primary = scroll(merged)
         case "get_position":
             let point = CGEvent(source: nil)?.location ?? .zero
-            primary = .ok(["x": point.x, "y": point.y], "Pointer position read")
+            primary = .ok(["x": point.x, "y": point.y], String(localized: "Pointer position read"))
         case "type_text": primary = await typeText(merged)
         case "press_key": primary = pressKey(merged)
         case "hotkey": primary = hotkey(merged)
@@ -587,7 +587,7 @@ enum MacComputerUseService {
         case "wait", "sleep":
             let ms = integer(merged["ms"] ?? merged["duration_ms"], default: 500, range: 50...15_000)
             try? await Task.sleep(for: .milliseconds(ms))
-            primary = .ok(["waited_ms": ms], "Waited \(ms)ms")
+            primary = .ok(["waited_ms": ms], String.localizedStringWithFormat(String(localized: "mac.desktop.waited"), Int64(ms)))
         case "find_text":
             let axResult = executeAccessibility(toolName: "computer_find_text", arguments: merged)
             primary = await (!axResult.isError && ((axResult.output as? [String: Any])?["found"] as? Bool) == true)
@@ -616,29 +616,29 @@ enum MacComputerUseService {
     }
 
     private static func openItem(_ arguments: [String: Any]) async -> Result {
-        guard let target = string(arguments["target"] ?? arguments["path"] ?? arguments["url"]) else { return .failure("open_item requires 'target'") }
+        guard let target = string(arguments["target"] ?? arguments["path"] ?? arguments["url"]) else { return .failure(String(localized: "mac.desktop.missingTarget")) }
         if target.hasPrefix("/") || target.hasPrefix("~") {
             let expanded = (target as NSString).expandingTildeInPath
             let url = URL(fileURLWithPath: expanded)
-            guard FileManager.default.fileExists(atPath: url.path) else { return .failure("Target path does not exist: \(expanded)") }
+            guard FileManager.default.fileExists(atPath: url.path) else { return .failure(String.localizedStringWithFormat(String(localized: "mac.desktop.missingPath"), expanded)) }
             if url.pathExtension.lowercased() == "app" {
                 let config = NSWorkspace.OpenConfiguration(); config.activates = true
                 do {
                     _ = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
-                    return .ok(["target": url.path, "opened": true, "executor": "nola_mac_app"], "Computer action 'open_item' completed")
-                } catch { return .failure("Failed to open app \(url.path): \(error.localizedDescription)") }
+                    return .ok(["target": url.path, "opened": true, "executor": "nola_mac_app"], String(localized: "mac.desktop.opened"))
+                } catch { return .failure(String.localizedStringWithFormat(String(localized: "mac.desktop.launchFailed"), url.path, error.localizedDescription)) }
             }
             return NSWorkspace.shared.open(url)
-                ? .ok(["target": url.path, "opened": true, "executor": "nola_mac_app"], "Computer action 'open_item' completed")
-                : .failure("Failed to open \(url.path)")
+                ? .ok(["target": url.path, "opened": true, "executor": "nola_mac_app"], String(localized: "mac.desktop.opened"))
+                : .failure(String.localizedStringWithFormat(String(localized: "mac.desktop.openFailed"), url.path))
         }
         guard let url = URL(string: target), let scheme = url.scheme?.lowercased(),
               ["http", "https", "file", "x-apple.systempreferences"].contains(scheme) else {
-            return .failure("target URL scheme must be http, https, file, or x-apple.systempreferences")
+            return .failure(String(localized: "mac.desktop.scheme"))
         }
         return NSWorkspace.shared.open(url)
-            ? .ok(["target": target, "opened": true, "executor": "nola_mac_app"], "Computer action 'open_item' completed")
-            : .failure("Failed to open URL: \(target)")
+            ? .ok(["target": target, "opened": true, "executor": "nola_mac_app"], String(localized: "mac.desktop.opened"))
+            : .failure(String(localized: "mac.desktop.urlFailed"))
     }
 
     private static func resolveApplicationURL(named rawQuery: String) -> URL? {
@@ -668,16 +668,20 @@ enum MacComputerUseService {
     }
 
     private static func activateApp(_ arguments: [String: Any]) async -> Result {
-        guard let rawApp = string(arguments["app"] ?? arguments["target"] ?? arguments["name"]) else { return .failure("activate_app requires 'app'") }
+        guard let rawApp = string(arguments["app"] ?? arguments["target"] ?? arguments["name"]) else { return .failure(String(localized: "mac.desktop.missingApp")) }
         let lower = rawApp.lowercased()
         if let running = NSWorkspace.shared.runningApplications.first(where: { app in
             let loc = app.localizedName?.lowercased() ?? "", bid = app.bundleIdentifier?.lowercased() ?? ""
             let stem = app.bundleURL?.deletingPathExtension().lastPathComponent.lowercased() ?? ""
             return loc == lower || bid == lower || stem == lower || loc.contains(lower) || stem.contains(lower)
         }) {
-            return .ok(["app": running.localizedName ?? rawApp, "bundle_id": running.bundleIdentifier ?? "",
-                        "activated": running.activate(options: [.activateAllWindows]), "executor": "nola_mac_app"],
-                       "Activated \(running.localizedName ?? rawApp)")
+            let appName = running.localizedName ?? rawApp
+            guard running.isActive || running.activate(options: [.activateAllWindows]) else {
+                return .failure(String.localizedStringWithFormat(String(localized: "mac.desktop.activationFailed"), appName))
+            }
+            return .ok(["app": appName, "bundle_id": running.bundleIdentifier ?? "",
+                        "activated": true, "executor": "nola_mac_app"],
+                       String.localizedStringWithFormat(String(localized: "mac.desktop.activated"), appName))
         }
         if let appURL = resolveApplicationURL(named: rawApp) {
             let config = NSWorkspace.OpenConfiguration(); config.activates = true
@@ -685,14 +689,14 @@ enum MacComputerUseService {
                 let launched = try await NSWorkspace.shared.openApplication(at: appURL, configuration: config)
                 return .ok(["app": launched.localizedName ?? appURL.deletingPathExtension().lastPathComponent, "path": appURL.path,
                             "bundle_id": launched.bundleIdentifier ?? "", "activated": true, "executor": "nola_mac_app"],
-                           "Activated \(launched.localizedName ?? rawApp)")
-            } catch { return .failure("Failed to launch \(appURL.path): \(error.localizedDescription)") }
+                           String.localizedStringWithFormat(String(localized: "mac.desktop.activated"), launched.localizedName ?? rawApp))
+            } catch { return .failure(String.localizedStringWithFormat(String(localized: "mac.desktop.launchFailed"), appURL.path, error.localizedDescription)) }
         }
-        return .failure("Application not found: \(rawApp)")
+        return .failure(String.localizedStringWithFormat(String(localized: "mac.desktop.notInstalled"), rawApp))
     }
 
     private static func visionFindText(_ arguments: [String: Any], clickMatch: Bool) async -> Result {
-        guard let query = string(arguments["text"] ?? arguments["query"]) else { return .failure("text is required") }
+        guard let query = string(arguments["text"] ?? arguments["query"]) else { return .failure(String(localized: "mac.desktop.missingText")) }
         let shot = await screenshot([:])
         if shot.isError { return shot }
         guard let shotDict = shot.output as? [String: Any], let path = shotDict["path"] as? String,
@@ -702,13 +706,13 @@ enum MacComputerUseService {
               let originY = (shotDict["origin_y"] as? NSNumber)?.doubleValue,
               let cgSource = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
               let cgImage = CGImageSourceCreateImageAtIndex(cgSource, 0, nil) else {
-            return .failure("Failed to load captured screenshot for Vision OCR")
+            return .failure(String(localized: "mac.desktop.loadCapture"))
         }
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate; request.usesLanguageCorrection = false
         request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
         do { try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request]) }
-        catch { return .failure("Vision OCR failed: \(error.localizedDescription)") }
+        catch { return .failure(String.localizedStringWithFormat(String(localized: "mac.desktop.ocrFailed"), error.localizedDescription)) }
         let needle = query.lowercased()
         let matches: [[String: Any]] = (request.results ?? []).compactMap { obs in
             guard let text = obs.topCandidates(1).first?.string, text.lowercased().contains(needle) else { return nil }
@@ -718,17 +722,17 @@ enum MacComputerUseService {
                     "confidence": Double(obs.confidence), "source": "vision_ocr"]
         }
         guard let first = matches.first, let x = first["x"] as? Int, let y = first["y"] as? Int else {
-            return .failure("Text '\(query)' not found on screen via Accessibility or Vision OCR")
+            return .failure(String.localizedStringWithFormat(String(localized: "mac.desktop.notFound"), query))
         }
         if clickMatch {
             var clickArgs = arguments; clickArgs["x"] = x; clickArgs["y"] = y
             let clickRes = click(clickArgs)
             if clickRes.isError { return clickRes }
             return .ok(["clicked": true, "text": first["text"] ?? query, "x": x, "y": y, "source": "vision_ocr", "executor": "nola_mac_app"],
-                       "Clicked '\(query)' via Vision OCR at (\(x), \(y))")
+                       String.localizedStringWithFormat(String(localized: "mac.desktop.clicked"), query))
         }
         return .ok(["found": true, "match_count": matches.count, "matches": matches, "source": "vision_ocr", "executor": "nola_mac_app"],
-                   "Found '\(query)' via Vision OCR")
+                   String.localizedStringWithFormat(String(localized: "mac.desktop.found"), query))
     }
 }
 

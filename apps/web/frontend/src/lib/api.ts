@@ -160,8 +160,21 @@ function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal | null): Pr
 /** Shared same-origin boundary for both JSON requests and streaming responses. */
 export async function apiResponse(path: string, options: RequestInit = {}): Promise<Response> {
     if (!path.startsWith('/api/') || path.includes('\\')) throw new Error('Invalid API path');
-    if (isMutatingMethod(options.method)) clearApiCache();
+    // Interactive terminal frames aren't cached. Typing or resizing must not
+    // discard unrelated in-flight catalog, model and MCP reads.
     const headers = new Headers(options.headers);
+    if (options.method === 'PATCH' && headers.get('Prefer') === 'return=minimal'
+        && /^\/api\/chat\/conversations\/[^/]+\/runtime-state$/.test(path)) {
+        // An autosave changes only this conversation. Drop stale in-flight reads
+        // without evicting MCP, provider, skill and model catalogs on each edit.
+        const owner = path.slice(0, path.lastIndexOf('/') + 1);
+        for (const key of inFlightGets.keys()) {
+            if (key.includes(owner)) inFlightGets.delete(key);
+        }
+    } else if (isMutatingMethod(options.method)
+        && !/^\/api\/chat\/conversations\/[^/]+\/external-terminal\/(input|resize|takeover|stop)$/.test(path)) {
+        clearApiCache();
+    }
     if (!headers.has('Accept-Language')) headers.set('Accept-Language', get(locale));
     if (typeof options.body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
     const token = csrfToken(document.cookie);
@@ -261,6 +274,7 @@ export function formatUserError(cause: unknown, fallback = t(get(locale), 'shell
 
 async function fetchJson<T>(path: string, options: RequestInit): Promise<T> {
     const response = await apiResponse(path, options);
+    if (response.status === 204) return {} as T;
     const value = await response.json().catch(() => ({} as Record<string, unknown>));
     if (!response.ok) throw apiErrorFromPayload(response.status, value);
     return value as T;

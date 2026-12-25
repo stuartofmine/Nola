@@ -1,3 +1,5 @@
+import { archiveDayMs, autoArchiveMax } from './corePresentationPolicy';
+
 /** Actual CLI Web conversation routes. Request bodies use camelCase. */
 export interface ChatConversation {
     expertContextOwner?: {roomId:string;participantId:string;agentId:string;agentRevision:number|null;isCurrent:boolean};
@@ -31,11 +33,11 @@ export function isConversationAutoArchived(
     if (!Number.isFinite(autoArchiveDays) || autoArchiveDays <= 0) return false;
     if (conversation.isPinned) return false;
     if (activeId && conversation.conversationId === activeId) return false;
-    if (typeof conversation.isAutoArchived === 'boolean') return conversation.isAutoArchived;
+    // The threshold can change while the cached directory remains visible.
     const refIso = conversation.lastUserMessageAt || conversation.createdAt || conversation.updatedAt;
     const refMs = Date.parse(refIso);
-    if (!Number.isFinite(refMs)) return false;
-    return nowMs - refMs >= autoArchiveDays * 86_400_000;
+    if (!Number.isFinite(refMs)) return conversation.isAutoArchived === true;
+    return refMs > 0 && nowMs - refMs >= Math.min(autoArchiveDays, autoArchiveMax) * archiveDayMs;
 }
 export interface ConversationOperationOwner { conversationId: string | null; generation: number }
 export function sameConversationOperation(a: ConversationOperationOwner, b: ConversationOperationOwner): boolean {
@@ -125,9 +127,20 @@ export function parseChatConversations(value: unknown): ChatConversation[] {
     if (new Set(parsed.map(item => item.conversationId)).size !== parsed.length) throw new Error('chatConversations.invalidResponse');
     return parsed;
 }
+const sessionUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function sameConversationId(a: string, b: string): boolean {
+    return a === b || (sessionUuid.test(a) && a.toLowerCase() === b.toLowerCase());
+}
+
+/** Match the host's unreserved path characters, including in preview URL checks. */
+export function encodeConversationSegment(id: string): string {
+    if (!id.trim() || id === '.' || id === '..' || /[\p{Cc}\p{Cs}]/u.test(id)) throw new Error('chatConversations.invalidTarget');
+    return encodeURIComponent(id).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
+}
+
 export function conversationUrl(id: string): string {
-    if (!id.trim()) throw new Error('chatConversations.invalidTarget');
-    return `/api/chat/conversations/${encodeURIComponent(id)}`;
+    return `/api/chat/conversations/${encodeConversationSegment(id)}`;
 }
 export function conversationTitleRequest(title: string, expectedRevision: number): { title: string; expectedRevision: number } {
     if (!title.trim() || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('chatConversations.invalidTitle');

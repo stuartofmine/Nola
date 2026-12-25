@@ -346,7 +346,7 @@ internal fun InformationOverview(
                 // Compact 2-column counter cards: Long-Term Memory & Conversation Knowledge (NO detail previews)
                 item(key = "info_counter_grid", contentType = "counter_grid") {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         InformationCounterCard(
@@ -490,13 +490,14 @@ private fun InformationCounterCard(
     val cardShape = NolaContinuousShape(20.dp)
     Column(
         modifier = modifier
+            .fillMaxHeight()
             .clip(cardShape)
             .background(NolaColors.glassBrush, cardShape)
             .border(0.75.dp, NolaColors.hairlineBorder, cardShape)
             .clickable(role = Role.Button, onClick = onClick)
             .testTag(testTag)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -513,11 +514,10 @@ private fun InformationCounterCard(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
         }
+        Spacer(Modifier.height(14.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Bottom,

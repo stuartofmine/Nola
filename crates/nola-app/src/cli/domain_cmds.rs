@@ -203,7 +203,22 @@ pub(super) fn handle_host_goal_control_request(
     suite: &ModulesSuite,
     req: &Value,
 ) -> Result<Value, String> {
-    let payload = req.get("payload").or_else(|| req.get("control")).unwrap_or(req);
+    let payload = req.val_any(&["payload", "control", "goal_control"]).unwrap_or(req);
+    if payload.str_non_empty(&["operationId", "operation_id"]).is_some() {
+        let owner = req.str_non_empty(&["session_id", "conversation_id", "conversationId"])
+            .ok_or("goal_ownership_mismatch")?;
+        if !matches!(payload.str_non_empty(&["action"]), Some("pause" | "cancel" | "schedule")) {
+            // A start or resume needs a new, identified model turn.
+            return Err("invalid_goal_control".into());
+        }
+        let result = crate::conversation_goals::step_device(
+            store, suite, owner, &json!({"control":payload}),
+        ).map_err(|(_, message)| message)?;
+        return Ok(json!({
+            "type":"goal_control_result", "operation":"goal_control", "ok":true,
+            "operationId":result["operation_id"], "session_id":owner, "result":result
+        }));
+    }
     let goal_id = payload
         .get("goal_id")
         .or_else(|| payload.get("goalId"))
@@ -220,6 +235,11 @@ pub(super) fn handle_host_goal_control_request(
         .unwrap_or("status")
         .trim()
         .to_ascii_lowercase();
+    // Legacy CLI controls may still address standalone goals. A scoped
+    // goal must use the control token and its owning conversation.
+    if store.with_read_snapshot(|view| view.goal_binding(goal_id)).map_err(|e| e.to_string())?.is_some() {
+        return Err("goal_ownership_mismatch".into());
+    }
     let ts = now_ms();
     let mut goal = suite
         .get_record::<ExtendedGoalRecord>("goal", goal_id)
@@ -343,7 +363,7 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                 .map_err(|e| e.to_string())?;
             let (messages, _) = crate::web_api::reconstruct_v2_messages(store, id);
             let usage = crate::web_api::session_usage_json(store, id);
-            let children: Vec<Value> = crate::web_server::build_conversation_task_projection_items(store, id)
+            let children: Vec<Value> = crate::runtime_state::conversation_task_list(store, id).map_err(|e| e.to_string())?.tasks
                 .into_iter().filter(|item| item["kind"] == "subagent").collect();
             println!(
                 "{}",

@@ -1,38 +1,8 @@
 <script lang="ts">
-    import { onDestroy, onMount } from 'svelte';
-    import { api } from '../lib/api';
+    import { tick } from 'svelte';
+    import { verifyNodes, refreshVerifyNodes, watchVerifyNodes, verifyOsName } from '../lib/verifyNodes';
     import { locale, t } from '../lib/i18n';
     import { workspaceNavigationEvent } from '../lib/workspaceNavigation';
-
-    interface ActiveJobSummary {
-        job_id: string;
-        run_id: string;
-        subtask_id: string;
-        command?: string | null;
-        slot_id?: number | null;
-    }
-
-    interface NodeSummary {
-        node_id: string;
-        os: string;
-        capabilities: string[];
-        max_slots: number;
-        busy_slots: number;
-        online: boolean;
-        invoked: boolean;
-        active_job_count: number;
-        active_jobs: ActiveJobSummary[];
-    }
-
-    interface HostSummary {
-        os: string;
-        invoked: boolean;
-        active_runs: number;
-        active_jobs: number;
-        online_nodes: number;
-        busy_nodes: number;
-        total_nodes: number;
-    }
 
     let {
         conversationId = null,
@@ -40,20 +10,18 @@
         conversationId?: string | null;
     } = $props();
 
-    let host = $state<HostSummary>({
-        os: 'macos',
-        invoked: false,
-        active_runs: 0,
-        active_jobs: 0,
-        online_nodes: 0,
-        busy_nodes: 0,
-        total_nodes: 0,
-    });
-    let nodes = $state<NodeSummary[]>([]);
+    const host = $derived($verifyNodes.host);
+    const nodes = $derived($verifyNodes.nodes);
+    const unavailable = $derived($verifyNodes.unavailable);
+    const status = $derived(unavailable
+        ? t($locale, 'verifyRuntime.unavailable')
+        : host ? t($locale, 'verifyRuntime.onlineCount', {count: host.online_nodes, total: host.total_nodes})
+            : t($locale, 'remote.loading'));
+    const label = $derived(t($locale, 'verifyRuntime.title') + ' · ' + status);
     let open = $state(false);
     let rootEl = $state<HTMLDivElement>();
+    let button = $state<HTMLButtonElement>();
     let sheetEl = $state<HTMLDivElement>();
-    let pollTimer: ReturnType<typeof setInterval> | undefined;
 
     function portalOnMobile(node: HTMLElement) {
         if (typeof window === 'undefined' || window.innerWidth > 760) return;
@@ -63,25 +31,6 @@
                 node.remove();
             },
         };
-    }
-
-    async function loadStatus() {
-        try {
-            const res = await api<{ ok: boolean; host?: HostSummary; nodes?: NodeSummary[] }>('/api/verify/nodes');
-            if (res.host) host = res.host;
-            nodes = res.nodes ?? [];
-        } catch {
-            // Keep last known status silently when offline or unauthenticated.
-        }
-    }
-
-    function osLabel(os: string): string {
-        switch (os.toLowerCase()) {
-            case 'macos': return 'macOS';
-            case 'windows': return 'Windows';
-            case 'linux': return 'Linux';
-            default: return os;
-        }
     }
 
     function openVerifyWorkbench() {
@@ -100,20 +49,23 @@
     }
 
     function handleKeydown(event: KeyboardEvent) {
-        if (event.key === 'Escape' && open) open = false;
+        if (event.key === 'Escape' && open) {
+            open = false;
+            button?.focus({ preventScroll: true });
+        }
     }
 
-    onMount(() => {
-        void loadStatus();
-        pollTimer = setInterval(() => void loadStatus(), 4000);
+    $effect(() => {
+        if (!open) return;
+        const release = watchVerifyNodes();
         window.addEventListener('click', handleWindowClick);
         window.addEventListener('keydown', handleKeydown);
-    });
-
-    onDestroy(() => {
-        clearInterval(pollTimer);
-        window.removeEventListener('click', handleWindowClick);
-        window.removeEventListener('keydown', handleKeydown);
+        void tick().then(() => { if (open) sheetEl?.querySelector('button')?.focus({ preventScroll: true }); });
+        return () => {
+            release();
+            window.removeEventListener('click', handleWindowClick);
+            window.removeEventListener('keydown', handleKeydown);
+        };
     });
 </script>
 
@@ -142,49 +94,26 @@
     <button
         type="button"
         class="nodes-trigger"
-        class:is-invoked={host.invoked}
+        bind:this={button}
+        class:is-invoked={host?.invoked}
         aria-expanded={open}
         aria-haspopup="dialog"
-        title={t($locale, 'verifyRuntime.clusterStatus')}
-        onclick={(e) => { e.stopPropagation(); open = !open; if (open) void loadStatus(); }}
+        aria-label={label}
+        title={label}
+        onclick={(e) => { e.stopPropagation(); open = !open; }}
     >
-        <!-- Current Machine Invocation Icon -->
-        <span class="host-badge" class:invoked={host.invoked}>
-            {@render osGlyph(host.os, 13)}
-            {#if host.invoked}
-                <span class="invoke-bolt" aria-hidden="true">
-                    <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor">
-                        <path d="M9.5 1.2 3.2 9h4.3l-1 5.8L12.8 7H8.5l1-5.8Z"/>
-                    </svg>
-                </span>
-            {:else}
-                <span class="status-dot dot-host-idle" aria-hidden="true"></span>
-            {/if}
+        <span class="host-badge" class:invoked={host?.invoked} aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55">
+                <rect x="6.5" y="2" width="7" height="5.5" rx="1.5" />
+                <path d="M10 7.5v3M4.5 13v-2.5h11V13" stroke-linejoin="round" />
+                <rect x="1.5" y="13" width="6" height="5" rx="1.4" />
+                <rect x="12.5" y="13" width="6" height="5" rx="1.4" />
+            </svg>
         </span>
-
-        <!-- Other Nodes Icons -->
-        {#if nodes.length > 0}
-            <span class="pill-divider" aria-hidden="true"></span>
-            <span class="peer-icons">
-                {#each nodes.slice(0, 4) as node (node.node_id)}
-                    <span
-                        class="peer-icon-slot"
-                        class:online={node.online}
-                        class:invoked={node.invoked}
-                        class:offline={!node.online}
-                        title={`${node.node_id} (${osLabel(node.os)}) · ${node.invoked ? t($locale, 'verifyRuntime.nodeInvoked') : node.online ? t($locale, 'verifyRuntime.online') : t($locale, 'verifyRuntime.offline')}`}
-                    >
-                        {@render osGlyph(node.os, 13)}
-                        {#if node.invoked}
-                            <span class="status-dot dot-invoked"></span>
-                        {:else if node.online}
-                            <span class="status-dot dot-online"></span>
-                        {:else}
-                            <span class="status-dot dot-offline"></span>
-                        {/if}
-                    </span>
-                {/each}
-            </span>
+        {#if unavailable}
+            <span class="badge-count badge-warning" aria-hidden="true">!</span>
+        {:else if host && host.total_nodes > 0}
+            <span class="badge-count" aria-hidden="true">{host.online_nodes}/{host.total_nodes}</span>
         {/if}
     </button>
 
@@ -201,35 +130,40 @@
             bind:this={sheetEl}
             use:portalOnMobile
             role="dialog"
-            aria-label={t($locale, 'verifyRuntime.clusterStatus')}
+            aria-label={t($locale, 'verifyRuntime.title')}
         >
             <div class="sheet-grabber" aria-hidden="true"></div>
             <div class="pop-header">
-                <strong>{t($locale, 'verifyRuntime.clusterStatus')}</strong>
+                <strong>{t($locale, 'verifyRuntime.title')}</strong>
                 <button type="button" class="pop-link" onclick={openVerifyWorkbench}>
                     {t($locale, 'verifyRuntime.openVerifyPanel')}
                 </button>
             </div>
 
-            <!-- Current Machine Row -->
+            {#if unavailable}
+                <div class="pop-row">
+                    <span class="pop-sub" role="status">{status}</span>
+                    <button type="button" class="pop-link" onclick={() => void refreshVerifyNodes()}>
+                        {t($locale, 'verifyRuntime.refresh')}
+                    </button>
+                </div>
+            {:else if !host}
+                <p class="pop-empty" role="status">{status}</p>
+            {:else}
             <div class="pop-row pop-host-row" class:row-invoked={host.invoked}>
                 <div class="pop-row-left">
                     <span class="pop-os-icon" class:icon-invoked={host.invoked}>
                         {@render osGlyph(host.os, 15)}
                     </span>
                     <div class="pop-row-text">
-                        <span class="pop-name">{t($locale, 'verifyRuntime.currentHost')} ({osLabel(host.os)})</span>
-                        <span class="pop-sub">
-                            {host.invoked
-                                ? `${t($locale, 'verifyRuntime.hostInvoked')} · ${host.active_runs || 1}`
-                                : t($locale, 'verifyRuntime.hostIdle')}
-                        </span>
+                        <span class="pop-name">{t($locale, 'verifyRuntime.currentHost')}</span>
+                        <span class="pop-sub">{verifyOsName(host.os)}</span>
                     </div>
                 </div>
                 <span class="pop-state-badge" class:badge-invoked={host.invoked} class:badge-online={!host.invoked}>
                     {#if host.invoked}
                         <span class="pulse-ring"></span>
-                        {t($locale, 'verifyRuntime.hostInvoked')}
+                        {t($locale, 'verifyRuntime.hostInvoked')} · {host.active_runs}
                     {:else}
                         <span class="solid-dot"></span>
                         {t($locale, 'verifyRuntime.hostIdle')}
@@ -238,7 +172,7 @@
             </div>
 
             <!-- Other Nodes -->
-            <div class="pop-section-title">{t($locale, 'verifyRuntime.onlineNodes')} ({host.online_nodes}/{host.total_nodes})</div>
+            <div class="pop-section-title">{status}</div>
             {#if nodes.length === 0}
                 <p class="pop-empty">{t($locale, 'verifyRuntime.noNodes')}</p>
             {:else}
@@ -252,7 +186,7 @@
                                 <div class="pop-row-text">
                                     <span class="pop-name">{node.node_id}</span>
                                     <span class="pop-sub">
-                                        {osLabel(node.os)} · {node.capabilities.join(', ')} · {t($locale, 'verifyRuntime.slots', { busy: node.busy_slots, max: node.max_slots })}
+                                        {verifyOsName(node.os)} · {node.capabilities.join(', ')} · {t($locale, 'verifyRuntime.slots', { busy: node.busy_slots, max: node.max_slots })}
                                     </span>
                                     {#if node.active_jobs.length > 0 && node.active_jobs[0].command}
                                         <code class="pop-active-cmd">{node.active_jobs[0].command}</code>
@@ -279,6 +213,7 @@
                         </li>
                     {/each}
                 </ul>
+            {/if}
             {/if}
         </div>
     {/if}
@@ -329,7 +264,7 @@
         box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.16), 0 4px 14px -4px rgba(245, 158, 11, 0.25), var(--glass-inset-highlight);
     }
 
-    .host-badge, .peer-icon-slot {
+    .host-badge {
         position: relative;
         display: inline-flex;
         align-items: center;
@@ -339,43 +274,15 @@
         color: var(--content);
     }
     .host-badge.invoked { color: #d97706; }
-    .peer-icon-slot.invoked { color: #2563eb; }
-    .peer-icon-slot.offline { opacity: 0.4; }
-
-    .pill-divider {
-        width: 1px;
-        height: 13px;
-        background: var(--hairline);
+    .badge-count {
+        font-size: 12px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
     }
-    .peer-icons {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-    }
-
-    .status-dot {
-        position: absolute;
-        right: -1px;
-        bottom: 0;
-        width: 6.5px;
-        height: 6.5px;
-        border-radius: 50%;
-        border: 1.5px solid var(--surface);
-    }
-    .dot-host-idle, .dot-online { background: #10b981; }
-    .dot-invoked {
-        background: #f59e0b;
-        animation: nola-node-pulse 1.4s ease-in-out infinite;
-    }
-    .dot-offline { background: var(--muted); }
-
-    .invoke-bolt {
-        position: absolute;
-        right: -3px;
-        top: -2px;
-        display: inline-flex;
-        color: #f59e0b;
-        animation: nola-node-pulse 1.2s ease-in-out infinite;
+    .badge-warning { color: var(--danger, #b45309); }
+    .nodes-trigger:focus-visible, .pop-link:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
     }
 
     .nodes-popover {
@@ -383,7 +290,10 @@
         top: calc(100% + 8px);
         right: 0;
         z-index: 900;
-        width: min(340px, 88vw);
+        width: min(360px, 88vw);
+        max-height: min(70dvh, 520px);
+        overflow-y: auto;
+        overscroll-behavior: contain;
         padding: 12px;
         border-radius: 16px;
         border: 1px solid var(--glass-rim);
@@ -462,11 +372,10 @@
         flex: none;
     }
     .pop-os-icon.icon-invoked { color: #d97706; border-color: rgba(245, 158, 11, 0.45); }
-    .pop-os-icon.icon-online { color: #059669; }
 
     .pop-row-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .pop-name { font-size: 12.5px; font-weight: 600; color: var(--content); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .pop-sub { font-size: 11px; color: var(--muted); }
+    .pop-sub { overflow-wrap: anywhere; font-size: 11px; color: var(--muted); }
     .pop-active-cmd {
         font-family: var(--font-code, monospace);
         font-size: 10.5px;
@@ -561,7 +470,7 @@
         .pop-row { padding: 11px 12px; border-radius: 13px; }
         .pop-os-icon { width: 34px; height: 34px; border-radius: 10px; }
         .pop-name { font-size: 14px; }
-        .pop-sub { font-size: 12px; }
+        .pop-sub { overflow-wrap: anywhere; font-size: 12px; }
         .pop-active-cmd { max-width: 210px; font-size: 11.5px; }
         .pop-state-badge { padding: 4px 10px; font-size: 11.5px; }
     }
@@ -593,8 +502,6 @@
     :global(:root[data-appearance='dark']) .pop-os-icon.os-macos { color: #a5b4fc; border-color: rgba(129, 140, 248, 0.34); background: rgba(99, 102, 241, 0.14); }
     :global(:root[data-appearance='dark']) .host-badge.invoked,
     :global(:root[data-appearance='dark']) .pop-os-icon.icon-invoked { color: #fbbf24; border-color: rgba(251, 191, 36, 0.48); background: rgba(245, 158, 11, 0.16); }
-    :global(:root[data-appearance='dark']) .peer-icon-slot.invoked { color: #38bdf8; }
-    :global(:root[data-appearance='dark']) .peer-icon-slot.online { color: #34d399; }
     :global(:root[data-appearance='dark']) .pop-link { color: #60a5fa; }
     :global(:root[data-appearance='dark']) .badge-invoked { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
     :global(:root[data-appearance='dark']) .badge-online { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
@@ -628,11 +535,13 @@
         :global(:root:not([data-appearance='light'])) .pop-os-icon.os-macos { color: #a5b4fc; border-color: rgba(129, 140, 248, 0.34); background: rgba(99, 102, 241, 0.14); }
         :global(:root:not([data-appearance='light'])) .host-badge.invoked,
         :global(:root:not([data-appearance='light'])) .pop-os-icon.icon-invoked { color: #fbbf24; border-color: rgba(251, 191, 36, 0.48); background: rgba(245, 158, 11, 0.16); }
-        :global(:root:not([data-appearance='light'])) .peer-icon-slot.invoked { color: #38bdf8; }
-        :global(:root:not([data-appearance='light'])) .peer-icon-slot.online { color: #34d399; }
         :global(:root:not([data-appearance='light'])) .pop-link { color: #60a5fa; }
         :global(:root:not([data-appearance='light'])) .badge-invoked { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
         :global(:root:not([data-appearance='light'])) .badge-online { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
         :global(:root:not([data-appearance='light'])) .sheet-grabber { background: rgba(148, 179, 255, 0.32); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .nodes-trigger { transition: none; }
+        .nodes-popover, .pulse-ring { animation: none; }
     }
 </style>

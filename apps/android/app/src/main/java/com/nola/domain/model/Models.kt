@@ -110,6 +110,9 @@ data class ModelInfo(
     val profileId: String? = null, val profileRevision: Long? = null,
     val executionCapabilities: ModelExecutionCapabilities = ModelExecutionCapabilities(toolCalls = true),
     val executionCapabilitiesDeclared: Boolean = true,
+    @Transient val endpointHost: String? = null,
+    @Transient val endpointProtocol: ModelWireProtocol? = null,
+    @Transient val managedConnection: Boolean = false,
 ) {
     enum class ModelSource { Local, Cloud, WebHost }
     val selectionId: String get() = profileId ?: id

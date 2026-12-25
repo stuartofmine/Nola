@@ -169,6 +169,16 @@ pub fn now_ms() -> i64 {
     }
 }
 
+/// Native clients spell the same UUID using different ASCII case. Other
+/// conversation identifiers are opaque, including user-defined CLI ids.
+pub fn is_session_uuid(id: &str) -> bool {
+    id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()
+}
+
+pub fn same_session_id(left: &str, right: &str) -> bool {
+    left == right || (is_session_uuid(left) && left.eq_ignore_ascii_case(right))
+}
+
 /// Generate a new UUIDv4 string.
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()

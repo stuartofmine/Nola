@@ -1,228 +1,192 @@
-<script module lang="ts">
-    import type { V2GitWorktree } from '../lib/v2Chat';
-
-    let cachedWorktrees: V2GitWorktree[] = [];
-    let cachedIsRepository: boolean | null = null;
-</script>
-
 <script lang="ts">
-    import { onDestroy } from 'svelte';
-    import { errorMessage } from '../lib/api';
+    import { onDestroy, untrack } from 'svelte';
+    import { isAbortError } from '../lib/api';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { locale, t } from '../lib/i18n';
+    import { workspaceErrorKey } from '../lib/workspaceReview';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import {
         createV2WorkspaceWorktree,
         integrateV2WorkspaceWorktree,
         listV2WorkspaceWorktrees,
         removeV2WorkspaceWorktree,
+        type V2GitWorktree,
     } from '../lib/v2Chat';
 
     let {
-        compact = false,
-        refreshToken = 0,
-        onchanged,
+        conversationId, root, active = true, compact = false, refreshToken = 0, onchanged,
     }: {
+        conversationId: string;
+        root: string;
+        active?: boolean;
         compact?: boolean;
         refreshToken?: number;
         onchanged?: () => void;
     } = $props();
 
-    let worktrees = $state<V2GitWorktree[]>(cachedWorktrees);
-    let isRepository = $state<boolean | null>(cachedIsRepository);
+    let worktrees = $state.raw<V2GitWorktree[]>([]);
+    let isRepository = $state<boolean | null>(null);
     let loading = $state(false);
-    let busyId = $state<string | null>(null);
-    let creating = $state(false);
+    let busy = $state(false);
+    let expanded = $state(false);
     let branchDraft = $state('');
     let pathDraft = $state('');
+    let baseDraft = $state('');
     let notice = $state('');
     let error = $state('');
-    let confirmation = $state<ConfirmationHandle>();
+    let confirmation: ConfirmationHandle;
     let disposed = false;
-    let controller: AbortController | null = null;
+    let controller: AbortController | undefined;
+    let generation = 0;
+    const current = $derived(worktrees.find(tree => tree.status === 'current' || tree.path === root));
+    const editingDisabled = $derived(busy || loading || !current || !active);
+    function apply(items: Awaited<ReturnType<typeof listV2WorkspaceWorktrees>>) {
+        worktrees = items.worktrees;
+        isRepository = items.isRepository;
+    }
 
     async function load() {
+        if (!active || !conversationId || !root || busy) return;
         controller?.abort();
         controller = new AbortController();
-        const signal = controller.signal;
+        const signal = controller.signal, version = ++generation;
         loading = true;
         error = '';
         try {
-            const items = await listV2WorkspaceWorktrees(signal);
-            if (!disposed && !signal.aborted) {
-                worktrees = items.worktrees;
-                isRepository = items.isRepository;
-                cachedWorktrees = items.worktrees;
-                cachedIsRepository = items.isRepository;
+            const result = await listV2WorkspaceWorktrees(conversationId, signal);
+            if (!disposed && !signal.aborted && version === generation) apply(result);
+        } catch (cause) {
+            if (disposed || signal.aborted || version !== generation || isAbortError(cause)) return;
+            worktrees = [];
+            isRepository = null;
+            error = workspaceErrorKey(cause, 'chatInspector.worktreeLoadFailed');
+        } finally {
+            if (!disposed && version === generation) loading = false;
+        }
+    }
+
+    async function change(action: 'create' | 'integrate' | 'remove', tree?: V2GitWorktree) {
+        if (editingDisabled || (action === 'create' && !branchDraft.trim())) return;
+        if (tree && (tree.isMain || tree === current || tree.prunable || tree.locked)) return;
+        const owner = conversationId, folder = root;
+        const version = ++generation;
+        const valid = () => !disposed && version === generation && owner === conversationId && folder === root;
+        busy = true;
+        error = notice = '';
+        try {
+            if (tree) {
+                const remove = action === 'remove';
+                const label = t($locale, remove ? 'chatInspector.worktreeRemove' : 'chatInspector.worktreeIntegrate');
+                const approved = await confirmation.ask({
+                    title: label, confirmLabel: label, destructive: remove,
+                    description: t($locale, remove ? 'chatInspector.worktreeRemoveConfirm' : 'chatInspector.worktreeMergeConfirm', {
+                        name: tree.branch || tree.head?.slice(0, 8) || tree.path, path: tree.path,
+                        target: current?.branch || folder, root: folder,
+                    }),
+                });
+                if (!approved || !valid() || !active) return;
             }
-        } catch (cause) {
-            if (!disposed && !signal.aborted) error = errorMessage(cause);
-        } finally {
-            if (!disposed && !signal.aborted) loading = false;
-        }
-    }
-
-    async function handleCreate() {
-        if (!branchDraft.trim() || creating || busyId) return;
-        creating = true;
-        error = '';
-        notice = '';
-        try {
-            const res = await createV2WorkspaceWorktree({
-                branch: branchDraft,
-                path: pathDraft || undefined,
-            });
-            if (disposed) return;
-            notice = res.message || `${t($locale, 'chatInspector.worktreeCreate')}: ${branchDraft.trim()}`;
-            branchDraft = '';
-            pathDraft = '';
-            await load();
+            const result = tree
+                ? action === 'remove'
+                    ? await removeV2WorkspaceWorktree(owner, folder, tree)
+                    : await integrateV2WorkspaceWorktree(owner, folder, tree)
+                : await createV2WorkspaceWorktree(owner, folder, {
+                      branch: branchDraft, path: pathDraft, baseRef: baseDraft,
+                  });
+            if (!valid()) return;
+            notice = action === 'create' ? 'chatInspector.worktreeCreated'
+                : action === 'remove' ? 'chatInspector.worktreeRemoved'
+                : result.alreadyIntegrated ? 'chatInspector.worktreeUpToDate' : 'chatInspector.worktreeMerged';
+            if (action === 'create') {
+                branchDraft = pathDraft = baseDraft = '';
+                expanded = false;
+            }
+            if (result.updated) apply(result.updated);
+            else {
+                worktrees = [];
+                isRepository = null;
+                error = 'chatInspector.worktreeLoadFailed';
+            }
             onchanged?.();
         } catch (cause) {
-            if (!disposed) error = errorMessage(cause);
+            if (valid() && !isAbortError(cause)) error = workspaceErrorKey(cause,
+                action === 'create' ? 'chatInspector.worktreeCreateFailed' : 'chatInspector.worktreeChangeFailed');
         } finally {
-            if (!disposed) creating = false;
+            if (valid()) busy = false;
         }
     }
 
-    function isDetachedWorktree(wt: V2GitWorktree): boolean {
-        return !wt.branch || wt.detached === true || wt.branch === '(detached)' || wt.branch === 'detached';
-    }
-
-    async function handleIntegrate(wt: V2GitWorktree) {
-        if (busyId || creating || isDetachedWorktree(wt)) return;
-        busyId = wt.id;
-        error = '';
-        notice = '';
-        try {
-            const res = await integrateV2WorkspaceWorktree(wt);
-            if (disposed) return;
-            notice = res.message || `${t($locale, 'chatInspector.worktreeIntegrate')}: ${wt.branch}`;
-            await load();
-            onchanged?.();
-        } catch (cause) {
-            if (!disposed) error = errorMessage(cause);
-        } finally {
-            if (!disposed) busyId = null;
-        }
-    }
-
-    async function handleRemove(wt: V2GitWorktree) {
-        if (busyId || creating || wt.isMain) return;
-        const confirmed = confirmation
-            ? await confirmation.ask({
-                  title: t($locale, 'chatInspector.worktreeRemove'),
-                  description: t($locale, 'chatInspector.worktreeRemoveConfirm', { name: wt.branch || wt.path }),
-                  confirmLabel: t($locale, 'chatInspector.worktreeRemove'),
-                  destructive: true,
-              })
-            : false;
-        if (!confirmed || disposed || busyId || creating) return;
-        busyId = wt.id;
-        error = '';
-        notice = '';
-        try {
-            const res = await removeV2WorkspaceWorktree(wt, false);
-            if (disposed) return;
-            notice = res.message || `${t($locale, 'chatInspector.worktreeRemove')}: ${wt.branch}`;
-            await load();
-            onchanged?.();
-        } catch (cause) {
-            if (!disposed) error = errorMessage(cause);
-        } finally {
-            if (!disposed) busyId = null;
-        }
-    }
-
+    // Parent snapshots are replaced after each change. They can carry the same
+    // root and the mutation receipt already contains the new worktree list.
+    const refreshKey = $derived(active ? JSON.stringify([conversationId, root, refreshToken]) : null);
     $effect(() => {
-        refreshToken;
-        void load();
+        if (refreshKey) untrack(() => void load());
+        else controller?.abort();
     });
-
-    onDestroy(() => {
-        disposed = true;
-        controller?.abort();
-    });
+    onDestroy(() => { disposed = true; controller?.abort(); });
 </script>
 
 <ConfirmationDialog bind:this={confirmation} />
 
-<section class="worktrees-panel" class:compact aria-label={t($locale, 'chatInspector.worktrees')}>
+<section class="worktrees-panel" class:compact aria-label={t($locale, 'chatInspector.worktrees')} aria-busy={busy || loading}>
     <div class="wt-head">
-        <h3>{t($locale, 'chatInspector.worktrees')}</h3>
-        <button type="button" class="wt-btn" onclick={() => void load()} disabled={loading}>
-            {t($locale, 'rooms.refresh')}
-        </button>
+        {#if !compact}<h3>{t($locale, 'chatInspector.worktrees')}</h3>{/if}
+        <div class="wt-actions">
+            <button type="button" class="wt-btn" onclick={() => void load()} disabled={loading || busy}>{t($locale, 'rooms.refresh')}</button>
+            {#if current}
+                <button type="button" class="wt-btn" aria-expanded={expanded} disabled={editingDisabled}
+                    onclick={() => expanded = !expanded}>{t($locale, expanded ? 'shell.cancel' : 'chatInspector.worktreeCreate')}</button>
+            {/if}
+        </div>
     </div>
 
-    {#if isRepository}
-        <form
-            class="wt-form"
-            onsubmit={event => {
-                event.preventDefault();
-                void handleCreate();
-            }}
-        >
-            <input
-                type="text"
-                bind:value={branchDraft}
-                placeholder={t($locale, 'chatInspector.worktreeBranchPlaceholder')}
-                aria-label={t($locale, 'chatInspector.worktreeBranchPlaceholder')}
-                disabled={creating || busyId !== null}
-            />
-            <input
-                type="text"
-                bind:value={pathDraft}
-                placeholder={t($locale, 'chatInspector.worktreePathPlaceholder')}
-                aria-label={t($locale, 'chatInspector.worktreePathPlaceholder')}
-                disabled={creating || busyId !== null}
-            />
-            <button type="submit" class="primary wt-btn" disabled={creating || busyId !== null || !branchDraft.trim()}>
-                {t($locale, 'chatInspector.worktreeCreate')}
-            </button>
+    {#if expanded && current}
+        <form class="wt-form" onsubmit={event => { event.preventDefault(); void change('create'); }}>
+            <label>{t($locale, 'chatInspector.worktreeBranchPlaceholder')}
+                <input name="branch" bind:value={branchDraft} autocomplete="off" spellcheck="false" disabled={editingDisabled} required />
+            </label>
+            <label>{t($locale, 'chatInspector.worktreeBase')}
+                <input name="base_ref" bind:value={baseDraft} placeholder={current.branch || 'HEAD'} autocomplete="off" spellcheck="false" disabled={editingDisabled} />
+            </label>
+            <label>{t($locale, 'chatInspector.worktreePathPlaceholder')}
+                <input name="path" bind:value={pathDraft} placeholder=".nola/worktrees/…" autocomplete="off" spellcheck="false" disabled={editingDisabled} />
+            </label>
+            <button type="submit" class="primary wt-btn" disabled={editingDisabled || !branchDraft.trim()}>{t($locale, 'chatInspector.worktreeCreate')}</button>
         </form>
     {/if}
-
-    {#if notice}<p class="wt-notice" role="status">{notice}</p>{/if}
-    {#if error}<p class="wt-error" role="alert">{error}</p>{/if}
-
+    {#if notice}<p class="wt-notice" role="status">{t($locale, notice)}</p>{/if}
+    {#if error}<p class="wt-error" role="alert">{t($locale, error)}</p>{/if}
     {#if loading && !worktrees.length}
-        <p class="wt-muted">{t($locale, 'rooms.loading')}</p>
+        <p class="wt-muted" role="status">{t($locale, 'rooms.loading')}</p>
     {:else if isRepository === false}
         <p class="wt-muted">{t($locale, 'chatInspector.worktreeRequiresGit')}</p>
-    {:else if !error && worktrees.length === 0}
+    {:else if !error && !worktrees.length}
         <p class="wt-muted">{t($locale, 'chatInspector.worktreeEmpty')}</p>
-    {:else}
+    {:else if worktrees.length}
+        {#if !current}<p class="wt-muted">{t($locale, 'chatInspector.workspaceRootRequired')}</p>{/if}
         <ul class="wt-list">
-            {#each worktrees as wt (wt.id)}
-                <li class="wt-item">
+            {#each worktrees as tree (tree.id)}
+                <li class="wt-item" class:active={tree === current}>
                     <div class="wt-meta">
                         <div class="wt-branch-row">
-                            <strong class="wt-branch">{wt.branch}</strong>
-                            {#if wt.isMain}<span class="wt-badge">{t($locale, 'chatInspector.worktreeMain')}</span>{/if}
-                            {#if wt.dirty}<span class="wt-badge warn">{t($locale, 'chatInspector.worktreeDirty')}</span>{/if}
-                            {#if wt.head}<code class="wt-head-sha">{wt.head.slice(0, 7)}</code>{/if}
+                            <strong class="wt-branch">{tree.branch || t($locale, 'chatInspector.worktreeDetached')}</strong>
+                            {#if tree === current}<span class="wt-badge active">{t($locale, 'chatInspector.worktreeCurrent')}</span>
+                            {:else if tree.isMain}<span class="wt-badge">{t($locale, 'chatInspector.worktreeMain')}</span>{/if}
+                            {#if tree.prunable}<span class="wt-badge warn">{t($locale, 'chatInspector.worktreeMissing')}</span>
+                            {:else if tree.locked}<span class="wt-badge">{t($locale, 'chatInspector.worktreeLocked')}</span>
+                            {:else if tree.dirty}<span class="wt-badge warn">{t($locale, 'chatInspector.worktreeDirty')}</span>{/if}
+                            {#if tree.head}<code class="wt-head-sha">{tree.head.slice(0, 8)}</code>{/if}
                         </div>
-                        <code class="wt-path">{wt.path}</code>
+                        <code class="wt-path">{tree.path}</code>
                     </div>
-                    {#if !wt.isMain}
+                    {#if current && tree !== current && !tree.isMain && !tree.locked && !tree.prunable}
                         <div class="wt-actions">
-                            <button
-                                type="button"
-                                class="wt-btn"
-                                disabled={busyId !== null || creating || isDetachedWorktree(wt)}
-                                onclick={() => void handleIntegrate(wt)}
-                            >
-                                {t($locale, 'chatInspector.worktreeIntegrate')}
-                            </button>
-                            <button
-                                type="button"
-                                class="wt-btn danger"
-                                disabled={busyId !== null || creating}
-                                onclick={() => void handleRemove(wt)}
-                            >
-                                {t($locale, 'chatInspector.worktreeRemove')}
-                            </button>
+                            {#if !tree.detached}
+                                <button type="button" class="wt-btn" disabled={editingDisabled || tree.dirty}
+                                    onclick={() => void change('integrate', tree)}>{t($locale, 'chatInspector.worktreeIntegrate')}</button>
+                            {/if}
+                            <button type="button" class="wt-btn danger" disabled={editingDisabled}
+                                onclick={() => void change('remove', tree)}>{t($locale, 'chatInspector.worktreeRemove')}</button>
                         </div>
                     {/if}
                 </li>
@@ -237,7 +201,16 @@
         flex-direction: column;
         gap: 8px;
     }
+    .worktrees-panel.compact { padding-top: 10px; }
+    .wt-head, .wt-form { min-width: 0; }
+    .wt-form label { display: grid; gap: 4px; min-width: 0; color: var(--muted); font-size: 12px; }
+    .wt-form input { min-width: 0; }
+    .wt-branch { overflow-wrap: anywhere; }
+    .wt-path { white-space: pre-wrap; }
+    .wt-item.active { background: var(--accent-subtle); }
+    .wt-badge.active { color: var(--content); background: var(--surface); }
     .wt-head {
+        flex-wrap: wrap;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -274,6 +247,7 @@
         align-self: flex-start;
     }
     .wt-list {
+        min-width: 0;
         list-style: none;
         margin: 0;
         padding: 0;
@@ -282,6 +256,7 @@
         gap: 8px;
     }
     .wt-item {
+        min-width: 0;
         display: flex;
         flex-direction: column;
         gap: 8px;

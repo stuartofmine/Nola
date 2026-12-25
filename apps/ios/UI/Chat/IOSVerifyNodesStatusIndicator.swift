@@ -1,131 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-// File Overview:
-// - Purpose: Native iOS Liquid Glass host-invocation & cross-OS worker node status pill + bottom sheet.
+// Host-wide availability and the current conversation's Core verification runs.
 
 import SwiftUI
 
-struct IOSVerifyHostEndpoint: Equatable, Sendable {
-    let baseURL: URL
-    let token: String
-    let pinnedSHA256: String?
-}
-
-nonisolated struct IOSVerifyActiveJob: Decodable, Identifiable, Sendable {
-    let job_id: String
-    let run_id: String
-    let subtask_id: String
-    let command: String?
-    let slot_id: Int?
-    var id: String { job_id }
-}
-
-nonisolated struct IOSVerifyNodeItem: Decodable, Identifiable, Sendable {
-    let node_id: String
-    let os: String
-    let capabilities: [String]
-    let max_slots: Int
-    let busy_slots: Int
-    let online: Bool
-    let invoked: Bool?
-    let active_job_count: Int?
-    let active_jobs: [IOSVerifyActiveJob]?
-    var id: String { node_id }
-    var isInvoked: Bool { invoked ?? ((active_job_count ?? 0) > 0 || (online && busy_slots > 0)) }
-}
-
-nonisolated struct IOSVerifyHostInfo: Decodable, Sendable {
-    let os: String
-    let invoked: Bool
-    let active_runs: Int
-    let active_jobs: Int
-    let online_nodes: Int
-    let busy_nodes: Int
-    let total_nodes: Int
-}
-
-nonisolated struct IOSVerifyNodesPayload: Decodable, Sendable {
-    let ok: Bool
-    let host: IOSVerifyHostInfo?
-    let nodes: [IOSVerifyNodeItem]?
-}
-
-nonisolated struct IOSVerifyRunSummary: Decodable, Identifiable, Sendable {
-    struct Run: Decodable, Sendable {
-        let run_id: String
-        let epoch: Int
-        let snapshot_oid: String
-        let phase: String
-    }
-    struct Approval: Decodable, Sendable {
-        let action: String
-        let verified_ref: String?
-    }
-    let run: Run
-    let approvals: [Approval]?
-    var id: String { run.run_id }
-}
-
-nonisolated struct IOSVerifyRunsPayload: Decodable, Sendable {
-    let ok: Bool
-    let runs: [IOSVerifyRunSummary]?
-}
-
-private enum IOSVerifyHostAPI {
-    static func fetchNodes(_ endpoint: IOSVerifyHostEndpoint) async throws -> IOSVerifyNodesPayload {
-        let url = WebAgentProvider.mobileURL(baseURL: endpoint.baseURL, path: "/api/verify/nodes")
-        let req = try AppleRemoteHostHTTP.makeRequest(
-            url: url, method: "GET", token: endpoint.token, clientName: "nola-ios",
-            timeout: 12, clearAuthorizationHeader: true
-        )
-        let session = WebAgentProvider.makeURLSession(pinnedCertificateSHA256: endpoint.pinnedSHA256)
-        let (data, resp) = try await session.data(for: req)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw URLError(.badServerResponse)
-        }
-        return try JSONDecoder().decode(IOSVerifyNodesPayload.self, from: data)
-    }
-
-    static func fetchRuns(_ endpoint: IOSVerifyHostEndpoint) async throws -> [IOSVerifyRunSummary] {
-        let url = WebAgentProvider.mobileURL(baseURL: endpoint.baseURL, path: "/api/verify/runs")
-        let req = try AppleRemoteHostHTTP.makeRequest(
-            url: url, method: "GET", token: endpoint.token, clientName: "nola-ios",
-            timeout: 12, clearAuthorizationHeader: true
-        )
-        let session = WebAgentProvider.makeURLSession(pinnedCertificateSHA256: endpoint.pinnedSHA256)
-        let (data, resp) = try await session.data(for: req)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw URLError(.badServerResponse)
-        }
-        return try JSONDecoder().decode(IOSVerifyRunsPayload.self, from: data).runs ?? []
-    }
-
-    static func approve(
-        _ endpoint: IOSVerifyHostEndpoint,
-        runID: String,
-        epoch: Int,
-        oid: String,
-        action: String,
-        feedback: String = ""
-    ) async throws {
-        let encodedRunID = runID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? runID
-        let url = WebAgentProvider.mobileURL(baseURL: endpoint.baseURL, path: "/api/verify/runs/\(encodedRunID)/approve")
-        let body: [String: Any] = [
-            "epoch": epoch,
-            "oid": oid,
-            "action": action,
-            "feedback": feedback,
-            "actor": "ios-client",
-        ]
-        let req = try AppleRemoteHostHTTP.makeRequest(
-            url: url, method: "POST", token: endpoint.token, clientName: "nola-ios",
-            timeout: 15, jsonBody: body, encryptBody: true, clearAuthorizationHeader: true
-        )
-        let session = WebAgentProvider.makeURLSession(pinnedCertificateSHA256: endpoint.pinnedSHA256)
-        let (_, resp) = try await session.data(for: req)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw URLError(.badServerResponse)
-        }
-    }
+nonisolated struct IOSVerifyHostEndpoint: Identifiable, Sendable {
+    let id = UUID()
+    let client: AppleRemoteHostEndpoint
 }
 
 private func iosVerifyOSIcon(_ os: String) -> String {
@@ -146,332 +26,420 @@ private func iosVerifyOSAccent(_ os: String, dark: Bool) -> Color {
 
 struct IOSVerifyNodesStatusIndicator: View {
     let endpoint: IOSVerifyHostEndpoint
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var hostInfo: IOSVerifyHostInfo?
-    @State private var nodes: [IOSVerifyNodeItem] = []
-    @State private var runs: [IOSVerifyRunSummary] = []
+    let conversationID: String?
+    var onChooseProject: (() -> Void)? = nil
     @State private var showingSheet = false
-    @State private var actionBusy = false
-    @State private var errorText: String?
-
-    private var isDark: Bool { colorScheme == .dark }
-    private var hostInvoked: Bool { hostInfo?.invoked ?? false }
 
     var body: some View {
-        Button {
-            showingSheet = true
-            Task { await reloadAll() }
-        } label: {
-            HStack(spacing: 6) {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: iosVerifyOSIcon(hostInfo?.os ?? "macos"))
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(hostInvoked ? Color.orange : iosVerifyOSAccent(hostInfo?.os ?? "macos", dark: isDark))
-                    if hostInvoked {
-                        Image(systemName: "bolt.fill")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(Color.orange)
-                            .offset(x: 4, y: -3)
-                    } else {
-                        Circle()
-                            .fill(Color.green)
-                            .frame(width: 6, height: 6)
-                            .offset(x: 3, y: 8)
-                    }
-                }
-                .frame(width: 18, height: 18)
+        IOSVerifyPanel(client: endpoint.client, owner: conversationID ?? "", showingSheet: $showingSheet,
+                       onChooseProject: onChooseProject)
+            .id(endpoint.id)
+            .id(conversationID)
+            .onChange(of: endpoint.id) { _, _ in showingSheet = false }
+            .onChange(of: conversationID) { _, _ in showingSheet = false }
+    }
+}
 
-                if !nodes.isEmpty {
-                    Rectangle()
-                        .fill(isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.12))
-                        .frame(width: 1, height: 12)
+struct IOSVerifyPanel: View {
+    let client: AppleRemoteHostEndpoint
+    let owner: String
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var status: AppleVerifyNodesPayload?
+    @State private var runs: [AppleVerifyRunSummary]?
+    @Binding var showingSheet: Bool
+    var onChooseProject: (() -> Void)? = nil
+    @State private var pickingProject = false
+    @Environment(\.locale) private var locale
+    private var workerLabel: AppleWorkerText { AppleWorkerText(locale) }
+    @State private var showingPairing = false
+    @State private var composing = false
+    @State private var draft: AppleVerifySession?
+    @State private var decision: AppleVerifyDecision?
+    @State private var nodeFailed = false
+    @State private var runsFailed = false
+    @State private var revision = 0
+    @State private var loading = false
+    @State private var actionBusy = false
+    @State private var actionFailed = false
+    @State private var refreshingDecision = false
 
-                    HStack(spacing: 5) {
-                        ForEach(nodes.prefix(3)) { node in
-                            ZStack(alignment: .bottomTrailing) {
-                                Image(systemName: iosVerifyOSIcon(node.os))
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(node.online ? iosVerifyOSAccent(node.os, dark: isDark) : Color.secondary.opacity(0.45))
-                                Circle()
-                                    .fill(node.isInvoked ? Color.orange : (node.online ? Color.green : Color.secondary.opacity(0.45)))
-                                    .frame(width: 5.5, height: 5.5)
-                                    .offset(x: 2, y: 2)
-                            }
-                            .frame(width: 16, height: 16)
-                        }
-                    }
+    private struct PollKey: Equatable {
+        let active: Bool
+        let expanded: Bool
+        let revision: Int
+    }
+
+    private var key: PollKey {
+        PollKey(active: scenePhase == .active && !actionBusy && !showingPairing && !composing && decision == nil,
+                expanded: showingSheet, revision: revision)
+    }
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    private var availability: String {
+        guard let host = status?.host else { return String(localized: "verify.unavailable") }
+        if host.total_nodes == 0 { return String(localized: "verify.no_workers") }
+        return String.localizedStringWithFormat(String(localized: "verify.online_count"), host.online_nodes, host.total_nodes)
+    }
+
+    var body: some View {
+        Button { showingSheet = true } label: {
+            HStack(spacing: 5) {
+                Image(systemName: nodeFailed ? "exclamationmark.triangle" : "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 15, weight: .medium))
+                if !nodeFailed, let host = status?.host, host.total_nodes > 0 {
+                    Text(verbatim: String(host.online_nodes))
+                        .font(.subheadline.monospacedDigit().weight(.semibold))
                 }
             }
-            .padding(.horizontal, 10)
-            .frame(height: 34)
-            .glassSurface(in: Capsule(style: .continuous))
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        hostInvoked
-                            ? Color.orange.opacity(isDark ? 0.55 : 0.45)
-                            : (isDark ? Color(red: 148/255, green: 179/255, blue: 255/255).opacity(0.24) : Color.black.opacity(0.08)),
-                        lineWidth: 1
-                    )
-            )
-            .contentShape(Capsule(style: .continuous))
+            .foregroundStyle(nodeFailed || status?.host.invoked == true ? Color.orange : Color.primary)
+            .frame(minWidth: 38, minHeight: 34)
+            .padding(.horizontal, 3)
+            .glassSurface(in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Text("verify.title"))
+        .accessibilityValue(Text(nodeFailed ? String(localized: "verify.unavailable") :
+                                    (status != nil ? availability : String(localized: "verify.pending"))))
         .accessibilityIdentifier("chat.verify.nodes.indicator")
-        .task(id: endpoint) {
-            await reloadNodes()
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
-                guard !Task.isCancelled else { break }
-                await reloadNodes()
+        .task(id: key) { await poll(key) }
+        .sheet(isPresented: $showingSheet, onDismiss: {
+            runs = nil
+            runsFailed = false
+            refreshingDecision = false
+            if pickingProject {
+                pickingProject = false
+                onChooseProject?()
             }
-        }
-        .sheet(isPresented: $showingSheet) {
+        }) {
             sheetContent
-                .presentationDetents([.medium, .large])
+                .presentationDetents(status?.host.online_nodes == 0 ? [.fraction(0.68), .large] : [.large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(.ultraThinMaterial)
+                .interactiveDismissDisabled(actionBusy)
         }
     }
 
     private var sheetContent: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let errorText {
-                        Text(errorText)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if actionFailed {
+                        Label("verify.action_error", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red).font(.subheadline)
                     }
-
-                    // Current Host Card
-                    hostCard
-
-                    // Other Nodes
-                    Text(String(localized: "Online Workers") + " (\(hostInfo?.online_nodes ?? 0)/\(hostInfo?.total_nodes ?? nodes.count))")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 2)
-
-                    if nodes.isEmpty {
-                        Text(String(localized: "No worker nodes connected yet."))
-                            .font(.subheadline)
+                    if nodeFailed {
+                        Label("verify.unavailable", systemImage: "wifi.exclamationmark")
                             .foregroundStyle(.secondary)
-                            .padding(14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(cardFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    } else {
-                        ForEach(nodes) { node in
-                            nodeRow(node)
+                    }
+                    if let status {
+                        hostCard(status.host).opacity(nodeFailed ? 0.55 : 1)
+                        deviceSection(status)
+                    } else if !nodeFailed {
+                        ProgressView().frame(maxWidth: .infinity)
+                    }
+                    if !owner.isEmpty {
+                        Text("verify.mine").font(.headline).padding(.top, 6)
+                        if runsFailed {
+                            Label("verify.runs_unavailable", systemImage: "exclamationmark.triangle")
+                                .font(.subheadline).foregroundStyle(.secondary)
                         }
-                    }
-
-                    // Active Verification Runs
-                    if !runs.isEmpty {
-                        Text(String(localized: "Verification Runs"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 4)
-
-                        ForEach(runs.prefix(5)) { entry in
-                            runCard(entry)
+                        if let runs {
+                            if runs.isEmpty {
+                                Text("verify.no_runs").font(.subheadline).foregroundStyle(.secondary)
+                            } else {
+                                ForEach(runs) { entry in runCard(entry).opacity(runsFailed ? 0.65 : 1) }
+                            }
+                        } else if !runsFailed {
+                            ProgressView().frame(maxWidth: .infinity)
                         }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(18)
             }
-            .navigationTitle(String(localized: "Host & Nodes"))
+            .sheet(isPresented: $showingPairing) {
+                AppleWorkerPairingSheet(model: AppleWorkerPairing(client: client))
+            }
+            .sheet(isPresented: $composing, onDismiss: {
+                if pickingProject { showingSheet = false }
+            }) {
+                if let draft {
+                    IOSWorkerTaskEditor(session: draft, onChooseProject: onChooseProject == nil ? nil : {
+                        pickingProject = true
+                        composing = false
+                    }) {
+                        if let fresh = draft.runs { runs = fresh }
+                        runsFailed = draft.runsFailed
+                        actionFailed = draft.issue != nil
+                        composing = false
+                    }
+                }
+            }
+            .confirmationDialog(
+                decision.map { workerLabel($0.titleKey) } ?? "",
+                isPresented: Binding(get: { decision != nil }, set: { if !$0 { decision = nil } }),
+                titleVisibility: .visible, presenting: decision
+            ) { request in
+                Button(request.action == nil ? workerLabel("cancelRun") : workerLabel(request.titleKey),
+                       role: request.action == nil ? .destructive : nil) {
+                    decide(request)
+                }
+                Button(workerLabel("workerCancel"), role: .cancel) {}
+            } message: { request in
+                let snapshot = workerLabel("snapshot", ["oid": String(request.run.snapshot_oid.prefix(12))])
+                Text(verbatim: [snapshot, request.run.sandbox_path ?? request.run.repo_root, workerLabel(request.detailKey)]
+                    .compactMap { $0 }.joined(separator: "\n\n"))
+            }
+            .navigationTitle("verify.title")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("common.done") { showingSheet = false }.disabled(actionBusy)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        Task { await reloadAll() }
+                        revision &+= 1
+                        if actionFailed { refreshingDecision = true }
+                        actionFailed = false
                     } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .foregroundStyle(isDark ? Color(red: 147/255, green: 197/255, blue: 253/255) : Color.accentColor)
+                        Label("verify.refresh", systemImage: "arrow.clockwise")
                     }
+                    .disabled(loading || actionBusy)
+                    .accessibilityIdentifier("chat.verify.refresh")
                 }
             }
         }
     }
 
-    private var cardFill: Color {
-        isDark
-            ? Color(red: 24/255, green: 34/255, blue: 56/255).opacity(0.62)
-            : Color.white.opacity(0.68)
-    }
-
-    private var cardRim: Color {
-        isDark
-            ? Color(red: 148/255, green: 179/255, blue: 255/255).opacity(0.22)
-            : Color.black.opacity(0.08)
-    }
-
-    private var hostCard: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill((hostInvoked ? Color.orange : iosVerifyOSAccent(hostInfo?.os ?? "macos", dark: isDark)).opacity(0.16))
-                    .frame(width: 36, height: 36)
-                Image(systemName: iosVerifyOSIcon(hostInfo?.os ?? "macos"))
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(hostInvoked ? Color.orange : iosVerifyOSAccent(hostInfo?.os ?? "macos", dark: isDark))
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(String(localized: "Host")) (\((hostInfo?.os ?? "macos").uppercased()))")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isDark ? Color.white : Color.primary)
-                Text(hostInvoked ? "Active runs: \(max(hostInfo?.active_runs ?? 1, 1))" : "Idle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            HStack(spacing: 5) {
-                Image(systemName: hostInvoked ? "bolt.fill" : "circle.fill")
-                    .font(.system(size: hostInvoked ? 10 : 7))
-                Text(hostInvoked ? "Invoked" : "Idle")
-                    .font(.caption.weight(.semibold))
-            }
-            .foregroundStyle(hostInvoked ? Color.orange : Color.green)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background((hostInvoked ? Color.orange : Color.green).opacity(0.16), in: Capsule())
-        }
-        .padding(12)
-        .background(
-            hostInvoked ? Color.orange.opacity(isDark ? 0.14 : 0.10) : cardFill,
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(hostInvoked ? Color.orange.opacity(0.45) : cardRim, lineWidth: 1)
-        )
-    }
-
-    private func nodeRow(_ node: IOSVerifyNodeItem) -> some View {
-        let accent = node.isInvoked ? Color.orange : iosVerifyOSAccent(node.os, dark: isDark)
-        return HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(accent.opacity(0.16))
-                    .frame(width: 36, height: 36)
-                Image(systemName: iosVerifyOSIcon(node.os))
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(node.online ? accent : .secondary)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(node.node_id)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isDark ? Color.white : Color.primary)
-                Text("\(node.os.capitalized) · \(node.capabilities.joined(separator: ", ")) · \(node.busy_slots)/\(node.max_slots)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if let cmd = node.active_jobs?.first?.command, !cmd.isEmpty {
-                    Text(cmd)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(isDark ? Color(red: 199/255, green: 210/255, blue: 254/255) : Color.secondary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer()
-            Text(node.isInvoked ? "Invoked" : (node.online ? "Online" : "Offline"))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(node.isInvoked ? Color.orange : (node.online ? Color.green : Color.secondary))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background((node.isInvoked ? Color.orange : (node.online ? Color.green : Color.secondary)).opacity(0.15), in: Capsule())
-        }
-        .padding(12)
-        .background(node.isInvoked ? Color.orange.opacity(isDark ? 0.12 : 0.08) : cardFill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(node.isInvoked ? Color.orange.opacity(0.4) : cardRim, lineWidth: 1))
-        .opacity(node.online ? 1 : 0.6)
-    }
-
-    private func runCard(_ entry: IOSVerifyRunSummary) -> some View {
+    private func deviceSection(_ status: AppleVerifyNodesPayload) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(String(entry.run.run_id.prefix(12)))
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(isDark ? Color.white : Color.primary)
-                Text("Epoch \(entry.run.epoch)")
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(Color.indigo.opacity(0.18), in: Capsule())
-                    .foregroundStyle(isDark ? Color(red: 199/255, green: 210/255, blue: 254/255) : Color.indigo)
-                Spacer()
-                Text(entry.run.phase)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(entry.run.phase == "APPROVED" ? Color.green : (entry.run.phase == "AWAITING_APPROVAL" ? Color.orange : Color.blue))
+            if status.nodes.count > 2 {
+                DisclosureGroup(availability) {
+                    ForEach(status.nodes) { node in nodeRow(node) }
+                }.font(.headline)
+            } else {
+                Text(availability).font(.headline)
+                if status.nodes.isEmpty {
+                    Text("verify.empty").font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                    ForEach(status.nodes) { node in nodeRow(node) }
+                }
             }
-            if let verifiedRef = entry.approvals?.first(where: { $0.action == "APPROVE" && $0.verified_ref != nil })?.verified_ref {
-                Text("✓ \(verifiedRef)")
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(Color.green)
-            } else if entry.run.phase == "AWAITING_APPROVAL" {
-                HStack(spacing: 10) {
-                    Button {
-                        Task { await decide(entry, action: "REQUEST_CHANGES") }
-                    } label: {
-                        Text("Request Changes")
-                            .font(.subheadline.weight(.medium))
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 40)
+            if status.host.online_nodes > 0 && !owner.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        newTaskButton.fixedSize(horizontal: true, vertical: false)
+                        pairButton
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(actionBusy)
-
-                    Button {
-                        Task { await decide(entry, action: "APPROVE") }
-                    } label: {
-                        Text("Approve")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 40)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.green)
-                    .disabled(actionBusy)
+                    VStack(spacing: 8) { newTaskButton; pairButton }
+                }
+            } else {
+                pairButton
+                if owner.isEmpty && status.host.online_nodes > 0 {
+                    Text(workerLabel("requireGit")).font(.footnote).foregroundStyle(.secondary)
                 }
             }
         }
+        .padding(.top, 6)
+        .disabled(nodeFailed || actionBusy)
+    }
+
+    private var pairButton: some View {
+        Button { showingPairing = true } label: {
+            Label(workerLabel("deviceSetup"), systemImage: "plus.rectangle.on.rectangle")
+                .frame(maxWidth: .infinity, minHeight: 32)
+        }
+        .buttonStyle(NolaSecondaryButtonStyle())
+        .accessibilityIdentifier("worker.pair.open")
+    }
+
+    private var newTaskButton: some View {
+        Button {
+            if draft == nil { draft = AppleVerifySession(client: client, owner: owner) }
+            draft?.edit()
+            draft?.showingHistory = false
+            composing = true
+        } label: {
+            Label(workerLabel("newTask"), systemImage: "plus")
+                .frame(maxWidth: .infinity, minHeight: 32)
+        }
+        .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 14))
+        .accessibilityIdentifier("worker.task.open")
+        .disabled(runsFailed || actionFailed || refreshingDecision)
+    }
+
+    private func hostCard(_ host: AppleVerifyHostInfo) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: iosVerifyOSIcon(host.os))
+                .font(.title2)
+                .foregroundStyle(iosVerifyOSAccent(host.os, dark: isDark))
+                .frame(width: 36)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("verify.host").font(.headline)
+                    Text(verbatim: appleVerifyOSName(host.os)).font(.caption).foregroundStyle(.secondary)
+                }
+                Text(host.invoked
+                     ? String.localizedStringWithFormat(String(localized: "verify.active"), host.active_runs)
+                     : String(localized: "verify.host_idle"))
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Image(systemName: host.invoked ? "bolt.fill" : "checkmark.circle.fill")
+                .foregroundStyle(host.invoked ? Color.orange : Color.green)
+                .accessibilityHidden(true)
+        }
+        .padding(14)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat.verify.host")
+    }
+
+    private func nodeRow(_ node: AppleVerifyNodeItem) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: iosVerifyOSIcon(node.os))
+                .foregroundStyle(node.online ? iosVerifyOSAccent(node.os, dark: isDark) : Color.secondary)
+                .frame(width: 36)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: node.node_id).font(.subheadline.weight(.medium)).lineLimit(2).truncationMode(.middle)
+                Text(verbatim: appleVerifyOSName(node.os) + " · " + String.localizedStringWithFormat(
+                    String(localized: "verify.slots"), node.busy_slots, node.max_slots
+                )).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Text(node.invoked ? String(localized: "verify.running") :
+                    (node.online ? String(localized: "verify.online") : String(localized: "verify.offline")))
+                .font(.caption.weight(.medium))
+                .foregroundStyle(node.invoked ? Color.orange : (node.online ? Color.green : Color.secondary))
+        }
         .padding(12)
-        .background(cardFill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(cardRim, lineWidth: 1))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 
-    private func reloadNodes() async {
-        if let payload = try? await IOSVerifyHostAPI.fetchNodes(endpoint) {
-            hostInfo = payload.host
-            nodes = payload.nodes ?? []
+    private func jobRow(_ job: AppleVerifyRunSummary.Job) -> some View {
+        let device = [appleVerifyOSName(job.target_os), job.claimed_by_node_id].compactMap { $0 }.joined(separator: " · ")
+        let text = job.title
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Label(device, systemImage: iosVerifyOSIcon(job.target_os))
+                    .font(.caption.weight(.medium)).lineLimit(2).truncationMode(.middle)
+                Spacer()
+                Text(workerLabel(job.statusKey)).font(.caption).foregroundStyle(.secondary)
+            }
+            Text(verbatim: text)
+                .font(job.command?.isEmpty == false ? .footnote.monospaced() : .subheadline)
+                .textSelection(.enabled)
+            if let summary = job.summary, !summary.isEmpty {
+                DisclosureGroup(workerLabel("results")) {
+                    Text(verbatim: summary)
+                        .font(.footnote).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 6)
+                }.font(.subheadline.weight(.medium))
+            }
         }
     }
 
-    private func reloadAll() async {
-        await reloadNodes()
-        if let fetchedRuns = try? await IOSVerifyHostAPI.fetchRuns(endpoint) {
-            runs = fetchedRuns
+    private func runCard(_ entry: AppleVerifyRunSummary) -> some View {
+        let run = entry.run
+        let jobs = entry.currentJobs
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(workerLabel(entry.statusKey)).font(.subheadline.bold())
+                Spacer()
+                Text(String.localizedStringWithFormat(String(localized: "verify.epoch"), run.epoch))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text(String.localizedStringWithFormat(String(localized: "verify.snapshot"), String(run.snapshot_oid.prefix(12))))
+                .font(.caption.monospaced()).foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            ForEach(jobs) { job in jobRow(job) }
+            if let branch = entry.verifiedBranch {
+                Label(branch, systemImage: "arrow.triangle.branch").font(.caption.monospaced()).textSelection(.enabled)
+            } else if run.phase == "AWAITING_APPROVAL" {
+                Text("verify.review_note").font(.footnote).foregroundStyle(.secondary)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { decisionButtons(run) }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 8) { decisionButtons(run) }
+                }
+                .disabled(actionBusy || refreshingDecision || nodeFailed || runsFailed || actionFailed)
+            } else if ["VERIFYING", "FIXING"].contains(run.phase) {
+                Button(workerLabel("cancelRun"), role: .destructive) {
+                    decision = AppleVerifyDecision(run: run, action: nil)
+                }
+                .buttonStyle(.bordered)
+                .disabled(actionBusy || refreshingDecision || nodeFailed || runsFailed || actionFailed)
+            }
+        }
+        .padding(14)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.verify.run")
+    }
+
+    @ViewBuilder
+    private func decisionButtons(_ run: AppleVerifyRunSummary.Run) -> some View {
+        Button("verify.request_changes_btn") { decision = AppleVerifyDecision(run: run, action: .requestChanges) }.buttonStyle(.bordered)
+        Button("verify.approve_btn") { decision = AppleVerifyDecision(run: run, action: .approve) }.buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 14))
+    }
+
+    private func poll(_ request: PollKey) async {
+        guard request.active else { loading = false; return }
+        var failures = 0
+        while !Task.isCancelled {
+            loading = true
+            do {
+                let updated = try await AppleVerifyHostAPI.fetchNodes(client)
+                try Task.checkCancellation()
+                if status != updated { status = updated }
+                nodeFailed = false
+                if request.expanded, !owner.isEmpty {
+                    do {
+                        let tasks = try await AppleVerifyHostAPI.fetchRuns(client, owner: owner)
+                        try Task.checkCancellation()
+                        if runs != tasks { runs = tasks }
+                        runsFailed = false
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        runsFailed = true
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                nodeFailed = true
+                runsFailed = request.expanded
+            }
+            loading = false
+            if request.expanded { refreshingDecision = false }
+            failures = nodeFailed || runsFailed ? min(failures + 1, 4) : 0
+            let seconds = failures > 0 ? min(30, 2 << failures) :
+                (status?.host.invoked == true ? 3 : (request.expanded ? 6 : 12))
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
         }
     }
 
-    private func decide(_ entry: IOSVerifyRunSummary, action: String) async {
+    private func decide(_ request: AppleVerifyDecision) {
+        let run = request.run
+        guard !actionBusy, !refreshingDecision, !actionFailed, !nodeFailed, !runsFailed,
+              runs?.contains(where: { $0.run == run }) == true else { return }
         actionBusy = true
-        errorText = nil
-        defer { actionBusy = false }
-        do {
-            try await IOSVerifyHostAPI.approve(
-                endpoint,
-                runID: entry.run.run_id,
-                epoch: entry.run.epoch,
-                oid: entry.run.snapshot_oid,
-                action: action
-            )
-            await reloadAll()
-        } catch {
-            errorText = error.localizedDescription
+        Task {
+            do {
+                if let action = request.action {
+                    try await AppleVerifyHostAPI.decide(client, owner: owner, run: run, action: action)
+                } else {
+                    try await AppleVerifyHostAPI.cancel(client, owner: owner, run: run)
+                }
+            } catch {
+                actionFailed = true
+            }
+            refreshingDecision = true
+            revision &+= 1
+            actionBusy = false
         }
     }
 }

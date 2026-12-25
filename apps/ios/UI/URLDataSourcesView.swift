@@ -299,7 +299,7 @@ struct AddURLDataSourceSheet: View {
 
         TextField(
             NSLocalizedString("editor.imap.mailbox", tableName: "CanonicalDataSourceEditor", value: "Mailbox / Label", comment: "IMAP mailbox or label field"),
-            text: $imapMailbox, prompt: Text("INBOX")
+            text: $imapMailbox, prompt: Text(verbatim: "INBOX")
         )
         .focused($focusedField, equals: .imapMailbox).textInputAutocapitalization(.never).autocorrectionDisabled()
         .accessibilityIdentifier("data.center.editor.imap.mailbox")

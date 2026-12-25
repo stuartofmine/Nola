@@ -87,6 +87,17 @@ pub struct PtyManager {
 }
 
 impl PtyManager {
+    /// Cheap ownership-aware liveness check for a host pruning its terminal cache.
+    pub fn is_session_running(&self, _id: &str, _owner: &str) -> bool {
+        #[cfg(unix)]
+        {
+            self.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(_id)
+                .is_some_and(|s| s.owner_session_id.as_deref() == Some(_owner) && s.is_running())
+        }
+        #[cfg(not(unix))]
+        false
+    }
+
     pub fn list_session_infos(&self) -> Vec<PtySessionInfo> {
         #[cfg(unix)]
         {
@@ -335,6 +346,13 @@ mod unix_pty {
         }
     }
 
+    // Multiple clients can poll an idle PTY. Render each parser revision at
+    // most once, under the same lock that processes bytes and resizes it.
+    struct ScreenState {
+        parser: vt100::Parser,
+        rendered: Option<String>,
+    }
+
     pub struct PtySession {
         pub command: String,
         pub cwd: PathBuf,
@@ -343,7 +361,7 @@ mod unix_pty {
         pub owner_session_id: Option<String>,
         pid: libc::pid_t,
         master_writer: Mutex<File>,
-        parser: Arc<Mutex<vt100::Parser>>,
+        parser: Arc<Mutex<ScreenState>>,
         output_log: Arc<Mutex<PtyOutputLog>>,
         size: Mutex<PtySize>,
         running: Arc<AtomicBool>,
@@ -459,7 +477,10 @@ mod unix_pty {
             let mut reader = unsafe { File::from_raw_fd(master_read_fd) };
             let writer = unsafe { File::from_raw_fd(master_fd) };
 
-            let parser = Arc::new(Mutex::new(vt100::Parser::new(rows, cols, 200)));
+            let parser = Arc::new(Mutex::new(ScreenState {
+                parser: vt100::Parser::new(rows, cols, 200),
+                rendered: None,
+            }));
             let output_log = Arc::new(Mutex::new(PtyOutputLog::default()));
             let running = Arc::new(AtomicBool::new(true));
             let reaped = Arc::new(Mutex::new(false));
@@ -475,12 +496,16 @@ mod unix_pty {
             let ended_bg = Arc::clone(&ended_at_ms);
             thread::spawn(move || {
                 let mut buf = [0u8; 4096];
-                while let Ok(n) = reader.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
+                loop {
+                    let n = match reader.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    };
                     if let Ok(mut p) = p_bg.lock() {
-                        p.process(&buf[..n]);
+                        p.parser.process(&buf[..n]);
+                        p.rendered = None;
                     }
                     if let Ok(mut log) = log_bg.lock() {
                         log.append(&buf[..n]);
@@ -539,7 +564,8 @@ mod unix_pty {
                 ));
             }
             if let Ok(mut p) = self.parser.lock() {
-                p.set_size(new_size.rows, new_size.cols);
+                p.parser.set_size(new_size.rows, new_size.cols);
+                p.rendered = None;
             }
             *self.size.lock().unwrap() = new_size;
             Ok(())
@@ -563,14 +589,19 @@ mod unix_pty {
         }
 
         pub fn screen_text(&self) -> String {
-            let p = self.parser.lock().unwrap();
-            let raw = p.screen().contents();
+            let mut p = self.parser.lock().unwrap();
+            if let Some(rendered) = &p.rendered {
+                return rendered.clone();
+            }
+            let raw = p.parser.screen().contents();
             // Trim trailing blank rows to keep PTY context compact
             let mut lines: Vec<&str> = raw.lines().map(str::trim_end).collect();
             while lines.last().is_some_and(|l| l.is_empty()) {
                 lines.pop();
             }
-            lines.join("\n")
+            let text = lines.join("\n");
+            p.rendered = Some(text.clone());
+            text
         }
 
         pub fn read_log(&self, offset: Option<usize>, max_bytes: usize) -> Value {
@@ -1023,7 +1054,9 @@ impl ToolHandler for PtyExecTool {
                         Ok(v) => v,
                         Err(e) => return e,
                     };
-                    if let Some(session) = ctx.pty.sessions.lock().unwrap().remove(&id) {
+                    // Never wait for a child to exit while holding the manager lock.
+                    let removed = ctx.pty.sessions.lock().unwrap().remove(&id);
+                    if let Some(session) = removed {
                         session.close();
                         ToolExecutionResult::ok_structured(json!({"session_id": id, "closed": true}), format!("Closed PTY {id}"))
                     } else {

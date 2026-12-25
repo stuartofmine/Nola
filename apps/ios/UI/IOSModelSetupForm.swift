@@ -25,6 +25,7 @@ struct IOSModelSetupForm: View {
     @FocusState private var focusedField: Field?
     @State private var showsAdvanced = false
     @State private var showSecret = false
+    @State private var clearedDraftKey = false
     @State private var error: String?
     @State private var busy = false
     @State private var discoveredModels: [AppleModelCatalogDiscovery.Model] = []
@@ -63,10 +64,6 @@ struct IOSModelSetupForm: View {
         presets.first(where: { isPresetSelected($0) })
     }
 
-    private var isZhLocale: Bool {
-        Locale.current.identifier.lowercased().hasPrefix("zh")
-    }
-
     @ViewBuilder
     private func stepPill(number: Int, title: String, active: Bool) -> some View {
         HStack(spacing: 5) {
@@ -94,7 +91,11 @@ struct IOSModelSetupForm: View {
         guard value != draft.endpoint else { return }
         cancelDiscovery()
         discoveredModels = []
-        draft.secret = ""
+        if draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines) != value.trimmingCharacters(in: .whitespacesAndNewlines),
+           !draft.secret.isEmpty {
+            draft.secret = ""
+            clearedDraftKey = true
+        }
         showSecret = false
         draft.endpoint = value
     }
@@ -125,11 +126,11 @@ struct IOSModelSetupForm: View {
             HStack(spacing: 6) {
                 let hasEndpoint = !draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 let hasModel = !draft.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                stepPill(number: 1, title: isZhLocale ? "服务商" : "Provider", active: true)
+                stepPill(number: 1, title: String(localized: "model.setup.step_provider"), active: true)
                 Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
-                stepPill(number: 2, title: isZhLocale ? "密钥" : "Key", active: hasEndpoint)
+                stepPill(number: 2, title: String(localized: "model.setup.step_credentials"), active: hasEndpoint)
                 Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
-                stepPill(number: 3, title: isZhLocale ? "模型" : "Model", active: hasModel)
+                stepPill(number: 3, title: String(localized: "model.setup.step_model"), active: hasModel)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
@@ -177,7 +178,7 @@ struct IOSModelSetupForm: View {
                 }
             }
 
-            Text(isZhLocale ? "2. 填写接口地址与密钥" : "2. Endpoint & API Key")
+            Text("2. " + String(localized: "model.setup.endpoint_title"))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
 
@@ -226,13 +227,16 @@ struct IOSModelSetupForm: View {
                     .accessibilityIdentifier("model.setup.key.toggle")
                 }
             }
+            .onChange(of: draft.secret) { _, value in if !value.isEmpty { clearedDraftKey = false } }
+            if clearedDraftKey {
+                Label("model.setup.key_cleared", systemImage: "key")
+                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             VStack(alignment: .leading, spacing: 10) {
-                Text(isZhLocale ? "3. 拉取或选择模型" : "3. Discover or Choose Model")
+                Text("3. " + String(localized: "model.setup.pick_model"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
-                Text(isZhLocale
-                     ? "点击下方按钮自动拉取该接口支持的模型，或直接点选常用模型 / 手动输入模型 ID。"
-                     : "Tap Discover to fetch models automatically from this endpoint, or pick a suggested model below.")
+                Text("model.setup.discovery_choice")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -263,7 +267,7 @@ struct IOSModelSetupForm: View {
 
                 if !discoveredModels.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(isZhLocale ? "已发现 \(discoveredModels.count) 个可用模型，点击选择：" : "\(discoveredModels.count) models discovered — tap to select:")
+                        Text(String.localizedStringWithFormat(String(localized: "model.setup.found_count"), Int64(discoveredModels.count)))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -300,7 +304,7 @@ struct IOSModelSetupForm: View {
                     }
                 } else if let suggested = selectedPreset?.suggestedModels, !suggested.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(isZhLocale ? "常用模型快选：" : "Popular models:")
+                        Text(String(localized: "model.setup.suggestions"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                         ScrollView(.horizontal, showsIndicators: false) {

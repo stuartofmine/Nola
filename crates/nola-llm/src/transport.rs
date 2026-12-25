@@ -82,6 +82,25 @@ pub(super) fn wait<T: Send>(
     }
 }
 
+/// Use the same interruptible request and packet waits for paired Host
+/// streams as the provider adapters. The caller retains HTTP status handling.
+pub fn open_cancellable_response(
+    request: reqwest::RequestBuilder,
+    cancel: &Arc<AtomicBool>,
+    initial_timeout: Duration,
+    idle_timeout: Duration,
+) -> Result<(reqwest::StatusCode, impl BufRead + '_), LlmError> {
+    let io = runtime()?;
+    let response = wait(io, initial_timeout, Some(cancel), request.send()).map_err(|error| {
+        match error {
+            WaitError::Cancelled => LlmError::Cancelled,
+            other => LlmError::Http(other.to_string()),
+        }
+    })?;
+    let status = response.status();
+    Ok((status, ResponseReader::new(io, response, idle_timeout, Some(cancel))))
+}
+
 /// Exposes incoming bytes to the existing bounded SSE parsers. A partial line
 /// does not block cancellation; each received chunk renews the idle deadline.
 pub(super) struct ResponseReader<'a> {

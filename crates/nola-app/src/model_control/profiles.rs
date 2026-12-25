@@ -416,8 +416,44 @@ pub(crate) fn refresh(store: &Store, conn: &Value, ts: i64) -> Outcome<()> {
     store.with_write_tx(|tx| synchronize(tx, conn, None, None, ts)).storage_err()
 }
 
+/// Preserve per-model settings while disabling models. A connection route edit
+/// and an explicit selection change must partition the catalog identically.
+pub(super) fn partition_route_models(
+    route: &mut crate::config::ConnectionConfig,
+    previous: Option<&Value>,
+    names: &HashSet<&str>,
+) -> Outcome<Vec<crate::config::ModelEntry>> {
+    let mut inactive = Vec::new();
+    let mut models = std::mem::take(&mut route.models);
+    if let Some(rows) = previous.and_then(|v| v["inactive_models"].as_array()) {
+        for row in rows {
+            models.push(serde_json::from_value(row.clone()).storage_err()?);
+        }
+    }
+    let mut seen = HashSet::new();
+    for model in models {
+        if !seen.insert(model.id.clone()) { continue; }
+        if names.contains(model.id.as_str()) { route.models.push(model); }
+        else { inactive.push(model); }
+    }
+    Ok(inactive)
+}
+
+pub(super) fn invalidate_web_drafts(tx: &StoreTx<'_>, id: &str) -> Result<(), StoreError> {
+    // Invalidate any Web draft opened before this native selection.
+    if let Some(Value::Array(mut rows)) = tx.get_kv("web_model_profiles")? {
+        let mut changed = false;
+        for p in rows.iter_mut().filter(|p| p["endpoint"]["id"] == id) {
+            p["revision"] = json!(revision(p).saturating_add(1));
+            changed = true;
+        }
+        if changed { tx.set_kv("web_model_profiles", &Value::Array(rows))?; }
+    }
+    Ok(())
+}
+
 pub(crate) fn configure(store: &Store, payload: &Value, args: &Value, auto_select: bool) -> Outcome<Value> {
-    use crate::config::{KV_APPLIED_CONFIG, load_active_config, prepare_applied_config};
+    use crate::config::{KV_APPLIED_CONFIG, load_active_config, open_vault_for_store, prepare_model_edit};
     let input = payload.get("input").unwrap_or(payload);
     let id = pick_str_non_empty(&[input, args], &["connection_id","connectionId"])
         .ok_or_else(|| invalid("missing connection_id"))?;
@@ -444,18 +480,8 @@ pub(crate) fn configure(store: &Store, payload: &Value, args: &Value, auto_selec
     let mut inactive = Vec::new();
     let configured = if let Some(route) = cfg.llm.connections.iter_mut().find(|c| c.id == id) {
         let names: HashSet<_> = enabled.iter().map(|s| model_key(s, id, default).1).collect();
-        let mut models = std::mem::take(&mut route.models);
-        if let Some(rows) = previous.as_ref().and_then(|v| v["inactive_models"].as_array()) {
-            for row in rows {
-                models.push(serde_json::from_value(row.clone()).storage_err()?);
-            }
-        }
-        let mut seen = HashSet::new();
-        for model in models {
-            if !seen.insert(model.id.clone()) { continue; }
-            if names.contains(model.id.as_str()) { route.models.push(model); }
-            else { inactive.push(model); }
-        }
+        inactive = partition_route_models(route, previous.as_ref(), &names)?;
+        let mut seen: HashSet<_> = route.models.iter().map(|m| m.id.clone()).collect();
         for raw in &enabled {
             let model = model_key(raw, id, default).1;
             if seen.insert(model.to_owned()) {
@@ -478,13 +504,14 @@ pub(crate) fn configure(store: &Store, payload: &Value, args: &Value, auto_selec
         .filter(|d| d.connection == id).and_then(|d| find(&d.model)))
         .or_else(|| previous.as_ref()?.str_non_empty(&["selected_model_id"]).and_then(find)).cloned();
     let unchanged = previous.as_ref().is_some_and(|v| v["enabled"] == json!(enabled) && v["selected_model_id"] == json!(selected));
-    let config = configured.then(|| prepare_applied_config(store, &cfg)).transpose().storage_err()?;
+    let vault = configured.then(|| open_vault_for_store(store)).transpose().storage_err()?;
     let selection = json!({"connection_id":id,"enabled":enabled,"selected_model_id":selected,"updated_at_ms":ts});
     let committed = store.with_write_tx(|tx| {
         if !version.unchanged(tx, id)? { return Ok(false); }
         synchronize(tx, &conn, Some(&enabled), selected.as_deref(), ts)?;
-        if let Some(config) = &config {
-            if version.config.as_ref() != Some(config) { tx.set_kv(KV_APPLIED_CONFIG, config)?; }
+        if let Some(vault) = vault {
+            let saved = prepare_model_edit(&vault, &cfg, version.config.as_ref(), None).map_err(StoreError::Other)?;
+            if version.config.as_ref() != Some(&saved) { tx.set_kv(KV_APPLIED_CONFIG, &saved)?; }
         }
         if !unchanged {
             let next = revision(&conn).checked_add(1).ok_or_else(|| StoreError::Other("connection revision exhausted".into()))?;
@@ -497,15 +524,7 @@ pub(crate) fn configure(store: &Store, payload: &Value, args: &Value, auto_selec
             saved["revision"] = json!(next);
             if !inactive.is_empty() { saved["inactive_models"] = json!(inactive); }
             tx.set_kv(&key, &saved)?;
-            // Invalidate any Web draft opened before this native selection.
-            if let Some(Value::Array(mut rows)) = tx.get_kv("web_model_profiles")? {
-                let mut changed = false;
-                for p in rows.iter_mut().filter(|p| p["endpoint"]["id"] == id) {
-                    p["revision"] = json!(revision(p).saturating_add(1));
-                    changed = true;
-                }
-                if changed { tx.set_kv("web_model_profiles", &Value::Array(rows))?; }
-            }
+            invalidate_web_drafts(tx, id)?;
         }
         Ok(true)
     }).map_err(super::connections::write_error)?;

@@ -68,7 +68,8 @@ internal fun buildSubagentRoutingModelOptions(state: ModelsUiState): List<Subage
         val label = if (cleanName.equals(cleanId, ignoreCase = true)) cleanId else "$cleanName · $cleanId"
         options.add(SubagentRoutingModelOption(value = cleanId, label = label))
     }
-    if (state.activeHostOnline) {
+    if (state.routesThroughHost) {
+        if (!state.activeHostOnline) return emptyList()
         state.hostModelProfiles.forEach { profile ->
             val id = profile.profileId.trim().ifEmpty { profile.modelName.trim() }
             val displayName = profile.displayName.trim()
@@ -76,8 +77,9 @@ internal fun buildSubagentRoutingModelOptions(state: ModelsUiState): List<Subage
                 .ifEmpty { id }
             addOption(id, displayName)
         }
+        return options
     }
-    state.configuredApiModels.forEach { addOption(it.id, it.name) }
+    state.configuredApiModels.forEach { addOption(it.profileId ?: it.id, it.name) }
     state.officialModels.forEach { addOption(it.id, it.name) }
     state.chatGptPlan?.takeIf { it.state == "connected" }?.models?.forEach { addOption(it.id, it.name) }
     state.installedLocalModels.forEach { addOption(it.id, it.name) }
@@ -87,6 +89,8 @@ internal fun buildSubagentRoutingModelOptions(state: ModelsUiState): List<Subage
 @Composable
 internal fun SubagentRoutingSection(
     config: SubagentRoutingConfig,
+    owner: String,
+    loaded: Boolean,
     options: List<SubagentRoutingModelOption>,
     saving: Boolean,
     error: String?,
@@ -99,7 +103,9 @@ internal fun SubagentRoutingSection(
     modifier: Modifier = Modifier,
 ) {
     val normalized = config.normalized()
-    val summary = if (normalized.hasAnyConfigured) {
+    val summary = if (!loaded) {
+        if (error.isNullOrBlank()) stringResource(R.string.models_loading) else stringResource(R.string.common_retry)
+    } else if (normalized.hasAnyConfigured) {
         stringResource(R.string.models_subagent_routing_configured_summary, normalized.configuredCount)
     } else {
         stringResource(R.string.models_subagent_routing_auto_summary)
@@ -108,7 +114,7 @@ internal fun SubagentRoutingSection(
     NolaCard(modifier = modifier.fillMaxWidth().testTag(MODEL_SUBAGENT_ROUTING_CARD_TEST_TAG)) {
         NolaDisclosureBar(
             title = stringResource(R.string.models_subagent_routing_title),
-            subtitle = summary,
+            subtitle = "$owner · $summary",
             expanded = expanded,
             onToggle = onToggleExpanded,
             modifier = Modifier.fillMaxWidth().testTag(MODEL_SUBAGENT_ROUTING_TOGGLE_TEST_TAG),
@@ -128,7 +134,7 @@ internal fun SubagentRoutingSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (saving) {
+                if (saving || (!loaded && error.isNullOrBlank())) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
                 if (!error.isNullOrBlank()) {
@@ -168,6 +174,7 @@ internal fun SubagentRoutingSection(
                         }
                     }
                 }
+                if (!loaded) return@Column
                 SubagentRoutingSlotSelector(
                     label = stringResource(R.string.models_subagent_routing_default_label),
                     hint = stringResource(R.string.models_subagent_routing_default_hint),

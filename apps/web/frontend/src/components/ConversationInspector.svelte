@@ -1,4 +1,5 @@
 <script lang="ts">
+    import ConversationGoalPanel from './ConversationGoalPanel.svelte';
     import { sourceKindLabel } from '../lib/sourceKindLabel';
     import { onDestroy, tick, untrack } from 'svelte';
     import { locale, localizedToolName, t, type Locale } from '../lib/i18n';
@@ -6,35 +7,29 @@
     import { copyTextToClipboard } from '../lib/clipboard';
     import { pushToast } from '../lib/toast';
     import {
-        clearV2ConversationGoal,
         compactV2Conversation,
         formatTaskExecutionTarget,
         getV2ConversationConfiguration,
-        getV2ConversationGoal,
         getV2ConversationPlan,
-        getV2WorkspaceDiff,
+        getV2WorkspaceReview,
         indexV2DataSource,
         isActiveBackgroundTask,
         listV2ConversationDataSources,
         listV2WorkspaceCheckpoints,
         patchV2ConversationConfiguration,
-        redoV2Workspace,
+        changeWorkspaceHistory,
         setV2ConversationDataSource,
-        saveV2ConversationGoal,
         sleepWithAbort,
         stopV2ConversationTask,
         subscribeV2ConversationTasks,
-        undoV2Workspace,
         updateV2ConversationPlan,
         type V2ContextBreakdown,
-        type V2ConversationGoal,
         type V2ConversationPlan,
         type V2DataSourceItem,
         type V2Message,
         type V2SubagentTask,
         type V2TokenUsage,
         type V2WorkspaceCheckpoint,
-        type V2WorkspaceDiffSnapshot,
     } from '../lib/v2Chat';
     import {
         buildDonutModel,
@@ -43,9 +38,12 @@
         type ContextSegmentKey,
     } from '../lib/contextBreakdown';
     import InspectorArtifactsPanel from './InspectorArtifactsPanel.svelte';
-    import InspectorBrowserPdfPanel from './InspectorBrowserPdfPanel.svelte';
+    import InspectorBrowserPanel from './InspectorBrowserPanel.svelte';
     import InspectorRecallPanel from './InspectorRecallPanel.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
+    import ConfirmationDialog from './ConfirmationDialog.svelte';
+    import type { ConfirmationHandle } from '../lib/confirmation';
+    import { workspaceErrorKey, type WorkspaceReview } from '../lib/workspaceReview';
     import WorkspaceWorktreesPanel from './WorkspaceWorktreesPanel.svelte';
     import { trapFocusTarget } from '../lib/workspaceLayout';
     import type { InspectorPreviewItem } from '../lib/inspectorPreview';
@@ -67,7 +65,10 @@
 
     let {
         conversationId,
+        hostId,
         hasBot = false,
+        goalInput,
+        ongoalinput,
         messages,
         usage,
         streaming = false,
@@ -87,7 +88,10 @@
         onplanchange,
     }: {
         conversationId: string | null;
+        hostId?: string;
         hasBot?: boolean;
+        goalInput?: { owner: string; text: string; consume: () => void } | null;
+        ongoalinput?: (used: NonNullable<typeof goalInput>) => void;
         messages: V2Message[];
         usage: V2TokenUsage;
         streaming?: boolean;
@@ -156,6 +160,7 @@
     $effect(() => {
         if (!initialTab) return;
         const normalized = normalizeInspectorTab(initialTab);
+        if (untrack(() => activeTab) !== normalized) localPreview = null;
         activeTab = normalized;
         visitedTabs[normalized] = true;
         if (initialTab === 'recall') knowledgeSubTab = 'recall';
@@ -192,7 +197,7 @@
         running: 'chatPage.toolRunning', executing: 'chatPage.toolRunning', in_progress: 'chatPage.toolRunning',
         pending: 'chatPage.toolPending', waiting: 'chatPage.toolPending',
         paused: 'chatActivity.goalPaused', needs_user: 'chatActivity.goalNeeds_user',
-        scheduled: 'chatActivity.tracePending', queued: 'chatPage.stateQueued',
+        scheduled: 'chatInspector.goalScheduled', queued: 'chatPage.stateQueued',
         cancelled: 'chatPage.toolCancelled', canceled: 'chatPage.toolCancelled',
     };
     const localizeTaskStatus = (status: string, currentLocale: Locale) => {
@@ -205,10 +210,15 @@
         previewImageDims = null;
     });
 
-    function openInlinePreview(item: InspectorPreviewItem) {
+    let previewTrigger: HTMLElement | null = null;
+    async function openInlinePreview(item: InspectorPreviewItem) {
+        previewTrigger = document.activeElement instanceof HTMLElement && drawerEl?.contains(document.activeElement)
+            ? document.activeElement : null;
         onclearpreview?.();
         localPreview = item;
         previewCopied = false;
+        await tick();
+        drawerEl?.querySelector<HTMLElement>('.preview-header-title button')?.focus({ preventScroll: true });
     }
 
     let previewCopyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -220,7 +230,9 @@
         previewCopied = false;
         onclearpreview?.();
         await tick();
-        drawerEl?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+        const target = previewTrigger?.isConnected ? previewTrigger : drawerEl?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+        previewTrigger = null;
+        target?.focus({ preventScroll: true });
     }
 
     async function copyPreviewContent(item: InspectorPreviewItem) {
@@ -266,25 +278,18 @@
     // Tab 1: Plan Mode, Goal & Live Subagent Tasks
     let planBusy = $state(false);
     let planError = $state('');
-    let goal = $state<V2ConversationGoal | null>(null);
-    let goalTitleDraft = $state('');
-    let goalDescDraft = $state('');
-    let goalLoading = $state(false);
-    let goalLoaded = $state(false);
-    let goalSaving = $state(false);
-    let goalError = $state('');
     let displayedTasks = $state<V2SubagentTask[]>([]);
     let stoppingTaskIds = $state<Set<string>>(new Set());
     let taskError = $state('');
+    let taskFeedOffline = $state(false);
 
     let selectedFocusTaskId = $state<string | null>(null);
-    let showGoalEditor = $state(false);
 
     const realSubagentTasks = $derived.by(() =>
         displayedTasks.filter(t => (t.kind ?? '').toLowerCase() !== 'todo'),
     );
     const activeSubagentTasks = $derived.by(() =>
-        displayedTasks.filter(isActiveBackgroundTask),
+        realSubagentTasks.filter(isActiveBackgroundTask),
     );
     const activePlanStep = $derived.by(
         () =>
@@ -297,7 +302,7 @@
     );
     const focusedTask = $derived.by(() => {
         if (selectedFocusTaskId) {
-            const explicit = displayedTasks.find(item => item.id === selectedFocusTaskId);
+            const explicit = realSubagentTasks.find(item => item.id === selectedFocusTaskId);
             if (explicit) return explicit;
         }
         return activeSubagentTasks[0] ?? null;
@@ -305,24 +310,25 @@
     const currentFocusHeadline = $derived.by(() => {
         if (focusedTask) return focusedTask.title;
         if (activePlanStep) return activePlanStep.title;
-        if (goal?.title) return goal.title;
         return streaming ? t($locale, 'chatPage.toolRunning') : t($locale, 'chatInspector.noLiveTasks');
     });
     const currentFocusSubtitle = $derived.by(() => {
         if (focusedTask?.detail) return focusedTask.detail;
-        if (activePlanStep && goal?.title) return goal.title;
-        if (goal?.description) return goal.description;
         return '';
     });
     const currentFocusStatus = $derived.by(() => {
         if (focusedTask) return focusedTask.status;
         if (activePlanStep?.status) return activePlanStep.status;
         if (streaming) return 'running';
-        return goal ? 'pending' : 'idle';
+        return 'idle';
     });
 
     // Tab 2: Diff, Checkpoints & Worktrees
-    let diffSnapshot = $state<V2WorkspaceDiffSnapshot | null>(null);
+    let reviewConfirmation: ConfirmationHandle;
+    let showWorktrees = $state(false), checkpointsFailed = $state(false);
+    let diffSnapshot = $state.raw<WorkspaceReview | null>(null);
+    let checkpointsLoading = $state(false);
+    const reviewFailed = $derived(diffSnapshot?.failed || diffSnapshot?.staged.failed || diffSnapshot?.unstaged.failed);
     let checkpoints = $state<V2WorkspaceCheckpoint[]>([]);
     let diffLoading = $state(false);
     let diffBusy = $state(false);
@@ -367,9 +373,7 @@
     let dataSourcesSaveController: AbortController | null = null;
 
     const actionTokens = {
-        goalLoad: 0,
         plan: 0,
-        goalSave: 0,
         diffLoad: 0,
         diffAction: 0,
         compact: 0,
@@ -387,14 +391,16 @@
         dataSourcesSaveController?.abort();
         dataSourcesSaveController = null;
         for (const k of Object.keys(actionTokens) as Array<keyof typeof actionTokens>) actionTokens[k]++;
-        goalLoading = goalLoaded = planBusy = goalSaving = diffLoading = diffBusy = compacting = false;
-        dataSourcesLoading = dataSourcesSaving = knowledgeLoading = knowledgeLoaded = knowledgeSaving = accessLoading = accessSaving = showGoalEditor = false;
+        planBusy = diffLoading = diffBusy = compacting = false;
+        dataSourcesLoading = dataSourcesSaving = knowledgeLoading = knowledgeLoaded = knowledgeSaving = accessLoading = accessSaving = false;
         stoppingTaskIds = new Set();
-        conversationAccess = goal = selectedFocusTaskId = diffSnapshot = null;
+        conversationAccess = selectedFocusTaskId = diffSnapshot = null;
         displayedTasks = [];
+        taskFeedOffline = false;
         checkpoints = [];
+        checkpointsFailed = checkpointsLoading = showWorktrees = false;
         dataSources = [];
-        accessError = goalTitleDraft = goalDescDraft = goalError = planError = taskError = diffNotice = diffError = compactNotice = compactError = dataSourcesNotice = dataSourcesError = savedKeyPoints = keyPointsDraft = savedWiki = wikiDraft = knowledgeNotice = knowledgeError = '';
+        accessError = planError = taskError = diffNotice = diffError = compactNotice = compactError = dataSourcesNotice = dataSourcesError = savedKeyPoints = keyPointsDraft = savedWiki = wikiDraft = knowledgeNotice = knowledgeError = '';
     }
 
     function nextActionSignal(): AbortSignal {
@@ -423,14 +429,45 @@
         dataSourcesSaveController = null;
     });
 
-    const rootTasks = $derived.by(() => {
-        const ids = new Set(displayedTasks.map(item => item.id));
-        return displayedTasks.filter(item => !item.parentId || !ids.has(item.parentId));
+    // Keep checklist items out of the agent hierarchy. Limit visual indentation,
+    // never the task count or depth of restored delegation chains.
+    const taskRows = $derived.by(() => {
+        const byId = new Map(realSubagentTasks.map(task => [task.id, task]));
+        const children = new Map<string, V2SubagentTask[]>();
+        const roots: V2SubagentTask[] = [];
+        for (const task of byId.values()) {
+            if (task.parentId && task.parentId !== task.id && byId.has(task.parentId)) {
+                const list = children.get(task.parentId);
+                if (list) list.push(task);
+                else children.set(task.parentId, [task]);
+            } else roots.push(task);
+        }
+        const visited = new Set<string>();
+        const rows: { item: V2SubagentTask; depth: number; parent?: string }[] = [];
+        function visit(first: V2SubagentTask) {
+            const stack = [{ item: first, depth: 0 }];
+            while (stack.length) {
+                const row = stack.pop()!;
+                const id = row.item.id;
+                if (visited.has(id)) continue;
+                visited.add(id);
+                rows.push({ ...row, parent: row.depth ? byId.get(row.item.parentId ?? '')?.title : undefined });
+                const nested = children.get(id);
+                if (!nested) continue;
+                for (let index = nested.length - 1; index >= 0; index--) {
+                    stack.push({ item: nested[index], depth: Math.min(4, row.depth + 1) });
+                }
+            }
+        }
+        for (const task of roots) visit(task);
+        for (const task of byId.values()) if (!visited.has(task.id)) visit(task);
+        return rows;
     });
-
-    function childTasksOf(parentId: string): V2SubagentTask[] {
-        return displayedTasks.filter(item => item.parentId === parentId);
-    }
+    const checklist = $derived.by(() => {
+        const planIds = new Set(effectivePlan.steps.map(row => row.id));
+        const rows = displayedTasks.filter(row => row.kind?.toLowerCase() === 'todo' && !planIds.has(row.id));
+        return Array.from(new Map(rows.map(row => [row.id, row])).values());
+    });
 
     const knowledgePointCount = $derived.by(() => {
         const text = keyPointsDraft.trim();
@@ -490,37 +527,19 @@
     });
 
     const knowledgeDirty = $derived(keyPointsDraft !== savedKeyPoints || wikiDraft !== savedWiki);
-    const goalDirty = $derived(
-        goalTitleDraft !== (goal?.title ?? '') || goalDescDraft !== (goal?.description ?? ''),
-    );
-
-    async function loadGoalAndPlan(convId: string, signal: AbortSignal) {
-        const token = ++actionTokens.goalLoad;
-        goalLoading = true;
-        goalError = '';
+    async function loadPlan(convId: string, signal: AbortSignal) {
+        if (untrack(() => planBusy)) return;
+        const token = actionTokens.plan;
         planError = '';
         try {
-            const [goalRes, planRes] = await Promise.allSettled([
-                getV2ConversationGoal(convId, signal),
-                getV2ConversationPlan(convId, signal),
-            ]);
-            if (disposed || signal.aborted || conversationId !== convId) return;
-            if (goalRes.status === 'fulfilled') {
-                const wasGoalDirty = goalDirty;
-                goal = goalRes.value;
-                goalLoaded = true;
-                if (!wasGoalDirty) {
-                    goalTitleDraft = goalRes.value?.title ?? '';
-                    goalDescDraft = goalRes.value?.description ?? '';
-                }
-            } else if (!isAbortError(goalRes.reason)) {
-                goalError = errorMessage(goalRes.reason);
+            const result = await getV2ConversationPlan(convId, signal);
+            if (!disposed && !signal.aborted && token === actionTokens.plan && conversationId === convId) {
+                onplanchange(result);
             }
-            if (planRes.status === 'fulfilled') {
-                onplanchange(planRes.value);
+        } catch (cause) {
+            if (!disposed && !signal.aborted && !isAbortError(cause) && token === actionTokens.plan && conversationId === convId) {
+                planError = errorMessage(cause);
             }
-        } finally {
-            if (!disposed && actionTokens.goalLoad === token) goalLoading = false;
         }
     }
 
@@ -529,9 +548,7 @@
         const controller = new AbortController();
         tasksSseController = controller;
         const signal = controller.signal;
-        displayedTasks = [];
-        selectedFocusTaskId = null;
-        taskError = '';
+        taskFeedOffline = false;
         const MAX_RECONNECT_ATTEMPTS = 8;
         void (async () => {
             let attempt = 0;
@@ -548,6 +565,10 @@
                             attempt = 0;
                             cursor = nextCursor;
                             displayedTasks = items;
+                            taskFeedOffline = false;
+                            if (selectedFocusTaskId && !items.some(item => item.id === selectedFocusTaskId)) {
+                                selectedFocusTaskId = null;
+                            }
                         },
                         signal,
                     );
@@ -556,6 +577,7 @@
                 }
                 if (disposed || signal.aborted || conversationId !== convId) return;
                 if (!receivedEvent) attempt++;
+                if (attempt >= 2) taskFeedOffline = true;
                 if (attempt > MAX_RECONNECT_ATTEMPTS) return;
                 const delayMs = Math.min(15000, 1000 * Math.pow(2, Math.max(0, attempt - 1)));
                 try {
@@ -611,89 +633,56 @@
         }
     }
 
-    async function mutateGoal(run: (convId: string, signal: AbortSignal) => Promise<void>) {
-        if (!conversationId || goalSaving) return;
-        const convId = conversationId;
-        const token = ++actionTokens.goalSave;
-        goalSaving = true;
-        goalError = '';
-        const signal = nextActionSignal();
-        try {
-            await run(convId, signal);
-        } catch (cause) {
-            if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId) {
-                goalError = errorMessage(cause);
-            }
-        } finally {
-            if (!disposed && actionTokens.goalSave === token) goalSaving = false;
-        }
-    }
-
-    function saveGoal(action?: 'pause' | 'resume') {
-        if (action ? !goal : !goalTitleDraft.trim()) return;
-        return mutateGoal(async (convId, signal) => {
-            const saved = await saveV2ConversationGoal(
-                convId,
-                action ? { action, expectedRevision: goal?.revision } : { title: goalTitleDraft.trim(), description: goalDescDraft.trim(), expectedRevision: goal?.revision },
-                signal,
-            );
-            if (disposed || signal.aborted || conversationId !== convId) return;
-            if (!saved) { goalError = t($locale, 'chatActivity.writeFailed'); return; }
-            goal = saved;
-            if (!action) {
-                goalTitleDraft = saved.title;
-                goalDescDraft = saved.description ?? '';
-                showGoalEditor = false;
-            }
-        });
-    }
-
-    function clearGoal() {
-        return mutateGoal(async (convId, signal) => {
-            await clearV2ConversationGoal(convId, signal);
-            if (disposed || signal.aborted || conversationId !== convId) return;
-            goal = null;
-            goalTitleDraft = goalDescDraft = '';
-        });
-    }
-
     async function loadDiffAndCheckpoints(convId: string, signal: AbortSignal) {
-        const token = ++actionTokens.diffLoad;
-        diffLoading = true;
+        const token = ++actionTokens.diffLoad, host = hostId;
+        const current = () => !disposed && !signal.aborted && token === actionTokens.diffLoad &&
+            convId === conversationId && host === hostId && activeTab === 'artifacts';
+        diffLoading = checkpointsLoading = true;
         diffError = '';
+        checkpointsFailed = false;
+        void listV2WorkspaceCheckpoints(convId, signal).then(items => {
+            if (current()) checkpoints = items;
+        }).catch(() => {
+            if (!current()) return;
+            checkpoints = [];
+            checkpointsFailed = true;
+        }).finally(() => {
+            if (current()) checkpointsLoading = false;
+        });
         try {
-            const [diffRes, cpRes] = await Promise.allSettled([
-                getV2WorkspaceDiff(convId, signal),
-                listV2WorkspaceCheckpoints(convId, signal),
-            ]);
-            if (disposed || signal.aborted || conversationId !== convId) return;
-            if (diffRes.status === 'fulfilled') {
-                diffSnapshot = diffRes.value;
-            } else if (!isAbortError(diffRes.reason)) {
-                diffError = errorMessage(diffRes.reason);
-            }
-            if (cpRes.status === 'fulfilled') {
-                checkpoints = cpRes.value;
-            }
+            const result = await getV2WorkspaceReview(convId, signal, host);
+            if (!current()) return;
+            diffSnapshot = result;
+            if (result.failed) diffError = 'chatInspector.reviewUnavailable';
+            else if (result.staged.failed || result.unstaged.failed) diffError = 'chatInspector.diffUnavailable';
+        } catch (cause) {
+            if (!current() || isAbortError(cause)) return;
+            diffSnapshot = null;
+            diffError = workspaceErrorKey(cause);
         } finally {
-            if (!disposed && actionTokens.diffLoad === token) diffLoading = false;
+            if (current()) diffLoading = false;
         }
     }
 
     async function handleWorkspaceAction(kind: 'undo' | 'redo') {
-        if (!conversationId || diffBusy) return;
-        const convId = conversationId;
+        if (!conversationId || diffBusy || diffLoading || !diffSnapshot?.isGitRepository || reviewFailed || streaming) return;
+        const convId = conversationId, root = diffSnapshot.root, host = hostId;
         const token = ++actionTokens.diffAction;
         diffBusy = true;
         diffError = diffNotice = '';
         const signal = nextActionSignal();
+        const current = () => !disposed && !signal.aborted && conversationId === convId && token === actionTokens.diffAction
+            && root === diffSnapshot?.root && hostId === host && activeTab === 'artifacts';
         try {
-            const res = kind === 'undo' ? await undoV2Workspace(convId, signal) : await redoV2Workspace(convId, signal);
-            if (disposed || signal.aborted || conversationId !== convId) return;
-            diffNotice = res.message || t($locale, kind === 'undo' ? 'chatInspector.undo' : 'chatInspector.redo');
+            const changed = await changeWorkspaceHistory(kind, convId, root, reviewConfirmation, () => current() && !streaming && !diffLoading && !reviewFailed, signal);
+            if (!changed || !current()) return;
+            diffNotice = kind === 'undo' ? 'chatInspector.changesShelved' : 'chatInspector.changesRestored';
             await loadDiffAndCheckpoints(convId, nextTabSignal());
         } catch (cause) {
-            if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId) diffError = errorMessage(cause);
+            if (!current() || isAbortError(cause)) return;
+            const message = workspaceErrorKey(cause, 'chatInspector.workspaceActionFailed');
+            if (message === 'chatInspector.workspaceStashRetained') await loadDiffAndCheckpoints(convId, nextTabSignal());
+            if (current()) diffError = message;
         } finally {
             if (!disposed && actionTokens.diffAction === token) diffBusy = false;
         }
@@ -922,8 +911,8 @@
     function loadTab(convId: string, tab: InspectorRegion) {
         const signal = nextTabSignal();
         if (tab === 'tasks') {
-            void loadGoalAndPlan(convId, signal);
-            connectTasksEvents(convId);
+            void loadPlan(convId, signal);
+            if (!document.hidden) connectTasksEvents(convId);
         } else if (tab === 'artifacts') {
             void loadDiffAndCheckpoints(convId, signal);
         } else if (tab === 'context') {
@@ -933,6 +922,19 @@
         }
     }
 
+    $effect(() => {
+        const onVisibility = () => {
+            if (document.hidden) {
+                tasksSseController?.abort();
+                tasksSseController = null;
+            } else if (activeTab === 'tasks' && conversationId) {
+                connectTasksEvents(conversationId);
+            }
+        };
+        document.addEventListener('visibilitychange', onVisibility);
+        return () => document.removeEventListener('visibilitychange', onVisibility);
+    });
+
     function refreshCurrentTab() {
         if (!conversationId) return;
         refreshToken++;
@@ -941,15 +943,18 @@
 
     $effect(() => {
         conversationId;
+        hostId;
+        previewTrigger = null;
         localPreview = null;
         previewCopied = false;
         resetConversationTransientState();
     });
 
     $effect(() => {
-        const convId = conversationId;
+        const convId = conversationId, tab = activeTab;
+        hostId;
         if (!convId) return;
-        loadTab(convId, activeTab);
+        untrack(() => loadTab(convId, tab));
         return () => {
             tabController?.abort();
             tabController = null;
@@ -980,6 +985,7 @@
     });
 </script>
 
+<ConfirmationDialog bind:this={reviewConfirmation} />
 <svelte:window
     onkeydown={event => {
         trapTab(event);
@@ -1041,7 +1047,7 @@
         <div class="focus-eyebrow-row">
             <span class="focus-dot" class:live={!idle && (streaming || activeSubagentTasks.length > 0)}></span>
             <span class="focus-eyebrow">
-                {t($locale, idle ? 'chatInspector.focusMainSession' : focusedTask ? 'chatInspector.focusSubagent' : activePlanStep ? 'chatInspector.focusPlanStep' : goal ? 'chatInspector.focusGoal' : 'chatInspector.focusMainSession')}
+                {t($locale, idle ? 'chatInspector.focusMainSession' : focusedTask ? 'chatInspector.focusSubagent' : activePlanStep ? 'chatInspector.focusPlanStep' : 'chatInspector.focusMainSession')}
             </span>
             <span class="status-pill" data-status={status}>
                 {status === 'idle' ? t($locale, 'chatInspector.statusIdle') : localizeTaskStatus(status, $locale)}
@@ -1078,9 +1084,9 @@
     <section class="inspector-section" data-testid="inspector-delegation-tree">
         <div class="section-row">
             <h3>{t($locale, 'chatInspector.delegationTitle')}</h3>
-            {#if !idle && displayedTasks.length}
+            {#if !idle && taskRows.length}
                 <span class="inspector-muted">
-                    {activeSubagentTasks.length > 0 ? t($locale, 'chatInspector.delegationActiveSummary', { active: activeSubagentTasks.length, total: realSubagentTasks.length }) : `${displayedTasks.length}`}
+                    {activeSubagentTasks.length > 0 ? t($locale, 'chatInspector.delegationActiveSummary', { active: activeSubagentTasks.length, total: taskRows.length }) : taskRows.length}
                 </span>
             {/if}
         </div>
@@ -1100,55 +1106,33 @@
                     {!idle && activeSubagentTasks.length > 0 ? t($locale, 'chatInspector.statusCoordinating') : !idle && streaming ? localizeTaskStatus('running', $locale) : t($locale, 'chatInspector.statusReady')}
                 </span>
             </div>
-            {#if idle || rootTasks.length === 0}
+            {#if idle || taskRows.length === 0}
                 <p class="delegation-empty inspector-muted">{t($locale, 'chatInspector.noLiveTasks')}</p>
             {:else}
                 <ul class="delegation-branches">
-                    {#each rootTasks as item (item.id)}
-                        {@const children = childTasksOf(item.id)}
+                    {#each taskRows as { item, depth, parent } (item.id)}
                         {@const isFocused = focusedTask?.id === item.id}
-                        <li class="delegation-branch">
-                            <div class="delegation-node" class:focused={isFocused} data-status={item.status} role="button" tabindex="0" onclick={() => (selectedFocusTaskId = isFocused ? null : item.id)} onkeydown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectedFocusTaskId = isFocused ? null : item.id; } }}>
-                                <span class="node-avatar" aria-hidden="true">{(item.agent || item.title || 'S').slice(0, 1).toUpperCase()}</span>
-                                <div class="task-copy">
-                                    <div class="task-title-row">
-                                        <span class="task-label">{item.title}</span>
-                                        <span class="status-pill" data-status={item.status}>{localizeTaskStatus(item.status, $locale)}</span>
-                                    </div>
-                                    <div class="node-meta-row">
-                                        {@render taskMetaBadges(item)}
-                                        <span class="node-edge-tag">{t($locale, 'chatInspector.delegatedFromMain')}</span>
-                                    </div>
-                                    {#if item.detail}<small class="inspector-muted">{item.detail.slice(0, 140)}</small>{/if}
-                                </div>
+                        <li class="delegation-branch" style:margin-inline-start={depth * 10 + 'px'}>
+                            <div class="delegation-node" class:focused={isFocused} data-status={item.status}>
+                                <button type="button" class="focus-task" aria-pressed={isFocused}
+                                    onclick={() => (selectedFocusTaskId = isFocused ? null : item.id)}>
+                                    <span class="node-avatar" aria-hidden="true">{Array.from(item.agent || item.title || 'S')[0].toUpperCase()}</span>
+                                    <span class="task-copy">
+                                        <span class="task-title-row">
+                                            <span class="task-label">{item.title}</span>
+                                            <span class="status-pill" data-status={item.status}>{localizeTaskStatus(item.status, $locale)}</span>
+                                        </span>
+                                        <span class="node-meta-row">
+                                            {@render taskMetaBadges(item)}
+                                            <span class="node-edge-tag">{parent ? t($locale, 'chatInspector.taskParent', { name: parent }) : t($locale, 'chatInspector.delegatedFromMain')}</span>
+                                        </span>
+                                        {#if item.detail && item.detail !== item.title}
+                                            <small class="inspector-muted">{item.detail.slice(0, 140)}</small>
+                                        {/if}
+                                    </span>
+                                </button>
                                 {@render stopTaskBtn(item, true)}
                             </div>
-                            {#if children.length}
-                                <ul class="delegation-subbranches">
-                                    {#each children as child (child.id)}
-                                        <li class="delegation-branch">
-                                            <div class="delegation-node sub" data-status={child.status}>
-                                                <span class="task-dot" aria-hidden="true">
-                                                    {#if child.status === 'completed'}<svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
-                                                    {:else if child.status === 'failed'}<svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
-                                                    {:else}<svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none" /></svg>{/if}
-                                                </span>
-                                                <div class="task-copy">
-                                                    <div class="task-title-row">
-                                                        <span class="task-label">{child.title}</span>
-                                                        <span class="status-pill" data-status={child.status}>{localizeTaskStatus(child.status, $locale)}</span>
-                                                    </div>
-                                                    {#if formatTaskExecutionTarget(child) || child.activeTool || child.branch || (typeof child.steps === 'number' && child.steps > 0)}
-                                                        <div class="node-meta-row">{@render taskMetaBadges(child, false)}</div>
-                                                    {/if}
-                                                    {#if child.detail}<small class="inspector-muted">{child.detail.slice(0, 100)}</small>{/if}
-                                                </div>
-                                                {@render stopTaskBtn(child, true)}
-                                            </div>
-                                        </li>
-                                    {/each}
-                                </ul>
-                            {/if}
                         </li>
                     {/each}
                 </ul>
@@ -1288,8 +1272,8 @@
                 <pre class="inspector-text-preview">{activePreview.text ?? activePreview.path ?? ''}</pre>
             {/if}
         </div>
-    {:else}
-        {#if overlay}
+    {/if}
+        {#if overlay && !activePreview}
             <header class="inspector-header">
                 <h2 class="inspector-title">{t($locale, 'chatPage.details')}</h2>
                 <div class="inspector-header-actions">
@@ -1326,12 +1310,13 @@
 
     <div
         class="inspector-body"
+        hidden={!!activePreview}
         class:context-panel={activeTab === 'context'}
         role="tabpanel"
         id={`inspector-panel-${activeTab}`}
         aria-labelledby={`inspector-tab-${activeTab}`}
     >
-        {#if !overlay && conversationId}
+        {#if !overlay && conversationId && activeTab !== 'artifacts'}
             <div class="inspector-header-actions inspector-docked-actions">{@render refreshBtn(true)}</div>
         {/if}
         {#if !conversationId}
@@ -1350,8 +1335,37 @@
         {:else}
         {#if visitedTabs.tasks}
         <div class="inspector-tab-pane" hidden={activeTab !== 'tasks'}>
-            {@render focusSpotlight(false)}
-            {@render delegationTree(false)}
+            {#if focusedTask || activePlanStep || streaming}
+                {@render focusSpotlight(false)}
+            {/if}
+            {#key conversationId}
+                <ConversationGoalPanel owner={conversationId} {goalInput} {ongoalinput} visible={activeTab === 'tasks'} {refreshToken} />
+            {/key}
+            {#if taskFeedOffline}
+                <div class="section-row" role="alert">
+                    <span class="inspector-error">{t($locale, 'chatInspector.tasksOffline')}</span>
+                    <button class="compact-btn" type="button" onclick={refreshCurrentTab}>{t($locale, 'shell.retry')}</button>
+                </div>
+            {/if}
+            {#if checklist.length}
+                <section class="inspector-section" data-testid="inspector-checklist">
+                    <div class="section-row">
+                        <h3>{t($locale, 'chatInspector.checklist')}</h3>
+                        <span class="status-pill">{checklist.filter(item => item.status === 'completed').length} / {checklist.length}</span>
+                    </div>
+                    <ol class="task-checklist">
+                        {#each checklist as item (item.id)}
+                            <li>
+                                <span>{item.title}</span>
+                                <span class="status-pill" data-status={item.status}>{localizeTaskStatus(item.status, $locale)}</span>
+                            </li>
+                        {/each}
+                    </ol>
+                </section>
+            {/if}
+            {#if taskRows.length > 0 || streaming || taskError}
+                {@render delegationTree(false)}
+            {/if}
 
             <!-- 3. Proposed Plan (only shown when agent proposes a plan; no Plan/Build mode split) -->
             {#if effectivePlan.summary || effectivePlan.markdown || effectivePlan.steps.length || effectivePlan.status === 'proposed' || effectivePlan.status === 'pending' || effectivePlan.status === 'awaiting_approval'}
@@ -1385,70 +1399,17 @@
                             <button type="button" class="compact-btn" disabled={planBusy} onclick={() => void handlePlanAction({ action: 'clear', enabled: false })}>{t($locale, 'chatInspector.planClear')}</button>
                         </div>
                     </div>
-                {#if planError}<p class="inspector-error" role="alert">{planError}</p>{/if}
             </section>
             {/if}
 
-            <!-- 4. Goal Controls -->
-            <section class="inspector-section">
-                <div class="section-row">
-                    <h3>{t($locale, 'chatInspector.goal')}</h3>
-                    <button type="button" class="link-mini" onclick={() => (showGoalEditor = !showGoalEditor)}>
-                        {showGoalEditor
-                            ? t($locale, 'shell.cancel')
-                            : goal
-                              ? t($locale, 'chatInspector.updateGoal')
-                              : t($locale, 'chatInspector.setGoal')}
-                    </button>
-                </div>
-                {#if goalLoading && !goal && !goalLoaded}
-                    <p class="inspector-muted">{t($locale, 'rooms.loading')}</p>
-                {:else}
-                    {#if goal}
-                        <div class="goal-active-card" data-status={goal.status}>
-                            <div class="section-row">
-                                <span class="status-pill">{goal.status ? localizeTaskStatus(goal.status, $locale) : t($locale, 'chatActivity.unknown')}</span>
-                                {#if !showGoalEditor && ['pending', 'running', 'scheduled', 'paused'].includes(goal.status ?? '')}
-                                    <button type="button" class="compact-btn" disabled={goalSaving || goalLoading} onclick={() => void saveGoal(goal?.status === 'paused' ? 'resume' : 'pause')}>
-                                        {t($locale, goal.status === 'paused' ? 'chatActivity.resume' : 'chatActivity.pause')}
-                                    </button>
-                                {/if}
-                            </div>
-                            <strong>{goal.title}</strong>
-                            {#if goal.description}
-                                <p class="inspector-muted">{goal.description}</p>
-                            {/if}
-                        </div>
-                    {:else if !showGoalEditor}
-                        <p class="inspector-muted">{t($locale, 'chatInspector.noGoal')}</p>
-                    {/if}
-                    {#if showGoalEditor}
-                        <form class="inspector-form" onsubmit={e => { e.preventDefault(); void saveGoal(); }}>
-                            <input type="text" bind:value={goalTitleDraft} placeholder={t($locale, 'chatInspector.goalTitlePlaceholder')} aria-label={t($locale, 'chatInspector.goalTitlePlaceholder')} disabled={goalSaving} />
-                            <textarea rows="2" bind:value={goalDescDraft} placeholder={t($locale, 'chatInspector.goalDescPlaceholder')} aria-label={t($locale, 'chatInspector.goalDescPlaceholder')} disabled={goalSaving}></textarea>
-                            <div class="inspector-btn-row">
-                                <button type="submit" class="primary compact-btn" disabled={goalSaving || !goalTitleDraft.trim()}>{goal ? t($locale, 'chatInspector.updateGoal') : t($locale, 'chatInspector.setGoal')}</button>
-                                {#if goal}<button type="button" class="compact-btn" disabled={goalSaving} onclick={clearGoal}>{t($locale, 'chatInspector.clearGoal')}</button>{/if}
-                            </div>
-                        </form>
-                    {/if}
-                    {#if goalError}
-                        <p class="inspector-error" role="alert">{goalError}</p>
-                    {/if}
-                {/if}
-            </section>
+            {#if planError}<p class="inspector-error" role="alert">{planError}</p>{/if}
 
-            <!-- 5. Participants (active experts in the conversation) -->
-            <section class="inspector-section" data-testid="inspector-participants-section">
-                <div class="section-row">
-                    <h3>{t($locale, 'chatInspector.participants')}</h3>
-                    {#if conversationParticipants.length > 0}
+            {#if conversationParticipants.length > 0}
+                <section class="inspector-section" data-testid="inspector-participants-section">
+                    <div class="section-row">
+                        <h3>{t($locale, 'chatInspector.participants')}</h3>
                         <span class="status-pill">{conversationParticipants.length}</span>
-                    {/if}
-                </div>
-                {#if conversationParticipants.length === 0}
-                    <p class="inspector-muted">{t($locale, 'chatInspector.noParticipants')}</p>
-                {:else}
+                    </div>
                     <ul class="participant-list">
                         {#each conversationParticipants as participant (participant.id)}
                             <li class="participant-item">
@@ -1467,20 +1428,15 @@
                             </li>
                         {/each}
                     </ul>
-                {/if}
-            </section>
+                </section>
+            {/if}
 
-            <!-- 6. Expert Child History (read-only) -->
-            <section class="inspector-section" data-testid="inspector-expert-history-section">
-                <div class="section-row">
-                    <h3>{t($locale, 'chatInspector.expertChildHistory')}</h3>
-                    {#if expertChildHistory.length > 0}
+            {#if expertChildHistory.length > 0}
+                <section class="inspector-section" data-testid="inspector-expert-history-section">
+                    <div class="section-row">
+                        <h3>{t($locale, 'chatInspector.expertChildHistory')}</h3>
                         <span class="status-pill">{expertChildHistory.length}</span>
-                    {/if}
-                </div>
-                {#if expertChildHistory.length === 0}
-                    <p class="inspector-muted">{t($locale, 'chatInspector.noExpertChildHistory')}</p>
-                {:else}
+                    </div>
                     <ul class="expert-history-list">
                         {#each expertChildHistory as item (item.id)}
                             <li class="expert-history-item">
@@ -1513,36 +1469,41 @@
                             </li>
                         {/each}
                     </ul>
-                {/if}
-            </section>
+                </section>
+            {/if}
         </div>
         {/if}
 
         {#if visitedTabs.artifacts}
         <div class="inspector-tab-pane" hidden={activeTab !== 'artifacts'}>
-            <InspectorArtifactsPanel {conversationId} {messages} {refreshToken} onpreview={openInlinePreview} />
-
-            <InspectorBrowserPdfPanel section="documents" {conversationId} {messages} {refreshToken} onpreview={openInlinePreview} />
+            <InspectorArtifactsPanel actions={overlay ? undefined : refreshBtn} {streaming} active={activeTab === 'artifacts'} {conversationId} {messages} {refreshToken} onpreview={openInlinePreview} />
 
             <!-- Workspace Git Changes & File Review (flat, directly visible) -->
-            <section class="inspector-section" data-testid="inspector-diff-section">
+            <section class="inspector-section inspector-diff-section" data-testid="inspector-diff-section">
                 <div class="section-row">
                     <h3>{t($locale, 'chatInspector.review')}</h3>
                     <div class="inspector-btn-row">
                         {#if onopenPage && conversationId}
                             <button type="button" class="compact-btn" onclick={() => onopenPage?.(`/workspace-review?conversation=${encodeURIComponent(conversationId)}`)}>{t($locale, 'chatInspector.openReview')}</button>
                         {/if}
-                        <button type="button" class="compact-btn" disabled={diffBusy || diffLoading} onclick={() => void handleWorkspaceAction('undo')}>{t($locale, 'chatInspector.undo')}</button>
-                        <button type="button" class="compact-btn" disabled={diffBusy || diffLoading} onclick={() => void handleWorkspaceAction('redo')}>{t($locale, 'chatInspector.redo')}</button>
+                        {#if diffSnapshot?.isGitRepository}
+                            {#each (['undo', 'redo'] as const) as action}
+                                <button type="button" class="compact-btn" disabled={diffBusy || diffLoading || streaming || reviewFailed || (action === 'undo' && !diffSnapshot.entries.length)}
+                                    onclick={() => void handleWorkspaceAction(action)}>{t($locale, 'chatInspector.' + action)}</button>
+                            {/each}
+                        {/if}
                     </div>
                 </div>
-                {#if diffNotice}<p class="inspector-notice" role="status">{diffNotice}</p>{/if}
-                {#if diffError}<p class="inspector-error" role="alert">{diffError}</p>{/if}
+                {#if diffNotice}<p class="inspector-notice" role="status">{t($locale, diffNotice)}</p>{/if}
+                {#if diffError}<p class="inspector-error" role="alert">{t($locale, diffError)}</p>{/if}
                 {#if diffLoading && !diffSnapshot}
                     <p class="inspector-muted">{t($locale, 'rooms.loading')}</p>
                 {:else if diffSnapshot}
+                    {#if diffSnapshot.truncated || diffSnapshot.files.length > 40}
+                        <p class="inspector-muted" role="status">{t($locale, diffSnapshot.isGitRepository ? 'chatInspector.reviewTruncated' : 'chatInspector.filesTruncated')}</p>
+                    {/if}
                     {#if diffSnapshot.isGitRepository}
-                        {#if diffSnapshot.entries.length === 0 && !diffSnapshot.stagedText && !diffSnapshot.unstagedText && !diffSnapshot.rawDiffText}
+                        {#if !reviewFailed && !diffSnapshot.truncated && !diffSnapshot.entries.length && !diffSnapshot.staged.text && !diffSnapshot.unstaged.text}
                             <p class="inspector-muted">{t($locale, 'chatInspector.noChanges')}</p>
                         {:else}
                             {#if diffSnapshot.entries.length > 0}
@@ -1555,20 +1516,17 @@
                                     {/each}
                                 </ul>
                             {/if}
-                            {#if diffSnapshot.unstagedText}
+                            {#if diffSnapshot.unstaged.text}
                                 <details class="diff-details" open>
                                     <summary>{t($locale, 'chatInspector.unstaged')}</summary>
-                                    <pre class="diff-pre">{diffSnapshot.unstagedText}</pre>
+                                    <pre class="diff-pre">{diffSnapshot.unstaged.text}</pre>
                                 </details>
                             {/if}
-                            {#if diffSnapshot.stagedText}
+                            {#if diffSnapshot.staged.text}
                                 <details class="diff-details">
                                     <summary>{t($locale, 'chatInspector.staged')}</summary>
-                                    <pre class="diff-pre">{diffSnapshot.stagedText}</pre>
+                                    <pre class="diff-pre">{diffSnapshot.staged.text}</pre>
                                 </details>
-                            {/if}
-                            {#if !diffSnapshot.unstagedText && !diffSnapshot.stagedText && diffSnapshot.rawDiffText}
-                                <pre class="diff-pre">{diffSnapshot.rawDiffText}</pre>
                             {/if}
                         {/if}
                     {:else if diffSnapshot.files.length > 0}
@@ -1579,15 +1537,30 @@
                                 </li>
                             {/each}
                         </ul>
-                    {:else}
+                    {:else if !diffSnapshot.failed}
                         <p class="inspector-muted">{t($locale, 'chatInspector.emptyWorkspace')}</p>
                     {/if}
+                {/if}
+                {#if conversationId && diffSnapshot?.isGitRepository}
+                    <details class="diff-details wt-disclosure" bind:open={showWorktrees}>
+                        <summary>{t($locale, 'chatInspector.worktrees')}</summary>
+                        {#key [hostId, conversationId, diffSnapshot.root].join('\u0000')}
+                            <WorkspaceWorktreesPanel {conversationId} root={diffSnapshot.root} compact
+                                active={showWorktrees && activeTab === 'artifacts'}
+                                {refreshToken}
+                                onchanged={() => conversationId && activeTab === 'artifacts' && void loadDiffAndCheckpoints(conversationId, nextTabSignal())} />
+                        {/key}
+                    </details>
                 {/if}
             </section>
 
             <section class="inspector-section">
                 <h3>{t($locale, 'chatInspector.checkpoints')}</h3>
-                {#if checkpoints.length === 0}
+                {#if checkpointsFailed}
+                    <p class="inspector-error" role="alert">{t($locale, 'chatInspector.checkpointsFailed')}</p>
+                {:else if checkpointsLoading && !checkpoints.length}
+                    <p class="inspector-muted" role="status">{t($locale, 'rooms.loading')}</p>
+                {:else if checkpoints.length === 0}
                     <p class="inspector-muted">{t($locale, 'chatInspector.noCheckpoints')}</p>
                 {:else}
                     <ul class="checkpoint-list">
@@ -1602,11 +1575,6 @@
                 {/if}
             </section>
 
-            <WorkspaceWorktreesPanel
-                compact={true}
-                {refreshToken}
-                onchanged={() => conversationId && void loadDiffAndCheckpoints(conversationId, nextTabSignal())}
-            />
         </div>
         {/if}
 
@@ -1771,12 +1739,11 @@
             </section>
 
             <!-- 5. Conditional Managed Browser (hidden when healthy/connected) -->
-            <InspectorBrowserPdfPanel section="browser" hideWhenConnected={true} {conversationId} {messages} {refreshToken} />
+            <InspectorBrowserPanel active={activeTab === 'context'} hideWhenConnected={true} {conversationId} {messages} {refreshToken} />
         </div>
         {/if}
         {/if}
     </div>
-    {/if}
 </aside>
 
 <style>
@@ -1785,14 +1752,13 @@
     .bot-context pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; user-select: text; }
 
     .inspector-tab-pane { display: contents; }
-    .inspector-tab-pane[hidden] { display: none; }
+    .inspector-body[hidden], .inspector-tab-pane[hidden] { display: none; }
     /* Shared primitives: truncation, vertical stacks, flat lists, and surface cards */
     .preview-title-stack .inspector-title,
     .preview-subtitle,
     .context-engine-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .preview-title-stack,
     .inspector-section,
-    .inspector-form,
     .task-copy,
     .root-copy,
     .participant-copy,
@@ -1804,7 +1770,6 @@
     .expert-history-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
     .inspector-notice,
     .plan-card,
-    .goal-active-card,
     .diff-file-item,
     .diff-details,
     .checkpoint-item,
@@ -1909,8 +1874,7 @@
     .inspector-error { border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger); }
 
     /* Plan, goal, forms & buttons */
-    .plan-card,
-    .goal-active-card { padding: 14px 16px; border-radius: var(--radius-card); display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+    .plan-card { padding: 14px 16px; border-radius: var(--radius-card); display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
     .plan-card[data-status='awaiting_approval'] { border-color: var(--primary); }
     .plan-steps { margin: 0; padding-inline-start: 18px; display: flex; flex-direction: column; gap: 3px; }
     .plan-preview { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; color: var(--muted); }
@@ -1921,11 +1885,7 @@
     .status-pill[data-status='error'] { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: color-mix(in srgb, var(--danger) 12%, transparent); }
     .status-pill[data-status='running'] { color: var(--info); border-color: color-mix(in srgb, var(--info) 40%, var(--border)); background: color-mix(in srgb, var(--info) 12%, transparent); }
 
-    .inspector-form { gap: 6px; }
-    .inspector-form input,
-    .inspector-form textarea,
     .knowledge-textarea { width: 100%; padding: 8px 12px; border: 1px solid var(--input-border); border-radius: var(--radius-control); background: var(--input-bg); color: var(--content); font-size: 12px; }
-    .inspector-form textarea { resize: none; }
     .knowledge-textarea { resize: vertical; }
     .knowledge-textarea.compact { min-height: 108px; border-radius: 13px; padding: 10px 12px; line-height: 1.55; font-size: 13px; }
     .inspector-btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -1935,10 +1895,6 @@
     /* Tasks & delegation */
     .task-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
     .task-stop-btn { margin-inline-start: auto; min-height: 26px; padding: 2px 10px; font-size: 11px; border-radius: 999px; flex: none; }
-    .task-dot { display: inline-flex; align-items: center; justify-content: center; font-weight: 700; color: var(--muted); }
-    .delegation-node[data-status='completed'] .task-dot { color: var(--success); }
-    .delegation-node[data-status='failed'] .task-dot { color: var(--danger); }
-    .delegation-node[data-status='running'] .task-dot { color: var(--info); }
     .task-copy { gap: 2px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
     .task-label { font-family: var(--font-code, monospace); font-size: 12px; }
 
@@ -1947,6 +1903,8 @@
     .diff-status { font-size: 11px; color: var(--info); min-width: 18px; }
     .diff-path { overflow-wrap: anywhere; font-family: var(--font-code, monospace); }
     .diff-details { border-radius: 14px; padding: 8px 12px; font-size: 12px; }
+    .inspector-diff-section > .section-row { flex-wrap: wrap; }
+    .wt-disclosure { margin-top: 8px; }
     .diff-details summary { cursor: pointer; color: var(--muted); }
     .diff-pre { margin: 6px 0 0; max-height: 240px; overflow: auto; font-size: 11px; white-space: pre; }
     .checkpoint-item { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 14px; font-size: 12px; }
@@ -2044,16 +2002,20 @@
     .root-copy { gap: 1px; min-width: 0; flex: 1; }
     .root-copy strong { font-size: 12.5px; color: var(--content); }
     .delegation-empty { margin: 8px 0 0 14px; padding-left: 12px; border-left: 1.5px solid var(--border); }
-    .delegation-branches,
-    .delegation-subbranches { list-style: none; border-left: 1.5px solid var(--border); display: flex; flex-direction: column; }
+    .delegation-branches { list-style: none; border-left: 1.5px solid var(--border); display: flex; flex-direction: column; }
     .delegation-branches { margin: 0 0 0 13px; padding: 8px 0 0 14px; gap: 8px; }
-    .delegation-subbranches { margin: 6px 0 0 12px; padding: 0 0 0 12px; gap: 6px; }
     .delegation-branch { position: relative; }
     .delegation-branch::before { content: ''; position: absolute; left: -14px; top: 17px; width: 14px; height: 1.5px; background: var(--border); }
     .delegation-node { display: flex; align-items: flex-start; gap: 9px; padding: 12px 14px; border-radius: 16px; cursor: pointer; transition: border-color 140ms ease, background 140ms ease; }
     .delegation-node:hover { border-color: color-mix(in srgb, var(--action) 45%, var(--glass-rim)); }
     .delegation-node.focused { border-color: var(--action); background: color-mix(in srgb, var(--action) 6%, var(--surface)); }
-    .delegation-node.sub { cursor: default; padding: 10px 12px; }
+    .focus-task {
+        display: flex; flex: 1; min-width: 0; gap: 9px; padding: 0; background: none;
+        border: 0; font: inherit; color: inherit; text-align: start; cursor: pointer;
+    }
+    .focus-task:focus-visible { outline: 2px solid var(--action); outline-offset: 4px; }
+    .task-checklist { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+    .task-checklist li { display: flex; align-items: baseline; gap: 10px; justify-content: space-between; font-size: 12px; overflow-wrap: anywhere; }
 
     /* Overlay & responsive drawer */
     .inspector-scrim.overlay { display: block; position: fixed; inset: 0; z-index: 49; background: var(--dialog-scrim); }

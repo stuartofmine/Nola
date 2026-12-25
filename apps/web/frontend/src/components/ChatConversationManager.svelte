@@ -5,6 +5,7 @@
 
 <script lang="ts">
     import { flip } from 'svelte/animate';
+    import { prefersReducedMotion } from 'svelte/motion';
     import { onMount, tick, untrack } from 'svelte';
     import { api } from '../lib/api';
     import { parseChatConversation, conversationUrl, conversationTitleRequest, conversationBranchRequest, conversationTruncateRequest, parseConversationExport, sameConversationOperation, displayConversationTitle, workspaceDisplayName, isConversationAutoArchived, conversationPinRequest, conversationPinConfirmed, type ConversationOperationOwner } from '../lib/chatConversations';
@@ -15,7 +16,8 @@
     import { locale, t } from '../lib/i18n';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { listV2Conversations } from '../lib/v2Chat';
-    import { readWebPreferences, writeWebPreferences } from '../lib/webPreferences';
+    import { readWebPreferences } from '../lib/webPreferences';
+    import { refreshCorePreferences, saveCorePreference, readWorkspaceOrder } from '../lib/corePreferences';
     import { workspaceUnloadScope } from '../lib/workspacePageLocation';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import ConversationRowDetails from './ConversationRowDetails.svelte';
@@ -24,7 +26,7 @@
     interface Change { type: 'created' | 'renamed' | 'deleted' | 'branched' | 'truncated' | 'refreshed'; conversationId: string; conversation?: ChatConversation }
     interface Props { activePreview?: string; layout?: 'page' | 'sidebar'; highlightSelection?: boolean; navigationDisabled?: boolean; activeId: string | null; generation: number; busy?: boolean; hasMessages?: boolean; canBranchDuringMaintenance?: boolean; showHistoryActions?: boolean; selectedMessageId?: string | null; messageIds?: string[]; writing?: boolean; confirm?: ConfirmationHandle['ask']; onselect: (conversation: ChatConversation) => void; onchange?: (event: Change) => void }
 
-    const acceptsWorkspaceUnload = workspaceUnloadScope(), COLLAPSED_WS_KEY = 'nola.web.collapsedWorkspaces.v1', WS_ORDER_KEY = 'nola.web.workspaceOrder.v1';
+    const acceptsWorkspaceUnload = workspaceUnloadScope(), COLLAPSED_WS_KEY = 'nola.web.collapsedWorkspaces.v1';
     let { activePreview = '', layout = 'sidebar', highlightSelection = true, navigationDisabled = false, activeId, generation, busy = false, hasMessages = false, canBranchDuringMaintenance = false, showHistoryActions = true, selectedMessageId = null, messageIds = [], writing = $bindable(false), confirm, onselect, onchange }: Props = $props();
 
     let createButton: HTMLButtonElement, listElement: HTMLDivElement;
@@ -45,13 +47,9 @@
         try { const arr = JSON.parse(localStorage.getItem(COLLAPSED_WS_KEY) || 'null'); return Array.isArray(arr) ? new Set(arr.filter((v): v is string => typeof v === 'string')) : new Set(); }
         catch { return new Set(); }
     }
-    function loadWorkspaceOrder(): string[] {
-        try { const arr = JSON.parse(localStorage.getItem(WS_ORDER_KEY) || 'null'); return Array.isArray(arr) ? arr.filter((v): v is string => typeof v === 'string') : []; }
-        catch { return []; }
-    }
     const initialPrefs = readWebPreferences();
     let autoArchiveDays = $state(initialPrefs.conversationAutoArchiveDays), groupByWorkspace = $state(initialPrefs.groupConversationsByWorkspace);
-    let collapsedWorkspaces = $state<Set<string>>(loadCollapsedWorkspaces()), workspaceOrder = $state<string[]>(loadWorkspaceOrder()), archivedExpanded = $state(false);
+    let collapsedWorkspaces = $state<Set<string>>(loadCollapsedWorkspaces()), workspaceOrder = $state<string[]>([...readWorkspaceOrder()]), archivedExpanded = $state(false);
     let draggingWorkspaceKey = $state<string | null>(null), dropTargetWorkspaceKey = $state<string | null>(null);
     let disposed = false, mounted = false, loadVersion = $state(0), loadController: AbortController | undefined;
 
@@ -131,19 +129,39 @@
         collapsedWorkspaces = next;
         try { localStorage.setItem(COLLAPSED_WS_KEY, JSON.stringify([...next])); } catch {}
     }
-    function reorderWorkspaceGroups(sourceKey: string, targetKey: string) {
+    let dropAfter = $state(false);
+    function targetAfter(event: DragEvent, target: HTMLElement): boolean {
+        const rect = target.getBoundingClientRect();
+        return event.clientY >= rect.top + rect.height / 2;
+    }
+    function reorderWorkspaceGroups(sourceKey: string, targetKey: string, after: boolean) {
         if (sourceKey === targetKey) return;
-        const currentKeys = partitioned.workspaceGroups.map(g => g.key);
-        if (!currentKeys.includes(sourceKey) || !currentKeys.includes(targetKey)) return;
-        const merged = [...workspaceOrder];
-        for (const k of currentKeys) if (!merged.includes(k)) merged.push(k);
-        const fromIdx = merged.indexOf(sourceKey), toIdx = merged.indexOf(targetKey);
-        if (fromIdx < 0 || toIdx < 0) return;
-        const [moved] = merged.splice(fromIdx, 1);
-        merged.splice(toIdx, 0, moved);
-        workspaceOrder = merged;
-        try { localStorage.setItem(WS_ORDER_KEY, JSON.stringify(merged)); } catch {}
-        void api('/api/settings/conversations', { method: 'PATCH', body: JSON.stringify({ workspaceOrder: merged }) }).catch(() => {});
+        const keys = partitioned.workspaceGroups.map(g => g.key);
+        const visible = new Set(keys);
+        if (!visible.has(sourceKey) || !visible.has(targetKey)) return;
+
+        const reordered = keys.filter(key => key !== sourceKey);
+        reordered.splice(reordered.indexOf(targetKey) + Number(after), 0, sourceKey);
+        if (keys.every((key, index) => key === reordered[index])) return;
+
+        // Keep filtered-out workspaces in their original slots.
+        let index = 0;
+        const merged = [...new Set([...workspaceOrder, ...keys])].map(key => visible.has(key) ? reordered[index++] : key);
+        error = '';
+        void saveCorePreference('workspaceOrder', merged).catch(() => {
+            if (!disposed) error = 'settings.writeFailed';
+        });
+    }
+    function moveWorkspace(key: string, position: number, direction: -1 | 1) {
+        const target = partitioned.workspaceGroups[position + direction];
+        if (target) reorderWorkspaceGroups(key, target.key, direction > 0);
+    }
+    function workspaceKeyDown(event: KeyboardEvent, key: string, position: number) {
+        if (event.isComposing || event.keyCode === 229 || !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+        event.preventDefault();
+        event.stopPropagation();
+        moveWorkspace(key, position, event.key === 'ArrowUp' ? -1 : 1);
     }
     function openRowContextMenu(event: MouseEvent, conversation: ChatConversation) {
         if (editing === conversation.conversationId || menuLocked(conversation)) return;
@@ -215,22 +233,19 @@
     });
     onMount(() => {
         mounted = true; void refresh();
-        const onPrefsChanged = () => { const next = readWebPreferences(); autoArchiveDays = next.conversationAutoArchiveDays; groupByWorkspace = next.groupConversationsByWorkspace; };
-        window.addEventListener('nola:preferences-changed', onPrefsChanged);
-        void api<{ autoArchiveDays?: number; groupByWorkspace?: boolean; workspaceOrder?: string[] }>('/api/settings/conversations').then(res => {
-            if (disposed || !res) return;
-            const patch: Partial<ReturnType<typeof readWebPreferences>> = {};
-            if (typeof res.autoArchiveDays === 'number' && Number.isFinite(res.autoArchiveDays) && res.autoArchiveDays >= 0 && res.autoArchiveDays <= 365) { autoArchiveDays = Math.round(res.autoArchiveDays); patch.conversationAutoArchiveDays = autoArchiveDays; }
-            if (typeof res.groupByWorkspace === 'boolean') { groupByWorkspace = res.groupByWorkspace; patch.groupConversationsByWorkspace = groupByWorkspace; }
-            if (Array.isArray(res.workspaceOrder)) {
-                const order = res.workspaceOrder.filter((v): v is string => typeof v === 'string');
-                if (order.length > 0 || workspaceOrder.length === 0) {
-                    workspaceOrder = order;
-                    try { localStorage.setItem(WS_ORDER_KEY, JSON.stringify(order)); } catch {}
-                }
+        const onPrefsChanged = () => {
+            const next = readWebPreferences();
+            autoArchiveDays = next.conversationAutoArchiveDays;
+            groupByWorkspace = next.groupConversationsByWorkspace;
+            const order = readWorkspaceOrder();
+            if (order.length !== workspaceOrder.length || order.some((key, i) => workspaceOrder[i] !== key)) {
+                workspaceOrder = [...order];
             }
-            if (Object.keys(patch).length > 0) writeWebPreferences(patch);
-        }).catch(() => {});
+        };
+        window.addEventListener('nola:preferences-changed', onPrefsChanged);
+        void refreshCorePreferences('conversations').catch(() => {
+            if (!disposed && !error) error = 'settings.readFailed';
+        });
         return () => { disposed = true; loadController?.abort(); window.removeEventListener('nola:preferences-changed', onPrefsChanged); };
     });
     export async function mutateMessage(operation: 'branch' | 'truncate', messageId: string, captured: ConversationOperationOwner) { if (current(captured) && messageIds.includes(messageId)) return await mutate(operation, messageId); }
@@ -358,31 +373,70 @@
             </details>
         </div>
     {/snippet}
-    {#snippet collapsibleSection(icon: 'folder' | 'clock', label: string, count: number, expanded: boolean, extraClass: string, titleText: string | undefined, onclick: () => void, items: ChatConversation[], dragKey?: string)}
+    {#snippet collapsibleSection(icon: 'folder' | 'clock', label: string, count: number, expanded: boolean, extraClass: string, titleText: string | undefined, onclick: () => void, items: ChatConversation[], dragKey?: string, position = 0)}
         <div
             class="workspace-group-container"
             class:dragging={dragKey !== undefined && draggingWorkspaceKey === dragKey}
             class:drag-over={dragKey !== undefined && dropTargetWorkspaceKey === dragKey && draggingWorkspaceKey !== dragKey}
             role={dragKey !== undefined ? 'group' : undefined}
-            ondragover={dragKey !== undefined ? e => { if (draggingWorkspaceKey === null) return; e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'; dropTargetWorkspaceKey = dragKey; } : undefined}
-            ondragleave={dragKey !== undefined ? e => { if (dropTargetWorkspaceKey === dragKey && !(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) dropTargetWorkspaceKey = null; } : undefined}
-            ondrop={dragKey !== undefined ? e => { e.preventDefault(); const src = draggingWorkspaceKey ?? parseWorkspaceDragPayload(e.dataTransfer?.getData('text/plain')); if (src !== null) reorderWorkspaceGroups(src, dragKey); draggingWorkspaceKey = null; dropTargetWorkspaceKey = null; } : undefined}
+            class:drop-after={dropAfter}
+            ondragover={dragKey !== undefined ? e => {
+                if (draggingWorkspaceKey === null) return;
+                e.preventDefault();
+                if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+                dropTargetWorkspaceKey = dragKey;
+                dropAfter = targetAfter(e, e.currentTarget);
+            } : undefined}
+            ondragleave={dragKey !== undefined ? e => {
+                if (dropTargetWorkspaceKey === dragKey && !(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) {
+                    dropTargetWorkspaceKey = null;
+                }
+            } : undefined}
+            ondrop={dragKey !== undefined ? e => {
+                e.preventDefault();
+                const src = draggingWorkspaceKey ?? parseWorkspaceDragPayload(e.dataTransfer?.getData('text/plain'));
+                if (src !== null) reorderWorkspaceGroups(src, dragKey, targetAfter(e, e.currentTarget));
+                draggingWorkspaceKey = dropTargetWorkspaceKey = null;
+            } : undefined}
         >
-            <button
-                type="button"
-                class="workspace-group-header {extraClass}"
-                class:collapsed={!expanded}
-                aria-expanded={expanded}
-                title={titleText}
-                draggable={dragKey !== undefined}
-                ondragstart={dragKey !== undefined ? e => { draggingWorkspaceKey = dragKey; if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', WS_DRAG_PREFIX + dragKey); } } : undefined}
-                ondragend={dragKey !== undefined ? () => { draggingWorkspaceKey = null; dropTargetWorkspaceKey = null; } : undefined}
-                {onclick}
-            >
-                <span class="group-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={12} /></span>
-                <span class="group-icon" aria-hidden="true"><PrototypeIcon name={icon} size={13} /></span>
-                <span class="group-name">{label}</span><span class="group-count">{count}</span>
-            </button>
+            <div class="workspace-heading">
+                <button
+                    type="button"
+                    class="workspace-group-header {extraClass}"
+                    class:collapsed={!expanded}
+                    aria-expanded={expanded}
+                    title={titleText}
+                    aria-keyshortcuts={dragKey !== undefined ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+                    onkeydown={dragKey !== undefined ? e => workspaceKeyDown(e, dragKey, position) : undefined}
+                    draggable={dragKey !== undefined && partitioned.workspaceGroups.length > 1}
+                    ondragstart={dragKey !== undefined ? e => {
+                        draggingWorkspaceKey = dragKey;
+                        if (e.dataTransfer) {
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', WS_DRAG_PREFIX + dragKey);
+                        }
+                    } : undefined}
+                    ondragend={dragKey !== undefined ? () => { draggingWorkspaceKey = dropTargetWorkspaceKey = null; } : undefined}
+                    {onclick}
+                >
+                    <span class="group-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={12} /></span>
+                    <span class="group-icon" aria-hidden="true"><PrototypeIcon name={icon} size={13} /></span>
+                    <span class="group-name">{label}</span><span class="group-count">{count}</span>
+                </button>
+                {#if dragKey !== undefined && partitioned.workspaceGroups.length > 1}
+                    <div class="workspace-moves">
+                        {#each [-1, 1] as direction}
+                            {@const action = t($locale, direction < 0 ? 'settings.moveWorkspaceUp' : 'settings.moveWorkspaceDown')}
+                            <button type="button" class:up={direction < 0}
+                                aria-label={action + ' · ' + label} title={action + (direction < 0 ? '  Alt ↑' : '  Alt ↓')}
+                                disabled={!partitioned.workspaceGroups[position + direction]}
+                                onclick={() => moveWorkspace(dragKey, position, direction < 0 ? -1 : 1)}>
+                                <PrototypeIcon name="chevron" size={13} />
+                            </button>
+                        {/each}
+                    </div>
+                {/if}
+            </div>
             {#if expanded}{#each items as conversation (conversation.conversationId)}{@render conversationRow(conversation)}{/each}{/if}
         </div>
     {/snippet}
@@ -392,9 +446,9 @@
         {:else}
             {#if partitioned.pinned.length > 0}<h3 class="group-title">{t($locale, 'chatConversations.pinned')}</h3>{#each partitioned.pinned as conversation (conversation.conversationId)}{@render conversationRow(conversation)}{/each}{/if}
             {#if groupByWorkspace}
-                {#each partitioned.workspaceGroups as group (group.key)}
-                    <div class="workspace-group-flip" animate:flip={{ duration: 220 }}>
-                        {@render collapsibleSection('folder', group.label, group.items.length, !collapsedWorkspaces.has(group.key), '', group.fullPath, () => toggleWorkspaceSection(group.key), group.items, group.key)}
+                {#each partitioned.workspaceGroups as group, position (group.key)}
+                    <div class="workspace-group-flip" animate:flip={{ duration: prefersReducedMotion.current ? 0 : 220 }}>
+                        {@render collapsibleSection('folder', group.label, group.items.length, !collapsedWorkspaces.has(group.key), '', group.fullPath, () => toggleWorkspaceSection(group.key), group.items, group.key, position)}
                     </div>
                 {/each}
             {:else}
@@ -442,7 +496,25 @@
     .workspace-group-container.dragging { opacity: 0.45; transform: scale(0.985); }
     .workspace-group-container.drag-over { box-shadow: inset 0 2px 0 var(--brand, var(--content)); }
     .workspace-group-header { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; margin-top: 8px; padding: 3px 8px; border: 0; border-radius: 8px; background: transparent; box-shadow: none; color: var(--muted); font-size: 11.5px; font-weight: 600; text-align: left; cursor: grab; transition: background-color 140ms ease, color 140ms ease; }
-    .workspace-group-header:active { cursor: grabbing; }
+    .workspace-group-container.drag-over.drop-after { box-shadow: inset 0 -2px 0 var(--brand, var(--content)); }
+    .workspace-heading { display: flex; align-items: center; gap: 2px; min-width: 0; }
+    .workspace-heading .workspace-group-header { min-width: 0; flex: 1; }
+    .workspace-group-header[draggable="true"]:active { cursor: grabbing; }
+    .workspace-group-header[draggable="false"] { cursor: pointer; }
+    .workspace-heading button:focus-visible { outline-offset: -2px; }
+    .workspace-moves { display: flex; align-items: center; }
+    .workspace-moves button { display: grid; place-items: center; width: 24px; min-height: 28px; padding: 0; box-shadow: none; border: 0; border-radius: 7px; color: var(--muted); background: transparent; }
+    .workspace-moves button:not(:disabled):hover { color: var(--content); background: var(--composer-pill-hover-bg); }
+    .workspace-moves button:disabled { opacity: 0.42; }
+    .workspace-moves button :global(svg) { transform: rotate(90deg); }
+    .workspace-moves button.up :global(svg) { transform: rotate(-90deg); }
+    @media (hover: hover) and (pointer: fine) {
+        .workspace-moves { opacity: 0; pointer-events: none; transition: opacity 120ms ease; }
+        .workspace-heading:hover .workspace-moves, .workspace-heading:focus-within .workspace-moves { opacity: 1; pointer-events: auto; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .workspace-moves, .workspace-group-container, .workspace-group-header, .workspace-group-header .group-chevron { transition: none; }
+    }
     .workspace-group-header:first-child { margin-top: 2px; } .workspace-group-header:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
     .workspace-group-header .group-chevron { display: inline-flex; align-items: center; transition: transform 160ms ease; transform: rotate(90deg); opacity: 0.72; }
     .workspace-group-header.collapsed .group-chevron { transform: rotate(0deg); }

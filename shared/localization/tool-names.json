@@ -130,6 +130,17 @@
       "ko": "자동화 관리",
       "ru": "Управление автоматизациями"
     },
+    "await_external_work": {
+      "en": "Wait for delegated tasks",
+      "zh-Hans": "等待协作任务",
+      "zh-Hant": "等待協作任務",
+      "de": "Auf delegierte Aufgaben warten",
+      "es": "Esperar tareas delegadas",
+      "fr": "Attendre les tâches déléguées",
+      "ja": "委任したタスクを待機",
+      "ko": "위임한 작업 대기",
+      "ru": "Дождаться делегированных задач"
+    },
     "bash": {
       "en": "Run command",
       "zh-Hans": "运行命令",
@@ -1604,6 +1615,17 @@
       "ko": "차이 검토",
       "ru": "Проверить различия"
     },
+    "dispatch_external_work": {
+      "en": "Delegate tasks",
+      "zh-Hans": "派发协作任务",
+      "zh-Hant": "指派協作任務",
+      "de": "Aufgaben delegieren",
+      "es": "Delegar tareas",
+      "fr": "Déléguer des tâches",
+      "ja": "タスクを委任",
+      "ko": "작업 위임",
+      "ru": "Делегировать задачи"
+    },
     "document_search": {
       "en": "Search documents",
       "zh-Hans": "搜索文档",
@@ -1768,6 +1790,17 @@
       "ja": "整形を計画",
       "ko": "서식 변경 계획",
       "ru": "Спланировать форматирование"
+    },
+    "generate_image": {
+      "en": "Generate or edit images",
+      "zh-Hans": "生成或编辑图像",
+      "zh-Hant": "產生或編輯影像",
+      "de": "Bilder erstellen oder bearbeiten",
+      "es": "Generar o editar imágenes",
+      "fr": "Générer ou modifier des images",
+      "ja": "画像を生成または編集",
+      "ko": "이미지 생성 또는 편집",
+      "ru": "Создать или изменить изображения"
     },
     "git": {
       "en": "Run Git operation",
@@ -1978,6 +2011,17 @@
       "ko": "구현 찾기",
       "ru": "Найти реализации"
     },
+    "inspect_work_diff": {
+      "en": "Review task changes",
+      "zh-Hans": "查看任务改动",
+      "zh-Hant": "檢視任務變更",
+      "de": "Aufgabenänderungen prüfen",
+      "es": "Revisar cambios de la tarea",
+      "fr": "Examiner les modifications de la tâche",
+      "ja": "タスクの変更を確認",
+      "ko": "작업 변경 사항 검토",
+      "ru": "Проверить изменения задачи"
+    },
     "instruction_context": {
       "en": "Read project instructions",
       "zh-Hans": "读取项目指令",
@@ -2153,6 +2197,17 @@
       "ja": "記憶を検索",
       "ko": "기억 검색",
       "ru": "Поиск в памяти"
+    },
+    "merge_or_discard_work": {
+      "en": "Merge or discard changes",
+      "zh-Hans": "合并或放弃改动",
+      "zh-Hant": "合併或捨棄變更",
+      "de": "Änderungen zusammenführen oder verwerfen",
+      "es": "Combinar o descartar cambios",
+      "fr": "Fusionner ou abandonner les modifications",
+      "ja": "変更をマージまたは破棄",
+      "ko": "변경 사항 병합 또는 삭제",
+      "ru": "Объединить или отклонить изменения"
     },
     "messaging_manage": {
       "en": "Manage messaging channels",
@@ -2495,6 +2550,17 @@
       "ko": "에이전트에게 메시지 보내기",
       "ru": "Написать агенту"
     },
+    "send_external_followup": {
+      "en": "Send follow-up instructions",
+      "zh-Hans": "补充任务指令",
+      "zh-Hant": "補充任務指示",
+      "de": "Weitere Anweisungen senden",
+      "es": "Enviar instrucciones adicionales",
+      "fr": "Envoyer des instructions complémentaires",
+      "ja": "追加の指示を送信",
+      "ko": "추가 지시 보내기",
+      "ru": "Отправить дополнительные инструкции"
+    },
     "set_thinking_mode": {
       "en": "Set reasoning mode",
       "zh-Hans": "设置推理模式",
@@ -2505,6 +2571,17 @@
       "ja": "推論モードを設定",
       "ko": "추론 모드 설정",
       "ru": "Настроить режим рассуждения"
+    },
+    "set_workspace": {
+      "en": "Set workspace",
+      "zh-Hans": "设置工作区",
+      "zh-Hant": "設定工作區",
+      "de": "Arbeitsbereich festlegen",
+      "es": "Definir área de trabajo",
+      "fr": "Définir l’espace de travail",
+      "ja": "ワークスペースを設定",
+      "ko": "작업 공간 설정",
+      "ru": "Задать рабочую область"
     },
     "skill": {
       "en": "Use skill",
@@ -2791,6 +2868,17 @@
       "ja": "検証結果を確認",
       "ko": "검증 결과 검토",
       "ru": "Проверить результаты верификации"
+    },
+    "verify_work": {
+      "en": "Run cross-device checks",
+      "zh-Hans": "执行跨端验收",
+      "zh-Hant": "執行跨裝置驗收",
+      "de": "Geräteübergreifende Prüfungen ausführen",
+      "es": "Ejecutar pruebas entre dispositivos",
+      "fr": "Vérifier sur plusieurs appareils",
+      "ja": "複数デバイスで検証",
+      "ko": "기기 간 검증 실행",
+      "ru": "Проверить на разных устройствах"
     },
     "wait_task": {
       "en": "Wait for task",

@@ -424,6 +424,10 @@ final class MacCanonicalConversationRepository {
     private var projectionSequenceOrder: [String] = []
     private let maximumTrackedProjectionSequences = 2
 
+    @MainActor func makeConversationPreferences() -> MacConversationPreferences {
+        store === MacApplicationPort.shared ? .shared : MacConversationPreferences(store: store)
+    }
+
     func makeDraftRepository() -> MacConversationDraftRepository {
         MacConversationDraftRepository(store: store)
     }
@@ -639,7 +643,8 @@ final class MacCanonicalConversationRepository {
         conversation.configurationRevision = configuration?.configurationRevision
         conversation.title = title; conversation.updatedAt = Self.date(milliseconds: summary.updatedAtMs); conversation.isPersisted = true
         if let ws = summary.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !ws.isEmpty { conversation.workspaceRoot = ws }
-        if let lastUserMs = summary.lastUserMessageAtMs { conversation.lastUserMessageAt = Self.date(milliseconds: lastUserMs) }
+        conversation.createdAt = Self.date(milliseconds: summary.createdAtMs)
+        conversation.lastUserMessageAt = summary.lastUserMessageAtMs.map { Self.date(milliseconds: $0) }
         if let latestUserText = messages.last(where: { $0.role == .user })?.text { conversation.preview = String(latestUserText.prefix(120)) }
         return MacStoredConversation(conversation: conversation, messages: messages, knowledge: metadata?.knowledge,
             estimatedUsedTokens: estimatedUsedTokens, contextUsage: contextUsage)
@@ -852,6 +857,30 @@ final class MacCanonicalConversationRepository {
         return (expectedRevision, current)
     }
 
+    /// Use the same queue as metadata saves, imports and deletion. Read the
+    /// revision here, after earlier writes, rather than when the picker opens.
+    func enqueueWorkspaceConfiguration(
+        conversationID: String, root: String,
+        completion: @escaping @MainActor @Sendable (Result<Int64, Error>) -> Void
+    ) {
+        enqueueOnMetadataQueue({ store in
+            guard let revision = try store.loadConversationMetadata(conversationID)?.configurationRevision else {
+                throw MacApplicationPortError.invalidResponse
+            }
+            let patch = try JSONEncoder().encode(["workspace_root": root])
+            let snapshot = try store.patchConversationConfiguration(.init(
+                conversationID: conversationID, expectedRevision: revision,
+                patchJSON: String(decoding: patch, as: UTF8.self), updatedAtMs: Self.milliseconds(.now)
+            )).committedSnapshot()
+            guard snapshot["conversationId"] == .string(conversationID),
+                  snapshot["workspace_root"] == .string(root),
+                  let committed = snapshot["configurationRevision"]?.journalInt64, committed > revision else {
+                throw MacApplicationPortError.invalidResponse
+            }
+            return committed
+        }, completion: completion)
+    }
+
     nonisolated struct PermissionConfigurationReceipt: Sendable {
         let mode: MacPermissionMode
         let revision: Int64
@@ -1037,6 +1066,23 @@ final class MacCanonicalConversationRepository {
     func sessionProjection(conversationID: String) throws -> MacCanonicalSessionProjection? { try store.loadSessionProjection(conversationID) }
     func sessionProjectionAsync(conversationID: String) async throws -> MacCanonicalSessionProjection? { try await readAsync { try $0.loadSessionProjection(conversationID) } }
     func conversationPlanAsync(conversationID: String) async throws -> MacCanonicalConversationPlan? { try await readAsync { try $0.conversationPlan(conversationID) } }
+
+    func controlIdleGoal(owner: String, control: AppleGoalControl) async throws {
+        let port = store
+        try await Task.detached(priority: .userInitiated) {
+            try port.controlIdleGoal(conversationID: owner, control: control)
+        }.value
+    }
+
+    func inspectorEntry(conversationID owner: String, remote: MacRemoteConversationProgress?) async throws -> MacInspectorDisplayEntry {
+        try await readAsync(priority: .utility) { port in
+            try Task.checkCancellation()
+            let projection = try remote ?? port.inspectorProgress(owner)
+            guard projection.conversation_id == owner else { throw MacApplicationPortError.invalidResponse }
+            return MacInspectorDisplayEntry(owner: owner, projection: projection)
+        }
+    }
+
     func permissionProjection(conversationID: String) throws -> MacCorePermissionProjection? { try Self.permissionProjection(store: store, conversationID: conversationID) }
     func permissionProjectionAsync(conversationID: String) async throws -> MacCorePermissionProjection? { try await readAsync { try Self.permissionProjection(store: $0, conversationID: conversationID) } }
 
@@ -1212,7 +1258,8 @@ final class MacCanonicalConversationRepository {
             title: storedConversation.conversation.title,
             settingsJSON: settings,
             createdAtMs: createdAtMs,
-            updatedAtMs: updatedAtMs
+            updatedAtMs: updatedAtMs,
+            workspaceRoot: storedConversation.conversation.workspaceRoot
         )
     }
 

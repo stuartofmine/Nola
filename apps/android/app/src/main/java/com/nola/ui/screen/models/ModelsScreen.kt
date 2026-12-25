@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -70,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
+import com.nola.ui.screen.failureMessageWithDetail
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.datastore.SavedWebHostProfile
 import com.nola.data.remote.DiscoveredLanHost
@@ -134,19 +137,6 @@ fun ModelsScreen(
     var capabilityError by rememberSaveable { mutableStateOf<String?>(null) }
     var savingCapabilities by remember { mutableStateOf(false) }
     var modelToDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
-    var subagentRoutingExpanded by rememberSaveable { mutableStateOf(false) }
-    var subagentRoutingAutoExpanded by rememberSaveable { mutableStateOf(false) }
-
-    LaunchedEffect(state.subagentRoutingLoaded, state.subagentRouting.hasAnyConfigured) {
-        if (state.subagentRoutingLoaded && !subagentRoutingAutoExpanded) {
-            subagentRoutingAutoExpanded = true
-            if (state.subagentRouting.hasAnyConfigured) subagentRoutingExpanded = true
-        }
-    }
-    val subagentRoutingOptions = remember(
-        state.activeHostOnline, state.hostModelProfiles, state.configuredApiModels,
-        state.officialModels, state.chatGptPlan, state.installedLocalModels,
-    ) { buildSubagentRoutingModelOptions(state) }
     val allKnownModels = state.configuredApiModels + state.installedLocalModels + state.officialModels
     val capabilityTarget = capabilityTargetId?.let { id -> allKnownModels.firstOrNull { it.selectionId == id } }
     val modelToDelete = modelToDeleteId?.let { id -> allKnownModels.firstOrNull { it.selectionId == id } }
@@ -382,8 +372,9 @@ fun ModelsScreen(
                             EndpointConfigFields(
                                 initialEndpoint = "", initialApiKey = "", initialModel = "",
                                 initialWireProtocol = ModelWireProtocol.ChatCompletions,
-                                saving = state.savingEndpoint, error = state.endpointSaveError, draft = viewModel.connectionDraft,
-                                onSave = { endpoint, key, model, protocol -> viewModel.saveApiEndpoint(endpoint, key, model, protocol) },
+                                saving = state.savingEndpoint || state.activatingModelId != null,
+                                error = if (state.editingApiConfig == null) state.endpointSaveError else null, draft = viewModel.connectionDraft,
+                                onSave = { endpoint, key, model, protocol -> viewModel.saveApiEndpoint(endpoint, key, model, protocol) { showAddApiForm = false } },
                             )
                         }
                         NolaCard {
@@ -437,16 +428,13 @@ fun ModelsScreen(
                         )
                         val activeSavedHost = state.savedWebHosts.firstOrNull { it.id == state.activeWebHostId }
                         val activeHostName = activeSavedHost?.displayName?.takeIf { it.isNotBlank() } ?: state.webHostUrl.ifBlank { stringResource(R.string.models_web_host) }
-                        val activeProbe = state.activeWebHostId?.let { state.hostReachability[it] }
-                        val isOnline = activeProbe?.online ?: state.activeHostOnline
-                        val latencyMs = activeProbe?.latencyMs ?: state.activeHostLatencyMs
-                        val transportTag = activeProbe?.transportTag ?: state.activeHostTransportTag
+                        val transportTag = state.activeHostTransportTag
                             ?: state.verifiedHostTransport?.let { if (it == VerifiedHostTransport.Tailcat) "Tailcat" else "LAN" }
 
                         state.webHostModel?.let { webHostModel ->
                             HostSectionHeading(R.string.host_section_current_connection, topPadding = 4.dp)
                             ActiveHostOverviewCard(
-                                hostName = activeHostName, online = isOnline, transportTag = transportTag, latencyMs = latencyMs,
+                                hostName = activeHostName, online = state.activeHostOnline, transportTag = transportTag, latencyMs = state.activeHostLatencyMs,
                                 workspaceRoot = state.hostWorkspaceRoot, isScratchWorkspace = state.hostIsScratchWorkspace,
                                 defaultModelName = state.hostDefaultModelName ?: state.hostModelNames.firstOrNull(),
                                 modelCount = state.hostModelNames.size, isSelected = state.selectedModelSource == ModelInfo.ModelSource.WebHost,
@@ -702,8 +690,10 @@ private fun ActiveHostOverviewCard(
             HostOverviewActionRow(
                 iconRes = R.drawable.nola_folder, label = stringResource(R.string.host_overview_workspace),
                 badgeText = if (isScratchWorkspace) stringResource(R.string.host_workspace_sandbox_badge) else null,
-                value = workspaceRoot?.takeIf { it.isNotBlank() } ?: stringResource(R.string.host_workspace_sandbox_badge),
-                actionLabel = "${stringResource(R.string.host_roster_switch)} ›", accentColor = accentBlue,
+                value = com.nola.ui.components.hostWorkspaceCompactPath(
+                    workspaceRoot, stringResource(R.string.host_workspace_pill_default),
+                ),
+                actionLabel = "${stringResource(R.string.host_models_view_action)} ›", accentColor = accentBlue,
                 testTag = "models.host.overview.workspace", onClick = onOpenWorkspacePicker,
             )
             HostOverviewActionRow(
@@ -836,16 +826,18 @@ fun ModelListCard(
         NolaSectionTitle(icon = Icons.AutoMirrored.Filled.List, title = title)
         val anyActivating = activatingModelId != null
         models.forEachIndexed { index, model ->
-            ModelRow(
-                model = model,
-                isSelected = model.selectionId == selectedModelId && model.source == selectedModelSource,
-                isActivating = model.selectionId == activatingModelId && model.source == activatingModelSource,
-                isAnyActivating = anyActivating, isRunning = model.id == runningLocalModelId,
-                onClick = { onSelect(model) }, onStartLocal = onStartLocal?.let { action -> { action(model) } },
-                onEdit = onEdit?.let { action -> { action(model) } }, onDeleteLocal = onDeleteLocal?.let { action -> { action(model) } },
-                onTest = onTest?.let { action -> { action(model) } }, onCapabilities = onCapabilities?.let { action -> { action(model) } },
-                onParams = { onParams(model) },
-            )
+            key(model.source, model.selectionId) {
+                ModelRow(
+                    model = model,
+                    isSelected = model.selectionId == selectedModelId && model.source == selectedModelSource,
+                    isActivating = model.selectionId == activatingModelId && model.source == activatingModelSource,
+                    isAnyActivating = anyActivating, isRunning = model.id == runningLocalModelId,
+                    onClick = { onSelect(model) }, onStartLocal = onStartLocal?.let { action -> { action(model) } },
+                    onEdit = onEdit?.takeUnless { model.managedConnection }?.let { action -> { action(model) } }, onDeleteLocal = onDeleteLocal?.let { action -> { action(model) } },
+                    onTest = onTest?.let { action -> { action(model) } }, onCapabilities = onCapabilities?.let { action -> { action(model) } },
+                    onParams = { onParams(model) },
+                )
+            }
             if (index != models.lastIndex) HorizontalDivider(color = NolaColors.hairlineBorder)
         }
     }
@@ -986,7 +978,7 @@ fun ModelRow(
             ModelRowActions(model, isSelected, isActivating, isAnyActivating, isRunning, includeOverflow, onClick, onStartLocal, onEdit, onDeleteLocal, onTest, onCapabilities, onParams)
         }
         Column(
-            modifier = Modifier.fillMaxWidth().testTag(MODEL_ROW_TEST_TAG_PREFIX + model.id).heightIn(min = 58.dp)
+            modifier = Modifier.fillMaxWidth().testTag(MODEL_ROW_TEST_TAG_PREFIX + model.selectionId).heightIn(min = 58.dp)
                 .clip(RoundedCornerShape(10.dp)).background(rowBackground).clickable(enabled = !isAnyActivating, onClick = onClick)
                 .padding(horizontal = 10.dp, vertical = 9.dp),
             verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 0.dp),
@@ -996,9 +988,12 @@ fun ModelRow(
                     Icon(sourceIcon, null, tint = sourceTint, modifier = Modifier.size(18.dp))
                 }
                 Spacer(Modifier.size(NolaSpacing.sm))
-                Column(Modifier.weight(1f).padding(2.dp).testTag(MODEL_ROW_COPY_TEST_TAG_PREFIX + model.id)) {
+                Column(Modifier.weight(1f).padding(2.dp).testTag(MODEL_ROW_COPY_TEST_TAG_PREFIX + model.selectionId)) {
                     Text(model.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(stringResource(detailRes), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val route = model.endpointHost?.let { host ->
+                        model.endpointProtocol?.let { "$host · " + wireProtocolLabel(it) } ?: host
+                    }
+                    Text(route ?: stringResource(detailRes), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 if (!compact) { Spacer(Modifier.size(NolaSpacing.sm)); renderActions(true) }
                 else if (model.source != ModelInfo.ModelSource.WebHost) ModelRowOverflowButton(model, isAnyActivating, isRunning, onEdit, onDeleteLocal, onTest, onCapabilities, onParams)
@@ -1017,7 +1012,7 @@ private fun ModelRowActions(
     onDeleteLocal: (() -> Unit)?, onTest: (() -> Unit)?, onCapabilities: (() -> Unit)?, onParams: () -> Unit,
 ) {
     val haptics = rememberNolaHaptics()
-    Row(Modifier.testTag(MODEL_ROW_ACTIONS_TEST_TAG_PREFIX + model.id), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.testTag(MODEL_ROW_ACTIONS_TEST_TAG_PREFIX + model.selectionId), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         AnimatedContent(
             targetState = when { isActivating -> 0; isSelected -> 1; else -> 2 },
             transitionSpec = { fadeIn(nolaTween(NolaMotion.base)) togetherWith fadeOut(nolaTween(NolaMotion.fast)) },
@@ -1052,10 +1047,11 @@ private fun ModelRowOverflowButton(
     onEdit: (() -> Unit)?, onDeleteLocal: (() -> Unit)?, onTest: (() -> Unit)?, onCapabilities: (() -> Unit)?, onParams: () -> Unit,
 ) {
     val haptics = rememberNolaHaptics()
-    var overflowExpanded by remember(model.id) { mutableStateOf(false) }
+    var overflowExpanded by remember(model.selectionId) { mutableStateOf(false) }
     Box {
         IconButton(
-            onClick = { overflowExpanded = true }, enabled = !isAnyActivating, modifier = Modifier.size(48.dp),
+            onClick = { overflowExpanded = true }, enabled = !isAnyActivating,
+            modifier = Modifier.size(48.dp).testTag("models.row.menu." + model.selectionId),
             colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
         ) { Icon(Icons.Filled.MoreVert, stringResource(R.string.intelligence_more)) }
         DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
@@ -1164,6 +1160,13 @@ internal class EndpointConfigDraft(endpoint: String, key: String, model: String,
     var key by mutableStateOf(key)
     var model by mutableStateOf(model)
     var protocol by mutableStateOf(protocol)
+
+    fun reset() {
+        key = ""
+        endpoint = ""
+        model = ""
+        protocol = ModelWireProtocol.ChatCompletions
+    }
 }
 
 internal fun searchRemoteGgufModels(query: String, source: LocalModelDownloadSource = LocalModelDownloadSource.HuggingFace): List<DeviceModelCatalogEntry> =
@@ -1274,7 +1277,7 @@ private val API_PROVIDER_PRESETS = listOf(
     ApiProviderPreset("custom", null, "", "", ModelWireProtocol.ChatCompletions),
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun EndpointConfigFields(
     initialEndpoint: String, initialApiKey: String, initialModel: String, initialWireProtocol: ModelWireProtocol,
@@ -1284,7 +1287,8 @@ private fun EndpointConfigFields(
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    var showApiKey by remember { mutableStateOf(false) }
+    var showApiKey by remember(draft) { mutableStateOf(false) }
+    var keyCleared by remember(draft) { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var discovering by remember { mutableStateOf(false) }
@@ -1296,67 +1300,57 @@ private fun EndpointConfigFields(
     fun changeEndpoint(value: String) {
         if (value == draft.endpoint) return
         invalidateDiscovery()
-        if (draft.endpoint.trim().trimEnd('/') != value.trim().trimEnd('/')) { draft.key = ""; showApiKey = false }
+        if (draft.endpoint.trim().trimEnd('/') != value.trim().trimEnd('/')) {
+            if (draft.key.isNotEmpty()) {
+                draft.key = ""
+                keyCleared = true
+            }
+            showApiKey = false
+        }
         draft.endpoint = value
     }
-    val selectedPresetId = remember(draft.endpoint) {
+    val selectedPresetId = remember(draft.endpoint, draft.protocol) {
         val trimmed = draft.endpoint.trim().trimEnd('/')
-        API_PROVIDER_PRESETS.firstOrNull { it.baseUrl.isNotEmpty() && trimmed.equals(it.baseUrl.trimEnd('/'), ignoreCase = true) }?.id ?: "custom"
+        API_PROVIDER_PRESETS.firstOrNull {
+            it.baseUrl.isNotEmpty() && trimmed == it.baseUrl.trimEnd('/') && draft.protocol == it.protocol
+        }?.id ?: "custom"
     }
     LaunchedEffect(draft.endpoint, draft.key, draft.model, draft.protocol) {
         onDirtyChange(draft.endpoint != initialEndpoint || draft.key != initialApiKey || draft.model != initialModel || draft.protocol != initialWireProtocol)
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        val isZh = java.util.Locale.getDefault().language.startsWith("zh")
-        val hasValidEndpoint = draft.endpoint.isNotBlank() && !endpointInvalid
-        val hasModel = draft.model.isNotBlank()
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                @Composable
-                fun StepBadge(num: String, label: String, active: Boolean) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Surface(
-                            shape = CircleShape,
-                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                            modifier = Modifier.size(18.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(num, style = MaterialTheme.typography.labelSmall, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        Text(label, style = MaterialTheme.typography.labelMedium, color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                StepBadge("1", if (isZh) "服务商" else "Provider", true)
-                Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                StepBadge("2", if (isZh) "密钥" else "Key", hasValidEndpoint)
-                Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                StepBadge("3", if (isZh) "模型" else "Model", hasModel)
-            }
+        val editing = initialEndpoint.isNotBlank()
+        var showPresets by remember(draft) { mutableStateOf(!editing) }
+        if (editing) {
+            NolaDisclosureBar(
+                title = stringResource(R.string.models_provider_presets),
+                subtitle = API_PROVIDER_PRESETS.firstOrNull { it.id == selectedPresetId }?.label
+                    ?: stringResource(R.string.models_provider_custom),
+                expanded = showPresets, onToggle = { showPresets = !showPresets }, enabled = !saving,
+                modifier = Modifier.testTag("model.setup.presets"),
+            )
+        } else {
+            Text("1. " + stringResource(R.string.models_provider_presets), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
         }
-        Text("1. " + stringResource(R.string.models_provider_presets), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            API_PROVIDER_PRESETS.forEach { preset ->
-                NolaChoiceFilterChip(
-                    selected = selectedPresetId == preset.id, enabled = !saving,
-                    onClick = {
-                        if (preset.id != "custom") {
-                            changeEndpoint(preset.baseUrl)
-                            if (draft.model.isBlank() || API_PROVIDER_PRESETS.any { it.defaultModel == draft.model }) draft.model = preset.defaultModel
-                            if (draft.protocol != preset.protocol) invalidateDiscovery()
-                            draft.protocol = preset.protocol
-                        } else changeEndpoint("")
-                    },
-                    label = { Text(preset.label ?: stringResource(R.string.models_provider_custom)) },
-                )
+        AnimatedVisibility(visible = showPresets, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                API_PROVIDER_PRESETS.forEach { preset ->
+                    NolaChoiceFilterChip(
+                        selected = selectedPresetId == preset.id, enabled = !saving,
+                        modifier = Modifier.testTag("model.setup.preset." + preset.id),
+                        onClick = {
+                            if (preset.id != selectedPresetId) {
+                                changeEndpoint(preset.baseUrl)
+                                if (draft.model.isBlank() || API_PROVIDER_PRESETS.any { it.defaultModel == draft.model }) {
+                                    draft.model = preset.defaultModel
+                                }
+                                if (draft.protocol != preset.protocol) invalidateDiscovery()
+                                draft.protocol = preset.protocol
+                            }
+                        },
+                        label = { Text(preset.label ?: stringResource(R.string.models_provider_custom)) },
+                    )
+                }
             }
         }
         val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -1364,27 +1358,50 @@ private fun EndpointConfigFields(
             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             unfocusedBorderColor = NolaColors.hairlineBorder, focusedBorderColor = MaterialTheme.colorScheme.primary,
         )
-        Text(if (isZh) "2. 填写接口地址与密钥" else "2. Endpoint & API Key", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
-        OutlinedTextField(
-            draft.endpoint, ::changeEndpoint, label = { Text(stringResource(R.string.models_base_url)) }, placeholder = { Text("https://api.example.com/v1") },
-            shape = RoundedCornerShape(14.dp), colors = fieldColors, singleLine = true, enabled = !saving, isError = endpointInvalid,
-            supportingText = if (endpointInvalid) ({ Text(stringResource(R.string.models_endpoint_invalid_url)) }) else null,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
-            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
-            modifier = Modifier.fillMaxWidth().testTag("model.setup.endpoint"),
-        )
-        OutlinedTextField(
-            draft.key, { if (draft.key != it) invalidateDiscovery(); draft.key = it }, label = { Text(stringResource(R.string.models_api_key)) },
-            shape = RoundedCornerShape(14.dp), colors = fieldColors, singleLine = true, enabled = !saving,
-            visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = { SecretVisibilityToggle(showApiKey, !saving) { showApiKey = !showApiKey } },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Next),
-            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
-            modifier = Modifier.fillMaxWidth().testTag("model.setup.key"),
-        )
-        Text(if (isZh) "3. 拉取或选择模型" else "3. Discover or Choose Model", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+        Text((if (editing) "" else "2. ") + stringResource(R.string.models_setup_endpoint_title), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+        val credentialFields = remember { BringIntoViewRequester() }
+        LaunchedEffect(keyCleared) {
+            if (keyCleared) {
+                withFrameNanos { }
+                credentialFields.bringIntoView()
+            }
+        }
+        Column(
+            Modifier.fillMaxWidth().bringIntoViewRequester(credentialFields),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                draft.endpoint, ::changeEndpoint, label = { Text(stringResource(R.string.models_base_url)) }, placeholder = { Text("https://api.example.com/v1") },
+                shape = RoundedCornerShape(14.dp), colors = fieldColors, singleLine = true, enabled = !saving, isError = endpointInvalid,
+                supportingText = if (endpointInvalid) ({ Text(stringResource(R.string.models_endpoint_invalid_url)) }) else null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
+                modifier = Modifier.fillMaxWidth().testTag("model.setup.endpoint"),
+            )
+            if (keyCleared) {
+                Text(
+                    stringResource(R.string.models_setup_key_cleared),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("model.setup.keyCleared"),
+                )
+            }
+            OutlinedTextField(
+                draft.key, {
+                    if (draft.key != it) invalidateDiscovery()
+                    keyCleared = false
+                    draft.key = it
+                }, label = { Text(stringResource(R.string.models_api_key)) },
+                shape = RoundedCornerShape(14.dp), colors = fieldColors, singleLine = true, enabled = !saving,
+                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = { SecretVisibilityToggle(showApiKey, !saving) { showApiKey = !showApiKey } },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
+                modifier = Modifier.fillMaxWidth().testTag("model.setup.key"),
+            )
+        }
+        Text((if (editing) "" else "3. ") + stringResource(R.string.models_setup_pick_model), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
         Text(
-            if (isZh) "先点击下方按钮自动拉取该接口支持的模型，或直接点选/手动填写模型 ID。" else "Tap Discover to fetch available models from this endpoint, or enter a model ID directly.",
+            stringResource(R.string.models_setup_discovery_hint),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1408,7 +1425,7 @@ private fun EndpointConfigFields(
                             throw cancelled
                         } catch (e: Exception) {
                             if (!current()) return@launch
-                            discoveryError = e.message?.takeIf { it.isNotBlank() }?.let { "$it · $discoverFailedMsg" } ?: discoverFailedMsg
+                            discoveryError = failureMessageWithDetail(discoverFailedMsg, e, secrets = listOf(targetKey))
                         } finally {
                             if (discoveryJob === currentJob) discovering = false
                         }

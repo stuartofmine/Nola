@@ -39,6 +39,7 @@ struct MacConversationCanvas: View {
     @State private var viewportStore = MacTranscriptViewportStore()
     @State private var scrollTrigger: MacTranscriptScrollTrigger
     @State private var commandError: String?
+    @State private var pendingCommand: UUID?
     @State private var highlightedCommand: String?
     @State private var dismissedCommand: String?
     @State private var slashCommandOutput: (title: String, output: String)?
@@ -91,6 +92,10 @@ struct MacConversationCanvas: View {
                 return true
             case .submit(let cid):
                 guard model.selectedConversationID == cid, model.selectedComposerState.canSend else { return false }
+                if model.draft.hasPrefix("//") {
+                    let shifted = AppleDraftMention.replacing(model.draftMentions(cid), range: NSRange(location: 0, length: 1), with: "")
+                    model.setDraft(String(model.draft.dropFirst()), conversationID: cid, mentions: shifted)
+                }
                 if let prefix = consumeQuoteForSend?(cid), !prefix.isEmpty {
                     let shifted = AppleDraftMention.replacing(model.draftMentions(cid), range: NSRange(location: 0, length: 0), with: prefix)
                     model.setDraft(prefix + model.draft, conversationID: cid, mentions: shifted)
@@ -227,6 +232,9 @@ struct MacConversationCanvas: View {
         }
         .onChange(of: model.selectedComposerState.conversationID) { _, _ in
             pendingExpertReintroduction = nil; expertMentionFailure = nil; commandError = nil
+            pendingCommand = nil
+            slashCommandOutput = nil
+            showsCommandHelp = false
             selectionRange = nil; composing = false; caretRequest = nil
             highlightedCommand = nil; dismissedCommand = nil; highlightedExpertID = nil; dismissedExpertMention = nil
         }
@@ -393,7 +401,7 @@ struct MacConversationCanvas: View {
         if !modelSetupRequired || !model.selectedMessages.isEmpty { modelControls }
         conversationControls
         MacComposerView(
-            toolsetRuntime: model.composerToolsetRuntime, queueIsRemote: model.composerQueueIsRemote,
+            toolsetRuntime: model.modelApplication, queueIsRemote: model.composerQueueIsRemote,
             resolveQueue: { model.composerQueue() }, state: model.selectedComposerState, actions: composerActions,
             composerFocused: composerFocused, focusRequest: composerFocusRequest &+ localComposerFocusRequest,
             isModelConfigured: !modelSetupRequired, leadingControls: leadingComposerControls, trailingControls: trailingComposerControls,
@@ -411,7 +419,7 @@ struct MacConversationCanvas: View {
                 restore: { model.setDraft($0, conversationID: model.selectedComposerState.conversationID, mentions: $1) },
                 pasted: { dismissedExpertMention = $0 }
             ),
-            localCommand: executeCommand, quotedMessage: quotedMessage, onDismissQuote: onDismissQuote
+            localCommand: executeCommand, currentRunID: { model.selectedComposerRunID }, quotedMessage: quotedMessage, onDismissQuote: onDismissQuote
         )
         .overlay(alignment: .topLeading) {
             if commandsVisible {
@@ -539,11 +547,13 @@ struct MacConversationCanvas: View {
         focused && dismissedCommand != draft && !ComposerCommand.candidates(draft).isEmpty
     }
     private var visibleCommandCandidates: [ComposerCommand] {
-        ComposerCommand.candidates((showsCommandHelp && model.draft.isEmpty) ? "/" : model.draft)
+        ComposerCommand.candidates((showsCommandHelp && model.draft.isEmpty) ? "/" : model.draft,
+            running: model.selectedComposerState.isVisiblyRunning,
+            hasConversation: !model.selectedComposerState.conversationID.isEmpty)
     }
     private var commandsVisible: Bool {
-        (showsCommandHelp && composerFocused.wrappedValue)
-            || Self.shouldShowCommandPanel(focused: composerFocused.wrappedValue, dismissedCommand: dismissedCommand, draft: model.draft)
+        composerFocused.wrappedValue && (showsCommandHelp || dismissedCommand != model.draft)
+            && !visibleCommandCandidates.isEmpty
     }
 
     private func completeCommand(_ id: String, executeIfNoArg: Bool = true) {
@@ -576,37 +586,70 @@ struct MacConversationCanvas: View {
     }
 
     private func executeCommand() -> Bool {
-        guard let parsed = ComposerCommand.parse(model.draft) else { return false }
-        let rawDraft = model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let original = model.draft
+        guard let parsed = ComposerCommand.parse(original) else { return false }
+        guard pendingCommand == nil else { return true }
         guard let command = parsed.command else { commandError = ComposerCommand.invalidMessage; return true }
         let convID = model.selectedComposerState.conversationID
+        let running = model.selectedComposerState.isVisiblyRunning
+        if let error = command.validationError(running: running, hasConversation: !convID.isEmpty) {
+            commandError = error
+            return true
+        }
         if command.runsInCore(argument: parsed.argument) {
-            showsCommandHelp = false; commandError = nil; model.setDraft("", conversationID: convID)
+            let ticket = UUID(), runID = model.selectedComposerRunID
+            let revision = model.draftRevision(for: convID)
+            let target = model.composerQueue()
+            pendingCommand = ticket
+            showsCommandHelp = false
+            commandError = nil
+            dismissedCommand = original
             Task { @MainActor in
+                defer { if pendingCommand == ticket { pendingCommand = nil } }
                 do {
-                    let result = try await Task.detached(priority: .userInitiated) {
-                        try MacApplicationPort.shared.executeSlashCommand(conversationID: convID.isEmpty ? nil : convID, input: rawDraft)
-                    }.value
+                    let result: CoreSlashCommandResult
+                    if command == .guide, running, case .local = target, !parsed.argument.isEmpty {
+                        guard let runID else { throw ComposerCommand.GuidanceUnavailable() }
+                        result = try await model.sendGuidance(
+                            conversationID: convID, runID: runID, input: original)
+                    } else {
+                        result = try await target.executeCommand(original, conversationID: convID.isEmpty ? nil : convID)
+                    }
+                    guard pendingCommand == ticket, model.selectedComposerState.conversationID == convID else { return }
                     if !result.ok || result.kind == "error" {
                         commandError = result.output ?? ComposerCommand.invalidMessage
-                    } else if result.kind == "prompt", let prompt = result.prompt, !prompt.isEmpty {
-                        model.setDraft(prompt, conversationID: convID); model.send()
-                    } else if result.kind == "action" {
-                        if let out = result.output, !out.isEmpty { slashCommandOutput = (result.title ?? "/\(command.rawValue)", out) }
-                        if result.action == "new_conversation" { slashCommandOutput = nil; model.newConversation() }
-                        else if result.action == "stop" { _ = model.stopComposerRun(conversationID: convID) }
-                        else if result.action == "steer_now" {
-                            _ = model.stopComposerRun(conversationID: convID)
-                            if let prompt = result.prompt, !prompt.isEmpty { model.setDraft(prompt, conversationID: convID); model.send() }
-                        }
-                    } else if let out = result.output, !out.isEmpty {
-                        slashCommandOutput = (result.title ?? "/\(command.rawValue)", out)
+                        return
                     }
+                    if command == .guide && running && result.kind != "message" { throw ComposerCommand.GuidanceUnavailable() }
+                    let unchanged = model.draftRevision(for: convID) == revision && model.draft.utf8.elementsEqual(original.utf8)
                     if result.stateChanged == true {
-                        model.reloadPersistentData()
-                        if !convID.isEmpty { _ = model.reloadComposerPermissionConfiguration(conversationID: convID) }
+                        if command == .allow { _ = model.reloadComposerPermissionConfiguration(conversationID: convID) }
+                        else if command == .compact { _ = model.refreshCanonicalContextUsage(conversationID: convID) }
+                        else { model.reloadPersistentData() }
                     }
-                } catch { commandError = error.localizedDescription }
+                    if result.kind == "message" {
+                        if unchanged { model.setDraft("", conversationID: convID) }
+                        if let out = result.output, !out.isEmpty { slashCommandOutput = (result.title ?? "/\(command.rawValue)", out) }
+                        return
+                    }
+                    guard unchanged else { return }
+                    if result.kind == "action" && result.action == "new_conversation" {
+                        model.setDraft("", conversationID: convID)
+                        slashCommandOutput = nil
+                        model.newConversation()
+                    } else if result.kind == "prompt" || result.action == "steer_now" {
+                        if result.action == "steer_now", running, model.selectedComposerRunID == runID {
+                            _ = model.stopComposerRun(conversationID: convID)
+                        }
+                        let prompt = result.prompt ?? ""
+                        model.setDraft(prompt, conversationID: convID)
+                        if !prompt.isEmpty && model.selectedComposerState.canSend { model.send() }
+                    } else {
+                        commandError = ComposerCommand.invalidMessage
+                    }
+                } catch {
+                    if pendingCommand == ticket { commandError = error.localizedDescription }
+                }
             }
             return true
         }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { autoArchiveDefault, autoArchiveMax, autoCompactDefault, autoCompactMin, autoCompactMax } from './corePresentationPolicy';
 import type { V2ReasoningEffort } from './v2Chat';
 
 export type SendShortcutMode = 'enter' | 'mod_enter';
@@ -36,8 +37,8 @@ const DEFAULTS: WebAssistantPreferences = {
     fontScale: 'standard',
     defaultExecutionBackend: 'nola',
     defaultReasoningEffort: 'automatic',
-    autoCompactTriggerPercent: 85,
-    conversationAutoArchiveDays: 7,
+    autoCompactTriggerPercent: autoCompactDefault,
+    conversationAutoArchiveDays: autoArchiveDefault,
     groupConversationsByWorkspace: true,
     externalAgentDefaults: {},
 };
@@ -135,15 +136,15 @@ export function readWebPreferences(): WebAssistantPreferences {
             autoCompactTriggerPercent:
                 typeof parsed.autoCompactTriggerPercent === 'number' &&
                 Number.isFinite(parsed.autoCompactTriggerPercent) &&
-                parsed.autoCompactTriggerPercent >= 50 &&
-                parsed.autoCompactTriggerPercent <= 92
+                parsed.autoCompactTriggerPercent >= autoCompactMin &&
+                parsed.autoCompactTriggerPercent <= autoCompactMax
                     ? Math.round(parsed.autoCompactTriggerPercent)
                     : DEFAULTS.autoCompactTriggerPercent,
             conversationAutoArchiveDays:
                 typeof parsed.conversationAutoArchiveDays === 'number' &&
                 Number.isFinite(parsed.conversationAutoArchiveDays) &&
                 parsed.conversationAutoArchiveDays >= 0 &&
-                parsed.conversationAutoArchiveDays <= 365
+                parsed.conversationAutoArchiveDays <= autoArchiveMax
                     ? Math.round(parsed.conversationAutoArchiveDays)
                     : DEFAULTS.conversationAutoArchiveDays,
             groupConversationsByWorkspace:

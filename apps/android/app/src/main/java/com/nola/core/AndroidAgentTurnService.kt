@@ -29,6 +29,7 @@ data class AndroidAgentTurnRequest(
     val attachments: List<ModelAttachment> = emptyList(), val canonicalTurn: AndroidCanonicalTurnDescriptor,
     val recoverExistingRun: Boolean = false, val resultEgressAuthorized: Boolean = false,
     val delegationEnabled: Boolean = false, val planMode: Boolean? = null,
+    val goalInstruction: JsonObject? = null,
 )
 
 class AndroidAgentTurnHandle internal constructor(
@@ -246,16 +247,6 @@ class AndroidAgentTurnService @Inject constructor(
             } else captureModel(selected.model, selected.parameters)
         }
         return selected.copy(client = guarded)
-    }
-
-    internal data class GoalModelAdmission(val selection: JsonObject, val startConfiguration: JsonObject?)
-
-    internal suspend fun goalModelAdmission(
-        owner: String, model: ModelInfo, parameters: ModelParameters, thinking: Boolean,
-        responseStyle: String, start: Boolean, agentMode: Boolean, permissionMode: AndroidAgentPermissionMode,
-    ): GoalModelAdmission {
-        val inv = prepareInvocation(captureModel(model, parameters), thinking)
-        return GoalModelAdmission(buildJsonObject { for (k in listOf("primary", "generation", "output_admission")) put(k, inv.getValue(k)) }, null)
     }
 
     private fun prepareInvocation(model: AndroidTurnModelSnapshot, thinking: Boolean): JsonObject {

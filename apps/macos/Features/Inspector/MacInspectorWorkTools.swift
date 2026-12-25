@@ -331,7 +331,21 @@ struct MacInspectorReviewView: View {
     @State private var retry = 0
     private var owner: String { (model.selectedConversationID ?? "") + "/" + model.effectiveWorkspaceURL.path }
 
-    init(model: MacWorkspaceModel, openReview: @escaping (URL) -> Void) {
+    @ViewBuilder
+    private func reviewActions(_ repository: URL) -> some View {
+        Button(String(localized: "Open Full Review")) { openReview(repository) }
+        if let openWorktrees, model.workspaceURL != nil {
+            Button { openWorktrees(repository) } label: {
+                Label(String(localized: "Worktree Fanout"), systemImage: "arrow.triangle.branch")
+            }
+            .accessibilityIdentifier("workspace.worktreeFanout")
+        }
+    }
+
+    private let openWorktrees: ((URL) -> Void)?
+
+    init(model: MacWorkspaceModel, openWorktrees: ((URL) -> Void)?, openReview: @escaping (URL) -> Void) {
+        self.openWorktrees = openWorktrees
         self.model = model
         self.openReview = openReview
         let initialOwner = (model.selectedConversationID ?? "") + "/" + model.effectiveWorkspaceURL.path
@@ -362,11 +376,7 @@ struct MacInspectorReviewView: View {
                         Label(String(localized: "Workspace Files"), systemImage: "folder").lineLimit(1)
                     }
                     Spacer()
-                    if let snapshot {
-                        Button(String(localized: "Open Full Review")) { openReview(snapshot.repositoryURL) }
-                            .buttonStyle(MacActionButtonStyle())
-                            .controlSize(.small)
-                    } else if isNotRepository {
+                    if isNotRepository {
                         Button {
                             NSWorkspace.shared.open(model.effectiveWorkspaceURL)
                         } label: {
@@ -378,6 +388,14 @@ struct MacInspectorReviewView: View {
                     }
                     Button { retry += 1 } label: { Image(systemName: "arrow.clockwise").frame(width: 32, height: 32) }
                         .buttonStyle(MacPressFeedbackButtonStyle()).help(String(localized: "Refresh")).accessibilityLabel(String(localized: "Refresh"))
+                }
+                if let snapshot {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { reviewActions(snapshot.repositoryURL) }.fixedSize()
+                        VStack(alignment: .leading, spacing: 6) { reviewActions(snapshot.repositoryURL) }
+                    }
+                    .buttonStyle(MacActionButtonStyle())
+                    .controlSize(.small)
                 }
                 if loading && snapshot == nil && !isNotRepository { ProgressView() }
                 if isNotRepository {

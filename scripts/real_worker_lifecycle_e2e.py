@@ -46,10 +46,10 @@ def main(root):
     host = "http://127.0.0.1:" + port
     token = secrets.token_hex(24)
 
-    def api(path, body=None):
+    def api(path, body=None, method=None, bearer=token):
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(host + "/api/" + path, data, {
-            "Authorization": "Bearer " + token, "Content-Type": "application/json"})
+            "Authorization": "Bearer " + bearer, "Content-Type": "application/json"}, method=method)
         with urllib.request.urlopen(req, timeout=6) as response:
             return json.load(response)
 
@@ -59,8 +59,8 @@ def main(root):
         except OSError:
             return False
 
-    def submit(command):
-        return api("verify/runs", {"repo_root": str(repo), "specs": [{
+    def submit(command, conversation_id="default"):
+        return api("verify/runs", {"repo_root": str(repo), "conversation_id": conversation_id, "specs": [{
             "mode": "deterministic_job", "access": "read_only", "target_os": system,
             "subtask_id": "lifecycle", "command": command}]})["run"]["run_id"]
 
@@ -96,7 +96,9 @@ def main(root):
                 assert child.returncode == 0, child.stderr
                 return json.loads(child.stdout)
             assert not manage("status")["installed"]
-            assert manage("preview", payload)["slots"] == 2
+            preview = manage("preview", payload)
+            assert preview["slots"] == 2 and not preview["installed"]
+            assert not manage("status")["installed"]
             manage("preview", dict(payload, code=str((int(payload["code"])+1)%100000000).zfill(8)), True)
             manage("preview",dict(payload,address="127.0.0.1:42 ; touch bad"), True)
             manage("install", dict(payload, fingerprint="0"*64), True)
@@ -129,14 +131,20 @@ def main(root):
                 invitation = api("verify/tokens", {"node_id": "limits", "os": system,
                     "pairing_method":"code_v1","runner_protocol":2,"model_source":"host"})
                 return dict(payload, code=invitation["code"]), invitation["record"]["token_id"]
-            limited, _ = new_invite()
+            limited, replaced_id = new_invite()
             for offset in range(1,6):
                 manage("preview", dict(limited, code=str((int(limited["code"])+offset)%100000000).zfill(8)), True)
             manage("preview", limited, True)
             revoked, invitation_id = new_invite()
+            records = api("verify/tokens")["pairings"]
+            assert [r["token_id"] for r in records if not r["bound"]] == [invitation_id]
+            assert any(r["bound"] and r["node_id"] == "service" for r in records)
+            assert api("verify/tokens/" + replaced_id + "/revoke", {})["ok"]
             assert manage("preview", revoked)["source"] == "host"
             api("verify/tokens/" + invitation_id + "/revoke", {})
             manage("preview", revoked, True)
+            assert api("verify/tokens/" + invitation_id + "/revoke", {})["ok"]
+            assert all(row["bound"] for row in api("verify/tokens")["pairings"])
             print("launchd pairing, lifecycle, attempt cap, revocation and real job OK", flush=True)
         worker_token = api("verify/tokens", {"node_id": "runner-test", "os": system,
                                               "allowed_caps": ["default"]})["token"]
@@ -145,15 +153,40 @@ def main(root):
                                   env=dict(env, NOLA_WORKER_TOKEN=worker_token,
                                            OPENAI_API_KEY="test-do-not-inherit"))
         try:
-            wait_for(lambda: api("verify/nodes")["nodes"])
-            for action in ("kill-runner", "cancel", "kill-supervisor"):
-                run_id = submit("sleep 60 & wait")
+            wait_for(lambda: any(n["node_id"] == "runner-test" and n["online"] for n in api("verify/nodes")["nodes"]))
+            for action in ("kill-runner", "cancel", "delete-conversation", "kill-supervisor"):
+                created = api("chat/conversations", {"title": action})
+                owner = created.get("id") or created.get("conversation", created.get("session"))["id"]
+                run_id = submit("sleep 60 & wait", owner)
                 group = wait_for(lambda: active_group(worker))
                 path = "verify/runs/" + run_id
+                job = api(path)["jobs"][0]
+                scoped = api("verify/runs?conversation_id=" + owner)["runs"]
+                assert len(scoped) == 1 and scoped[0]["jobs"][0]["job_id"] == job["job_id"]
+                nodes = api("verify/nodes")
+                executing = next(node for node in nodes["nodes"] if node["node_id"] == "runner-test")
+                assert nodes["host"]["active_jobs"] == 1 and executing["active_job_count"] == 1
+                assert executing["active_jobs"][0]["run_id"] == run_id
                 if action == "kill-runner":
                     os.kill(group, signal.SIGKILL)
                 elif action == "cancel":
                     api(path + "/cancel", {})
+                    heartbeat = api("workers/heartbeat", {"max_slots": 1, "busy_slots": 1}, bearer=worker_token)
+                    assert job["job_id"] in heartbeat["cancel_job_ids"]
+                    assert api("verify/nodes")["host"]["active_jobs"] == 0
+                elif action == "delete-conversation":
+                    queued = submit("cat hello.txt", owner)
+                    assert api("verify/runs/" + queued)["jobs"][0]["status"] == "queued"
+                    assert api("chat/conversations/" + owner, method="DELETE")["deleted"]
+                    assert api("verify/nodes")["host"]["active_jobs"] == 0
+                    for record in api("verify/runs?conversation_id=" + owner)["runs"]:
+                        assert record["run"]["phase"] == "CANCELLED"
+                        assert record["jobs"][0]["status"] == "cancelled"
+                    try:
+                        submit("cat hello.txt", owner)
+                        raise AssertionError("A deleted conversation must not accept new work")
+                    except urllib.error.HTTPError as error:
+                        assert error.code == 404
                 else:
                     worker.kill()
                     worker.wait(6)

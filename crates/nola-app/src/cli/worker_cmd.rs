@@ -4,11 +4,12 @@
 //! `<work-dir>/slots/slot-<id>/<attempt>/repo`, scrubs subprocess secrets via `clean_subprocess_env`,
 //! renews leases & handles remote cancellation, and uploads artifacts & results.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -173,16 +174,33 @@ fn parse_worker_args(args: &[String]) -> Result<WorkerCliConfig, String> {
     })
 }
 
-struct BusySlotGuard(Arc<AtomicUsize>);
-impl BusySlotGuard {
-    fn acquire(counter: &Arc<AtomicUsize>) -> Self {
-        counter.fetch_add(1, Ordering::AcqRel);
-        Self(Arc::clone(counter))
+struct ActiveJob {
+    id: String,
+    cancelled: Arc<AtomicBool>,
+}
+
+// The heartbeat and lease renewal share the same cancellation flag. Slot
+// ownership ends with the attempt, including early exits and runner failures.
+type ActiveSlots = Mutex<BTreeMap<usize, ActiveJob>>;
+
+struct BusySlotGuard<'a> {
+    slots: &'a ActiveSlots,
+    slot_id: usize,
+}
+
+impl<'a> BusySlotGuard<'a> {
+    fn acquire(slots: &'a ActiveSlots, slot_id: usize, id: &str, cancelled: &Arc<AtomicBool>) -> Self {
+        slots.lock().unwrap_or_else(|e| e.into_inner()).insert(slot_id, ActiveJob {
+            id: id.to_owned(),
+            cancelled: Arc::clone(cancelled),
+        });
+        Self { slots, slot_id }
     }
 }
-impl Drop for BusySlotGuard {
+
+impl Drop for BusySlotGuard<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        self.slots.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.slot_id);
     }
 }
 
@@ -212,7 +230,7 @@ fn run_supervisor(mut cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) -> Resul
     }
     #[cfg(unix)]
     reap_abandoned_attempts(&cfg.work_dir);
-    let active_slots = Arc::new(AtomicUsize::new(0));
+    let active_slots = Arc::new(ActiveSlots::default());
 
     #[cfg(unix)]
     if cfg.health.is_none() {
@@ -231,16 +249,26 @@ fn run_supervisor(mut cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) -> Resul
     let hb_cfg = cfg.clone();
     let hb_handle = std::thread::spawn(move || {
         let mut last = Instant::now();
+        let mut reported = 0;
         while !hb_stop.load(Ordering::Acquire) {
-            std::thread::sleep(Duration::from_millis(250));
-            if hb_stop.load(Ordering::Acquire) {
-                break;
+            std::thread::park_timeout(Duration::from_millis(250));
+            if hb_stop.load(Ordering::Acquire) { break; }
+            let busy = hb_active.lock().unwrap_or_else(|e| e.into_inner()).len();
+            let interval = if busy != reported { 1_000 } else { HEARTBEAT_INTERVAL_MS };
+            if last.elapsed() < Duration::from_millis(interval) { continue; }
+            // Never hold the slot registry while waiting for the network.
+            if let Ok(reply) = send_heartbeat(&hb_client, &hb_cfg, busy) {
+                reported = busy;
+                if let Some(ids) = reply["cancel_job_ids"].as_array().filter(|ids| !ids.is_empty()) {
+                    let slots = hb_active.lock().unwrap_or_else(|e| e.into_inner());
+                    for job in slots.values() {
+                        if ids.iter().any(|id| id.as_str() == Some(&job.id)) {
+                            job.cancelled.store(true, Ordering::Release);
+                        }
+                    }
+                }
             }
-            if last.elapsed() >= Duration::from_millis(HEARTBEAT_INTERVAL_MS) {
-                let busy = hb_active.load(Ordering::Acquire);
-                let _ = send_heartbeat(&hb_client, &hb_cfg, busy);
-                last = Instant::now();
-            }
+            last = Instant::now();
         }
     });
 
@@ -280,6 +308,7 @@ fn run_supervisor(mut cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) -> Resul
     };
 
     stop_flag.store(true, Ordering::Release);
+    hb_handle.thread().unpark();
     let _ = hb_handle.join();
     result.map(|()| 0)
 }
@@ -288,7 +317,7 @@ fn run_slot_loop(
     client: &Client,
     cfg: &WorkerCliConfig,
     slot_id: usize,
-    active_slots: &Arc<AtomicUsize>,
+    active_slots: &ActiveSlots,
     stop_flag: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     while !stop_flag.load(Ordering::Acquire) {
@@ -326,6 +355,7 @@ fn send_heartbeat(
     let url = format!("{}/api/workers/heartbeat", cfg.host);
     let resp = client
         .post(&url)
+        .timeout(Duration::from_secs(5))
         .bearer_auth(&cfg.token)
         .json(&json!({
             "capabilities": cfg.caps,
@@ -389,7 +419,8 @@ fn download_and_checkout_bundle(
     epoch: u64,
     slot_dir: &Path,
 ) -> Result<PathBuf, String> {
-    let bundle_path = slot_dir.join("snapshot.bundle");
+    const BUNDLE_NAME: &str = "snapshot.bundle";
+    let bundle_path = slot_dir.join(BUNDLE_NAME);
     let repo_dir = slot_dir.join("repo");
     fs::create_dir_all(slot_dir).map_err(|e| e.to_string())?;
 
@@ -419,7 +450,9 @@ fn download_and_checkout_bundle(
         let _ = run_git_local(&repo_dir, &["config", "core.longpaths", "true"]);
     }
 
-    let bundle_str = bundle_path.to_string_lossy().to_string();
+    // Both Git commands run with -C repo. A verbatim Windows path (\\?\C:\...)
+    // in the fetch URL position can be interpreted as an SSH remote.
+    let bundle_str = format!("../{BUNDLE_NAME}");
     let fetch_ref =
         resolve_bundle_head_ref(&repo_dir, &bundle_str).unwrap_or_else(|| "HEAD".to_string());
     run_git_local(&repo_dir, &["fetch", "--force", &bundle_str, &fetch_ref])?;
@@ -515,7 +548,7 @@ fn renew_during_job(
         let start = Instant::now();
         let mut last_renew = start;
         while !renew_done.load(Ordering::Acquire) {
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::park_timeout(Duration::from_millis(250));
             if renew_done.load(Ordering::Acquire) {
                 break;
             }
@@ -616,10 +649,9 @@ fn execute_slot_job(
     cfg: &WorkerCliConfig,
     slot_id: usize,
     job: &Value,
-    active_slots: &Arc<AtomicUsize>,
+    active_slots: &ActiveSlots,
     stop: &AtomicBool,
 ) -> Result<(), String> {
-    let _busy = BusySlotGuard::acquire(active_slots);
     let is_model = job["command"].is_null() && job["model_source"].is_string();
     if (cfg.tasks == "models" && !is_model) || (cfg.tasks == "commands" && is_model) {
         return Err("Task exceeds local worker permissions".into());
@@ -642,6 +674,7 @@ fn execute_slot_job(
         Some(lease),
         timeout + Duration::from_secs(120),
     );
+    let _busy = BusySlotGuard::acquire(active_slots, slot_id, id, &cancelled);
     let result = (|| {
         if job["target_os"] != "any" && job["target_os"] != cfg.os {
             return Err("Worker OS mismatch".to_owned());
@@ -694,6 +727,7 @@ fn execute_slot_job(
         Ok(result)
     })();
     done.store(true, Ordering::Release);
+    renewal.thread().unpark();
     let _ = renewal.join();
     if cancelled.load(Ordering::Acquire) {
         return Ok(());

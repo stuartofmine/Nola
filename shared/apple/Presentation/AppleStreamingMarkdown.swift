@@ -630,12 +630,18 @@ nonisolated enum AppleStreamingRevealTiming {
 
 struct AppleInlineAppendRevealState {
     struct Segment { let id: UUID; let range: Range<Int>; let startedAt: Date }
-    var text: String; var segments: [Segment]; var hasStreamed: Bool; var completedAt: Date?
+    private(set) var text: String
+    private var characterCount: Int
+    var segments: [Segment]
+    var hasStreamed: Bool
+    var completedAt: Date?
     init(text: String, streaming: Bool, visiblePrefixCount: Int = 0, at now: Date) {
         self.text = text; hasStreamed = streaming
-        let start = min(text.count, max(0, visiblePrefixCount))
-        let boundedStart = max(start, text.count - AppleStreamingRevealTiming.maximumAnimatedCharacters)
-        segments = streaming && boundedStart < text.count ? [Segment(id: UUID(), range: boundedStart..<text.count, startedAt: now)] : []
+        let count = text.count
+        characterCount = count
+        let start = min(count, max(0, visiblePrefixCount))
+        let boundedStart = max(start, count - AppleStreamingRevealTiming.maximumAnimatedCharacters)
+        segments = streaming && boundedStart < count ? [Segment(id: UUID(), range: boundedStart..<count, startedAt: now)] : []
     }
     func updating(text newText: String, streaming: Bool, at now: Date) -> Self {
         var result = self
@@ -644,12 +650,20 @@ struct AppleInlineAppendRevealState {
         if streaming { result.completedAt = nil }
         else if result.hasStreamed && result.completedAt == nil { result.completedAt = now }
         if let completed = result.completedAt, now.timeIntervalSince(completed) >= AppleStreamingRevealTiming.completionDuration { result.segments = [] }
-        guard newText != text else { return result }
-        result.text = newText
-        guard newText.hasPrefix(text) else { result.segments = []; return result }
-        if result.hasStreamed, newText.count > text.count {
-            result.segments.append(.init(id: UUID(), range: text.count..<newText.count, startedAt: now))
-            let floor = max(0, newText.count - AppleStreamingRevealTiming.maximumAnimatedCharacters)
+        switch AuthoritativeTextReconciliation.reconcile(authoritative: newText, accepted: text) {
+        case .unchanged: return result
+        case .replace:
+            result.text = newText
+            result.characterCount = newText.count
+            result.segments = []
+            return result
+        case .append(let suffix):
+            result.text = newText
+            result.characterCount += suffix.count
+        }
+        if result.hasStreamed {
+            result.segments.append(.init(id: UUID(), range: characterCount..<result.characterCount, startedAt: now))
+            let floor = max(0, result.characterCount - AppleStreamingRevealTiming.maximumAnimatedCharacters)
             result.segments = result.segments.suffix(128).compactMap { seg in
                 seg.range.upperBound > floor ? Segment(id: seg.id, range: max(floor, seg.range.lowerBound)..<seg.range.upperBound, startedAt: seg.startedAt) : nil
             }

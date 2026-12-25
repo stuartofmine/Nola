@@ -1,3 +1,5 @@
+import { ApiError } from './api';
+
 export interface WorkspaceFileEntry {
     path: string;
     size: number;
@@ -9,6 +11,7 @@ export interface WorkspaceReview {
     isGitRepository: boolean;
     isSessionSandbox: boolean;
     truncated: boolean;
+    failed: boolean;
     entries: {path: string; index: string; worktree: string}[];
     files: WorkspaceFileEntry[];
     staged: {text: string | null; failed: boolean};
@@ -31,6 +34,7 @@ export function parseWorkspaceReview(value: unknown, host: string, conversation:
             isGitRepository: false,
             isSessionSandbox,
             truncated: value.truncated,
+            failed: Boolean(value.error),
             entries: [],
             files,
             staged: {text: null, failed: false},
@@ -53,10 +57,37 @@ export function parseWorkspaceReview(value: unknown, host: string, conversation:
         root: value.workspace_root,
         isGitRepository: true,
         isSessionSandbox,
-        truncated: review.inventory.truncated,
+        truncated: value.truncated === true || review.inventory.truncated
+            || (object(review.staged) && review.staged.truncated === true)
+            || (object(review.unstaged) && review.unstaged.truncated === true),
+        failed: Boolean(review.inventory.error || value.error),
         entries,
         files: [],
         staged: diff(review.staged),
         unstaged: diff(review.unstaged),
     };
+}
+
+// Keep provider output and Git diagnostics out of translated UI labels.
+export function workspaceErrorKey(error: unknown, fallback = 'chatInspector.reviewUnavailable'): string {
+    if (!(error instanceof ApiError)) return fallback;
+    switch (error.code) {
+        case 'workspace_busy': return 'chatInspector.workspaceBusy';
+        case 'workspace_repository_root_required': return 'chatInspector.workspaceRootRequired';
+        case 'workspace_no_changes': return 'chatInspector.workspaceNoChanges';
+        case 'workspace_no_matching_undo': return 'chatInspector.workspaceNoStash';
+        case 'workspace_has_changes':
+        case 'dirty_working_tree':
+        case 'dirty_worktree': return 'chatInspector.workspaceHasChanges';
+        case 'workspace_head_changed': return 'chatInspector.workspaceHeadChanged';
+        case 'workspace_restored_stash_retained': return 'chatInspector.workspaceStashRetained';
+        case 'workspace_escape':
+        case 'path_outside_workspace': return 'chatInspector.workspaceEscape';
+        case 'workspace_unavailable':
+        case 'conversation_not_found': return 'chatInspector.workspaceUnavailable';
+        case 'integration_conflict': return 'chatInspector.integrationConflict';
+        case 'git_identity_missing': return 'chatInspector.gitIdentityMissing';
+        case 'worktree_locked': return 'chatInspector.worktreeLocked';
+        default: return fallback;
+    }
 }

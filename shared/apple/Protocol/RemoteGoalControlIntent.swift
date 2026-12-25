@@ -38,8 +38,18 @@ nonisolated public struct AppleGoalControlIntent: Codable, Equatable, Sendable {
     public let expected_host_id: String
     public let conversation_id: String
     public let control: AppleGoalControl
-    public init(hostID: String, conversationID: String, control: AppleGoalControl) {
+    public let expected_source_store_epoch: String?
+
+    public init(hostID: String, conversationID: String, control: AppleGoalControl, expectedSourceStoreEpoch: String? = nil) {
         expected_host_id = hostID; conversation_id = conversationID; self.control = control
+        expected_source_store_epoch = expectedSourceStoreEpoch
+    }
+
+    public func bound(to epoch: String?) throws -> Self {
+        if let original = expected_source_store_epoch, original != epoch || original.isEmpty {
+            throw AppleGoalControlOutbox.Failure.invalidResponse
+        }
+        return .init(hostID: expected_host_id, conversationID: conversation_id, control: control, expectedSourceStoreEpoch: epoch)
     }
 }
 nonisolated public struct AppleGoalDraft: Codable, Equatable, Sendable {
@@ -79,14 +89,22 @@ public actor AppleGoalControlOutbox {
     public enum Failure: LocalizedError {
         case invalidIntent, invalidResponse, unresolvedPrevious, inFlight, unconfirmed(String), rejected(String)
         public var errorDescription: String? {
+            let suffix: String
             switch self {
-            case .invalidIntent: "Invalid Goal control identity."
-            case .invalidResponse: "Goal confirmation does not match this Host and conversation."
-            case .unresolvedPrevious: "An earlier Goal action is unconfirmed. Retry the saved action first."
-            case .inFlight: "This Goal action is already being confirmed."
-            case .unconfirmed(let reason): "Goal action is unconfirmed: \(reason)"
-            case .rejected(let reason): reason
+            case .invalidIntent: suffix = "invalid"
+            case .invalidResponse: suffix = "owner"
+            case .unresolvedPrevious: suffix = "previous"
+            case .inFlight: suffix = "in_flight"
+            case .unconfirmed(let reason), .rejected(let reason):
+                switch reason {
+                case "goal_host_default_unavailable": suffix = "model"
+                case "goal_revision_conflict", "goal_already_active", "idempotency_conflict": suffix = "conflict"
+                case "invalid_goal_schedule": suffix = "future"
+                case "goal_ownership_mismatch", "source_store_epoch_mismatch", "host_identity_mismatch": suffix = "owner"
+                default: suffix = "unconfirmed"
+                }
             }
+            return NSLocalizedString("goal.feedback." + suffix, tableName: "ConversationInspector", comment: "Goal action status")
         }
     }
     private func file(hostID: String, conversationID: String) throws -> URL {
@@ -148,9 +166,10 @@ public actor AppleGoalControlOutbox {
         return true
     }
     public func reconcile(hostID: String, conversationID: String,
-        appliedOperations: [String: AppleGoalOperation]) throws -> Bool {
+        appliedOperations: [String: AppleGoalOperation], expectedSourceStoreEpoch: String? = nil) throws -> Bool {
         guard let saved = try pending(hostID: hostID, conversationID: conversationID),
               let operation = appliedOperations[saved.control.operationId] else { return false }
+        if let original = saved.expected_source_store_epoch, original != expectedSourceStoreEpoch { return false }
         guard operation.isValid else { throw Failure.invalidResponse }
         if let reason = operation.rejection {
             try FileManager.default.removeItem(at: file(hostID: hostID, conversationID: conversationID))

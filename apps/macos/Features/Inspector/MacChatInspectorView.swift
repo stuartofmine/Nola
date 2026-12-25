@@ -126,6 +126,7 @@ struct MacChatInspector: View {
     private let participants: [MacInspectorParticipant]
     private let canReadLocalFiles: Bool
     private let inspectFile: (MacCodeReference) -> Void
+    private let openWorktrees: ((URL) -> Void)?
     private let openReview: (URL) -> Void
     @State private var dataRegistry: MacDataSourceRegistry
     @State private var platformData: MacPlatformDataService
@@ -151,6 +152,7 @@ struct MacChatInspector: View {
         expertHistory: AnyView = AnyView(EmptyView()),
         canReadLocalFiles: Bool = false,
         inspectFile: @escaping (MacCodeReference) -> Void = { _ in },
+        openWorktrees: ((URL) -> Void)? = nil,
         openReview: @escaping (URL) -> Void = { _ in }
     ) {
         self.model = model
@@ -162,6 +164,7 @@ struct MacChatInspector: View {
         self.participants = participants
         self.canReadLocalFiles = canReadLocalFiles
         self.inspectFile = inspectFile
+        self.openWorktrees = openWorktrees
         self.openReview = openReview
         _dataRegistry = State(initialValue: dependencies.dataRegistry)
         _platformData = State(initialValue: dependencies.platformData)
@@ -258,7 +261,7 @@ struct MacChatInspector: View {
         case .artifacts:
             MacInspectorArtifactsView(model: model, canReadLocalFiles: canReadLocalFiles, inspectFile: inspectFile)
             inspectorDivider
-            MacInspectorReviewView(model: model, openReview: openReview)
+            MacInspectorReviewView(model: model, openWorktrees: openWorktrees, openReview: openReview)
         case .context:
             MacInspectorContextSummaryView(model: model)
             if let owner = model.selectedConversationID, model.selectedConversation?.botId != nil {

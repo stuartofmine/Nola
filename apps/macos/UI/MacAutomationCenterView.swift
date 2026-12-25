@@ -411,11 +411,11 @@ private enum MacAutomationCapabilityDomain: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .files: return autoText("Files")
-        case .shell: return autoText("Shell")
-        case .network: return autoText("Network")
-        case .mcp: return autoText("MCP")
-        case .browserDesktop: return autoText("Browser & Desktop")
+        case .files: return autoText("automation.access.files")
+        case .shell: return autoText("automation.access.shell")
+        case .network: return autoText("automation.access.network")
+        case .mcp: return autoText("automation.access.mcp")
+        case .browserDesktop: return autoText("automation.access.browser")
         }
     }
     var symbol: String {
@@ -583,7 +583,7 @@ private struct MacAutomationEditor: View {
                     }
                 }
                 if frequency.needsTime { DatePicker(autoText("Time"), selection: $time, displayedComponents: .hourAndMinute) }
-                if frequency == .customCron { TextField(autoText("5-field Cron expression"), text: $cron, prompt: Text("*/10 * * * *")) }
+                if frequency == .customCron { TextField(autoText("5-field Cron expression"), text: $cron, prompt: Text(verbatim: "*/10 * * * *")) }
                 if frequency == .manual || format == .webhook {
                     Text(autoText("External systems can trigger via POST /api/automations/{id}/trigger.")).font(.caption).foregroundStyle(.secondary)
                 }

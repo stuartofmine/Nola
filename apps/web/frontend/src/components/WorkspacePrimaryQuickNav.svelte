@@ -43,15 +43,15 @@
 <nav class="primary-quick-nav" class:compact aria-label={t($locale, 'shell.quickNav.label')}>
     <a
         href="/bots"
-        title={$locale.startsWith('zh') ? 'Bot（长期智能体）' : 'Bots'}
-        aria-label={$locale.startsWith('zh') ? 'Bot（长期智能体）' : 'Bots'}
+        title={t($locale, 'botEditor.title')}
+        aria-label={t($locale, 'botEditor.title')}
         aria-current={isBotsActive ? 'page' : undefined}
         data-testid="quick-nav-bots"
         onpointerenter={() => warmRoute('/bots')}
         onclick={event => handleLinkClick(event, '/bots')}
     >
         <PrototypeIcon name="person" size={16} />
-        {#if !compact}<span>{$locale.startsWith('zh') ? 'Bot' : 'Bots'}</span>{/if}
+        {#if !compact}<span>{t($locale, 'botEditor.title')}</span>{/if}
     </a>
     <a
         href="/models"

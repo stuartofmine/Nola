@@ -65,7 +65,7 @@ impl BotDocKind {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotRecord {
     pub id: String,
     pub name: String,
@@ -144,19 +144,22 @@ pub fn default_bot_workspace_path(bots_root: &Path, bot_id: &str, name: &str) ->
         .chars()
         .take(32)
         .collect();
-    let id_suffix: String = bot_id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(16)
-        .collect();
-    let folder = if slug.is_empty() {
-        format!("bot-{}", if id_suffix.is_empty() { "default" } else { &id_suffix })
-    } else if id_suffix.is_empty() {
-        slug
-    } else {
-        format!("{slug}-{id_suffix}")
-    };
+    let id_suffix = workspace_id_suffix(bot_id);
+    let prefix = if slug.is_empty() { "bot" } else { &slug };
+    let folder = format!("{prefix}-{id_suffix}");
     bots_root.join(folder)
+}
+
+fn workspace_id_suffix(bot_id: &str) -> String {
+    // Long, non-ASCII and case-sensitive IDs must not collide on a
+    // case-insensitive volume. Existing records keep their stored v2 paths.
+    if !bot_id.is_empty() && bot_id.len() <= 16 &&
+        bot_id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_')) {
+        bot_id.to_owned()
+    } else {
+        use sha2::{Digest, Sha256};
+        hex::encode(&Sha256::digest(bot_id.as_bytes())[..10])
+    }
 }
 
 fn initial_soul_md(name: &str, description: &str) -> String {
@@ -200,7 +203,7 @@ fn initial_memory_md(name: &str) -> String {
     )
 }
 
-fn ensure_regular_or_missing(path: &Path) -> Result<(), String> {
+fn regular_document_exists(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
@@ -209,76 +212,149 @@ fn ensure_regular_or_missing(path: &Path) -> Result<(), String> {
             if !meta.file_type().is_file() {
                 return Err(format!("refusing non-regular bot document: {}", path.display()));
             }
-            Ok(())
+            Ok(true)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("failed to inspect {}: {e}", path.display())),
     }
 }
 
-/// Ensure a Bot has a writable workspace directory and seeded docs.
-/// If the stored `workspace_path` is stale or unwritable (for example after an iOS app
-/// container UUID changes across installs/rebuilds), automatically relocate into `bots_root`
-/// and persist the healed path back to the store.
+/// Resolve a moved app container only when the old directory is absent and
+/// its managed counterpart actually exists. A bad file or a permission error
+/// must never cause a Bot to switch to a new, empty memory directory.
+pub fn existing_bot_workspace(bots_root: &Path, bot: &BotRecord) -> Result<PathBuf, String> {
+    let current = Path::new(&bot.workspace_path);
+    if !current.as_os_str().is_empty() && workspace_exists(current)? {
+        return Ok(current.to_owned());
+    }
+    if current.parent().and_then(Path::file_name) == Some(std::ffi::OsStr::new("bots")) {
+        let target = default_bot_workspace_path(bots_root, &bot.id, &bot.name);
+        if let Some(leaf) = current.file_name() {
+            // A renamed Bot keeps its original directory when a mobile
+            // container UUID changes. Preserve pre-existing v2 folder names.
+            let moved = bots_root.join(leaf);
+            let old_suffix = bot.id.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .take(16).collect::<String>();
+            let suffix = workspace_id_suffix(&bot.id);
+            let owned = leaf.to_str().is_some_and(|name| {
+                (!old_suffix.is_empty() && name.ends_with(&format!("-{old_suffix}"))) ||
+                    name.ends_with(&format!("-{suffix}"))
+            });
+            if owned && moved != current && workspace_exists(&moved)? {
+                return Ok(moved);
+            }
+        }
+        if target != current && workspace_exists(&target)? {
+            return Ok(target);
+        }
+    }
+    Err(format!("bot workspace is unavailable: {}", current.display()))
+}
+
+fn workspace_exists(workspace: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(workspace) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => Ok(true),
+        Ok(_) => Err(format!("refusing invalid bot workspace: {}", workspace.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("failed to inspect bot workspace {}: {e}", workspace.display())),
+    }
+}
+
 pub fn ensure_writable_bot_workspace(
     store: &Store,
     bots_root: &Path,
     bot: &mut BotRecord,
 ) -> Result<PathBuf, String> {
-    let trimmed = bot.workspace_path.trim();
-    if !trimmed.is_empty() {
-        let current = PathBuf::from(trimmed);
-        if ensure_bot_workspace_files(&current, &bot.name, &bot.description).is_ok() {
-            return Ok(current);
-        }
+    let resolved = existing_bot_workspace(bots_root, bot)?;
+    // Opening an existing workspace must not re-seed documents removed by
+    // the user. In particular, absence is the empty base for an editor CAS.
+    validate_workspace_documents(&resolved)?;
+    if resolved != Path::new(&bot.workspace_path) {
+        let moved = resolved.to_string_lossy().into_owned();
+        *bot = store.with_write_tx(|tx| {
+            let mut current = tx.get_module_record::<BotRecord>(KIND_BOT, &bot.id)?
+                .filter(|row| row == bot)
+                .ok_or_else(|| nola_store::StoreError::Conflict("Bot workspace changed".into()))?;
+            // Relocation changes the container, not the logical settings the
+            // user loaded. Do not invalidate a companion settings save.
+            current.workspace_path = moved;
+            tx.put_module_record(KIND_BOT, &current.id, &current)?;
+            Ok(current)
+        }).map_err(|e| e.to_string())?;
     }
-    let relocated = default_bot_workspace_path(bots_root, &bot.id, &bot.name);
-    ensure_bot_workspace_files(&relocated, &bot.name, &bot.description)?;
-    let relocated_str = relocated.to_string_lossy().into_owned();
-    if bot.workspace_path != relocated_str {
-        bot.workspace_path = relocated_str;
-        bot.updated_at_ms = now_ms();
-        let _ = store.put_module_record(KIND_BOT, &bot.id, bot);
-    }
-    Ok(relocated)
+    Ok(resolved)
 }
 
-/// Create the Bot's dedicated workspace directory and seed missing `soul.md`, `agents.md`,
-/// and `memory.md` files without overwriting any existing user/bot content.
+fn validate_workspace_documents(workspace: &Path) -> Result<Vec<BotDocKind>, String> {
+    let mut missing = Vec::new();
+    for kind in [BotDocKind::Soul, BotDocKind::Agents, BotDocKind::Memory] {
+        if !regular_document_exists(&workspace.join(kind.filename()))? {
+            missing.push(kind);
+        }
+    }
+    Ok(missing)
+}
+
+/// Never overwrite an existing document, including empty user edits. Validate
+/// all three paths before seeding so a rejected workspace is left untouched.
 pub fn ensure_bot_workspace_files(
     workspace: &Path,
     name: &str,
     description: &str,
 ) -> Result<(), String> {
-    fs::create_dir_all(workspace)
-        .map_err(|e| format!("failed to create bot workspace {}: {e}", workspace.display()))?;
-
-    let seeds: [(&str, String); 3] = [
-        (BOT_DOC_SOUL, initial_soul_md(name, description)),
-        (BOT_DOC_AGENTS, initial_agents_md(name)),
-        (BOT_DOC_MEMORY, initial_memory_md(name)),
-    ];
-    for (filename, content) in seeds {
-        let path = workspace.join(filename);
-        ensure_regular_or_missing(&path)?;
-        if !path.exists() {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .map_err(|e| format!("failed to create {}: {e}", path.display()))?;
-            file.write_all(content.as_bytes())
-                .map_err(|e| format!("failed to initialize {}: {e}", path.display()))?;
+    if !workspace_exists(workspace)? {
+        fs::create_dir_all(workspace)
+            .map_err(|e| format!("failed to create bot workspace {}: {e}", workspace.display()))?;
+    }
+    let missing = validate_workspace_documents(workspace)?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let _lock = lock_bot_docs(workspace)?;
+    for kind in missing {
+        let path = workspace.join(kind.filename());
+        if regular_document_exists(&path)? {
+            continue;
         }
+        let content = match kind {
+            BotDocKind::Soul => initial_soul_md(name, description),
+            BotDocKind::Agents => initial_agents_md(name),
+            BotDocKind::Memory => initial_memory_md(name),
+        };
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path)
+            .map_err(|e| format!("failed to create {}: {e}", path.display()))?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| format!("failed to initialize {}: {e}", path.display()))?;
     }
     Ok(())
 }
 
 pub fn read_bot_doc(workspace: &Path, kind: BotDocKind) -> Result<String, String> {
+    if !workspace_exists(workspace)? {
+        return Err(format!("bot workspace is unavailable: {}", workspace.display()));
+    }
     let path = workspace.join(kind.filename());
-    ensure_regular_or_missing(&path)?;
-    match fs::File::open(&path) {
+    regular_document_exists(&path)?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    match options.open(&path) {
         Ok(file) => {
+            if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+                return Err(format!("refusing non-regular bot document: {}", path.display()));
+            }
             let mut bytes = Vec::new();
             file.take(MAX_BOT_DOC_BYTES as u64 + 1)
                 .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
@@ -292,7 +368,37 @@ pub fn read_bot_doc(workspace: &Path, kind: BotDocKind) -> Result<String, String
     }
 }
 
-pub fn write_bot_doc(workspace: &Path, kind: BotDocKind, content: &str) -> Result<(), String> {
+/// Lock a stable object, not the document inode replaced by an atomic save.
+/// Other Nola processes may append memory while an editor has the file open.
+fn lock_bot_docs(workspace: &Path) -> Result<fs::File, String> {
+    if !workspace_exists(workspace)? {
+        return Err(format!("bot workspace is unavailable: {}", workspace.display()));
+    }
+    #[cfg(unix)]
+    let lock = {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(workspace)
+    };
+    #[cfg(windows)]
+    let lock = {
+        let path = workspace.join(".nola-bot-docs.lock");
+        regular_document_exists(&path)?;
+        OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)
+    };
+    let lock = lock.map_err(|e| e.to_string())?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(format!("failed to lock bot workspace: {e}")),
+        }
+    }
+}
+
+fn replace_doc_locked(workspace: &Path, kind: BotDocKind, content: &str) -> Result<(), String> {
     if content.len() > MAX_BOT_DOC_BYTES {
         return Err(format!(
             "{} exceeds maximum size ({} bytes)",
@@ -300,12 +406,39 @@ pub fn write_bot_doc(workspace: &Path, kind: BotDocKind, content: &str) -> Resul
             MAX_BOT_DOC_BYTES
         ));
     }
-    fs::create_dir_all(workspace)
-        .map_err(|e| format!("failed to create bot workspace {}: {e}", workspace.display()))?;
     let path = workspace.join(kind.filename());
-    ensure_regular_or_missing(&path)?;
-    fs::write(&path, content.as_bytes())
+    regular_document_exists(&path)?;
+    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.permissions().readonly()) {
+        return Err(format!("refusing read-only bot document: {}", path.display()));
+    }
+    nola_store::atomic_write_restricted(&path, content.as_bytes())
         .map_err(|e| format!("failed to write {}: {e}", path.display()))
+}
+
+/// An exact content precondition preserves edits made since a client loaded a
+/// document. Retrying an already committed save is safe after a lost reply.
+pub fn compare_and_write_bot_doc(
+    workspace: &Path,
+    kind: BotDocKind,
+    content: &str,
+    expected: Option<&str>,
+) -> Result<bool, String> {
+    let _lock = lock_bot_docs(workspace)?;
+    if let Some(expected) = expected {
+        let current = read_bot_doc(workspace, kind)?;
+        if current == content {
+            return Ok(true);
+        }
+        if current != expected {
+            return Ok(false);
+        }
+    }
+    replace_doc_locked(workspace, kind, content)?;
+    Ok(true)
+}
+
+pub fn write_bot_doc(workspace: &Path, kind: BotDocKind, content: &str) -> Result<(), String> {
+    compare_and_write_bot_doc(workspace, kind, content, None).map(|_| ())
 }
 
 pub fn append_bot_memory(workspace: &Path, entry: &str) -> Result<String, String> {
@@ -313,6 +446,7 @@ pub fn append_bot_memory(workspace: &Path, entry: &str) -> Result<String, String
     if trimmed.is_empty() {
         return Err("memory entry must not be empty".into());
     }
+    let _lock = lock_bot_docs(workspace)?;
     let existing = read_bot_doc(workspace, BotDocKind::Memory)?;
     let timestamp = Utc::now().format("%Y-%m-%d %H:%M UTC");
     let mut updated = existing;
@@ -320,7 +454,7 @@ pub fn append_bot_memory(workspace: &Path, entry: &str) -> Result<String, String
         updated.push('\n');
     }
     updated.push_str(&format!("\n- [{timestamp}] {trimmed}\n"));
-    write_bot_doc(workspace, BotDocKind::Memory, &updated)?;
+    replace_doc_locked(workspace, BotDocKind::Memory, &updated)?;
     Ok(updated)
 }
 
@@ -346,10 +480,15 @@ pub fn list_bots(store: &Store) -> Vec<BotRecord> {
 }
 
 pub fn list_bots_filtered(store: &Store, mobile_only: bool, tag: Option<&str>) -> Vec<BotRecord> {
+    try_list_bots_filtered(store, mobile_only, tag).unwrap_or_default()
+}
+
+pub fn try_list_bots_filtered(
+    store: &Store, mobile_only: bool, tag: Option<&str>,
+) -> Result<Vec<BotRecord>, nola_store::StoreError> {
     let tag_filter = tag.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
     let mut bots: Vec<BotRecord> = store
-        .list_module_records::<BotRecord>(KIND_BOT)
-        .unwrap_or_default()
+        .list_module_records::<BotRecord>(KIND_BOT)?
         .into_iter()
         .filter(|b| !mobile_only || (b.enabled && b.mobile_accessible))
         .filter(|b| {
@@ -359,7 +498,7 @@ pub fn list_bots_filtered(store: &Store, mobile_only: bool, tag: Option<&str>) -
         })
         .collect();
     bots.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms).then_with(|| a.name.cmp(&b.name)));
-    bots
+    Ok(bots)
 }
 
 /// The durable binding lives in conversation metadata. Settings alone must
@@ -371,19 +510,47 @@ pub fn metadata_bot_id(meta: &Value) -> Option<&str> {
 }
 
 pub fn get_bot(store: &Store, bot_id: &str) -> Option<BotRecord> {
-    store.get_module_record(KIND_BOT, bot_id).ok().flatten()
+    try_get_bot(store, bot_id).ok().flatten()
+}
+
+pub fn try_get_bot(store: &Store, bot_id: &str) -> Result<Option<BotRecord>, nola_store::StoreError> {
+    store.get_module_record(KIND_BOT, bot_id)
 }
 
 pub fn upsert_bot(
     store: &Store,
     bots_root: &Path,
-    mut record: BotRecord,
+    record: BotRecord,
 ) -> Result<BotRecord, String> {
+    upsert_bot_with_docs(store, bots_root, record).map(|(bot, _)| bot)
+}
+
+pub fn upsert_bot_with_docs(
+    store: &Store,
+    bots_root: &Path,
+    record: BotRecord,
+) -> Result<(BotRecord, BotWorkspaceDocs), String> {
+    let existing = try_get_bot(store, &record.id).map_err(|e| e.to_string())?;
+    upsert_bot_from_snapshot(store, bots_root, record, existing.as_ref())?
+        .ok_or_else(|| "bot_settings_changed".to_string())
+}
+
+/// Merge and write against the same record. No transaction is held while a
+/// network drive or a mobile document directory may block on filesystem IO.
+pub fn upsert_bot_from_snapshot(
+    store: &Store,
+    bots_root: &Path,
+    mut record: BotRecord,
+    previous: Option<&BotRecord>,
+) -> Result<Option<(BotRecord, BotWorkspaceDocs)>, String> {
     let trimmed_name = record.name.trim().to_string();
     if trimmed_name.is_empty() {
         return Err("bot name must not be empty".into());
     }
     record.name = trimmed_name;
+    if let Some(profile) = &record.permission_profile {
+        record.permission_profile = Some(nola_types::PermissionProfile::parse_strict(profile)?.as_str().into());
+    }
     record.tags = normalize_bot_tags(record.tags);
     if let Some(raw_img) = record.avatar_image.take() {
         let trimmed = raw_img.trim();
@@ -404,32 +571,44 @@ pub fn upsert_bot(
         }
     }
     let now = now_ms();
-    if let Some(existing) = get_bot(store, &record.id) {
+    let mut initialize = true;
+    if let Some(existing) = previous {
         if record.created_at_ms == 0 {
             record.created_at_ms = existing.created_at_ms;
         }
-        if record.workspace_path.trim().is_empty() {
-            record.workspace_path = existing.workspace_path;
+        if record.workspace_path.trim().is_empty() || record.workspace_path == existing.workspace_path {
+            record.workspace_path = existing_bot_workspace(bots_root, existing)?.to_string_lossy().into_owned();
+            initialize = false;
+        } else if let Ok(resolved) = existing_bot_workspace(bots_root, existing) {
+            initialize = resolved != Path::new(&record.workspace_path);
         }
     }
     if record.created_at_ms == 0 {
         record.created_at_ms = now;
     }
-    record.updated_at_ms = now;
+    // Use the existing v2 edit timestamp as an optional optimistic revision.
+    // Two commits in the same millisecond must receive distinct values.
+    record.updated_at_ms = match previous {
+        Some(bot) => now.max(bot.updated_at_ms.checked_add(1).ok_or("invalid bot timestamp")?),
+        None => now,
+    };
     if record.workspace_path.trim().is_empty() {
         let ws = default_bot_workspace_path(bots_root, &record.id, &record.name);
         record.workspace_path = ws.to_string_lossy().into_owned();
     }
     let ws_path = PathBuf::from(&record.workspace_path);
-    if ensure_bot_workspace_files(&ws_path, &record.name, &record.description).is_err() {
-        let fallback = default_bot_workspace_path(bots_root, &record.id, &record.name);
-        ensure_bot_workspace_files(&fallback, &record.name, &record.description)?;
-        record.workspace_path = fallback.to_string_lossy().into_owned();
+    if initialize {
+        ensure_bot_workspace_files(&ws_path, &record.name, &record.description)?;
     }
-    store
-        .put_module_record(KIND_BOT, &record.id, &record)
-        .map_err(|e| e.to_string())?;
-    Ok(record)
+    let docs = try_read_bot_workspace_docs(&ws_path)?;
+    let written = store.with_write_tx(|tx| {
+        let current = tx.get_module_record::<BotRecord>(KIND_BOT, &record.id)?;
+        if current.as_ref() != previous { return Ok(false); }
+        tx.put_module_record(KIND_BOT, &record.id, &record)?;
+        Ok(true)
+    }).map_err(|e| e.to_string())?;
+    if !written { return Ok(None); }
+    Ok(Some((record, docs)))
 }
 
 pub fn delete_bot(store: &Store, bot_id: &str) -> Result<bool, String> {
@@ -566,7 +745,9 @@ impl ToolHandler for BotMemoryWriteTool {
                 }
             }
             "replace" => {
-                let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                let Some(content) = args.get("content").and_then(Value::as_str) else {
+                    return err_tool("invalid_argument", "Provide the complete replacement text for memory.md.");
+                };
                 match write_bot_doc(&workspace, BotDocKind::Memory, content) {
                     Ok(()) => ok_json(
                         json!({

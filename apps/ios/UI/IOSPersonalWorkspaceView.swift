@@ -211,176 +211,152 @@ struct IOSHubSectionHeader: View {
 }
 
 private enum IOSHubL10n {
-    private static var langIndex: Int {
-        let lang = (Locale.preferredLanguages.first ?? "en").lowercased()
-        if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") || lang.hasPrefix("zh-mo") { return 1 }
-        if lang.hasPrefix("zh") { return 0 }
-        if lang.hasPrefix("ja") { return 3 }
-        if lang.hasPrefix("ko") { return 4 }
-        if lang.hasPrefix("de") { return 5 }
-        if lang.hasPrefix("es") { return 6 }
-        if lang.hasPrefix("fr") { return 7 }
-        if lang.hasPrefix("ru") { return 8 }
-        return 2
-    }
-
-    static func text(_ zhHans: String, _ zhHant: String, _ en: String, _ ja: String, _ ko: String, _ de: String, _ es: String, _ fr: String, _ ru: String) -> String {
-        let table = [zhHans, zhHant, en, ja, ko, de, es, fr, ru]
-        return table[langIndex]
-    }
-
     // Information Hub
     static var searchPlaceholder: String {
-        text("搜索数据源、记忆、知识点...", "搜尋資料來源、記憶、知識點...", "Search sources, memory, knowledge...", "データソース・記憶・知識を検索...", "데이터 소스, 기억, 지식 검색...", "Quellen, Erinnerungen, Wissen suchen...", "Buscar fuentes, memoria, conocimiento...", "Rechercher sources, mémoire, savoirs...", "Поиск источников, памяти, знаний...")
+        String(localized: "hub.searchPlaceholder")
     }
     static var addDataSource: String {
-        text("添加数据源", "新增資料來源", "Add Data Source", "データソースを追加", "데이터 소스 추가", "Datenquelle hinzufügen", "Añadir fuente de datos", "Ajouter une source", "Добавить источник")
+        String(localized: "hub.addDataSource")
     }
     static var openMemory: String {
-        text("打开长期记忆", "開啟長期記憶", "Open Long-term Memory", "長期記憶を開く", "장기 기억 열기", "Langzeitgedächtnis öffnen", "Abrir memoria a largo plazo", "Ouvrir la mémoire", "Открыть память")
+        String(localized: "hub.openMemory")
     }
     static var sourcesAndConnections: String {
-        text("数据源与连接", "資料來源與連線", "Data Sources & Connections", "データソースと接続", "데이터 소스 및 연결", "Datenquellen & Verbindungen", "Fuentes y conexiones", "Sources et connexions", "Источники и подключения")
+        String(localized: "hub.sourcesAndConnections")
     }
     static func connectedCount(_ n: Int) -> String {
-        String(format: text("%d 个已连接", "%d 個已連線", "%d connected", "%d 件接続済み", "%d개 연결됨", "%d verbunden", "%d conectadas", "%d connectées", "Подключено: %d"), n)
+        String(format: String(localized: "hub.connectedCount"), n)
     }
     static var pairHostTitle: String {
-        text("配对宿主机", "配對宿主持端", "Pair Execution Host", "ホストをペアリング", "호스트 페어링", "Host koppeln", "Vincular host", "Associer un hôte", "Подключить хост")
+        String(localized: "hub.pairHostTitle")
     }
     static var pairHostSubtitle: String {
-        text("连接 Mac 或 Linux 宿主机以访问工作区", "連線 Mac 或 Linux 宿主持端以存取工作區", "Connect a Mac or Linux host for workspace access", "Mac / Linux ホストに接続してワークスペースを利用", "Mac 또는 Linux 호스트에 연결해 작업 공간 접근", "Mac- oder Linux-Host für Workspace-Zugriff verbinden", "Conecta un host Mac o Linux para acceder a espacios", "Connecter un hôte Mac ou Linux pour les espaces", "Подключите хост Mac или Linux для доступа")
+        String(localized: "hub.pairHostSubtitle")
     }
     static var hostConnected: String {
-        text("已连接", "已連線", "Connected", "接続済み", "연결됨", "Verbunden", "Conectado", "Connecté", "Подключено")
+        String(localized: "hub.hostConnected")
     }
     static var hostOffline: String {
-        text("未连通", "未連線", "Unreachable", "未接続", "연결 끊김", "Nicht erreichbar", "Sin conexión", "Hors ligne", "Недоступен")
+        String(localized: "hub.hostOffline")
     }
     static var statusSynced: String {
-        text("同步正常", "同步正常", "Synced", "同期済み", "동기화됨", "Synchronisiert", "Sincronizado", "Synchronisé", "Синхронизировано")
+        String(localized: "hub.statusSynced")
     }
     static var statusNeedsAuth: String {
-        text("需重新授权", "需重新授權", "Needs attention", "要確認", "확인 필요", "Prüfung nötig", "Requiere atención", "À vérifier", "Требует проверки")
+        String(localized: "hub.statusNeedsAuth")
     }
     static var statusDisabled: String {
-        text("已停用", "已停用", "Off", "オフ", "꺼짐", "Aus", "Desactivado", "Désactivé", "Выкл")
+        String(localized: "hub.statusDisabled")
     }
     static var noDataSourcesHint: String {
-        text("添加首个数据源以丰富 Nola 的上下文", "新增首個資料來源以豐富 Nola 的背景資訊", "Add your first data source to enrich context", "最初のデータソースを追加", "첫 데이터 소스를 추가하세요", "Erste Datenquelle hinzufügen", "Añade tu primera fuente de datos", "Ajouter une première source", "Добавьте первый источник данных")
+        String(localized: "hub.noDataSourcesHint")
     }
     static var recentHighlights: String {
-        text("近期沉淀", "近期沉澱", "Recent Highlights", "最近の蓄積", "최근 기록", "Neueste Einträge", "Destacados recientes", "Récemment enregistré", "Недавние записи")
+        String(localized: "hub.recentHighlights")
     }
     static var viewAll: String {
-        text("全部", "全部", "All", "すべて", "전체", "Alle", "Todo", "Tout", "Все")
+        String(localized: "hub.viewAll")
     }
     static var tagMemory: String {
-        text("记忆", "記憶", "Memory", "記憶", "기억", "Speicher", "Memoria", "Mémoire", "Память")
+        String(localized: "hub.tagMemory")
     }
     static var tagKnowledge: String {
-        text("知识", "知識", "Knowledge", "知識", "지식", "Wissen", "Conoc.", "Savoir", "Знания")
+        String(localized: "hub.tagKnowledge")
     }
     static var tagSource: String {
-        text("数据", "資料", "Source", "データ", "소스", "Quelle", "Fuente", "Source", "Источник")
+        String(localized: "hub.tagSource")
     }
 
     // Activity Hub
     static var segmentAll: String {
-        text("全部", "全部", "All", "すべて", "전체", "Alle", "Todo", "Tout", "Все")
+        String(localized: "hub.segmentAll")
     }
     static var segmentAttention: String {
-        text("待处理", "待處理", "Attention", "要対応", "대기 중", "Offen", "Pendiente", "À traiter", "Внимание")
+        String(localized: "hub.segmentAttention")
     }
     static var segmentRunning: String {
-        text("运行中", "執行中", "Running", "実行中", "실행 중", "Aktiv", "En curso", "En cours", "В работе")
+        String(localized: "hub.segmentRunning")
     }
     static var segmentAutomation: String {
-        text("自动化", "自動化", "Automation", "自動化", "자동화", "Automation", "Automat.", "Automat.", "Автомат.")
+        String(localized: "hub.segmentAutomation")
     }
     static var sectionNeedsAttention: String {
-        text("待你处理", "待你處理", "Needs Your Attention", "対応が必要", "확인이 필요함", "Ihre Aktion erforderlich", "Requiere tu atención", "Action requise", "Требует вашего участия")
+        String(localized: "hub.sectionNeedsAttention")
     }
     static var sectionRunning: String {
-        text("正在运行", "正在執行", "Running Now", "実行中", "실행 중", "Läuft gerade", "En ejecución", "En cours", "Выполняется")
+        String(localized: "hub.sectionRunning")
     }
     static var sectionBriefings: String {
-        text("例行汇报", "例行彙報", "Routine Briefings", "定期レポート", "정기 브리핑", "Routineberichte", "Informes periódicos", "Rapports réguliers", "Регулярные сводки")
+        String(localized: "hub.sectionBriefings")
     }
     static var manageRules: String {
-        text("管理规则", "管理規則", "Manage Rules", "ルール管理", "규칙 관리", "Regeln verwalten", "Gestionar reglas", "Gérer les règles", "Правила")
+        String(localized: "hub.manageRules")
     }
     static func itemCount(_ n: Int) -> String {
-        String(format: text("%d 项", "%d 項", "%d", "%d 件", "%d건", "%d", "%d", "%d", "%d"), n)
+        String(format: String(localized: "hub.itemCount"), n)
     }
     static var tagBriefing: String {
-        text("早报", "早報", "Brief", "早報", "브리핑", "Bericht", "Resumen", "Brief", "Сводка")
+        String(localized: "hub.tagBriefing")
     }
     static var tagDigest: String {
-        text("汇报", "彙報", "Report", "報告", "보고", "Report", "Informe", "Rapport", "Отчёт")
+        String(localized: "hub.tagDigest")
     }
     static var tagFocus: String {
-        text("关注", "關注", "Focus", "注目", "관심", "Fokus", "Interés", "Suivi", "Важно")
+        String(localized: "hub.tagFocus")
     }
     static var runningFallbackSubtitle: String {
-        text("正在执行任务", "正在執行任務", "Running task", "タスクを実行中", "작업 실행 중", "Aufgabe läuft", "Ejecutando tarea", "Tâche en cours", "Выполнение задачи")
+        String(localized: "hub.runningFallbackSubtitle")
     }
     static var detailsButton: String {
-        text("查看详情", "查看詳情", "Details", "詳細", "상세", "Details", "Detalles", "Détails", "Подробнее")
+        String(localized: "hub.detailsButton")
     }
     static var reviewButton: String {
-        text("立即处理", "立即處理", "Review", "確認する", "검토", "Prüfen", "Revisar", "Examiner", "Проверить")
+        String(localized: "hub.reviewButton")
     }
     static var upcomingPlans: String {
-        text("即将执行的计划", "即將執行的排程", "Upcoming Schedules", "今後のスケジュール", "예정된 일정", "Anstehende Pläne", "Próximas tareas", "Planifications à venir", "Ближайшие задачи")
+        String(localized: "hub.upcomingPlans")
     }
     static var justNow: String {
-        text("刚刚", "剛剛", "Now", "たった今", "방금", "Jetzt", "Ahora", "À l'instant", "Сейчас")
+        String(localized: "hub.justNow")
     }
     static var yesterday: String {
-        text("昨天", "昨天", "Yesterday", "昨日", "어제", "Gestern", "Ayer", "Hier", "Вчера")
+        String(localized: "hub.yesterday")
     }
 
     static func inlineActionLabel(_ actionID: String) -> String {
         switch actionID {
-        case "merge_branch": return text("批准合入", "核准合併", "Approve & Merge", "承認してマージ", "승인 및 병합", "Genehmigen", "Aprobar", "Approuver", "Слить")
-        case "discard_branch": return text("丢弃", "捨棄", "Discard", "破棄", "삭제", "Verwerfen", "Descartar", "Abandonner", "Удалить")
-        case "mark_read": return text("标为已读", "標為已讀", "Mark Read", "既読", "읽음", "Gelesen", "Leído", "Lu", "Прочитано")
-        case "approve": return text("允许", "允許", "Allow", "許可", "허용", "Erlauben", "Permitir", "Autoriser", "Разрешить")
-        case "deny": return text("拒绝", "拒絕", "Deny", "拒否", "거부", "Ablehnen", "Rechazar", "Refuser", "Отклонить")
-        default: return text("打开会话", "開啟對話", "Open", "開く", "열기", "Öffnen", "Abrir", "Ouvrir", "Открыть")
+        case "merge_branch": return String(localized: "hub.action.merge_branch")
+        case "discard_branch": return String(localized: "hub.action.discard_branch")
+        case "mark_read": return String(localized: "hub.action.mark_read")
+        case "approve": return String(localized: "hub.action.approve")
+        case "deny": return String(localized: "hub.action.deny")
+        default: return String(localized: "hub.action.open")
         }
     }
 }
 
 private enum IOSHubTimeFormat {
+    private static let relativeTime: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        formatter.dateTimeStyle = .numeric
+        return formatter
+    }()
+
     static func compact(from date: Date, now: Date = Date()) -> String {
-        let delta = max(0, now.timeIntervalSince(date))
-        if delta < 60 { return IOSHubL10n.justNow }
-        if delta < 3600 { return "\(Int(delta / 60))m" }
-        if delta < 86400 {
-            if Calendar.current.isDateInToday(date) {
-                return "\(Int(delta / 3600))h"
-            }
-            return IOSHubL10n.yesterday
+        if now.timeIntervalSince(date) < 60 { return IOSHubL10n.justNow }
+        let calendar = Calendar.current
+        if calendar.isDate(date, inSameDayAs: now) {
+            return relativeTime.localizedString(for: date, relativeTo: now)
         }
-        if Calendar.current.isDateInYesterday(date) { return IOSHubL10n.yesterday }
-        let comps = Calendar.current.dateComponents([.month, .day], from: date)
-        if let m = comps.month, let d = comps.day {
-            return String(format: "%02d/%02d", m, d)
-        }
-        return ""
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) { return IOSHubL10n.yesterday }
+        return date.formatted(.dateTime.month(.twoDigits).day(.twoDigits))
     }
 
     static func briefingTime(from date: Date, now: Date = Date()) -> String {
-        let delta = max(0, now.timeIntervalSince(date))
-        if delta < 60 { return IOSHubL10n.justNow }
-        if Calendar.current.isDateInToday(date) {
-            if delta < 3 * 3600 {
-                return delta < 3600 ? "\(Int(delta / 60))m" : "\(Int(delta / 3600))h"
-            }
-            let comps = Calendar.current.dateComponents([.hour, .minute], from: date)
-            return String(format: "%02d:%02d", comps.hour ?? 0, comps.minute ?? 0)
+        if Calendar.current.isDate(date, inSameDayAs: now), now.timeIntervalSince(date) >= 3 * 3600 {
+            return date.formatted(date: .omitted, time: .shortened)
         }
         return compact(from: date, now: now)
     }

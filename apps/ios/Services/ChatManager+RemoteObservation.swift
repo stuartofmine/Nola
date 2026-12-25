@@ -107,12 +107,20 @@ extension ChatManager {
             var retryDelayNanoseconds: UInt64 = 500_000_000
             while !Task.isCancelled {
                 guard isCurrent() else { break }
-                if let parentRunId = self.observedRemoteRun?.run_id {
-                    do { try await provider.recoverHostTaskGuidance(conversationId: conversationId, parentRunId: parentRunId) }
-                    catch { self.logger.log(.warn, "ChatManager", "Task guidance remains unconfirmed", metadata: ["conversationId": conversationId, "error": error.localizedDescription]) }
-                }
                 do {
-                    for try await event in provider.taskProjectionEvents(conversationId: conversationId, afterCursor: observation.cursor) {
+                    let epoch: String?
+                    switch try self.container.applicationRuntime.conversationSourceOwner(conversationID: conversationId) {
+                    case .remote(let sourceHost, let sourceEpoch):
+                        guard sourceHost == hostID else { throw IOSApplicationRuntimeError.invalidResponse }
+                        epoch = sourceEpoch
+                    case .local: epoch = nil
+                    case .unavailable: throw IOSApplicationRuntimeError.invalidResponse
+                    }
+                    if let parentRunId = self.observedRemoteRun?.run_id, epoch != nil {
+                        do { try await provider.recoverHostTaskGuidance(conversationId: conversationId, parentRunId: parentRunId) }
+                        catch { self.logger.log(.warn, "ChatManager", "Task guidance remains unconfirmed", metadata: ["conversationId": conversationId, "error": error.localizedDescription]) }
+                    }
+                    for try await event in provider.taskProjectionEvents(conversationId: conversationId, afterCursor: observation.cursor, expectedSourceStoreEpoch: epoch) {
                         guard !Task.isCancelled, isCurrent(),
                               event.conversationId.caseInsensitiveCompare(conversationId) == .orderedSame else { return }
                         guard event.cursor >= observation.cursor else { throw IOSApplicationRuntimeError.invalidResponse }

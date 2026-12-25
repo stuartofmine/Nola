@@ -8,7 +8,7 @@
 
 use crate::json_args::JsonValueExt;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
+use std::io::Read;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -268,7 +268,7 @@ impl CoreRemoteHostStream {
 
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
-        let (tx, rx) = mpsc::channel::<Value>();
+        let (tx, rx) = mpsc::sync_channel::<Value>(4);
 
         let worker = std::thread::Builder::new()
             .name("nola-remote-host-sse".into())
@@ -298,7 +298,10 @@ impl CoreRemoteHostStream {
     pub fn poll(&self, wait_ms: u32) -> Value {
         let timeout = Duration::from_millis(u64::from(wait_ms).min(30_000));
         match self.rx.recv_timeout(timeout) {
-            Ok(ev) => ev,
+            Ok(ev) => {
+                if let Some(worker) = &self.worker { worker.thread().unpark(); }
+                ev
+            },
             Err(mpsc::RecvTimeoutError::Timeout) => json!({"kind": "idle"}),
             Err(mpsc::RecvTimeoutError::Disconnected) => json!({"kind": "eof"}),
         }
@@ -306,13 +309,14 @@ impl CoreRemoteHostStream {
 
     /// Cooperatively cancel the SSE stream.
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::SeqCst);
+        self.cancel.store(true, Ordering::Release);
+        if let Some(worker) = &self.worker { worker.thread().unpark(); }
     }
 }
 
 impl Drop for CoreRemoteHostStream {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::SeqCst);
+        self.cancel();
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
         }
@@ -329,10 +333,21 @@ fn run_sse_worker(
     max_reconnects: u32,
     mut last_event_id: Option<String>,
     cancel: Arc<AtomicBool>,
-    tx: mpsc::Sender<Value>,
+    tx: mpsc::SyncSender<Value>,
 ) {
-    // Use no total timeout for long-lived SSE streams; rely on connect_timeout + cancel.
-    let client = match Client::builder()
+    // Pause a producer when the native consumer falls behind. A blocking
+    // send here would deadlock drop/join if the UI closed with a full queue.
+    let send = |mut value: Value| loop {
+        match tx.try_send(value) {
+            Ok(()) => return true,
+            Err(mpsc::TrySendError::Full(item)) if !cancel.load(Ordering::Acquire) => {
+                value = item;
+                std::thread::park_timeout(Duration::from_millis(50));
+            }
+            Err(_) => return false,
+        }
+    };
+    let client = match reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -340,7 +355,7 @@ fn run_sse_worker(
         Ok(c) => c,
         Err(e) => {
             let msg = format!("failed to create SSE HTTP client: {e}");
-            let _ = tx.send(json!({
+            let _ = send(json!({
                 "kind": "error",
                 "status": 0,
                 "error": msg,
@@ -354,7 +369,7 @@ fn run_sse_worker(
     let mut attempt: u32 = 0;
     loop {
         if cancel.load(Ordering::Acquire) {
-            let _ = tx.send(json!({
+            let _ = send(json!({
                 "kind": "completed",
                 "last_event_id": last_event_id,
                 "cancelled": true,
@@ -387,13 +402,17 @@ fn run_sse_worker(
         }
         req_builder = req_builder.headers(headers);
 
-        match req_builder.send() {
-            Ok(resp) => {
-                let status = resp.status().as_u16();
-                if !resp.status().is_success() {
-                    let err_body = resp.text().unwrap_or_default();
+        match nola_llm::open_cancellable_response(
+            req_builder, &cancel, Duration::from_secs(60), Duration::from_secs(300),
+        ) {
+            Ok((code, mut response)) => {
+                let status = code.as_u16();
+                if !code.is_success() {
+                    let mut bytes = Vec::new();
+                    let _ = response.take(64 * 1024).read_to_end(&mut bytes);
+                    let err_body = String::from_utf8_lossy(&bytes).into_owned();
                     let canon = classify_provider_error_json(Some(status), &err_body, None);
-                    let _ = tx.send(json!({
+                    let _ = send(json!({
                         "kind": "error",
                         "status": status,
                         "error": if err_body.is_empty() { format!("HTTP {status}") } else { err_body },
@@ -403,104 +422,35 @@ fn run_sse_worker(
                     return;
                 }
 
-                attempt = 0;
-                let _ = tx.send(json!({
-                    "kind": "connected",
-                    "status": status,
-                }));
-
-                let mut reader = BufReader::new(resp);
-                let mut line = String::new();
-                let mut cur_event: Option<String> = None;
-                let mut cur_id: Option<String> = None;
-                let mut data_lines: Vec<String> = Vec::new();
-                let mut server_retry_ms: Option<u64> = None;
-                let mut stream_err: Option<String> = None;
-
-                let flush_frame = |event_name: &mut Option<String>,
-                                   event_id: &mut Option<String>,
-                                   lines: &mut Vec<String>,
-                                   last_id: &mut Option<String>| {
-                    if lines.is_empty() && event_name.is_none() {
-                        return;
+                if !send(json!({"kind":"connected", "status":status})) { return; }
+                let mut reader = nola_llm::SseReader::new(&mut response)
+                    .with_cancel(Some(Arc::clone(&cancel)))
+                    .with_host_fields();
+                let stream_err = loop {
+                    match reader.next_event() {
+                        Ok(Some(frame)) => {
+                            attempt = 0;
+                            let id = reader.take_event_id();
+                            if let Some(value) = &id { last_event_id = Some(value.clone()); }
+                            let done = frame.data == "[DONE]";
+                            let mut event = json!({
+                                "kind": "sse_event", "event": frame.event.as_deref().unwrap_or("message"),
+                                "id": id,
+                            });
+                            event["data"] = serde_json::from_str(&frame.data)
+                                .unwrap_or_else(|_| Value::String(frame.data.clone()));
+                            event["raw_data"] = Value::String(frame.data);
+                            if !send(event) { return; }
+                            if done { break None; }
+                        }
+                        Ok(None) => break None,
+                        Err(error) => break Some(error.to_string()),
                     }
-                    let raw_data = lines.join("\n");
-                    lines.clear();
-                    let ev_type = event_name.take().unwrap_or_else(|| "message".into());
-                    let id_val = event_id.take();
-                    if let Some(ref id_s) = id_val {
-                        *last_id = Some(id_s.clone());
-                    }
-                    let parsed_data = serde_json::from_str::<Value>(&raw_data)
-                        .unwrap_or_else(|_| Value::String(raw_data.clone()));
-                    let _ = tx.send(json!({
-                        "kind": "sse_event",
-                        "event": ev_type,
-                        "id": id_val,
-                        "data": parsed_data,
-                        "raw_data": raw_data,
-                    }));
                 };
-
-                loop {
-                    if cancel.load(Ordering::Acquire) {
-                        break;
-                    }
-                    line.clear();
-                    match reader.read_line(&mut line) {
-                        Ok(0) => {
-                            flush_frame(
-                                &mut cur_event,
-                                &mut cur_id,
-                                &mut data_lines,
-                                &mut last_event_id,
-                            );
-                            break;
-                        }
-                        Ok(_) => {
-                            let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
-                            if trimmed.is_empty() {
-                                flush_frame(
-                                    &mut cur_event,
-                                    &mut cur_id,
-                                    &mut data_lines,
-                                    &mut last_event_id,
-                                );
-                                continue;
-                            }
-                            if trimmed.starts_with(':') {
-                                // SSE comment / keepalive heartbeat
-                                continue;
-                            }
-                            let (field, value) = match trimmed.split_once(':') {
-                                Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
-                                None => (trimmed, ""),
-                            };
-                            match field {
-                                "event" => cur_event = Some(value.to_string()),
-                                "data" => data_lines.push(value.to_string()),
-                                "id" => {
-                                    if !value.contains('\0') {
-                                        cur_id = Some(value.to_string());
-                                    }
-                                }
-                                "retry" => {
-                                    if let Ok(ms) = value.trim().parse::<u64>() {
-                                        server_retry_ms = Some(ms.clamp(250, 30_000));
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        Err(e) => {
-                            stream_err = Some(e.to_string());
-                            break;
-                        }
-                    }
-                }
+                let server_retry_ms = reader.retry_ms();
 
                 if cancel.load(Ordering::Acquire) {
-                    let _ = tx.send(json!({
+                    let _ = send(json!({
                         "kind": "completed",
                         "last_event_id": last_event_id,
                         "cancelled": true,
@@ -513,7 +463,7 @@ fn run_sse_worker(
                         attempt += 1;
                         let delay_ms = server_retry_ms
                             .unwrap_or_else(|| (500u64 << attempt.min(5)).min(15_000));
-                        let _ = tx.send(json!({
+                        let _ = send(json!({
                             "kind": "reconnecting",
                             "attempt": attempt,
                             "delay_ms": delay_ms,
@@ -523,7 +473,7 @@ fn run_sse_worker(
                         sleep_cancellable(delay_ms, &cancel);
                         continue;
                     }
-                    let _ = tx.send(json!({
+                    let _ = send(json!({
                         "kind": "error",
                         "status": 0,
                         "error": err_msg,
@@ -534,7 +484,7 @@ fn run_sse_worker(
                 }
 
                 // Clean EOF from server.
-                let _ = tx.send(json!({
+                let _ = send(json!({
                     "kind": "completed",
                     "last_event_id": last_event_id,
                     "cancelled": false,
@@ -542,11 +492,15 @@ fn run_sse_worker(
                 return;
             }
             Err(err) => {
+                if cancel.load(Ordering::Acquire) {
+                    let _ = send(json!({"kind":"completed", "last_event_id":last_event_id, "cancelled":true}));
+                    return;
+                }
                 let msg = err.to_string();
                 if auto_reconnect && attempt < max_reconnects && !cancel.load(Ordering::Acquire) {
                     attempt += 1;
                     let delay_ms = (500u64 << attempt.min(5)).min(15_000);
-                    let _ = tx.send(json!({
+                    let _ = send(json!({
                         "kind": "reconnecting",
                         "attempt": attempt,
                         "delay_ms": delay_ms,
@@ -556,7 +510,7 @@ fn run_sse_worker(
                     sleep_cancellable(delay_ms, &cancel);
                     continue;
                 }
-                let _ = tx.send(json!({
+                let _ = send(json!({
                     "kind": "error",
                     "status": 0,
                     "error": msg,

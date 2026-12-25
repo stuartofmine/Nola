@@ -195,8 +195,47 @@ nonisolated struct MacSavedHostProbeResult: Equatable, Sendable {
     let workspaceRoot, defaultModelName: String?
 }
 
-nonisolated struct MacHostWorkspaceSettings: Equatable, Sendable {
-    var defaultWorkspaceDir: String?; var sharedRootDirs: [String]; var isScratchWorkspace: Bool
+nonisolated struct MacHostWorkspaceSettings: Decodable, Equatable, Sendable {
+    private struct Identity: Decodable { let id: String }
+    private enum CodingKeys: String, CodingKey {
+        case host = "host_identity"
+        case root = "default_workspace_dir"
+        case shared = "shared_root_dirs"
+        case scratch = "is_scratch_workspace"
+        case configured = "allowed_dirs"
+    }
+
+    let hostID: String
+    let defaultWorkspaceDir: String?
+    let sharedRootDirs: [String]
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        hostID = try fields.decode(Identity.self, forKey: .host).id
+        let root = try fields.decode(String.self, forKey: .root)
+        let scratch = try fields.decode(Bool.self, forKey: .scratch)
+        defaultWorkspaceDir = scratch || root.isEmpty ? nil : root
+        // Core includes the effective default in the accessible roots even when it
+        // wasn't added as a separate share. Never send that implicit entry back.
+        let configured = try fields.decode([String].self, forKey: .configured)
+        let explicitRoot = !scratch && configured.contains(root)
+        var seen = Set<String>()
+        sharedRootDirs = try fields.decode([String].self, forKey: .shared).filter {
+            ($0 != root || explicitRoot) && seen.insert($0).inserted
+        }
+    }
+}
+
+nonisolated enum MacHostWorkspaceChange: Sendable {
+    case defaultDirectory(String?)
+    case sharedDirectories([String])
+
+    var fields: [String: Any] {
+        switch self {
+        case .defaultDirectory(let path): ["default_workspace_dir": path.map { $0 as Any } ?? NSNull()]
+        case .sharedDirectories(let paths): ["shared_root_dirs": paths]
+        }
+    }
 }
 
 nonisolated struct MacRemoteHostConnectionReport: Equatable, Sendable {
@@ -762,6 +801,12 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
         configurationLock.withLock { decodeSavedHostsLocked().first(where: { $0.id == id }).flatMap(configurationLocked(for:)) }
     }
 
+    func configuration(sourceHostID: String) -> MacRemoteHostConfiguration? {
+        configurationLock.withLock {
+            decodeSavedHostsLocked().first(where: { $0.hostID == sourceHostID }).flatMap(configurationLocked(for:))
+        }
+    }
+
     func listSavedHosts() -> [MacSavedRemoteHost] { configurationLock.withLock { decodeSavedHostsLocked() } }
 
     func activeHostID() -> String? {
@@ -1073,12 +1118,7 @@ nonisolated struct MacUIQueueState: Decodable, Sendable {
     }
 }
 
-nonisolated struct MacRemoteConversationProgress: Decodable, Sendable {
-    let source_host_id: String
-    let conversation_id: String
-    let goal_projection: MacCanonicalJSONValue
-    let plan: MacCanonicalConversationPlan?
-}
+typealias MacRemoteConversationProgress = AppleInspectorProgress
 
 protocol MacRemoteAgentRunning: MacRemoteHostManaging {
     func saveConversationSelection(conversationID: String, title: String, profile: MacRemoteModelProfile?,
@@ -1100,6 +1140,7 @@ protocol MacRemoteAgentRunning: MacRemoteHostManaging {
     func runBoundRoomRequest(identity: MacRemoteSubmissionIdentity, digest: String,
         target: MacRemoteSubmissionTarget) async -> AsyncThrowingStream<MacLocalAgentEvent, Error>
     nonisolated func captureSubmissionTarget() throws -> MacRemoteSubmissionTarget
+    nonisolated func captureSubmissionTarget(hostID: String) throws -> MacRemoteSubmissionTarget
     func expertJournalMarkdown(at cursor: MacAssistantJournalCursor, target: MacRemoteSubmissionTarget) async throws -> String?
     func expertRooms(command: MacCanonicalJSONValue, target: MacRemoteSubmissionTarget) async throws -> AppleExpertRoomHostResponse<MacCanonicalJSONValue>
     func permissionConfiguration(identity: MacRemoteSubmissionIdentity, target: MacRemoteSubmissionTarget,
@@ -1129,6 +1170,11 @@ protocol MacRemoteAgentRunning: MacRemoteHostManaging {
 }
 
 extension MacRemoteAgentRunning {
+    nonisolated func captureSubmissionTarget(hostID: String) throws -> MacRemoteSubmissionTarget {
+        let target = try captureSubmissionTarget()
+        guard target.configuration.expectedHostID == hostID else { throw MacRemoteHostError.notConfigured }
+        return target
+    }
     func fetchConversationRuntimeSnapshot(conversationID: String) async throws -> AppleConversationRuntimeSnapshot { throw MacRemoteHostError.invalidResponse }
     func patchConversationControlState(conversationID: String, patch: AppleConversationControlPatch) async throws -> AppleConversationRuntimeSnapshot { throw MacRemoteHostError.invalidResponse }
     func fetchExecutionBackendsUsage(backendID: String? = nil, refresh: Bool = false) async throws -> [MacRemoteExecutionBackend] { throw MacRemoteHostError.invalidResponse }
@@ -1171,7 +1217,19 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     private var observedRunTargets: [String: (runID: String, target: MacRemoteSubmissionTarget)] = [:]
 
     private func configuration(for conversationID: String) -> MacRemoteHostConfiguration? {
-        runTargets[conversationID]?.configuration ?? configurationStore.load()
+        let pinned = runTargets[conversationID] ?? observedRunTargets[conversationID]?.target
+        guard let owner = try? configurationStore.applicationPort.conversationSourceOwner(conversationID: conversationID)
+        else { return nil }
+        switch owner {
+        case let .remote(hostID, epoch):
+            if let pinned, pinned.configuration.expectedHostID == hostID,
+               pinned.expectedSourceStoreEpoch.map({ $0 == epoch }) != false { return pinned.configuration }
+            return configurationStore.configuration(sourceHostID: hostID)
+        case .local:
+            return pinned?.configuration ?? configurationStore.load()
+        case .unavailable:
+            return nil
+        }
     }
 
     private func retireToolPlan(conversationID: String, owner: ToolPlanOwner?) {
@@ -1204,13 +1262,19 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         return MacRemoteSubmissionTarget(configuration: configuration, clientID: try configurationStore.clientID())
     }
 
+    nonisolated func captureSubmissionTarget(hostID: String) throws -> MacRemoteSubmissionTarget {
+        guard let configuration = configurationStore.configuration(sourceHostID: hostID),
+              configuration.expectedHostID == hostID else { throw MacRemoteHostError.notConfigured }
+        return MacRemoteSubmissionTarget(configuration: configuration, clientID: try configurationStore.clientID())
+    }
+
     private func requireConfiguration(_ override: MacRemoteHostConfiguration? = nil) throws -> MacRemoteHostConfiguration {
         guard let config = override ?? configurationStore.load() else { throw MacRemoteHostError.notConfigured }
         return config
     }
 
     private func requireConversationConfiguration(_ conversationID: String) throws -> MacRemoteHostConfiguration {
-        guard let config = configuration(for: conversationID) ?? configurationStore.load() else { throw MacRemoteHostError.notConfigured }
+        guard let config = configuration(for: conversationID) else { throw MacRemoteHostError.notConfigured }
         return config
     }
 
@@ -1226,15 +1290,14 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         return (host, epoch)
     }
 
-    private func openSSEBytes(for request: URLRequest) async throws -> URLSession.AsyncBytes {
-        let (bytes, response) = try await NolaTailcatTransport.session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else { throw MacRemoteHostError.invalidResponse }
-        guard (200...299).contains(http.statusCode) else {
-            var errorBody = ""
-            for try await line in bytes.lines { errorBody += line; if errorBody.count >= 1_000 { break } }
-            throw MacRemoteHostError.http(http.statusCode, errorBody)
+    private func openEventStream(for request: URLRequest) async throws -> AppleHTTPBodyStream {
+        let (stream, response) = try await AppleHTTPBodyStream.open(request, session: NolaTailcatTransport.session)
+        guard (200...299).contains(response.statusCode) else {
+            defer { stream.cancel() }
+            let body = try await stream.prefix(upTo: 4_096)
+            throw MacRemoteHostError.http(response.statusCode, String(String(decoding: body, as: UTF8.self).prefix(1_000)))
         }
-        return bytes
+        return stream
     }
 
     func isConfigured() async -> Bool { configurationStore.isConfigured }
@@ -1461,43 +1524,24 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         _ = try await patchConversationControlState(conversationID: conversationId, patch: patch, configuration: configuration)
     }
 
-    func fetchLocalHostWorkspaceSettings(baseURL: URL, token: String) async throws -> MacHostWorkspaceSettings {
-        let ep = AppleRemoteHostEndpoint(baseURL: baseURL, token: token, clientName: "nola-macos", useMobilePrefix: false)
-        let object = try await mapClientError {
-            try await AppleRemoteHostAPI.fetchSettingsObject(endpoint: ep, timeout: 15)
-        }
-        let defaultDir = (object["default_workspace_dir"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sharedRoots = (object["shared_root_dirs"] as? [String] ?? [])
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        let isScratch = object["is_scratch_workspace"] as? Bool ?? (defaultDir?.isEmpty != false)
-        return MacHostWorkspaceSettings(
-            defaultWorkspaceDir: (defaultDir?.isEmpty == false) ? defaultDir : nil,
-            sharedRootDirs: sharedRoots,
-            isScratchWorkspace: isScratch
-        )
-    }
-
-    func updateLocalHostWorkspaceSettings(
-        baseURL: URL,
-        token: String,
-        defaultWorkspaceDir: String?,
-        sharedRootDirs: [String]
+    /// The managed server already returns its canonical snapshot on POST. Submit only the
+    /// field being edited, so changing the default never overwrites the shared folder list.
+    func localHostWorkspaceSettings(
+        _ host: MacManagedNolaServerInfo, change: MacHostWorkspaceChange? = nil
     ) async throws -> MacHostWorkspaceSettings {
-        let normalizedDefault = defaultWorkspaceDir?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedRoots = sharedRootDirs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        let payload: [String: Any] = [
-            "default_workspace_dir": (normalizedDefault?.isEmpty == false) ? normalizedDefault! : NSNull(),
-            "shared_root_dirs": normalizedRoots,
-        ]
-        try await mapClientError {
-            let req = try AppleRemoteHostHTTP.makeRequest(
-                url: AppleRemoteHostURL.apiURL(baseURL: baseURL, path: "agent/settings"),
-                method: "POST", token: token, clientName: "nola-macos", timeout: 15,
-                jsonBody: payload, encryptBody: false, mobileCryptoHeader: false
+        let endpoint = host.localClient
+        let url = endpoint.url(path: "agent/settings").appending(queryItems: [
+            URLQueryItem(name: "expected_host_id", value: host.hostID)
+        ])
+        let settings = try await mapClientError {
+            try await AppleRemoteHostHTTP.sendDecodable(
+                MacHostWorkspaceSettings.self, endpoint: endpoint, url: url,
+                method: change == nil ? "GET" : "POST", timeout: 15,
+                jsonBody: change?.fields, encryptBody: change != nil
             )
-            _ = try await AppleRemoteHostHTTP.send(req, session: NolaTailcatTransport.session)
         }
-        return try await fetchLocalHostWorkspaceSettings(baseURL: baseURL, token: token)
+        guard settings.hostID == host.hostID else { throw MacRemoteHostError.invalidResponse }
+        return settings
     }
 
     private func fetchSettingsObject(
@@ -2383,7 +2427,8 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             url: url, method: "POST", token: configuration.token, clientName: "nola-macos",
             timeout: 300, accept: "text/event-stream", jsonBody: wirePayload, encryptBody: true
         )
-        let bytes = try await openSSEBytes(for: request)
+        let stream = try await openEventStream(for: request)
+        defer { stream.cancel() }
 
         func tryRecoverStreamEnd() async -> Bool {
             guard !Task.isCancelled else { return false }
@@ -2405,7 +2450,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
 
         var receivedTerminalEvent = false
         do {
-            try await AppleSSEFrameParser.consumeFrames(bytes: bytes) { frame in
+            try await AppleSSEFrameParser.consumeFrames(stream: stream) { frame in
                 guard let event = try await parseFrame(
                     frame, configuration: configuration, expectedConversationID: conversationID, expectedRunID: planOwner?.runID
                 ) else { return false }
@@ -2440,8 +2485,8 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         scope: MacPermissionGrantScope = .once
     ) async throws {
         if permissionRequest.nonce.hasPrefix("v2-") {
-            guard let configuration = configuration(for: permissionRequest.sessionID)
-                ?? (try? configurationStore.load()) else {
+            guard let configuration = configuration(for: permissionRequest.sessionID),
+                  configuration.expectedHostID == permissionRequest.hostID else {
                 throw MacRemoteHostError.notConfigured
             }
             try await v2RespondPermission(
@@ -2609,36 +2654,36 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         afterCursor: Int64,
         continuation: AsyncThrowingStream<MacRemoteTaskProjectionEvent, Error>.Continuation
     ) async throws {
-        guard let configuration = configuration(for: conversationID) else {
-            throw MacRemoteHostError.notConfigured
-        }
-        guard case .remote(let sourceHost, _) = try configurationStore.applicationPort
-            .conversationSourceOwner(conversationID: conversationID),
-              configuration.expectedHostID == sourceHost else {
+        guard case .remote(let sourceHost, let epoch) = try configurationStore.applicationPort
+            .conversationSourceOwner(conversationID: conversationID) else {
             throw MacRemoteHostError.invalidResponse
         }
-        if let observed = observedRunTargets[conversationID],
-           let hostID = observed.target.configuration.expectedHostID {
-            let targetConfiguration = observed.target.configuration
-            try await AppleTaskGuidanceOutbox.shared.recover(hostId: hostID,
+        let configuration: MacRemoteHostConfiguration
+        if let observed = observedRunTargets[conversationID] {
+            guard observed.target.configuration.expectedHostID == sourceHost,
+                  observed.target.expectedSourceStoreEpoch.map({ $0 == epoch }) != false else {
+                throw MacRemoteHostError.invalidResponse
+            }
+            configuration = observed.target.configuration
+            try await AppleTaskGuidanceOutbox.shared.recover(hostId: sourceHost,
                 conversationId: conversationID, parentRunId: observed.runID) { path, data in
-                    try await self.postTaskPayload(configuration: targetConfiguration, path: path, data: data)
+                    try await self.postTaskPayload(configuration: configuration, path: path, data: data)
                 }
+        } else {
+            guard let source = configurationStore.configuration(sourceHostID: sourceHost),
+                  source.expectedHostID == sourceHost else { throw MacRemoteHostError.notConfigured }
+            configuration = source
         }
-        let baseEventsURL = mobileURL(baseURL: configuration.baseURL, path: "chat/conversations/\(conversationID)/tasks/events")
-        var components = URLComponents(url: baseEventsURL, resolvingAgainstBaseURL: false)
-        components?.queryItems = [
-            URLQueryItem(name: "conversationId", value: conversationID),
-            URLQueryItem(name: "afterCursor", value: String(max(0, afterCursor))),
-            URLQueryItem(name: "timeoutMs", value: "25000"),
-        ]
+        let url = try AppleRemoteHostURL.taskEventsURL(baseURL: configuration.baseURL, useMobilePrefix: true,
+            conversationID: conversationID, afterCursor: UInt64(max(0, afterCursor)), hostID: sourceHost, storeEpoch: epoch)
         let request = try AppleRemoteHostHTTP.makeRequest(
-            url: components?.url ?? baseEventsURL, method: "GET", token: configuration.token,
+            url: url, method: "GET", token: configuration.token,
             clientName: "nola-macos", timeout: 35, accept: "text/event-stream"
         )
-        let bytes = try await openSSEBytes(for: request)
+        let stream = try await openEventStream(for: request)
+        defer { stream.cancel() }
         try await mapClientError {
-            try await AppleSSEFrameParser.consumeFrames(bytes: bytes) { frame in
+            try await AppleSSEFrameParser.consumeFrames(stream: stream) { frame in
                 if let object = try AppleSSEFrameParser.decodeJSONFrame(frame, token: configuration.token),
                    let event = try MacRemoteTaskProjectionEvent.decode(object, expectedConversationID: conversationID) {
                     continuation.yield(event)
@@ -2693,14 +2738,11 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         let data = try await getTaskPayload(
             configuration: target.configuration,
             path: "chat/conversations/\(conversationID)/progress",
-            queryItems: [
-                URLQueryItem(name: "expected_host_id", value: host),
-                URLQueryItem(name: "conversation_id", value: conversationID),
-            ]
+            queryItems: AppleRemoteHostURL.progressQuery(hostID: host, conversationID: conversationID,
+                storeEpoch: target.expectedSourceStoreEpoch)
         )
         let value = try AppleJSONCodec.decoder.decode(MacRemoteConversationProgress.self, from: data)
-        guard value.source_host_id == host, value.conversation_id == conversationID,
-              value.plan.map({ $0.conversationID == conversationID }) ?? true else {
+        guard value.matches(owner: conversationID, host: host) else {
             throw MacRemoteHostError.invalidResponse
         }
         return value

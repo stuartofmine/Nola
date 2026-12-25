@@ -277,7 +277,8 @@ internal fun decodeAgentCoreTaskProjection(
         ?.distinct()
         ?.filter { it in tasks }
         .orEmpty()
-    val completeOrder = declaredOrder + decodedOrder.filterNot(declaredOrder::contains)
+    val declared = declaredOrder.toHashSet()
+    val completeOrder = declaredOrder + decodedOrder.filterNot(declared::contains)
     return AgentCoreTaskProjection(
         sessionId = expectedSessionId.takeIf { it.isNotBlank() } ?: projectionSessionId,
         revision = revision,

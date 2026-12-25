@@ -450,6 +450,7 @@ struct ChatView: View {
     @State private var highlightedCommandID: String?
     @State private var dismissedCommand: String?
     @State private var commandError: String?
+    @State private var pendingCommand: UUID?
     @State private var slashCommandOutput: (title: String, output: String)?
     @State private var expertSourceOwner: AppleConversationSourceOwner = .unavailable
     @State private var isRetryingAssistantMessage = false
@@ -677,8 +678,9 @@ struct ChatView: View {
     @State private var selectedReasoningEffort = ""
     @State private var currentHostSettings: WebAgentProvider.HostAgentSettings?
     @State private var currentVerifyHostEndpoint: IOSVerifyHostEndpoint?
-    @State private var currentHostWorkspaceRoot: String?
-    @State private var currentHostWorkspaceIsScratch = false
+    @State private var hostFolder: (owner: HostChatScope, path: String, scratch: Bool)?
+    @State private var folderEdits = 0
+    @State private var controlEdits = 0
     @State private var currentHostModelOverride: String?
     @State private var currentExecutionBackend: String = "nola"
     @State private var hostSkillIDsByName: [String: UUID] = [:]
@@ -1311,6 +1313,7 @@ struct ChatView: View {
             .task(id: "\(selectedModel?.id ?? ""):\(container.chatManager.currentConversationId?.uuidString ?? String(describing: composerDrafts.selected))") {
                 refreshComposerReasoning()
             }
+            .task(id: hostChatScope) { await loadHostChat(hostChatScope) }
             .onReceive(ModelParametersStore.shared.$lastUpdated) { _ in
                 refreshComposerReasoning()
             }
@@ -1367,6 +1370,10 @@ struct ChatView: View {
                 }
             }
             .onChange(of: container.chatManager.currentConversationId) { oldOwner, newOwner in
+                pendingCommand = nil
+                commandError = nil
+                slashCommandOutput = nil
+                dismissedCommand = nil
                 let transfersSubmittedDraft = oldOwner == nil && newOwner == activeResponseConversationID
                     && newOwner.flatMap { submittedTurns[$0] } != nil
                 if transfersSubmittedDraft, let owner = newOwner {
@@ -1383,6 +1390,7 @@ struct ChatView: View {
                     activeSheet = nil
                 }
                 if case .access(let owner) = activeSheet, owner != newOwner { activeSheet = nil }
+                if case .hostWorkspacePicker = activeSheet, oldOwner != nil { activeSheet = nil }
                 if case .expertPicker = activeSheet {
                     activeSheet = nil
                 }
@@ -1427,9 +1435,7 @@ struct ChatView: View {
             ChatRenderSection { chatPrimaryContent }
             .environment(\.expertMentionProfile, mentionProfile)
             .environment(\.iosSourceAllowsMessageEditing, expertSourceOwner == .local)
-            .environment(\.iosOpenAttachmentPreview) { url in
-                inspectorPreviewURL = url
-            }
+            .environment(\.iosOpenAttachmentPreview, $inspectorPreviewURL)
             .inspector(isPresented: Binding(
                 get: { inspectorPreviewURL != nil },
                 set: { if !$0 { inspectorPreviewURL = nil } }
@@ -1563,6 +1569,7 @@ struct ChatView: View {
         case .inspector(let pane):
             IOSConversationInspector(pane: pane,
                 conversationID: container.chatManager.currentConversationId?.uuidString,
+                displayCache: container.chatManager.inspectorDisplayCache,
                 loadProgress: { try await container.chatManager.loadConversationProgress(conversationID: $0) },
                 submitGoalControl: { try await container.chatManager.controlConversationGoal(conversationID: $0, control: $1) },
                 discardGoalControl: { try await container.chatManager.discardConversationGoalControl(conversationID: $0) },
@@ -1624,7 +1631,8 @@ struct ChatView: View {
         case .hostWorkspacePicker(let initialTab):
             if let model = selectedModel,
                let connection = model.pairedHostConnection {
-                let convID = (container.chatManager.currentConversationId ?? container.chatManager.ensureCurrentConversation())?.uuidString ?? ""
+                let convID = currentHostOwner ?? container.chatManager.ensureCurrentConversation()?.uuidString ?? ""
+                let scope = hostChatScope
                 let hostName = IOSPairedHostRoster.profile(forBaseURL: connection.baseURL.absoluteString)?.displayName
                     ?? currentHostSettings?.host_identity?.effectiveDisplayName
                     ?? connection.baseURL.host
@@ -1636,7 +1644,7 @@ struct ChatView: View {
                     token: connection.token,
                     pinnedCertificateSHA256: model.tlsCertificateSHA256,
                     conversationId: convID,
-                    currentWorkspaceRoot: currentHostWorkspaceRoot ?? currentHostSettings?.effectiveWorkspaceRoot,
+                    currentWorkspaceRoot: currentHostWorkspaceRoot,
                     isScratchWorkspace: currentHostWorkspaceIsScratch,
                     hostModels: currentHostSettings?.model_profiles.filter(\.enabled) ?? [],
                     defaultModelProfileID: currentHostSettings?.defaultModelProfileID,
@@ -1644,15 +1652,14 @@ struct ChatView: View {
                     currentModelOverride: currentHostModelOverride,
                     initialTab: initialTab,
                     onWorkspaceUpdated: { newPath, isScratch in
-                        currentHostWorkspaceRoot = newPath
-                        currentHostWorkspaceIsScratch = isScratch
-                        IOSPairedHostRoster.updateMetadata(
-                            hostID: connection.hostID,
-                            baseURLString: connection.baseURL.absoluteString,
-                            workspaceRoot: newPath
-                        )
+                        guard let scope, scope == hostChatScope else { return }
+                        folderEdits &+= 1
+                        hostFolder = (scope, newPath, isScratch)
                     },
                     onModelUpdated: { _, resolvedOverride in
+                        guard scope == hostChatScope else { return }
+                        controlEdits &+= 1
+                        selectedExternalModelID = resolvedOverride ?? ""
                         currentHostModelOverride = resolvedOverride
                     }
                 )
@@ -1863,7 +1870,7 @@ struct ChatView: View {
     }
 
     private var hostComposerToolbar: some View {
-        let path = currentHostWorkspaceRoot ?? currentHostSettings?.effectiveWorkspaceRoot ?? ""
+        let path = currentHostWorkspaceRoot ?? ""
         let workspace = path.isEmpty ? String(localized: "chat.host_workspace.default_label")
             : (path.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
         let model = activeHostModelDisplayName ?? String(localized: "chat.host_workspace.models_section")
@@ -1889,6 +1896,69 @@ struct ChatView: View {
             iosRuntimePickerSheet
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+        }
+    }
+
+    private struct HostChatScope: Equatable {
+        let host: UUID
+        let local: UUID
+        let remote: String
+    }
+
+    private var hostChatScope: HostChatScope? {
+        guard selectedModel?.isWebBackend == true, let host = currentVerifyHostEndpoint?.id,
+              let local = container.chatManager.currentConversationId, let remote = currentHostOwner else { return nil }
+        return HostChatScope(host: host, local: local, remote: remote)
+    }
+
+    private var currentHostWorkspaceRoot: String? {
+        if currentHostOwner == nil { return currentHostSettings?.effectiveWorkspaceRoot }
+        guard let scoped = hostFolder, scoped.owner == hostChatScope else { return nil }
+        return scoped.path
+    }
+
+    private var currentHostWorkspaceIsScratch: Bool {
+        if currentHostOwner == nil { return currentHostSettings?.is_scratch_workspace == true }
+        guard let scoped = hostFolder, scoped.owner == hostChatScope else { return false }
+        return scoped.scratch
+    }
+
+    /// Host settings are cached across chats. The project and controls are
+    /// conversation reads and must change even inside that cache's cooldown.
+    private func loadHostChat(_ scope: HostChatScope?) async {
+        guard let scope, let client = currentVerifyHostEndpoint?.client, hostChatScope == scope else { return }
+        let folderVersion = folderEdits
+        let controlVersion = controlEdits
+        async let runtime = try? AppleRemoteHostAPI.fetchConversationRuntimeSnapshot(
+            endpoint: client, conversationID: scope.remote)
+        let folder = try? await AppleRemoteHostAPI.conversationWorkspace(client, owner: scope.remote)
+        guard !Task.isCancelled, hostChatScope == scope else { return }
+        if folderEdits == folderVersion, let folder {
+            if folder.isEmpty {
+                hostFolder = nil
+            } else {
+                let scratch = currentHostSettings?.effectiveWorkspaceRoot == folder
+                    && currentHostSettings?.is_scratch_workspace == true
+                hostFolder = (scope, folder, scratch)
+            }
+        }
+        guard let snapshot = await runtime, !Task.isCancelled, hostChatScope == scope,
+              AppleRemoteHostAPI.sameOwner(snapshot.conversationID, scope.remote),
+              controlVersion == controlEdits else { return }
+        container.chatManager.recordRuntimeSnapshot(snapshot, for: scope.local)
+        applyHostControl(snapshot)
+    }
+
+    private func applyHostControl(_ snapshot: AppleConversationRuntimeSnapshot) {
+        let model = snapshot.control.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        currentHostModelOverride = model.isEmpty ? nil : model
+        selectedExternalModelID = model
+        selectedReasoningEffort = snapshot.control.reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var currentHostOwner: String? {
+        container.chatManager.currentConversationId.map {
+            container.chatManager.v2SessionID.flatMap { $0.isEmpty ? nil : $0 } ?? $0.uuidString
         }
     }
 
@@ -2043,22 +2113,27 @@ struct ChatView: View {
         if let model = selectedModel, let connection = model.pairedHostConnection {
             let (baseURL, token, _) = connection
             let pinnedCert = model.tlsCertificateSHA256
+            let scope = hostChatScope
+            let remote = currentHostOwner ?? convID
+            controlEdits &+= 1
+            let revision = controlEdits
             Task { @MainActor in
                 do {
                     let snapshot = try await WebAgentProvider.patchConversationControlState(
                         baseURL: baseURL,
                         token: token,
-                        conversationID: convID,
+                        conversationID: remote,
                         patch: patch,
                         pinnedCertificateSHA256: pinnedCert
                     )
-                    guard container.chatManager.currentConversationId?.uuidString == convID else { return }
-                    let resolvedModel = snapshot.control.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let resolvedEffort = snapshot.control.reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    currentHostModelOverride = resolvedModel.isEmpty ? nil : resolvedModel
-                    selectedExternalModelID = resolvedModel
-                    selectedReasoningEffort = resolvedEffort
+                    guard container.chatManager.currentConversationId?.uuidString == convID,
+                          hostChatScope == scope, revision == controlEdits,
+                          AppleRemoteHostAPI.sameOwner(snapshot.conversationID, remote) else { return }
+                    container.chatManager.recordRuntimeSnapshot(snapshot, for: container.chatManager.currentConversationId)
+                    applyHostControl(snapshot)
                 } catch {
+                    guard container.chatManager.currentConversationId?.uuidString == convID,
+                          hostChatScope == scope, revision == controlEdits else { return }
                     container.logger.log(.error, "ChatView", "Failed to persist runtime control state", metadata: ["error": error.localizedDescription])
                     attachmentImportMessage = error.localizedDescription
                 }
@@ -2147,8 +2222,20 @@ struct ChatView: View {
                 activeSheet = .hostWorkspacePicker(.models)
             },
             verifyHostEndpoint: selectedModel?.isWebBackend == true ? currentVerifyHostEndpoint : nil,
+            verifyConversationID: currentHostOwner,
+            onChooseHostProject: {
+                composerFocused = false
+                activeSheet = .hostWorkspacePicker(.workspace)
+            },
             botIdentity: activeBotIdentity,
-            onOpenBotSettings: activeBotIdentity != nil ? { showsBotSettingsSheet = true } : nil
+            onOpenBotSettings: activeBotIdentity != nil ? {
+                if selectedModel?.isWebBackend == true {
+                    composerFocused = false
+                    activeSheet = .context
+                } else {
+                    showsBotSettingsSheet = true
+                }
+            } : nil
         )
     }
 
@@ -2180,6 +2267,7 @@ struct ChatView: View {
             return AnyView(IOSConversationInspector(
                 pane: pane,
                 conversationID: resolvedOwner?.uuidString,
+                displayCache: container.chatManager.inspectorDisplayCache,
                 loadProgress: { try await container.chatManager.loadConversationProgress(conversationID: $0) },
                 submitGoalControl: { try await container.chatManager.controlConversationGoal(conversationID: $0, control: $1) },
                 discardGoalControl: { try await container.chatManager.discardConversationGoalControl(conversationID: $0) },
@@ -2633,9 +2721,10 @@ struct ChatView: View {
                 .padding(.horizontal)
             }
             if commandsVisible {
-                ExpertMentionPanel(candidates: ComposerCommand.candidates(inputText).map {
+                let commands = availableCommands
+                ExpertMentionPanel(candidates: commands.map {
                     ExpertMentionCandidate(id: $0.rawValue, name: "/" + $0.rawValue, detail: $0.title)
-                }, highlightedID: highlightedCommandID ?? ComposerCommand.candidates(inputText).first?.rawValue,
+                }, highlightedID: highlightedCommandID ?? commands.first?.rawValue,
                 error: nil, select: { completeCommand($0) }, accessibilityTitle: "composer.command.help", identifierPrefix: "chat.command.", showsAvatar: false)
                 .padding(.horizontal, DesignTokens.spacing_md)
                 .padding(.bottom, 6)
@@ -2770,7 +2859,7 @@ struct ChatView: View {
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let ticket = composerDrafts.textSubmissionTicket()
-        mutateQueue(.enqueue(trimmed)) { _ in
+        mutateQueue(.enqueue(trimmed.hasPrefix("//") ? String(trimmed.dropFirst()) : trimmed)) { _ in
             composerDrafts.acknowledgeSubmittedText(ticket)
             if !processingState.blocksInput { drainNextQueuedMessage() }
         }
@@ -2814,7 +2903,7 @@ struct ChatView: View {
             attachmentMessage: composerDrafts.persistenceError ?? attachmentImportMessage,
             isImportingAttachments: isImportingAttachments,
             isEditable: isEditable,
-            isGenerating: processingState.blocksInput && ComposerCommand.parse(inputText)?.command == nil,
+            isGenerating: processingState.blocksInput && ComposerCommand.parse(inputText) == nil,
             focus: $composerFocused,
             onBeginAttachFiles: beginAttachmentImport,
             onRemoveAttachment: { id in
@@ -2896,8 +2985,13 @@ struct ChatView: View {
         } catch { composerReasoningError = error.localizedDescription }
     }
 
+    private var availableCommands: [ComposerCommand] {
+        ComposerCommand.candidates(inputText, running: processingState.blocksInput,
+                                   hasConversation: container.chatManager.currentConversationId != nil)
+    }
+
     private var commandsVisible: Bool {
-        composerFocused && dismissedCommand != inputText && ComposerCommand.query(inputText) != nil
+        composerFocused && dismissedCommand != inputText && !availableCommands.isEmpty
     }
     private func completeCommand(_ id: String, executeIfNoArg: Bool = true) {
         let cmd = ComposerCommand(rawValue: id)
@@ -2912,7 +3006,7 @@ struct ChatView: View {
     private func handleComposerKey(_ key: String) -> Bool {
         guard commandsVisible else { return handleExpertMentionKey(key) }
         if key == "dismiss" { dismissedCommand = inputText; return true }
-        let candidates = ComposerCommand.candidates(inputText)
+        let candidates = availableCommands
         guard !candidates.isEmpty else { return true }
         let index = candidates.firstIndex { $0.rawValue == highlightedCommandID } ?? 0
         if key == "complete" {
@@ -2936,58 +3030,77 @@ struct ChatView: View {
         guard let command = parsed.command else {
             commandError = ComposerCommand.invalidMessage; return true
         }
+        guard pendingCommand == nil else { return true }
+        let owner = container.chatManager.currentConversationId
+        let running = processingState.blocksInput
+        if let error = command.validationError(running: running, hasConversation: owner != nil) {
+            commandError = error
+            return true
+        }
+        let draftTicket = composerDrafts.textSubmissionTicket()
+        let assistantID = owner.flatMap { responseAssistantIDs[$0] }
+        if command == .now, running, !parsed.argument.isEmpty {
+            guard !queueBusy, submittingQueueID == nil, let owner, queueOwner == owner else {
+                commandError = AppleQueueCopy.failure
+                return true
+            }
+            mutateQueue(.enqueueNow(parsed.argument)) { receipt in
+                composerDrafts.acknowledgeSubmittedText(draftTicket)
+                if !processingState.blocksInput { drainNextQueuedMessage() }
+                else if !receipt.cancelledActiveRun, responseAssistantIDs[owner] == assistantID { stopGeneration() }
+            }
+            return true
+        }
         if command.runsInCore(argument: parsed.argument) {
-            let convID = container.chatManager.currentConversationId?.uuidString
-            let runtime = container.applicationRuntime
-            inputText = ""
+            let selection = queueSelection
+            let runtime = conversationQueue
+            let requestID = UUID()
+            pendingCommand = requestID
             commandError = nil
+            dismissedCommand = inputText
             Task { @MainActor in
+                defer { if pendingCommand == requestID { pendingCommand = nil } }
                 do {
-                    let result = try await Task.detached(priority: .userInitiated) {
-                        try runtime.executeSlashCommand(
-                            conversationID: convID,
-                            input: rawInput
-                        )
-                    }.value
-                    if !result.ok || result.kind == "error" {
+                    let result = try await runtime.executeCommand(rawInput, conversationID: owner?.uuidString.lowercased())
+                    guard pendingCommand == requestID, queueSelection == selection else { return }
+                    guard result.ok, result.kind != "error" else {
                         commandError = result.output ?? ComposerCommand.invalidMessage
-                    } else if result.kind == "prompt", let prompt = result.prompt, !prompt.isEmpty {
-                        inputText = prompt
-                        sendMessage()
-                    } else if result.kind == "action" {
+                        return
+                    }
+                    if command == .guide && running && result.kind != "message" { throw ComposerCommand.GuidanceUnavailable() }
+                    if result.stateChanged == true {
+                        loadConversationState(for: owner, reloadEditor: false)
+                        refreshComposerReasoning()
+                    }
+                    if result.kind == "message" {
+                        composerDrafts.acknowledgeSubmittedText(draftTicket)
                         if let out = result.output, !out.isEmpty {
                             slashCommandOutput = (result.title ?? "/\(command.rawValue)", out)
                         }
-                        if result.action == "new_conversation" {
-                            slashCommandOutput = nil
-                            _ = container.chatManager.startConversation()
-                        } else if result.action == "stop" {
-                            stopGeneration()
-                        } else if result.action == "steer_now" {
-                            stopGeneration()
-                            if let prompt = result.prompt, !prompt.isEmpty {
-                                let targetConv = container.chatManager.currentConversationId
-                                Task { @MainActor in
-                                    for _ in 0..<40 {
-                                        if !processingState.blocksInput { break }
-                                        try? await Task.sleep(nanoseconds: 50_000_000)
-                                    }
-                                    guard container.chatManager.currentConversationId == targetConv,
-                                          !processingState.blocksInput else { return }
-                                    inputText = prompt
-                                    sendMessage()
-                                }
-                            }
-                        }
-                    } else if let out = result.output, !out.isEmpty {
-                        slashCommandOutput = (result.title ?? "/\(command.rawValue)", out)
+                        return
                     }
-                    if result.stateChanged == true {
-                        loadConversationState(for: container.chatManager.currentConversationId, reloadEditor: true)
-                        refreshComposerReasoning()
+                    guard composerDrafts.textSubmissionTicket() == draftTicket else { return }
+                    if result.kind == "action" && result.action == "new_conversation" {
+                        composerDrafts.acknowledgeSubmittedText(draftTicket)
+                        slashCommandOutput = nil
+                        _ = container.chatManager.startConversation()
+                    } else if result.kind == "prompt" || result.action == "steer_now" {
+                        if result.action == "steer_now", let owner, running, responseAssistantIDs[owner] == assistantID {
+                            stopGeneration()
+                        }
+                        inputText = result.prompt ?? ""
+                        if !inputText.isEmpty { sendMessage(skipSlashCommands: true) }
+                    } else if result.action == "open_model_picker" {
+                        openModelTab()
+                    } else if result.action == "open_experts" {
+                        openExpertPicker()
+                    } else if result.action == "toggle_plan" {
+                        NotificationCenter.default.post(name: .nolaOpenWorkspace, object: 2)
+                    } else {
+                        commandError = ComposerCommand.invalidMessage
                     }
                 } catch {
-                    commandError = error.localizedDescription
+                    if pendingCommand == requestID, queueSelection == selection { commandError = error.localizedDescription }
                 }
             }
             return true
@@ -3267,9 +3380,7 @@ struct ChatView: View {
                 modelConfigurationMessage = NSLocalizedString("model.picker.title", comment: "Select model action")
                 return false
             }
-            var catalog = try container.applicationRuntime.listModelProfiles().compactMap(ModelSelectionManager.modelInfo(from:))
-            // The Host entry represents a paired connection, not an LLM profile.
-            catalog.append(contentsOf: try ModelSelectionManager.availableModels(using: container.applicationRuntime).filter(\.isWebBackend))
+            let catalog = try ModelSelectionManager.availableModels(using: container.applicationRuntime)
             let model = try IOSDraftModelResolver.resolve(configuration, catalog: catalog)
             selectedModel = model
             modelConfigurationMessage = nil
@@ -3283,17 +3394,19 @@ struct ChatView: View {
         }
     }
 
-    private func selectChatModel(_ model: ModelInfo) {
+    @discardableResult
+    private func selectChatModel(_ model: ModelInfo) -> Bool {
         if container.chatManager.currentConversationId == nil {
             composerDrafts.current.configuration = .init(model: model,
                 parameters: ModelParametersStore.shared.loadParameters(for: model.id, isLocal: model.isLocal))
         }
         do { try container.chatManager.persistSelectedModelForCurrentConversation(model) }
-        catch { attachmentImportMessage = error.localizedDescription; return }
+        catch { attachmentImportMessage = error.localizedDescription; return false }
         selectedModel = model
         modelConfigurationMessage = nil
         container.chatManager.selectModel(model, persistAsDefault: false)
         refreshHostSkillsIfNeeded(for: model)
+        return true
     }
 
     private func setConversationResponseStyle(_ style: PromptResponseStyle?) {
@@ -3412,6 +3525,7 @@ struct ChatView: View {
     private func sendMessage(skipSlashCommands: Bool = false, queued: AppleQueuedMessageItem? = nil) {
         if !skipSlashCommands, executeComposerCommand() { return }
         guard !processingState.blocksInput else { return }
+        if !skipSlashCommands, inputText.hasPrefix("//") { inputText = String(inputText.dropFirst()) }
         errorPresentation.clear()
         remoteRunObservationError = nil
         container.chatManager.dismissErrorRecovery()
@@ -4161,7 +4275,13 @@ struct ChatView: View {
         selectedExternalModelID = ""
         selectedReasoningEffort = ""
         currentHostModelOverride = nil
-        if let convId, (selectedModel ?? container.chatManager.getCurrentModel())?.isWebBackend != true {
+        if let convId, selected?.selectedModelInfo?.isWebBackend == true,
+           let scope = hostChatScope, scope.local == convId,
+           let cached = container.chatManager.runtimeSnapshot(for: convId),
+           AppleRemoteHostAPI.sameOwner(cached.conversationID, scope.remote) {
+            applyHostControl(cached)
+        }
+        if let convId, selected?.selectedModelInfo?.isWebBackend != true {
             let runtime = container.applicationRuntime
             Task { @MainActor in
                 guard let localSnap = try? await runtime.conversationRuntimeSnapshotAsync(conversationID: convId.uuidString),
@@ -4211,27 +4331,34 @@ struct ChatView: View {
             currentConversationWiki = conversation.wiki
         }
         currentPromptTemplateID = conversation.selectedPromptTemplateID
-        // Resolve effective model deterministically from Conversation + Bot override;
-        // never wipe a valid selectedModel to nil when a Bot or default model is available.
-        let catalog = availableModels.isEmpty ? ModelSelectionManager.getAvailableModels() : availableModels
+        // A persisted route belongs to this conversation, not to whichever
+        // Bot or host is currently visible in Settings.
         let resolvedModel: ModelInfo?
-        if let botOverride = conversation.botModelOverride, !botOverride.isEmpty,
-           let matched = catalog.first(where: {
-               $0.id == botOverride || $0.name == botOverride || "configured:\($0.id)" == botOverride || "local:\($0.id)" == botOverride
-           }) {
-            resolvedModel = matched
-        } else if let persisted = conversation.selectedModelInfo {
-            resolvedModel = persisted
+        if conversation.selectedModelInfo != nil || conversation.modelSelectionID != nil {
+            resolvedModel = conversation.selectedModelInfo
         } else if conversation.botIdentity != nil {
-            let currentDirect = (selectedModel?.isWebBackend == false) ? selectedModel : nil
-            resolvedModel = currentDirect ?? ModelSelectionManager.preferredOnDeviceModel(from: catalog)
+            do {
+                let runtime = container.applicationRuntime
+                if availableModels.isEmpty {
+                    availableModels = try ModelSelectionManager.availableModels(using: runtime)
+                }
+                resolvedModel = ModelSelectionManager.initialBotModel(
+                    conversation.botModelOverride, from: availableModels, using: runtime
+                )
+            } catch {
+                modelConfigurationMessage = error.localizedDescription
+                resolvedModel = nil
+            }
         } else {
-            resolvedModel = selectedModel ?? ModelSelectionManager.preferredOnDeviceModel(from: catalog)
+            resolvedModel = selectedModel ?? ModelSelectionManager.preferredOnDeviceModel(
+                from: availableModels.isEmpty ? nil : availableModels)
         }
         if let resolvedModel {
             if conversation.selectedModelInfo?.id != resolvedModel.id {
-                selectChatModel(resolvedModel)
-                container.chatManager.modelFallbackNotice = nil
+                if !selectChatModel(resolvedModel) {
+                    selectedModel = nil
+                    container.chatManager.selectedModelInfo = nil
+                }
             } else {
                 selectedModel = resolvedModel
                 let needsSelection = !opening || container.chatManager.selectedModelInfo != resolvedModel
@@ -4247,6 +4374,7 @@ struct ChatView: View {
             selectedModel = nil
             container.chatManager.selectedModelInfo = nil
             container.chatManager.modelFallbackNotice = conversation.modelUnavailableReason
+                ?? (conversation.botModelOverride == nil ? nil : AppleBotText(Locale.current)("missingModel"))
         }
         guard !opening else { return }
         Task { @MainActor in
@@ -4293,8 +4421,8 @@ struct ChatView: View {
         currentHostNativeBrowserStatus = nil
         currentHostExecutionBackends = []
         currentHostSettings = nil
-        currentHostWorkspaceRoot = nil
-        currentHostWorkspaceIsScratch = false
+        currentVerifyHostEndpoint = nil
+        hostFolder = nil
         currentHostModelOverride = nil
         selectedExternalModelID = ""
         selectedReasoningEffort = ""
@@ -4382,19 +4510,16 @@ struct ChatView: View {
                         comment: "Host identity changed error"
                     )))
                 }
-                currentVerifyHostEndpoint = IOSVerifyHostEndpoint(
-                    baseURL: baseURL,
-                    token: resolvedToken,
-                    pinnedSHA256: model.tlsCertificateSHA256
-                )
+                if currentVerifyHostEndpoint == nil || hostSkillsLastSuccessKey != requestKey {
+                    currentVerifyHostEndpoint = IOSVerifyHostEndpoint(client: try WebAgentProvider.makeEndpoint(
+                        baseURL: baseURL, token: resolvedToken, pinnedCertificateSHA256: model.tlsCertificateSHA256,
+                        registerPairedTailcat: false
+                    ))
+                }
                 currentHostComputerUseStatus = settings.computer_use
                 currentHostNativeBrowserStatus = settings.native_browser
                 currentHostExecutionBackends = settings.execution_backends
                 currentHostSettings = settings
-                if currentHostWorkspaceRoot == nil {
-                    currentHostWorkspaceRoot = settings.effectiveWorkspaceRoot
-                    currentHostWorkspaceIsScratch = settings.is_scratch_workspace ?? false
-                }
                 IOSPairedHostRoster.updateMetadata(
                     hostID: expectedHostID,
                     baseURLString: baseURL.absoluteString,
@@ -4405,24 +4530,6 @@ struct ChatView: View {
                     isReachable: true,
                     transport: transport
                 )
-                if let convID = requestedConversationID?.uuidString, !convID.isEmpty {
-                    let runtimeSnapshot = try? await WebAgentProvider.fetchConversationRuntimeSnapshot(
-                        baseURL: baseURL,
-                        token: resolvedToken,
-                        conversationID: convID,
-                        pinnedCertificateSHA256: model.tlsCertificateSHA256
-                    )
-                    if !Task.isCancelled, container.chatManager.currentConversationId == requestedConversationID {
-                        if let runtimeSnapshot {
-                            container.chatManager.recordRuntimeSnapshot(runtimeSnapshot, for: requestedConversationID)
-                        }
-                        let resolvedModel = runtimeSnapshot?.control.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                        let resolvedEffort = runtimeSnapshot?.control.reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                        currentHostModelOverride = resolvedModel.isEmpty ? nil : resolvedModel
-                        selectedExternalModelID = resolvedModel
-                        selectedReasoningEffort = resolvedEffort
-                    }
-                }
                 let availableBackendIDs = settings.execution_backends
                     .filter { $0.availabilityState == .available }
                     .map(\.id)
@@ -4719,7 +4826,9 @@ struct IOSHostWorkspacePickerSheet: View {
     let hostModels: [WebAgentProvider.HostAgentSettings.HostModelProfile]
     let defaultModelProfileID, defaultModelID, currentModelOverride: String?
     let initialTab: Tab
-    let onWorkspaceUpdated: (String, Bool) -> Void
+    let onWorkspaceUpdated: ((String, Bool) -> Void)?
+    private var canEditWorkspace: Bool { !conversationId.isEmpty && onWorkspaceUpdated != nil }
+    private var canEditModel: Bool { !conversationId.isEmpty && onModelUpdated != nil }
     let onModelUpdated: ((WebAgentProvider.HostAgentSettings.HostModelProfile, String?) -> Void)?
 
     @State private var selectedTab: Tab
@@ -4731,6 +4840,7 @@ struct IOSHostWorkspacePickerSheet: View {
     @State private var customPathDraft = ""
     @State private var isLoading = false
     @State private var isUpdating = false
+    @State private var folderLoad = 0
     @State private var switchingModelID: String?
     @State private var errorMessage: String?
 
@@ -4739,7 +4849,7 @@ struct IOSHostWorkspacePickerSheet: View {
         pinnedCertificateSHA256: String?, conversationId: String, currentWorkspaceRoot: String?,
         isScratchWorkspace: Bool, hostModels: [WebAgentProvider.HostAgentSettings.HostModelProfile],
         defaultModelProfileID: String?, defaultModelID: String?, currentModelOverride: String? = nil,
-        initialTab: Tab = .workspace, onWorkspaceUpdated: @escaping (String, Bool) -> Void,
+        initialTab: Tab = .workspace, onWorkspaceUpdated: ((String, Bool) -> Void)? = nil,
         onModelUpdated: ((WebAgentProvider.HostAgentSettings.HostModelProfile, String?) -> Void)? = nil
     ) {
         self.hostDisplayName = hostDisplayName; self.isHostOnline = isHostOnline; self.baseURL = baseURL; self.token = token
@@ -4805,8 +4915,20 @@ struct IOSHostWorkspacePickerSheet: View {
                 if selectedTab == .workspace { workspaceTabContent } else { modelsTabContent }
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.close) { dismiss() } } }
-            .task(id: selectedTab) { if selectedTab == .workspace, listing == nil { await loadDirectories(path: nil) } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.close) { dismiss() }.disabled(isUpdating || switchingModelID != nil)
+                }
+            }
+            .task(id: selectedTab) {
+                if selectedTab == .workspace, listing == nil { await loadDirectories(path: nil) }
+            }
+            .onChange(of: currentWorkspaceRoot) { _, path in
+                guard !isUpdating else { return }
+                activeWorkspacePath = path
+                activeIsScratch = isScratchWorkspace
+            }
+            .interactiveDismissDisabled(isUpdating || switchingModelID != nil)
         }.presentationDetents([.medium, .large])
     }
 
@@ -4816,10 +4938,13 @@ struct IOSHostWorkspacePickerSheet: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .center, spacing: 10) {
                         Image(systemName: "folder").font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
-                        Text(activeWorkspacePath ?? listing?.default_workspace_dir ?? baseURL.absoluteString)
-                            .font(.subheadline.weight(.medium)).foregroundStyle(.primary).textSelection(.enabled).lineLimit(2).truncationMode(.middle)
+                        Text(activeWorkspacePath ?? String(localized: "chat.host_workspace.default_label"))
+                            .font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor)
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
-                        Image(systemName: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
+                        if activeWorkspacePath != nil {
+                            Image(systemName: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
+                        }
                     }
                     if activeIsScratch {
                         HStack(spacing: 6) {
@@ -4836,16 +4961,18 @@ struct IOSHostWorkspacePickerSheet: View {
                 .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
                 .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)).listRowBackground(Color.clear)
 
-                Button { Task { await applyWorkspace("default") } } label: {
-                    Label(NSLocalizedString("chat.host_workspace.reset_default", value: "Reset to default", comment: "Reset host workspace to default"),
-                          systemImage: "arrow.counterclockwise").font(.subheadline)
-                }.disabled(isUpdating).accessibilityIdentifier("chat.host_workspace.reset_default")
+                if canEditWorkspace {
+                    Button { Task { await applyWorkspace("default") } } label: {
+                        Label(NSLocalizedString("chat.host_workspace.reset_default", value: "Reset to default", comment: "Reset host workspace to default"),
+                              systemImage: "arrow.counterclockwise").font(.subheadline)
+                    }.disabled(isUpdating).accessibilityIdentifier("chat.host_workspace.reset_default")
+                }
             }
 
-            if let recent = listing?.recent_workspaces, !recent.isEmpty {
+            if canEditWorkspace, let recent = listing?.recent_workspaces, !recent.isEmpty {
                 Section(NSLocalizedString("chat.host_workspace.recent_section", value: "Recent Directories", comment: "Recent host directories section")) {
                     ForEach(recent, id: \.self) { path in
-                        let lastComp = URL(fileURLWithPath: path).lastPathComponent
+                        let lastComp = (path.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
                         Button { Task { await applyWorkspace(path) } } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: "clock").font(.caption).foregroundStyle(.secondary)
@@ -4872,13 +4999,16 @@ struct IOSHostWorkspacePickerSheet: View {
                             Button { Task { await loadDirectories(path: listing?.parent) } } label: {
                                 Label(NSLocalizedString("chat.host_workspace.up", value: "Up", comment: "Go up one directory"), systemImage: "arrow.up.left")
                                     .font(.caption.weight(.medium)).padding(.horizontal, 10).padding(.vertical, 6).background(Color.primary.opacity(0.07), in: Capsule(style: .continuous))
-                            }.buttonStyle(.borderless).disabled(isLoading || isUpdating).accessibilityIdentifier("chat.host_workspace.up")
+                            }.buttonStyle(.borderless).frame(minHeight: 44).disabled(isLoading || isUpdating)
+                            .accessibilityIdentifier("chat.host_workspace.up")
                             Spacer(minLength: 4)
-                            Button { Task { await applyWorkspace(currentPath) } } label: {
-                                Text(NSLocalizedString("chat.host_workspace.use_this", value: "Use this directory", comment: "Use current browsed directory"))
-                                    .font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.onActionColor)
-                                    .padding(.horizontal, 12).padding(.vertical, 6).background(DesignTokens.primaryColor, in: Capsule(style: .continuous))
-                            }.buttonStyle(.borderless).disabled(isUpdating).accessibilityIdentifier("chat.host_workspace.use_this")
+                            if canEditWorkspace {
+                                Button { Task { await applyWorkspace(currentPath) } } label: {
+                                    Text(NSLocalizedString("chat.host_workspace.use_this", value: "Use this directory", comment: "Use current browsed directory"))
+                                        .font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.onActionColor)
+                                        .padding(.horizontal, 12).padding(.vertical, 6).background(DesignTokens.primaryColor, in: Capsule(style: .continuous))
+                                }.buttonStyle(.borderless).disabled(isUpdating).accessibilityIdentifier("chat.host_workspace.use_this")
+                            }
                         }
                     }.padding(.vertical, 4)
                 }
@@ -4902,10 +5032,12 @@ struct IOSHostWorkspacePickerSheet: View {
                                     Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
                                 }.contentShape(Rectangle())
                             }.buttonStyle(.borderless).disabled(isLoading || isUpdating)
-                            Button { Task { await applyWorkspace(entry.path) } } label: {
-                                Text(NSLocalizedString("chat.host_workspace.select", value: "Use", comment: "Select workspace directory"))
-                                    .font(.caption.weight(.medium)).padding(.horizontal, 10).padding(.vertical, 5).background(Color.primary.opacity(0.07), in: Capsule(style: .continuous))
-                            }.buttonStyle(.borderless).disabled(isUpdating)
+                            if canEditWorkspace {
+                                Button { Task { await applyWorkspace(entry.path) } } label: {
+                                    Text(NSLocalizedString("chat.host_workspace.select", value: "Use", comment: "Select workspace directory"))
+                                        .font(.caption.weight(.medium)).padding(.horizontal, 10).padding(.vertical, 5).background(Color.primary.opacity(0.07), in: Capsule(style: .continuous))
+                                }.buttonStyle(.borderless).disabled(isUpdating)
+                            }
                         }
                     }
                 } else {
@@ -4913,38 +5045,42 @@ struct IOSHostWorkspacePickerSheet: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
-                Button {
-                    showCustomPathInput.toggle()
-                    if showCustomPathInput && customPathDraft.isEmpty { customPathDraft = activeWorkspacePath ?? "" }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "folder.badge.plus").foregroundStyle(DesignTokens.primaryColor)
-                        Text(NSLocalizedString("chat.host_workspace.custom_path", value: "Custom path…", comment: "Custom workspace path row")).font(.subheadline).foregroundStyle(.primary)
-                        Spacer()
-                        Image(systemName: showCustomPathInput ? "chevron.up" : "chevron.down").font(.caption2).foregroundStyle(.secondary)
-                    }
-                }.accessibilityIdentifier("chat.host_workspace.custom_path")
+                if canEditWorkspace {
+                    Button {
+                        showCustomPathInput.toggle()
+                        if showCustomPathInput && customPathDraft.isEmpty { customPathDraft = activeWorkspacePath ?? "" }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "folder.badge.plus").foregroundStyle(DesignTokens.primaryColor)
+                            Text(NSLocalizedString("chat.host_workspace.custom_path", value: "Custom path…", comment: "Custom workspace path row")).font(.subheadline).foregroundStyle(.primary)
+                            Spacer()
+                            Image(systemName: showCustomPathInput ? "chevron.up" : "chevron.down").font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }.accessibilityIdentifier("chat.host_workspace.custom_path")
 
-                if showCustomPathInput {
-                    HStack(spacing: 8) {
-                        TextField(NSLocalizedString("chat.host_workspace.custom_path_placeholder", value: "/path/to/workspace", comment: "Custom workspace path placeholder"), text: $customPathDraft)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().font(.subheadline).accessibilityIdentifier("chat.host_workspace.custom_path_field")
-                        Button {
-                            let trimmed = customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !trimmed.isEmpty else { return }
-                            Task { await applyWorkspace(trimmed) }
-                        } label: {
-                            Text(NSLocalizedString("chat.host_workspace.apply", value: "Apply", comment: "Apply custom workspace path")).font(.subheadline.weight(.semibold)).padding(.horizontal, 14)
-                        }.buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 10))
-                            .disabled(isUpdating || customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .accessibilityIdentifier("chat.host_workspace.custom_path_apply")
+                    if showCustomPathInput {
+                        HStack(spacing: 8) {
+                            TextField(NSLocalizedString("chat.host_workspace.custom_path_placeholder", value: "/path/to/workspace", comment: "Custom workspace path placeholder"), text: $customPathDraft)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled().font(.subheadline).accessibilityIdentifier("chat.host_workspace.custom_path_field")
+                            Button {
+                                let trimmed = customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !trimmed.isEmpty else { return }
+                                Task { await applyWorkspace(trimmed) }
+                            } label: {
+                                Text(NSLocalizedString("chat.host_workspace.apply", value: "Apply", comment: "Apply custom workspace path")).font(.subheadline.weight(.semibold)).padding(.horizontal, 14)
+                            }.buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 10))
+                                .disabled(isUpdating || customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                .accessibilityIdentifier("chat.host_workspace.custom_path_apply")
+                        }
                     }
                 }
             } header: {
                 Text(NSLocalizedString("chat.host_workspace.browse_section", value: "Shareable Directories", comment: "Shareable host directories section"))
             } footer: {
-                Text(NSLocalizedString("chat.host_workspace.scope_footer", value: "Switching directory only affects the current conversation and does not change other sessions' workspaces.", comment: "Workspace switch conversation scope footer"))
-                    .font(.caption).foregroundStyle(.secondary)
+                if canEditWorkspace {
+                    Text(NSLocalizedString("chat.host_workspace.scope_footer", value: "Switching directory only affects the current conversation and does not change other sessions' workspaces.", comment: "Workspace switch conversation scope footer"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -4957,8 +5093,7 @@ struct IOSHostWorkspacePickerSheet: View {
                 } else {
                     ForEach(hostModels) { profile in
                         let selected = isSelectedModel(profile)
-                        Button { Task { await applyModelOverride(profile) } } label: {
-                            HStack(spacing: 10) {
+                        let row = HStack(spacing: 10) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(profile.displayName).font(.subheadline.weight(selected ? .semibold : .regular)).foregroundStyle(.primary).lineLimit(1)
                                     if let provider = profile.provider, !provider.isEmpty { Text(provider).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
@@ -4972,29 +5107,48 @@ struct IOSHostWorkspacePickerSheet: View {
                                 if switchingModelID == profile.id { ProgressView().controlSize(.small) }
                                 else if selected { Image(systemName: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor) }
                             }.contentShape(Rectangle())
-                        }.buttonStyle(.plain).disabled(switchingModelID != nil).accessibilityIdentifier("chat.host_sheet.model.\(profile.id)")
+                        if canEditModel {
+                            Button { Task { await applyModelOverride(profile) } } label: { row }
+                                .buttonStyle(.plain)
+                                .disabled(switchingModelID != nil)
+                                .accessibilityIdentifier("chat.host_sheet.model.\(profile.id)")
+                        } else {
+                            row.accessibilityElement(children: .combine)
+                        }
                     }
                 }
             } footer: {
-                Text(NSLocalizedString("chat.host_sheet.models_footer", value: "Selecting a Host model applies to the current conversation.", comment: "Host model selection footer"))
-                    .font(.caption).foregroundStyle(.secondary)
+                if canEditModel {
+                    Text(NSLocalizedString("chat.host_sheet.models_footer", value: "Selecting a Host model applies to the current conversation.", comment: "Host model selection footer"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }
 
     @MainActor
     private func loadDirectories(path: String?) async {
-        isLoading = true; errorMessage = nil; defer { isLoading = false }
+        folderLoad &+= 1
+        let revision = folderLoad
+        isLoading = true
+        errorMessage = nil
+        defer { if folderLoad == revision { isLoading = false } }
         do {
             let result = try await WebAgentProvider.fetchWorkspaceDirectories(baseURL: baseURL, token: token, path: path, pinnedCertificateSHA256: pinnedCertificateSHA256)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, folderLoad == revision else { return }
             listing = result
-            if activeWorkspacePath == nil, let def = result.default_workspace_dir { activeWorkspacePath = def; activeIsScratch = result.is_scratch_workspace }
-        } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
+            if conversationId.isEmpty, activeWorkspacePath == nil, let def = result.default_workspace_dir {
+                activeWorkspacePath = def
+                activeIsScratch = result.is_scratch_workspace
+            }
+        } catch { if !Task.isCancelled, folderLoad == revision { errorMessage = error.localizedDescription } }
     }
 
     @MainActor
     private func applyWorkspace(_ targetPath: String) async {
+        guard canEditWorkspace, let onWorkspaceUpdated, !isUpdating else { return }
+        folderLoad &+= 1
+        isLoading = false
         isUpdating = true; errorMessage = nil; defer { isUpdating = false }
         do {
             let updated = try await WebAgentProvider.updateConversationWorkspace(baseURL: baseURL, token: token, conversationId: conversationId, workspaceRoot: targetPath, pinnedCertificateSHA256: pinnedCertificateSHA256)
@@ -5005,6 +5159,7 @@ struct IOSHostWorkspacePickerSheet: View {
 
     @MainActor
     private func applyModelOverride(_ profile: WebAgentProvider.HostAgentSettings.HostModelProfile) async {
+        guard canEditModel, switchingModelID == nil else { return }
         switchingModelID = profile.id; errorMessage = nil; defer { switchingModelID = nil }
         let targetID = profile.id.isEmpty ? profile.modelName : profile.id
         do {

@@ -1,30 +1,5 @@
-<script module lang="ts">
-    import type { WorkspaceReview } from '../lib/workspaceReview';
-    import type { OrchestrationRun, V2WorkspaceCheckpoint } from '../lib/v2Chat';
-
-    interface ReviewCacheEntry {
-        review: WorkspaceReview;
-        checkpoints: V2WorkspaceCheckpoint[];
-        orchestrationRuns: OrchestrationRun[];
-    }
-
-    const reviewCache = new Map<string, ReviewCacheEntry>();
-    const MAX_REVIEW_CACHE = 5;
-
-    function saveReviewCache(id: string, entry: ReviewCacheEntry) {
-        reviewCache.delete(id);
-        reviewCache.set(id, entry);
-        if (reviewCache.size > MAX_REVIEW_CACHE) {
-            const oldest = reviewCache.keys().next().value;
-            if (oldest !== undefined) reviewCache.delete(oldest);
-        }
-    }
-</script>
-
 <script lang="ts">
-    import { onDestroy, onMount, untrack } from 'svelte';
-    import { api, errorMessage } from '../lib/api';
-    import { parseInitializationSession } from '../lib/chatInitialization';
+    import { onMount, untrack } from 'svelte';
     import { copyTextToClipboard } from '../lib/clipboard';
     import {
         classifyGitEntryBadge,
@@ -36,7 +11,7 @@
     } from '../lib/diffParser';
     import { pushToast } from '../lib/toast';
     import { workspacePageLocation } from '../lib/workspacePageLocation';
-    import { parseWorkspaceReview } from '../lib/workspaceReview';
+    import { workspaceErrorKey, type WorkspaceReview } from '../lib/workspaceReview';
     import {
         cancelOrchestrationRun,
         discardOrchestrationWork,
@@ -44,10 +19,13 @@
         fetchOrchestrationWorkDiff,
         listV2WorkspaceCheckpoints,
         mergeOrchestrationWork,
-        redoV2Workspace,
-        undoV2Workspace,
+        changeWorkspaceHistory,
+        getV2WorkspaceReview,
+        type OrchestrationRun,
+        type V2WorkspaceCheckpoint,
         type OrchestrationWorkDiff,
     } from '../lib/v2Chat';
+    import WorkspaceDiffTable from '../components/WorkspaceDiffTable.svelte';
     import WorkspaceWorktreesPanel from '../components/WorkspaceWorktreesPanel.svelte';
     import HeterogeneousVerifyPanel from '../components/HeterogeneousVerifyPanel.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
@@ -80,24 +58,31 @@
     const hostedInWorkspace = Boolean(location.key);
     const selected = $derived(conversationId ?? location.read().searchParams.get('conversation') ?? '');
 
-    const initialCache = untrack(() => (selected ? reviewCache.get(selected) : undefined));
+    const ownerKey = $derived(JSON.stringify([hostId, selected]));
     let confirmation: ConfirmationHandle;
-    let review = $state<WorkspaceReview | null>(initialCache?.review ?? null);
+    let review = $state.raw<WorkspaceReview | null>(null);
     let loading = $state(false);
-    let failed = $state(false);
-    let checkpoints = $state<V2WorkspaceCheckpoint[]>(initialCache?.checkpoints ?? []);
-    let orchestrationRuns = $state<OrchestrationRun[]>(initialCache?.orchestrationRuns ?? []);
-    let loadedId = untrack(() => (initialCache ? selected : ''));
+    let failed = $state('');
+    let checkpoints = $state.raw<V2WorkspaceCheckpoint[]>([]);
+    let checkpointsLoading = $state(false);
+    let checkpointsFailed = $state(false);
+    let orchestrationRuns = $state.raw<OrchestrationRun[]>([]);
+    let orchestrationFailed = $state(false);
+    let loadedOwner = $state('');
+    let ownerVersion = 0;
+    let refreshToken = $state(0);
     let orchestrationBusyId = $state('');
     let orchestrationError = $state('');
     let orchestrationNotice = $state('');
-    let workDiffs = $state<Record<string, OrchestrationWorkDiff | 'loading'>>({});
+    let workDiffs = $state.raw<Record<string, OrchestrationWorkDiff | 'loading'>>({});
     let checkpointBusy = $state(false);
     let checkpointNotice = $state('');
     let checkpointError = $state('');
     let mounted = $state(false);
     let request: AbortController | null = null;
     let sequence = 0;
+    const editingBlocked = $derived(loading || !!failed || checkpointBusy || !!orchestrationBusyId || loadedOwner !== ownerKey
+        || !!review?.staged.failed || !!review?.unstaged.failed);
 
     // Workbench UI state
     let searchQuery = $state('');
@@ -195,113 +180,130 @@
         }
     });
 
-    async function load() {
+    const diffRequests = new Map<string, AbortController>();
+    function closeWorkDiffs() {
+        for (const pending of diffRequests.values()) pending.abort();
+        diffRequests.clear();
+        workDiffs = {};
+    }
+
+    function deactivate() {
         request?.abort();
-        const controller = new AbortController();
-        request = controller;
-        const id = selected;
-        const host = hostId;
-        const epoch = ++sequence;
-        const current = () =>
-            mounted &&
-            !controller.signal.aborted &&
-            epoch === sequence &&
-            id === selected &&
-            host === hostId;
-        if (id !== loadedId) {
-            const cached = id ? reviewCache.get(id) : undefined;
-            review = cached?.review ?? null;
-            checkpoints = cached?.checkpoints ?? [];
-            orchestrationRuns = cached?.orchestrationRuns ?? [];
-            loadedId = id;
+        closeWorkDiffs();
+        ++sequence;
+        ++ownerVersion;
+        orchestrationBusyId = '';
+        checkpointBusy = false;
+        clearTimeout(copyTimer);
+        copiedDiff = false;
+    }
+
+    async function load(refreshTrees = true) {
+        if (!mounted || !location.active()) return;
+        request?.abort();
+        const id = selected, host = hostId, owner = ownerKey;
+        if (loadedOwner !== owner) {
+            deactivate();
+            review = null;
+            checkpoints = [];
+            orchestrationRuns = [];
+            searchQuery = '';
+            selectedFileKey = null;
+            showWorktrees = showCheckpoints = showOrchestration = false;
+            loadedOwner = owner;
         }
-        loading = true;
-        failed = false;
-        checkpointNotice = '';
-        checkpointError = '';
-        orchestrationError = '';
-        orchestrationNotice = '';
-        try {
-            if (!id) {
-                review = null;
-                checkpoints = [];
-                orchestrationRuns = [];
-                loading = false;
-                return;
-            }
-            const ownerHost =
-                host ||
-                parseInitializationSession(
-                    await api('/api/web/session', { signal: controller.signal }),
-                ).hostId;
-            const [reviewResult, cpResult, orchResult] = await Promise.allSettled([
-                api(`/api/chat/conversations/${encodeURIComponent(id)}/workspace-review`, {
-                    signal: controller.signal,
-                }),
-                listV2WorkspaceCheckpoints(id, controller.signal),
-                fetchOrchestrationRuns(id, controller.signal),
-            ]);
+        loading = checkpointsLoading = !!id;
+        failed = '';
+        checkpointsFailed = orchestrationFailed = false;
+        checkpointNotice = checkpointError = orchestrationError = orchestrationNotice = '';
+        if (!id) return;
+        const controller = request = new AbortController();
+        const { signal } = controller;
+        const epoch = ++sequence;
+        const current = () => mounted && location.active() && !signal.aborted && epoch === sequence && owner === ownerKey;
+        // A slow task or history list must never hold up the file diff.
+        void listV2WorkspaceCheckpoints(id, signal).then(items => {
+            if (current()) checkpoints = items;
+        }).catch(() => {
             if (!current()) return;
-            const nextCheckpoints = cpResult.status === 'fulfilled' ? cpResult.value : checkpoints;
-            const nextOrch = orchResult.status === 'fulfilled' ? orchResult.value : orchestrationRuns;
-            checkpoints = nextCheckpoints;
-            orchestrationRuns = nextOrch;
-            if (reviewResult.status === 'fulfilled') {
-                const parsed = parseWorkspaceReview(reviewResult.value, ownerHost, id);
-                review = parsed;
-                saveReviewCache(id, { review: parsed, checkpoints: nextCheckpoints, orchestrationRuns: nextOrch });
-            } else {
-                failed = true;
+            checkpoints = [];
+            checkpointsFailed = true;
+        }).finally(() => {
+            if (current()) checkpointsLoading = false;
+        });
+        void fetchOrchestrationRuns(id, signal).then(items => {
+            if (!current()) return;
+            orchestrationRuns = items;
+            const activeIds = new Set(items.flatMap(run => run.work_items.map(work => work.id)));
+            for (const workId of Object.keys(workDiffs)) {
+                if (!activeIds.has(workId)) closeWorkDiff(workId);
             }
-        } catch {
-            if (current()) failed = true;
+        }).catch(() => {
+            if (!current()) return;
+            orchestrationRuns = [];
+            closeWorkDiffs();
+            orchestrationFailed = true;
+        });
+        try {
+            const result = await getV2WorkspaceReview(id, signal, host);
+            if (!current()) return;
+            if (refreshTrees && review?.root === result.root) ++refreshToken;
+            review = result;
+            if (result.failed) failed = 'chatInspector.reviewUnavailable';
+        } catch (cause) {
+            if (current()) {
+                review = null;
+                failed = workspaceErrorKey(cause);
+            }
         } finally {
             if (current()) loading = false;
         }
     }
 
     async function runCheckpointAction(action: 'undo' | 'redo') {
-        const id = selected;
-        if (!id || checkpointBusy || (loading && !review) || !review?.isGitRepository) return;
+        if (!selected || editingBlocked || !review?.isGitRepository) return;
+        const owner = ownerKey, version = ownerVersion, root = review.root;
+        const valid = () => mounted && owner === ownerKey && ownerVersion === version && location.active();
+        const current = () => valid() && review?.root === root && !failed;
         checkpointBusy = true;
-        checkpointNotice = '';
-        checkpointError = '';
+        checkpointNotice = checkpointError = '';
         try {
-            const res = action === 'undo' ? await undoV2Workspace(id) : await redoV2Workspace(id);
-            if (!mounted || id !== selected) return;
-            if (res.ok) {
-                const notice =
-                    res.message || t($locale, action === 'undo' ? 'chatInspector.undo' : 'chatInspector.redo');
-                await load();
-                if (mounted && id === selected) checkpointNotice = notice;
-            } else {
-                checkpointError = res.message || t($locale, 'chatInspector.reviewUnavailable');
-            }
+            const changed = await changeWorkspaceHistory(action, selected, root, confirmation, () => current() && !loading);
+            if (!changed || !current()) return;
+            await load();
+            if (valid()) checkpointNotice = action === 'undo' ? 'chatInspector.changesShelved' : 'chatInspector.changesRestored';
         } catch (cause) {
-            if (mounted && id === selected) checkpointError = errorMessage(cause);
+            if (!current()) return;
+            const message = workspaceErrorKey(cause, 'chatInspector.workspaceActionFailed');
+            if (message === 'chatInspector.workspaceStashRetained') await load();
+            if (valid()) checkpointError = message;
         } finally {
-            if (mounted) checkpointBusy = false;
+            if (valid()) checkpointBusy = false;
         }
     }
 
+    function closeWorkDiff(workId: string) {
+        diffRequests.get(workId)?.abort();
+        diffRequests.delete(workId);
+        const next = { ...workDiffs };
+        delete next[workId];
+        workDiffs = next;
+    }
+
     async function toggleWorkDiff(workId: string) {
-        if (workDiffs[workId]) {
-            const next = { ...workDiffs };
-            delete next[workId];
-            workDiffs = next;
-            return;
-        }
+        if (workDiffs[workId]) return closeWorkDiff(workId);
+        const owner = ownerKey;
+        const controller = new AbortController();
+        diffRequests.set(workId, controller);
+        const current = () => mounted && location.active() && ownerKey === owner && diffRequests.get(workId) === controller;
         workDiffs = { ...workDiffs, [workId]: 'loading' };
         try {
-            const diff = await fetchOrchestrationWorkDiff(workId);
-            if (!mounted) return;
-            workDiffs = { ...workDiffs, [workId]: diff };
-        } catch (cause) {
-            if (!mounted) return;
-            workDiffs = {
-                ...workDiffs,
-                [workId]: { ok: false, work_id: workId, error: errorMessage(cause) },
-            };
+            const diff = await fetchOrchestrationWorkDiff(workId, controller.signal);
+            if (current()) workDiffs = { ...workDiffs, [workId]: diff };
+        } catch {
+            if (current()) workDiffs = { ...workDiffs, [workId]: { ok: false, work_id: workId } };
+        } finally {
+            if (current()) diffRequests.delete(workId);
         }
     }
 
@@ -345,42 +347,45 @@
     };
 
     async function runOrchestrationAction(kind: keyof typeof ORCHESTRATION_ACTIONS, targetId: string) {
-        if (orchestrationBusyId) return;
+        if (!selected || !targetId || orchestrationBusyId || checkpointBusy || loadedOwner !== ownerKey || (kind !== 'cancel' && editingBlocked)) return;
+        const version = ownerVersion, owner = ownerKey;
+        const current = () => mounted && location.active() && owner === ownerKey && version === ownerVersion;
         const spec = ORCHESTRATION_ACTIONS[kind];
-        if ('confirm' in spec) {
-            const [title, description, confirmLabel] = spec.confirm;
-            const approved = await confirmation.ask({
-                title: t($locale, title),
-                description: t($locale, description),
-                confirmLabel: t($locale, confirmLabel),
-                destructive: true,
-            });
-            if (!approved || !mounted) return;
-        }
         orchestrationBusyId = targetId;
-        orchestrationError = '';
-        orchestrationNotice = '';
+        orchestrationError = orchestrationNotice = '';
         try {
-            const res = await spec.fn(targetId);
-            if (!mounted) return;
-            if (res.ok === false) {
-                orchestrationError = res.error || t($locale, 'chatInspector.reviewUnavailable');
-            } else {
-                const notice = t($locale, spec.notice);
-                await load();
-                if (mounted) orchestrationNotice = notice;
+            if ('confirm' in spec) {
+                const [title, description, confirmLabel] = spec.confirm;
+                const approved = await confirmation.ask({
+                    title: t($locale, title),
+                    description: t($locale, description),
+                    confirmLabel: t($locale, confirmLabel),
+                    destructive: true,
+                });
+                if (!approved) return;
             }
+            if (!current() || (loading && kind !== 'cancel') || !orchestrationRuns.some(run => kind === 'cancel'
+                ? run.id === targetId && ['running', 'queued'].includes(run.status)
+                : run.work_items.some(work => work.id === targetId && work.status === 'ready_to_merge'))) return;
+            const res = await spec.fn(targetId);
+            if (!current()) return;
+            if (!res.ok) throw new Error('review.invalid');
+            closeWorkDiff(targetId);
+            await load();
+            if (current()) orchestrationNotice = spec.notice;
         } catch (cause) {
-            if (mounted) orchestrationError = errorMessage(cause);
+            if (current()) orchestrationError = workspaceErrorKey(cause, 'chatInspector.workspaceActionFailed');
         } finally {
-            if (mounted) orchestrationBusyId = '';
+            if (current()) orchestrationBusyId = '';
         }
     }
 
     async function handleCopyActiveDiff() {
         const raw = activeFile?.diff?.rawText;
         if (!raw) return;
+        const version = ownerVersion;
         const ok = await copyTextToClipboard(raw);
+        if (!mounted || version !== ownerVersion || raw !== activeFile?.diff?.rawText) return;
         if (!ok) {
             pushToast(t($locale, 'chatPage.copyFailed'), 'error');
             return;
@@ -396,19 +401,21 @@
         mounted = true;
         return () => {
             mounted = false;
-            ++sequence;
-            request?.abort();
+            deactivate();
         };
     });
 
-    onDestroy(() => {
+    $effect(() => {
+        activeFile?.key;
+        copiedDiff = false;
         clearTimeout(copyTimer);
     });
 
     $effect(() => {
-        selected;
-        hostId;
-        if (mounted) void load();
+        ownerKey;
+        if (!mounted) return;
+        if (location.active()) untrack(() => void load());
+        else untrack(deactivate);
     });
 
     function formatFileSize(bytes: number): string {
@@ -427,15 +434,21 @@
 
 {#snippet reviewBody()}
     {#if !selected}
-        <div class="review-empty-card choose-conversation">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-6 4V5a2 2 0 0 1 2-2Z M8 8h8 M8 13h5"/>
-            </svg>
-            <p>{t($locale, 'chatPage.choose')}</p>
-            <div class="actions start">
-                <a class="button" href="/conversations">{t($locale, 'shell.conversations')}</a>
+        {#if showVerify}
+            <section class="collapsible-drawer verify-drawer">
+                <HeterogeneousVerifyPanel />
+            </section>
+        {:else}
+            <div class="review-empty-card choose-conversation">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-6 4V5a2 2 0 0 1 2-2Z M8 8h8 M8 13h5"/>
+                </svg>
+                <p>{t($locale, 'chatPage.choose')}</p>
+                <div class="actions start">
+                    <a class="button" href="/conversations">{t($locale, 'shell.conversations')}</a>
+                </div>
             </div>
-        </div>
+        {/if}
     {:else}
         <!-- Top Summary Bar -->
         <div class="summary-bar">
@@ -447,10 +460,10 @@
                                 ? 'Git'
                                 : t($locale, review.isSessionSandbox ? 'chatInspector.temporaryWorkspace' : 'chatInspector.workspace')}
                         </span>
-                        <code class="workspace-path-text">{review.root}</code>
+                        <code class="workspace-path-text"><bdi dir="ltr">{review.root}</bdi></code>
                     </span>
                 {/if}
-                {#if review?.isGitRepository}
+                {#if review?.isGitRepository && !failed}
                     <div class="summary-stats">
                         <span class="stat-files">
                             {t($locale, 'chatInspector.reviewChangedFilesCount', { count: totalStats.files })}
@@ -469,14 +482,16 @@
                         <span>{t($locale, 'chatInspector.checkpoints')}</span>
                         {#if checkpoints.length}<span class="pill-count">{checkpoints.length}</span>{/if}
                     </button>
-                    <button type="button" class="pill-toggle" class:active={showWorktrees} aria-expanded={showWorktrees} onclick={() => (showWorktrees = !showWorktrees)}>
-                        <span>{t($locale, 'chatInspector.worktrees')}</span>
-                    </button>
+                    {#if review?.isGitRepository && !failed}
+                        <button type="button" class="pill-toggle" class:active={showWorktrees} aria-expanded={showWorktrees} onclick={() => (showWorktrees = !showWorktrees)}>
+                            <span>{t($locale, 'chatInspector.worktrees')}</span>
+                        </button>
+                    {/if}
                     <button type="button" class="pill-toggle" class:active={showVerify} aria-expanded={showVerify} onclick={() => (showVerify = !showVerify)}>
-                        <span>{t($locale, 'verifyRuntime.toggle')}</span>
+                        <span>{t($locale, 'verifyRuntime.title')}</span>
                     </button>
                     {#if orchestrationRuns.length}
-                        <button type="button" class="pill-toggle" class:active={showOrchestration} aria-expanded={showOrchestration} onclick={() => (showOrchestration = !showOrchestration)}>
+                        <button type="button" class="pill-toggle" class:active={showOrchestration} aria-expanded={showOrchestration} onclick={() => { showOrchestration = !showOrchestration; if (!showOrchestration) closeWorkDiffs(); }}>
                             <span>{t($locale, 'chatInspector.orchestrationTitle')}</span>
                             <span class="pill-count">{orchestrationRuns.length}</span>
                         </button>
@@ -485,27 +500,36 @@
                 <div class="summary-actions">
                     {#if review?.isGitRepository}
                         {#each (['undo', 'redo'] as const) as act}
-                            <button type="button" class="compact-control" onclick={() => void runCheckpointAction(act)} disabled={(loading && !review) || checkpointBusy || !selected}>
+                            <button type="button" class="compact-control" onclick={() => void runCheckpointAction(act)} disabled={editingBlocked || (act === 'undo' && !allFileRows.length)}>
                                 {t($locale, `chatInspector.${act}`)}
                             </button>
                         {/each}
                     {/if}
-                    <button type="button" class="compact-control" onclick={() => void load()} disabled={loading || !selected}>{t($locale, 'chatPage.refresh')}</button>
+                    <button type="button" class="compact-control review-refresh" onclick={() => void load()}
+                        disabled={loading || !selected || checkpointBusy || !!orchestrationBusyId}
+                        aria-label={t($locale, 'rooms.refresh')} title={t($locale, 'rooms.refresh')}>
+                        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M20 11a8 8 0 1 0-2.3 6.7M20 4v7h-7" />
+                        </svg>
+                    </button>
                 </div>
             </div>
         </div>
 
         {#if checkpointNotice}
-            <p role="status" class="status-banner">{checkpointNotice}</p>
+            <p role="status" class="status-banner">{t($locale, checkpointNotice)}</p>
         {/if}
         {#if checkpointError}
-            <p role="alert" class="status-banner error">{checkpointError}</p>
+            <p role="alert" class="status-banner error">{t($locale, checkpointError)}</p>
+        {/if}
+        {#if orchestrationFailed}
+            <p role="alert" class="status-banner error">{t($locale, 'chatInspector.orchestrationLoadFailed')}</p>
         {/if}
         {#if orchestrationNotice}
-            <p role="status" class="status-banner">{orchestrationNotice}</p>
+            <p role="status" class="status-banner">{t($locale, orchestrationNotice)}</p>
         {/if}
         {#if orchestrationError}
-            <p role="alert" class="status-banner error">{orchestrationError}</p>
+            <p role="alert" class="status-banner error">{t($locale, orchestrationError)}</p>
         {/if}
 
         <!-- Collapsible Drawers (never push diff below the fold by default) -->
@@ -515,7 +539,9 @@
                     <h3>{t($locale, 'chatInspector.checkpoints')}</h3>
                     {#if checkpoints.length}<span class="pill-count">{checkpoints.length}</span>{/if}
                 </div>
-                {#if checkpoints.length}
+                {#if checkpointsFailed}
+                    <p class="error" role="alert">{t($locale, 'chatInspector.checkpointsFailed')}</p>
+                {:else if checkpoints.length}
                     <ul class="checkpoint-list">
                         {#each checkpoints as cp (cp.id)}
                             <li class="checkpoint-item">
@@ -525,21 +551,28 @@
                             </li>
                         {/each}
                     </ul>
-                {:else if !loading}
+                {:else if checkpointsLoading}
+                    <p class="muted" role="status">{t($locale, 'chatPage.loading')}</p>
+                {:else}
                     <p class="muted">{t($locale, 'chatInspector.noCheckpoints')}</p>
                 {/if}
             </section>
         {/if}
 
-        {#if showWorktrees}
+        {#if showWorktrees && selected && review?.isGitRepository && !failed && ownerKey === loadedOwner}
             <section class="collapsible-drawer" aria-label={t($locale, 'chatInspector.worktrees')}>
-                <WorkspaceWorktreesPanel onchanged={() => void load()} />
+                {#key JSON.stringify([ownerKey, review.root])}
+                    <WorkspaceWorktreesPanel conversationId={selected} root={review.root} active={location.active()}
+                        {refreshToken} onchanged={() => void load(false)} />
+                {/key}
             </section>
         {/if}
 
         {#if showVerify}
             <section class="collapsible-drawer verify-drawer" aria-label={t($locale, 'verifyRuntime.title')}>
-                <HeterogeneousVerifyPanel conversationId={selected} repoRoot={review?.root ?? ''} />
+                {#key ownerKey}
+                    <HeterogeneousVerifyPanel conversationId={selected} repoRoot={loadedOwner === ownerKey && !failed && review?.isGitRepository ? review.root : ''} />
+                {/key}
             </section>
         {/if}
 
@@ -556,7 +589,7 @@
                                 <button
                                     type="button"
                                     class="compact-control"
-                                    disabled={!!orchestrationBusyId}
+                                    disabled={!!orchestrationBusyId || checkpointBusy || loadedOwner !== ownerKey}
                                     onclick={() => void runOrchestrationAction('cancel', run.id)}
                                 >
                                     {t($locale, 'chatInspector.orchestrationCancel')}
@@ -582,8 +615,8 @@
                                                 </button>
                                             {/if}
                                             {#if item.status === 'ready_to_merge'}
-                                                <button type="button" class="compact-control" disabled={!!orchestrationBusyId} onclick={() => void runOrchestrationAction('merge', item.id)}>{t($locale, 'chatInspector.orchestrationMerge')}</button>
-                                                <button type="button" class="compact-control" disabled={!!orchestrationBusyId} onclick={() => void runOrchestrationAction('discard', item.id)}>{t($locale, 'chatInspector.orchestrationDiscard')}</button>
+                                                <button type="button" class="compact-control" disabled={editingBlocked} onclick={() => void runOrchestrationAction('merge', item.id)}>{t($locale, 'chatInspector.orchestrationMerge')}</button>
+                                                <button type="button" class="compact-control" disabled={editingBlocked} onclick={() => void runOrchestrationAction('discard', item.id)}>{t($locale, 'chatInspector.orchestrationDiscard')}</button>
                                             {/if}
                                         </div>
                                     </div>
@@ -599,8 +632,8 @@
                                         {@const statusText = diffEntry.git_status || ''}
                                         {@const verifyText = diffEntry.verify_output || ''}
                                         {@const displayDiff = [statText, patchText].filter(Boolean).join('\n\n') || statusText}
-                                        {#if diffEntry.error}
-                                            <p role="alert" class="error">{diffEntry.error}</p>
+                                        {#if !diffEntry.ok || diffEntry.error}
+                                            <p role="alert" class="error">{t($locale, 'chatInspector.diffUnavailable')}</p>
                                         {:else if displayDiff || verifyText}
                                             {#if displayDiff}
                                                 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable diff supports keyboard reading.) -->
@@ -626,9 +659,9 @@
             <div class="review-empty-card" role="status">
                 <p class="muted">{t($locale, 'chatPage.loading')}</p>
             </div>
-        {:else if failed && !review}
+        {:else if failed}
             <div class="review-empty-card" role="alert">
-                <p class="error">{t($locale, 'chatInspector.reviewUnavailable')}</p>
+                <p class="error">{t($locale, failed)}</p>
             </div>
         {:else if review}
             {#if review.isGitRepository === false}
@@ -651,6 +684,10 @@
                     {#if review.truncated}
                         <p role="status" class="muted">{t($locale, 'chatInspector.filesTruncated')}</p>
                     {/if}
+                </div>
+            {:else if !allFileRows.length && (review.staged.failed || review.unstaged.failed || review.truncated)}
+                <div class="review-empty-card" role="alert">
+                    <p class="error">{t($locale, review.truncated ? 'chatInspector.reviewTruncated' : 'chatInspector.diffUnavailable')}</p>
                 </div>
             {:else if allFileRows.length === 0}
                 <!-- Clean Empty State -->
@@ -767,8 +804,9 @@
                                     {/if}
                                 </div>
                             </div>
+                            {#key activeFile.key}
                             <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable diff supports keyboard reading.) -->
-                            <div class="diff-scroll-body" class:wrap-lines={wrapLines} tabindex="0" role="region" aria-label={activeFile.path}>
+                            <div class="diff-scroll-body" tabindex="0" role="region" aria-label={activeFile.path}>
                                 {#if activeFile.group === 'untracked' && !activeFile.diff}
                                     <div class="diff-empty-state"><p class="muted">{t($locale, 'chatInspector.reviewUntrackedPreview')}</p></div>
                                 {:else if activeFile.diff?.isBinary}
@@ -776,21 +814,10 @@
                                 {:else if !activeFile.diff || activeFile.diff.hunks.length === 0}
                                     <div class="diff-empty-state"><p class="muted">{t($locale, 'chatInspector.reviewNoDiffContent')}</p></div>
                                 {:else}
-                                    <div class="diff-code-table" role="table">
-                                        {#each activeFile.diff.hunks as hunk, hunkIdx (`${activeFile.key}-h-${hunkIdx}`)}
-                                            <div class="diff-hunk-row" role="row"><span class="diff-hunk-gutter" aria-hidden="true">···</span><code class="diff-hunk-header">{hunk.header}</code></div>
-                                            {#each hunk.lines as line, lineIdx (`${activeFile.key}-h-${hunkIdx}-l-${lineIdx}`)}
-                                                <div class="diff-line" data-kind={line.kind} role="row">
-                                                    <span class="diff-ln diff-ln-old" aria-label={t($locale, 'chatInspector.reviewOldLine')}>{line.oldLine ?? ''}</span>
-                                                    <span class="diff-ln diff-ln-new" aria-label={t($locale, 'chatInspector.reviewNewLine')}>{line.newLine ?? ''}</span>
-                                                    <span class="diff-sign" aria-hidden="true">{line.kind === 'add' ? '+' : line.kind === 'delete' ? '-' : line.kind === 'meta' ? '\\' : ' '}</span>
-                                                    <span class="diff-code">{line.content || ' '}</span>
-                                                </div>
-                                            {/each}
-                                        {/each}
-                                    </div>
+                                    <WorkspaceDiffTable hunks={activeFile.diff.hunks} wrap={wrapLines} />
                                 {/if}
                             </div>
+                            {/key}
                         {/if}
                     </div>
                 </div>
@@ -825,7 +852,7 @@
 </section>
 
 <style>
-    .workspace-review { min-width: 0; max-width: 100%; overflow-x: clip; }
+    .workspace-review { min-width: 0; max-width: 100%; overflow-x: clip; container-type: inline-size; }
     .review-page-header { padding-bottom: 12px; }
     .review-page-content { padding-top: 8px; gap: 14px; grid-template-columns: minmax(0, 1fr); min-width: 0; max-width: 100%; }
     .review-page-content.hosted-in-workspace { padding-top: 16px; }
@@ -869,7 +896,8 @@
         padding: 1px 7px; border-radius: 999px; background: var(--surface); border: 1px solid var(--hairline);
         font-size: 11px; font-weight: 600; color: var(--content); flex: none;
     }
-    .workspace-path-text { min-width: 0; font-size: 11.5px; color: var(--muted); }
+    /* Keep the project name visible when its parent path is long. */
+    .workspace-path-text { min-width: 0; font-size: 11.5px; color: var(--muted); direction: rtl; text-align: end; }
     .summary-stats { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .stat-files { font-weight: 600; color: var(--content); }
     .stat-add,
@@ -995,30 +1023,6 @@
     .diff-tool-btn { min-height: 28px; min-width: 0; padding: 3px 10px; border-radius: 8px; font-size: 11.5px; font-weight: 500; }
     .diff-scroll-body { flex: 1 1 auto; min-height: 0; overflow: auto; background: var(--canvas); }
     .diff-empty-state { padding: 40px 20px; text-align: center; font-size: 13px; }
-    .diff-code-table { display: flex; flex-direction: column; width: max-content; min-width: 100%; font-family: var(--font-code, monospace); font-size: 12px; line-height: 1.62; }
-    .diff-scroll-body.wrap-lines .diff-code-table { width: 100%; }
-    .diff-hunk-row {
-        display: flex; align-items: center; gap: 10px; padding: 4px 12px;
-        background: color-mix(in srgb, var(--info) 8%, var(--surface-subtle));
-        border-block: 1px solid var(--hairline); color: var(--muted); font-size: 11.5px;
-    }
-    .diff-hunk-gutter { width: 88px; flex: none; text-align: center; opacity: 0.6; user-select: none; }
-    .diff-hunk-header { color: var(--info); font-size: 11.5px; white-space: pre; }
-    .diff-scroll-body.wrap-lines .diff-hunk-header { white-space: pre-wrap; overflow-wrap: anywhere; }
-    .diff-line { display: flex; align-items: stretch; min-width: 100%; }
-    .diff-line[data-kind='add'] { background: color-mix(in srgb, var(--success) 11%, transparent); }
-    .diff-line[data-kind='delete'] { background: color-mix(in srgb, var(--danger) 11%, transparent); }
-    .diff-line[data-kind='meta'] { background: var(--surface-subtle); color: var(--muted); font-style: italic; }
-    .diff-ln {
-        width: 44px; flex: none; padding: 0 7px; text-align: right; color: var(--ink-muted, var(--muted));
-        font-size: 11px; font-variant-numeric: tabular-nums; user-select: none; border-inline-end: 1px solid var(--hairline);
-    }
-    .diff-sign { width: 22px; flex: none; text-align: center; user-select: none; font-weight: 600; color: var(--muted); }
-    .diff-line[data-kind='add'] .diff-sign { color: var(--success); }
-    .diff-line[data-kind='delete'] .diff-sign { color: var(--danger); }
-    .diff-code { flex: 1 1 auto; padding: 0 12px 0 4px; white-space: pre; color: var(--content); }
-    .diff-scroll-body.wrap-lines .diff-code { white-space: pre-wrap; overflow-wrap: anywhere; }
-
     /* Orchestration */
     .badge {
         display: inline-flex; align-items: center; flex: none; padding: 2px 9px;
@@ -1041,15 +1045,25 @@
     .review-workbench.stacked { grid-template-columns: minmax(0, 1fr); max-height: none; }
     .review-workbench.stacked .file-list-pane { border-inline-end: none; border-bottom: 1px solid var(--hairline); max-height: 280px; }
     .review-workbench.stacked .diff-scroll-body { max-height: 60dvh; }
-    @media (max-width: 899px) {
+    @container (max-width: 760px) {
         .review-workbench { grid-template-columns: minmax(0, 1fr); max-height: none; }
         .file-list-pane { border-inline-end: none; border-bottom: 1px solid var(--hairline); max-height: 280px; }
         .diff-scroll-body { max-height: 60dvh; }
     }
-    @media (max-width: 760px) {
-        .diff-ln { width: 34px; padding: 0 4px; }
-        .diff-sign { width: 18px; }
-        .diff-hunk-gutter { width: 68px; }
+    @container (max-width: 550px) {
+        .summary-bar { padding: 10px 12px; }
+        .summary-left, .summary-controls { gap: 6px; flex-basis: 100%; }
+        .summary-actions, .summary-drawer-toggles { width: 100%; gap: 4px; }
+        .summary-actions .compact-control, .pill-toggle {
+            flex: 1; padding-inline: 6px; justify-content: center; overflow-wrap: anywhere; line-height: 1.25;
+        }
+        .summary-actions .review-refresh { flex: 0 0 44px; }
+        .file-row-dir { direction: rtl; text-align: end; unicode-bidi: plaintext; }
+        .collapsible-drawer { padding: 10px 12px; }
+        .review-workbench { min-height: 0; }
+        .file-list-pane { max-height: clamp(172px, 31dvh, 260px); }
+        .diff-header-actions { flex-wrap: wrap; }
+        .diff-sticky-header { padding: 8px 10px; }
     }
     @media (pointer: coarse), (max-width: 760px) {
         .pill-toggle,

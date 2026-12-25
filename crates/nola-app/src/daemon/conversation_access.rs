@@ -201,26 +201,21 @@ fn source_selection(settings: &Value, source: &str) -> Option<bool> {
 
 // Android can choose sources before the first message creates the session.
 pub(super) fn initialize_settings(
-    store: &Store,
+    tx: &nola_store::StoreTx<'_>,
     owner: &str,
     initial: &Value,
-) -> Result<(), Failure> {
-    let canonical = super::resolve_canonical_session_id(store, owner);
-    let key = format!("conv_settings:{canonical}");
-    store
-        .with_write_tx(|tx| {
-            let mut settings = decode_settings(Some(initial.clone()))?;
-            if let Some(existing) = tx.get_kv(&key)? {
-                let draft = decode_settings(Some(existing))?;
-                for &source in SYSTEM_SOURCES {
-                    if let Some(allowed) = source_selection(&draft, source) {
-                        set_selection(&mut settings, source, allowed)?;
-                    }
-                }
+) -> Result<(), StoreError> {
+    let key = format!("conv_settings:{owner}");
+    let mut settings = decode_settings(Some(initial.clone()))?;
+    if let Some(existing) = tx.get_kv(&key)? {
+        let draft = decode_settings(Some(existing))?;
+        for &source in SYSTEM_SOURCES {
+            if let Some(allowed) = source_selection(&draft, source) {
+                set_selection(&mut settings, source, allowed)?;
             }
-            tx.set_kv(&key, &json!(settings.to_string()))
-        })
-        .map_err(storage_error)
+        }
+    }
+    tx.set_kv(&key, &json!(settings.to_string()))
 }
 
 struct SystemSources {

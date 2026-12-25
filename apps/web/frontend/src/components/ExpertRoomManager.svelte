@@ -166,9 +166,7 @@
                 </div>
                 {#if !editorOpen}
                     <p class="mgr-subtitle">
-                        {$locale.startsWith('zh')
-                            ? '临时专业角色 · 在任意对话中输入 @专家名 按需召唤协作'
-                            : 'Temporary specialists · type @Name in any chat to summon on demand'}
+                        {t($locale, 'rooms.expertIntro')}
                     </p>
                 {/if}
             </div>
@@ -267,7 +265,7 @@
                     {#if expertAdvancedSummary}<small class="advanced-meta">{expertAdvancedSummary}</small>{/if}
                 </summary>
                 <div class="advanced-body">
-                    <label class="field"><span>{$locale.startsWith('zh') ? '角色标识' : 'Role Key'}</span><input type="text" bind:value={form.role} maxlength="64" placeholder="specialist" disabled={saving} /></label>
+                    <label class="field"><span>{t($locale, 'rooms.expertRoleKey')}</span><input type="text" bind:value={form.role} maxlength="64" placeholder="specialist" disabled={saving} /></label>
                     <label class="field"><span>{t($locale, 'rooms.executionBackend')}</span><select bind:value={form.executionBackend} disabled={saving}><option value="">{t($locale, 'rooms.executionBackendNola')}</option>{#each executionBackends.filter(b => b.id !== 'nola') as backend (backend.id)}<option value={backend.id}>{backend.displayName}</option>{/each}</select></label>
                     {#if !form.executionBackend || form.executionBackend === 'nola'}
                         <label class="field"><span>{t($locale, 'rooms.model')}</span><select bind:value={form.model} disabled={saving} onchange={() => (form.effort = '')}>{#if form.model && !models.some(m => m.id === form.model)}<option value={form.model}>{form.model}</option>{/if}<option value="">{t($locale, 'rooms.useConversationModel')}</option>{#each models as m (m.id)}<option value={m.id}>{m.displayName}</option>{/each}</select></label>
@@ -308,7 +306,7 @@
                 <button type="submit" class="primary compact-btn" disabled={saving || !form.name.trim()}>{saving ? t($locale, 'rooms.saving') : t($locale, 'rooms.saveAgent')}</button>
                 <button type="button" class="compact-btn" onclick={async () => { if (await confirmDiscardForm()) resetExpertForm(); }} disabled={saving}>{t($locale, 'shell.cancel')}</button>
                 {#if formDirty && !saving}
-                    <span class="dirty-indicator"><span class="dirty-dot" aria-hidden="true"></span>{$locale.startsWith('zh') ? '有未保存更改' : 'Unsaved changes'}</span>
+                    <span class="dirty-indicator"><span class="dirty-dot" aria-hidden="true"></span>{t($locale, 'rooms.expertUnsaved')}</span>
                 {/if}
             </div>
         </form>

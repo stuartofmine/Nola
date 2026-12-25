@@ -114,6 +114,7 @@ internal object AndroidCoreAgentTurnRunner {
         val reqJson = buildJsonObject {
             put("conversation_id", d.conversationId); put("run_id", d.submissionId)
             put("user_message_id", d.userMessageId); put("assistant_message_id", d.assistantMessageId); put("prompt", request.input)
+            request.goalInstruction?.let { put("goal_instruction", it) }
             d.userContentJson?.let { put("user_content_json", it) }
             if (sysPrompt.isNotBlank()) put("system_prompt", sysPrompt)
             if (mediaJson.isNotEmpty()) put("media", mediaJson)

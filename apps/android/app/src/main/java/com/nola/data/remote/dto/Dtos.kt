@@ -162,6 +162,29 @@ data class ExecutionBackendsUsageResponseDto(
 )
 
 @Serializable
+data class BotSummaryDto(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val enabled: Boolean = true,
+    val tags: List<String> = emptyList(),
+    @SerialName("avatar_color") val avatarColor: String? = null,
+    @SerialName("avatar_image") val avatarImage: String? = null,
+    @SerialName("permission_profile") val permissionProfile: String? = null,
+    @SerialName("model_override") val modelOverride: String? = null,
+    @SerialName("reasoning_effort") val reasoningEffort: String? = null,
+    @SerialName("updated_at_ms") val updatedAtMs: Long? = null,
+) {
+    init { require(id.isNotBlank() && name.isNotBlank()) }
+}
+
+@Serializable
+data class BotConversationReceipt(
+    @SerialName("conversation_id") val conversationId: String,
+    val bot: BotSummaryDto,
+)
+
+@Serializable
 data class HostIdentityDto(
     val id: String,
     @SerialName("permission_protocol_version") val permissionProtocolVersion: Int

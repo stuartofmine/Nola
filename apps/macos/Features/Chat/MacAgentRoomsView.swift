@@ -406,6 +406,7 @@ struct MacExpertDirectoryManagementView: View {
     @State private var confirmsRoleReplacement = false
     @State private var reasoningEfforts: [String] = []
     @Environment(\.locale) private var locale
+    private var botCopy: AppleBotText { AppleBotText(locale) }
     @State private var sidebarQuery = ""
     @State private var hoveredRecentConvID: String?
     @State private var confirmsDelete = false
@@ -629,11 +630,11 @@ struct MacExpertDirectoryManagementView: View {
                                             .foregroundStyle(.secondary)
                                             .rotationEffect(.degrees(showsAdvancedSettings ? 90 : 0))
                                             .frame(width: 14)
-                                        Text(MacBotL10n.advancedSettings(locale))
+                                        Text(botCopy("advancedSettings"))
                                             .font(.subheadline.weight(.semibold))
                                             .foregroundStyle(.primary)
                                         Spacer()
-                                        Text(MacBotL10n.expertAdvancedSummary(locale))
+                                        Text(botCopy("expertAdvancedSummary"))
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
@@ -1141,139 +1142,118 @@ struct MacExpertDirectoryManagementView: View {
     }
 }
 
-private enum MacBotL10n {
-    private static func pick(_ locale: Locale, zhHans: String, zhHant: String, en: String, ja: String, ko: String, de: String, es: String, fr: String, ru: String) -> String {
-        let id = locale.identifier.lowercased()
-        if id.hasPrefix("zh-hant") || id.hasPrefix("zh_hant") || id.hasPrefix("zh-tw") || id.hasPrefix("zh-hk") || id.hasPrefix("zh-mo") { return zhHant }
-        if id.hasPrefix("zh") { return zhHans }
-        if id.hasPrefix("ja") { return ja }
-        if id.hasPrefix("ko") { return ko }
-        if id.hasPrefix("de") { return de }
-        if id.hasPrefix("es") { return es }
-        if id.hasPrefix("fr") { return fr }
-        if id.hasPrefix("ru") { return ru }
-        return en
-    }
-
-    static func newBot(_ l: Locale) -> String { pick(l, zhHans: "新建 Bot", zhHant: "新增 Bot", en: "New Bot", ja: "新しい Bot", ko: "새 Bot", de: "Neuer Bot", es: "Nuevo Bot", fr: "Nouveau Bot", ru: "Новый Bot") }
-    static func newLongLivedBot(_ l: Locale) -> String { pick(l, zhHans: "新建长期 Bot", zhHant: "新增長期 Bot", en: "New Long-lived Bot", ja: "長期 Bot を作成", ko: "장기 Bot 만들기", de: "Neuer langlebiger Bot", es: "Nuevo Bot persistente", fr: "Nouveau Bot persistant", ru: "Новый постоянный Bot") }
-    static func searchBots(_ l: Locale) -> String { pick(l, zhHans: "搜索 Bot", zhHant: "搜尋 Bot", en: "Search Bots", ja: "Bot を検索", ko: "Bot 검색", de: "Bots suchen", es: "Buscar Bots", fr: "Rechercher des Bots", ru: "Поиск Bot") }
-    static func mobileFilter(_ l: Locale) -> String { pick(l, zhHans: "移动端", zhHant: "行動端", en: "Mobile", ja: "モバイル", ko: "모바일", de: "Mobil", es: "Móvil", fr: "Mobile", ru: "Мобильный") }
-    static func emptyNoBots(_ l: Locale) -> String { pick(l, zhHans: "还没有长期 Bot。每个 Bot 拥有独立工作区，维护专属的 soul.md、agents.md 与 memory.md。", zhHant: "尚無長期 Bot。每個 Bot 擁有獨立工作區，維護專屬的 soul.md、agents.md 與 memory.md。", en: "No long-lived Bots yet. Each Bot has its own workspace with soul.md, agents.md, and memory.md.", ja: "長期 Bot はまだありません。各 Bot は専用のワークスペースに soul.md / agents.md / memory.md を持ちます。", ko: "아직 장기 Bot이 없습니다. 각 Bot은 전용 워크스페이스에 soul.md, agents.md, memory.md를 유지합니다.", de: "Noch keine Bots. Jeder Bot besitzt einen eigenen Arbeitsbereich mit soul.md, agents.md und memory.md.", es: "Aún no hay Bots. Cada Bot tiene su propio espacio con soul.md, agents.md y memory.md.", fr: "Aucun Bot pour l'instant. Chaque Bot dispose de son espace dédié avec soul.md, agents.md et memory.md.", ru: "Пока нет Bot. У каждого Bot есть отдельная рабочая область с soul.md, agents.md и memory.md.") }
-    static func emptyFiltered(_ l: Locale) -> String { pick(l, zhHans: "当前筛选条件下没有匹配的 Bot。", zhHant: "目前篩選條件下沒有符合的 Bot。", en: "No Bots match the current filter.", ja: "条件に一致する Bot がありません。", ko: "현재 필터와 일치하는 Bot이 없습니다.", de: "Keine Bots entsprechen dem Filter.", es: "Ningún Bot coincide con el filtro.", fr: "Aucun Bot ne correspond au filtre.", ru: "Нет Bot, подходящих под фильтр.") }
-    static func selectPrompt(_ l: Locale) -> String { pick(l, zhHans: "选择一个长期 Bot，或点击左侧「新建 Bot」创建。", zhHant: "選擇一個長期 Bot，或點擊左側「新增 Bot」建立。", en: "Select a long-lived Bot or click New Bot to create one.", ja: "長期 Bot を選択するか、新しい Bot を作成してください。", ko: "장기 Bot을 선택하거나 새 Bot을 만드세요.", de: "Wähle einen Bot aus oder erstelle einen neuen.", es: "Selecciona un Bot o crea uno nuevo.", fr: "Sélectionnez un Bot ou créez-en un nouveau.", ru: "Выберите Bot или создайте новый.") }
-    static func overview(_ l: Locale) -> String { pick(l, zhHans: "概览", zhHant: "概覽", en: "Overview", ja: "概要", ko: "개요", de: "Übersicht", es: "Resumen", fr: "Aperçu", ru: "Обзор") }
-    static func mobileEnabled(_ l: Locale) -> String { pick(l, zhHans: "移动端可访问", zhHant: "行動端可存取", en: "Mobile Enabled", ja: "モバイル利用可", ko: "모바일 허용", de: "Mobil freigegeben", es: "Móvil habilitado", fr: "Mobile autorisé", ru: "Доступен с мобильного") }
-    static func hostOnly(_ l: Locale) -> String { pick(l, zhHans: "仅宿主机", zhHant: "僅宿主機", en: "Host Only", ja: "ホストのみ", ko: "호스트 전용", de: "Nur Host", es: "Solo host", fr: "Hôte uniquement", ru: "Только хост") }
-    static func chatsCount(_ l: Locale, _ n: Int) -> String { pick(l, zhHans: "\(n) 个会话", zhHant: "\(n) 個對話", en: "\(n) chats", ja: "\(n) 件の会話", ko: "대화 \(n)개", de: "\(n) Chats", es: "\(n) chats", fr: "\(n) discussions", ru: "Чатов: \(n)") }
-    static func startChat(_ l: Locale) -> String { pick(l, zhHans: "开始对话", zhHant: "開始對話", en: "Start Chat", ja: "会話を開始", ko: "대화 시작", de: "Chat starten", es: "Iniciar chat", fr: "Démarrer", ru: "Начать чат") }
-    static func identity(_ l: Locale) -> String { pick(l, zhHans: "基础身份", zhHant: "基礎身分", en: "Identity", ja: "基本情報", ko: "기본 정보", de: "Identität", es: "Identidad", fr: "Identité", ru: "Основное") }
-    static func botName(_ l: Locale) -> String { pick(l, zhHans: "Bot 名称", zhHant: "Bot 名稱", en: "Bot name", ja: "Bot 名", ko: "Bot 이름", de: "Bot-Name", es: "Nombre del Bot", fr: "Nom du Bot", ru: "Имя Bot") }
-    static func botNamePlaceholder(_ l: Locale) -> String { pick(l, zhHans: "例如：研发搭档 / 个人助理", zhHant: "例如：研發搭檔 / 個人助理", en: "e.g. Research Partner", ja: "例：開発パートナー", ko: "예: 개발 파트너", de: "z. B. Forschungspartner", es: "ej. Asistente personal", fr: "ex. Partenaire de recherche", ru: "напр., Рабочий ассистент") }
-    static func botRole(_ l: Locale) -> String { pick(l, zhHans: "长期职责与定位", zhHant: "長期職責與定位", en: "Long-term role & purpose", ja: "役割と目的", ko: "장기 역할 및 목적", de: "Rolle & Aufgabe", es: "Rol y propósito", fr: "Rôle et objectif", ru: "Роль и назначение") }
-    static func accentColor(_ l: Locale) -> String { pick(l, zhHans: "头像与主题色", zhHant: "頭像與主題色", en: "Avatar & Accent Color", ja: "アバターとアクセントカラー", ko: "아바타 및 강조 색상", de: "Avatar & Akzentfarbe", es: "Avatar y color", fr: "Avatar et couleur", ru: "Аватар и цвет") }
-    static func uploadAvatar(_ l: Locale) -> String { pick(l, zhHans: "上传头像", zhHant: "上傳頭像", en: "Upload Avatar", ja: "アバターをアップロード", ko: "아바타 업로드", de: "Avatar hochladen", es: "Subir avatar", fr: "Importer un avatar", ru: "Загрузить аватар") }
-    static func changeAvatar(_ l: Locale) -> String { pick(l, zhHans: "更换头像", zhHant: "更換頭像", en: "Change", ja: "変更", ko: "변경", de: "Ändern", es: "Cambiar", fr: "Modifier", ru: "Изменить") }
-    static func clearAvatar(_ l: Locale) -> String { pick(l, zhHans: "移除", zhHant: "移除", en: "Remove", ja: "削除", ko: "제거", de: "Entfernen", es: "Quitar", fr: "Supprimer", ru: "Удалить") }
-    static func hostMobileAccess(_ l: Locale) -> String { pick(l, zhHans: "宿主机移动端访问权限", zhHant: "宿主機行動端存取權限", en: "Host & Mobile Access", ja: "ホスト・モバイルアクセス", ko: "호스트 및 모바일 접근", de: "Host- & Mobilzugriff", es: "Acceso móvil", fr: "Accès mobile", ru: "Доступ с мобильных") }
-    static func allowMobileToggle(_ l: Locale) -> String { pick(l, zhHans: "允许配对的移动端（iOS / Android）访问此 Bot", zhHant: "允許配對的行動端（iOS / Android）存取此 Bot", en: "Allow paired mobile clients (iOS / Android) to access this Bot", ja: "ペアリング済みのモバイル（iOS / Android）からのアクセスを許可", ko: "페어링된 모바일(iOS / Android)에서 이 Bot 접근 허용", de: "Gekoppelten Mobilgeräten (iOS / Android) Zugriff erlauben", es: "Permitir acceso desde clientes móviles (iOS / Android)", fr: "Autoriser l'accès depuis les appareils mobiles (iOS / Android)", ru: "Разрешить доступ с мобильных устройств (iOS / Android)") }
-    static func allowMobileHint(_ l: Locale) -> String { pick(l, zhHans: "关闭时仅限本机宿主机使用，移动端无法查看或调用此 Bot。", zhHant: "關閉時僅限本機宿主機使用，行動端無法查看或呼叫此 Bot。", en: "When off, this Bot stays host-only and cannot be listed or invoked by paired mobile devices.", ja: "オフにするとホスト専用となり、モバイルからは表示・利用できません。", ko: "끄면 호스트 전용으로 유지되며 모바일에서 표시되거나 호출되지 않습니다.", de: "Deaktiviert bleibt dieser Bot nur auf dem Host verfügbar.", es: "Si está desactivado, solo estará disponible en este host.", fr: "Désactivé, ce Bot reste réservé à cet hôte.", ru: "Если выключено, Bot доступен только на этом хосте.") }
-    static func advancedSettings(_ l: Locale) -> String { pick(l, zhHans: "高级设置", zhHant: "進階設定", en: "Advanced Settings", ja: "詳細設定", ko: "고급 설정", de: "Erweiterte Einstellungen", es: "Configuración avanzada", fr: "Paramètres avancés", ru: "Расширенные настройки") }
-    static func botAdvancedSummary(_ l: Locale) -> String { pick(l, zhHans: "引擎 · 模型 · 推理 · 权限 · 工作区 · 标签", zhHant: "引擎 · 模型 · 推理 · 權限 · 工作區 · 標籤", en: "Engine · Model · Reasoning · Permissions · Workspace · Tags", ja: "エンジン・モデル・推論・権限・作業領域・タグ", ko: "엔진 · 모델 · 추론 · 권한 · 워크스페이스 · 태그", de: "Engine · Modell · Reasoning · Rechte · Workspace · Tags", es: "Motor · Modelo · Razonamiento · Permisos · Espacio · Etiquetas", fr: "Moteur · Modèle · Raisonnement · Droits · Espace · Tags", ru: "Движок · Модель · Рассуждение · Права · Папка · Теги") }
-    static func expertAdvancedSummary(_ l: Locale) -> String { pick(l, zhHans: "引擎 · 模型 · 工具 · 子代理", zhHant: "引擎 · 模型 · 工具 · 子代理", en: "Engine · Model · Tools · Subagent", ja: "エンジン・モデル・ツール・サブエージェント", ko: "엔진 · 모델 · 도구 · 서브에이전트", de: "Engine · Modell · Tools · Subagent", es: "Motor · Modelo · Herramientas · Subagente", fr: "Moteur · Modèle · Outils · Sous-agent", ru: "Движок · Модель · Инструменты · Субагент") }
-    static func tagsLabel(_ l: Locale) -> String { pick(l, zhHans: "标签", zhHant: "標籤", en: "Tags", ja: "タグ", ko: "태그", de: "Tags", es: "Etiquetas", fr: "Tags", ru: "Теги") }
-    static func addTagPlaceholder(_ l: Locale) -> String { pick(l, zhHans: "输入标签后按回车", zhHant: "輸入標籤後按 Enter", en: "Add tag (press Enter)", ja: "タグを入力して Enter", ko: "태그 입력 후 Enter", de: "Tag eingeben (Enter)", es: "Añadir etiqueta (Enter)", fr: "Ajouter un tag (Entrée)", ru: "Введите тег и нажмите Enter") }
-    static func add(_ l: Locale) -> String { pick(l, zhHans: "添加", zhHant: "新增", en: "Add", ja: "追加", ko: "추가", de: "Hinzufügen", es: "Añadir", fr: "Ajouter", ru: "Добавить") }
-    static func workspacePath(_ l: Locale) -> String { pick(l, zhHans: "独有工作区路径（留空自动创建）", zhHant: "獨有工作區路徑（留空自動建立）", en: "Dedicated workspace path (auto-created if blank)", ja: "専用ワークスペースパス（空欄で自動作成）", ko: "전용 워크스페이스 경로 (비우면 자동 생성)", de: "Eigener Workspace-Pfad (leer = automatisch)", es: "Ruta del espacio de trabajo (vacío = automático)", fr: "Chemin de l'espace dédié (vide = automatique)", ru: "Путь рабочей области (пусто = авто)") }
-    static func executionEngine(_ l: Locale) -> String { pick(l, zhHans: "执行引擎", zhHant: "執行引擎", en: "Execution Engine", ja: "実行エンジン", ko: "실행 엔진", de: "Ausführungs-Engine", es: "Motor de ejecución", fr: "Moteur d'exécution", ru: "Движок выполнения") }
-    static func modelOverride(_ l: Locale) -> String { pick(l, zhHans: "模型覆盖（可选）", zhHant: "模型覆寫（選填）", en: "Model override (optional)", ja: "モデル上書き（任意）", ko: "모델 재정의 (선택)", de: "Modell-Überschreibung (optional)", es: "Modelo específico (opcional)", fr: "Modèle personnalisé (optionnel)", ru: "Модель (необязательно)") }
-    static func modelPlaceholder(_ l: Locale) -> String { pick(l, zhHans: "留空继承全局默认模型", zhHant: "留空繼承全域預設模型", en: "Inherit default model", ja: "空欄でデフォルトを継承", ko: "비우면 기본 모델 상속", de: "Standardmodell verwenden", es: "Heredar modelo predeterminado", fr: "Hériter du modèle par défaut", ru: "По умолчанию") }
-    static func reasoningEffort(_ l: Locale) -> String { pick(l, zhHans: "推理强度", zhHant: "推理強度", en: "Reasoning Effort", ja: "推論強度", ko: "추론 강도", de: "Reasoning-Stufe", es: "Nivel de razonamiento", fr: "Effort de raisonnement", ru: "Глубина рассуждения") }
-    static func automatic(_ l: Locale) -> String { pick(l, zhHans: "自动（继承默认）", zhHant: "自動（繼承預設）", en: "Automatic", ja: "自動", ko: "자동", de: "Automatisch", es: "Automático", fr: "Automatique", ru: "Автоматически") }
-    static func permissionProfile(_ l: Locale) -> String { pick(l, zhHans: "默认权限模式", zhHant: "預設權限模式", en: "Default Permission Profile", ja: "既定の権限プロファイル", ko: "기본 권한 프로필", de: "Standard-Berechtigungsprofil", es: "Perfil de permisos", fr: "Profil d'autorisation", ru: "Профиль разрешений") }
-    static func inheritHostDefault(_ l: Locale) -> String { pick(l, zhHans: "继承宿主机默认", zhHant: "繼承宿主機預設", en: "Inherit host default", ja: "ホスト既定を継承", ko: "호스트 기본값 상속", de: "Host-Standard übernehmen", es: "Heredar del host", fr: "Hériter de l'hôte", ru: "Как на хосте") }
-    static func enabled(_ l: Locale) -> String { pick(l, zhHans: "启用此 Bot", zhHant: "啟用此 Bot", en: "Enabled", ja: "有効", ko: "활성화", de: "Aktiviert", es: "Habilitado", fr: "Activé", ru: "Включён") }
-    static func recentConversations(_ l: Locale) -> String { pick(l, zhHans: "该 Bot 的历史会话", zhHant: "此 Bot 的歷史對話", en: "Recent Conversations", ja: "最近の会話", ko: "최근 대화", de: "Letzte Chats", es: "Conversaciones recientes", fr: "Conversations récentes", ru: "Недавние чаты") }
-    static func noRecentConversations(_ l: Locale) -> String { pick(l, zhHans: "暂无历史会话，点击「开始对话」开启第一条会话。", zhHant: "尚無歷史對話，點擊「開始對話」開啟第一條對話。", en: "No conversations yet. Click Start Chat to begin.", ja: "まだ会話がありません。「チャット開始」から始めましょう。", ko: "아직 대화가 없습니다. '채팅 시작'을 눌러 시작하세요.", de: "Noch keine Unterhaltungen. Klicke auf Chat starten.", es: "Aún no hay conversaciones. Haz clic en Iniciar chat.", fr: "Aucune conversation. Cliquez sur Démarrer le chat.", ru: "Пока нет бесед. Нажмите «Начать чат».") }
-    static func removeBot(_ l: Locale) -> String { pick(l, zhHans: "移除 Bot", zhHant: "移除 Bot", en: "Remove Bot", ja: "Bot を削除", ko: "Bot 제거", de: "Bot entfernen", es: "Eliminar Bot", fr: "Supprimer le Bot", ru: "Удалить Bot") }
-    static func saveBot(_ l: Locale) -> String { pick(l, zhHans: "保存 Bot", zhHant: "儲存 Bot", en: "Save Bot", ja: "Bot を保存", ko: "Bot 저장", de: "Bot speichern", es: "Guardar Bot", fr: "Enregistrer", ru: "Сохранить Bot") }
-    static func unsaved(_ l: Locale) -> String { pick(l, zhHans: "未保存", zhHant: "未儲存", en: "Unsaved", ja: "未保存", ko: "저장 안 됨", de: "Ungespeichert", es: "Sin guardar", fr: "Non enregistré", ru: "Не сохранено") }
-    static func revert(_ l: Locale) -> String { pick(l, zhHans: "还原", zhHant: "還原", en: "Revert", ja: "元に戻す", ko: "되돌리기", de: "Zurücksetzen", es: "Revertir", fr: "Rétablir", ru: "Отменить") }
-    static func saveDoc(_ l: Locale, _ doc: String) -> String { pick(l, zhHans: "保存 \(doc)", zhHant: "儲存 \(doc)", en: "Save \(doc)", ja: "\(doc) を保存", ko: "\(doc) 저장", de: "\(doc) speichern", es: "Guardar \(doc)", fr: "Enregistrer \(doc)", ru: "Сохранить \(doc)") }
-    static func savedBotNotice(_ l: Locale) -> String { pick(l, zhHans: "已保存 Bot，独立工作区与三份核心文档已就绪。", zhHant: "已儲存 Bot，獨立工作區與三份核心文件已就緒。", en: "Saved Bot and initialized workspace docs.", ja: "Bot を保存し、専用ワークスペースのドキュメントを初期化しました。", ko: "Bot을 저장하고 전용 워크스페이스 문서를 초기화했습니다.", de: "Bot gespeichert und Workspace-Dokumente initialisiert.", es: "Bot guardado y documentos inicializados.", fr: "Bot enregistré et documents initialisés.", ru: "Bot сохранён, документы рабочей области инициализированы.") }
-    static func savedDocNotice(_ l: Locale, _ doc: String) -> String { pick(l, zhHans: "已保存 \(doc)", zhHant: "已儲存 \(doc)", en: "Saved \(doc)", ja: "\(doc) を保存しました", ko: "\(doc) 저장됨", de: "\(doc) gespeichert", es: "\(doc) guardado", fr: "\(doc) enregistré", ru: "\(doc) сохранён") }
-    static func removedBotNotice(_ l: Locale, _ name: String) -> String { pick(l, zhHans: "已移除 Bot「\(name)」（工作区文件已保留）", zhHant: "已移除 Bot「\(name)」（工作區檔案已保留）", en: "Removed Bot \"\(name)\" (workspace preserved).", ja: "Bot「\(name)」を削除しました（ワークスペースは保持）", ko: "Bot \"\(name)\" 삭제됨 (워크스페이스 보존)", de: "Bot „\(name)“ entfernt (Arbeitsbereich erhalten).", es: "Bot «\(name)» eliminado (espacio de trabajo conservado).", fr: "Bot « \(name) » supprimé (espace de travail conservé).", ru: "Бот «\(name)» удалён (рабочая папка сохранена).") }
-    static func removeConfirmTitle(_ l: Locale) -> String { pick(l, zhHans: "确认移除此 Bot？", zhHant: "確認移除此 Bot？", en: "Remove this Bot?", ja: "この Bot を削除しますか？", ko: "이 Bot을 제거할까요?", de: "Diesen Bot entfernen?", es: "¿Eliminar este Bot?", fr: "Supprimer ce Bot ?", ru: "Удалить этот Bot?") }
-    static func removeConfirmMessage(_ l: Locale) -> String { pick(l, zhHans: "仅移除 Bot 注册记录，其独立工作区目录中的 soul.md、agents.md 与 memory.md 文件会完整保留。", zhHant: "僅移除 Bot 註冊記錄，其獨立工作區目錄中的 soul.md、agents.md 與 memory.md 檔案會完整保留。", en: "Only unregisters this Bot. Its dedicated workspace files (soul.md, agents.md, memory.md) remain intact on disk.", ja: "登録のみを削除します。ワークスペース内の soul.md・agents.md・memory.md は保持されます。", ko: "등록만 해제되며 전용 워크스페이스의 soul.md, agents.md, memory.md 파일은 그대로 유지됩니다.", de: "Entfernt nur die Registrierung. Die Dateien soul.md, agents.md und memory.md bleiben erhalten.", es: "Solo elimina el registro. Los archivos soul.md, agents.md y memory.md se conservan.", fr: "Supprime uniquement l'enregistrement. Les fichiers soul.md, agents.md et memory.md sont conservés.", ru: "Удаляется только регистрация. Файлы soul.md, agents.md и memory.md на диске сохранятся.") }
-    static func soulPlaceholder(_ l: Locale) -> String { pick(l, zhHans: "定义该 Bot 的灵魂、性格、语气与核心价值观…", zhHant: "定義此 Bot 的靈魂、性格、語氣與核心價值觀…", en: "Define this Bot's soul, personality, and values...", ja: "この Bot の性格・トーン・価値観を定義…", ko: "이 Bot의 정체성, 성격, 가치관을 정의하세요...", de: "Seele, Persönlichkeit und Werte dieses Bots definieren...", es: "Define la identidad, tono y valores de este Bot...", fr: "Définissez l'identité, le ton et les valeurs de ce Bot...", ru: "Опишите характер, стиль общения и ценности этого Bot...") }
-    static func agentsPlaceholder(_ l: Locale) -> String { pick(l, zhHans: "定义该 Bot 的工作准则、边界与协作规范…", zhHant: "定義此 Bot 的工作準則、邊界與協作規範…", en: "Define operating rules, boundaries, and collaboration guidelines...", ja: "運用ルール・境界・協働ガイドラインを定義…", ko: "운영 규칙, 경계 및 협업 가이드라인을 정의하세요...", de: "Arbeitsregeln, Grenzen und Zusammenarbeit definieren...", es: "Define reglas operativas y límites de colaboración...", fr: "Définissez les règles de travail et les limites...", ru: "Опишите рабочие правила, границы и нормы взаимодействия...") }
-    static func memoryPlaceholder(_ l: Locale) -> String { pick(l, zhHans: "沉淀该 Bot 跨会话的长期记忆与关键结论…", zhHant: "沉澱此 Bot 跨對話的長期記憶與關鍵結論…", en: "Durable cross-session memory...", ja: "セッションをまたぐ長期記憶と決定事項…", ko: "세션을 넘어 유지되는 장기 기억과 결정 사항...", de: "Dauerhaftes sitzungsübergreifendes Gedächtnis...", es: "Memoria duradera entre conversaciones...", fr: "Mémoire durable entre sessions...", ru: "Долгосрочная память между сессиями...") }
-    static func finder(_ l: Locale) -> String { pick(l, zhHans: "在访达中打开", zhHant: "在 Finder 中打開", en: "Finder", ja: "Finder", ko: "Finder", de: "Finder", es: "Finder", fr: "Finder", ru: "Finder") }
-    static func linesChars(_ l: Locale, lines: Int, chars: Int) -> String { pick(l, zhHans: "\(lines) 行 · \(chars) 字", zhHant: "\(lines) 行 · \(chars) 字", en: "\(lines) L · \(chars) ch", ja: "\(lines) 行・\(chars) 文字", ko: "\(lines)줄 · \(chars)자", de: "\(lines) Z. · \(chars) Zch.", es: "\(lines) lín · \(chars) car", fr: "\(lines) lig · \(chars) car", ru: "\(lines) стр · \(chars) симв") }
-}
-
 extension Notification.Name {
     static let macBotDidSave = Notification.Name("NolaMacBotDidSave")
 }
 
-/// Dedicated top-level Long-lived Bot center with per-bot workspace (`soul.md` / `agents.md` / `memory.md`),
-/// tags, and host-side mobile client access authorization.
-struct MacBotsCenterView: View {
-    var onOpenConversation: ((String) -> Void)? = nil
+private struct MacBotSettingsDraft: Equatable {
+    var name = ""
+    var description = ""
+    var color: AppleExpertBubbleColor = .blue
+    var avatarImage: String?
+    var workspace = ""
+    var backend = ""
+    var model = ""
+    var reasoningEffort = ""
+    var permissionProfile = ""
+    var enabled = true
+    var mobileAccessible = false
+    var capabilities = AppleBotCapabilities()
+    var tags: [String] = []
+    var tagInput = ""
 
-    private enum DetailTab: String, CaseIterable, Identifiable {
-        case overview = "Overview"
-        case soul = "soul.md"
-        case agents = "agents.md"
-        case memory = "memory.md"
-        var id: String { rawValue }
+    init(_ bot: MacBotRecord? = nil) {
+        guard let bot else { return }
+        name = bot.name
+        description = bot.description
+        color = bot.avatar_color.flatMap(AppleExpertBubbleColor.init(rawValue:)) ?? .deterministic(for: bot.id)
+        avatarImage = bot.avatar_image
+        workspace = bot.workspace_path
+        backend = bot.execution_backend ?? ""
+        model = bot.model_override ?? ""
+        reasoningEffort = bot.reasoning_effort ?? ""
+        permissionProfile = bot.permission_profile ?? ""
+        enabled = bot.enabled
+        mobileAccessible = bot.isMobileAccessible
+        capabilities = bot.capabilities ?? AppleBotCapabilities()
+        tags = bot.resolvedTags
     }
+}
 
-    private enum BotFocusField: Hashable { case name, description, tag, workspace, model }
-
-    @Environment(\.colorScheme) private var colorScheme
+private struct MacBotDocumentStats: View {
+    let text: String
     @Environment(\.locale) private var locale
-    @FocusState private var focusedField: BotFocusField?
-    @State private var bots: [MacBotRecord] = []
-    @State private var selectionVersion = 0
-    @State private var selectedBot: MacBotRecord?
-    @State private var docs = MacBotWorkspaceDocs(soul_md: "", agents_md: "", memory_md: "")
-    @State private var docDrafts = MacBotWorkspaceDocs(soul_md: "", agents_md: "", memory_md: "")
-    @State private var recentConversations: [MacBotRecentConversation] = []
-    @State private var conversationCount = 0
-    @State private var activeTab: DetailTab = .overview
-    @State private var isCreating = false
-    @State private var isBusy = false
-    @State private var hoveredRecentConvID: String?
-    @State private var confirmsDelete = false
-    @State private var searchQuery = ""
-    @State private var notice: String?
-    @State private var errorMessage: String?
+    @State private var stats: (lines: Int, chars: Int)?
 
-    @State private var formName = ""
-    @State private var formDescription = ""
-    @State private var formColor: AppleExpertBubbleColor = .blue
-    @State private var formAvatarImage: String? = nil
-    @State private var formWorkspace = ""
-    @State private var formBackend = ""
-    @State private var formModel = ""
-    @State private var formReasoningEffort = ""
-    @State private var formPermissionProfile = ""
-    @State private var formEnabled = true
-    @State private var formMobileAccessible = false
-    @State private var formCapabilities = AppleBotCapabilities()
-    @State private var formTags: [String] = []
-    @State private var tagInput = ""
-    @State private var filterMobileOnly = false
-    @State private var filterTag: String?
-    @State private var showsBotAdvanced = false
-
-    private var allTags: [String] {
-        Array(Set(bots.flatMap(\.resolvedTags))).sorted()
+    var body: some View {
+        Text(stats.map { AppleBotText(locale)("linesChars", ["lines": String($0.lines), "chars": String($0.chars)]) } ?? " ")
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .task(id: text) {
+                // Avoid scanning the whole document on every keystroke or focus change.
+                if stats != nil { try? await Task.sleep(for: .milliseconds(160)) }
+                guard !Task.isCancelled else { return }
+                let value = await Task.detached(priority: .utility) { [text] in
+                    let lines = text.isEmpty ? 0 : text.utf8.reduce(1) { $1 == 10 ? $0 + 1 : $0 }
+                    return (lines, text.count)
+                }.value
+                if !Task.isCancelled { stats = value }
+            }
     }
+}
 
-    private var visibleBots: [MacBotRecord] {
+struct MacBotDocumentReview: View {
+    let doc: AppleBotWorkspaceDocs.Document
+    let latest: String
+    @Binding var draft: String
+    let onResolve: (Bool) -> Void
+    @Environment(\.locale) private var locale
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmDiscard = false
+    private var botCopy: AppleBotText { AppleBotText(locale) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(verbatim: doc.rawValue).font(.title2.weight(.semibold))
+            Text(botCopy("reviewConflict", ["doc": doc.rawValue])).foregroundStyle(.secondary)
+            Text(botCopy("latest")).font(.headline)
+            MacInspectorDocumentEditor(
+                text: .constant(latest), placeholder: "", minHeight: 108,
+                isMonospaced: true, isEditable: false, fillsHeight: true
+            )
+            Text(botCopy("unsaved")).font(.headline)
+            MacInspectorDocumentEditor(
+                text: $draft, placeholder: "", minHeight: 108, isMonospaced: true, fillsHeight: true
+            )
+            HStack(spacing: 10) {
+                Button(botCopy("useLatest"), role: .destructive) { confirmDiscard = true }
+                    .buttonStyle(MacActionButtonStyle())
+                Spacer()
+                Button(botCopy("cancel")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .buttonStyle(MacActionButtonStyle())
+                Button(botCopy("continueEditing")) { onResolve(true) }
+                    .buttonStyle(.nolaProminent)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 550, idealWidth: 680, minHeight: 420, idealHeight: 550)
+        .background(MacPageBackground())
+        .confirmationDialog(botCopy("discardDocs"), isPresented: $confirmDiscard, titleVisibility: .visible) {
+            Button(botCopy("discard"), role: .destructive) { onResolve(false) }
+            Button(botCopy("cancel"), role: .cancel) {}
+        }
+    }
+}
+
+private struct MacBotFilter {
+    var searchQuery = ""
+    var filterMobileOnly = false
+    var filterTag: String?
+
+    func matching(_ bots: [MacBotRecord]) -> [MacBotRecord] {
         let needle = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if needle.isEmpty && !filterMobileOnly && filterTag == nil { return bots }
         return bots.filter { bot in
             if filterMobileOnly && !bot.isMobileAccessible { return false }
             if let filterTag, !bot.resolvedTags.contains(where: { $0.caseInsensitiveCompare(filterTag) == .orderedSame }) {
@@ -1286,170 +1266,218 @@ struct MacBotsCenterView: View {
             return true
         }
     }
+}
 
-    private var soulDirty: Bool { docDrafts.soul_md != docs.soul_md }
-    private var agentsDirty: Bool { docDrafts.agents_md != docs.agents_md }
-    private var memoryDirty: Bool { docDrafts.memory_md != docs.memory_md }
+private struct MacBotDirectory: View {
+    let bots: [MacBotRecord]
+    let selectedID: String?
+    let isCreating: Bool
+    let loading: Bool
+    @Binding var filter: MacBotFilter
+    let onSelect: (String?) -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
+    private var botCopy: AppleBotText { AppleBotText(locale) }
 
-    private var activeDocDirty: Bool {
-        switch activeTab {
-        case .overview: return false
-        case .soul: return soulDirty
-        case .agents: return agentsDirty
-        case .memory: return memoryDirty
+    var body: some View {
+        let visibleBots = filter.matching(bots)
+        let allTags = Array(Set(bots.flatMap(\.resolvedTags))).sorted()
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                onSelect(nil)
+            } label: {
+                Label(botCopy("newBot"), systemImage: "plus")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.nolaProminent)
+            .accessibilityIdentifier("mac-bot-create")
+
+            if !bots.isEmpty {
+                AppleExpertDirectorySearchBar(
+                    query: $filter.searchQuery,
+                    placeholder: botCopy("searchBots"),
+                    clearLabel: String(localized: "Clear search")
+                )
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Button {
+                            filter.filterMobileOnly.toggle()
+                        } label: {
+                            Label(botCopy("mobileFilter"), systemImage: "iphone")
+                                .font(.system(size: 11, weight: .medium))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(filter.filterMobileOnly ? Color.accentColor.opacity(0.18) : MacDesignColor.subtleFill, in: Capsule())
+                                .foregroundStyle(filter.filterMobileOnly ? Color.accentColor : .secondary)
+                        }
+                        .buttonStyle(.plain)
+
+                        ForEach(allTags, id: \.self) { tag in
+                            let active = filter.filterTag == tag
+                            Button {
+                                filter.filterTag = active ? nil : tag
+                            } label: {
+                                Text("#\(tag)")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(active ? Color.accentColor.opacity(0.18) : MacDesignColor.subtleFill, in: Capsule())
+                                    .foregroundStyle(active ? Color.accentColor : .secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    if visibleBots.isEmpty && !isCreating && !loading {
+                        Text(bots.isEmpty ? botCopy("emptyNoBots") : botCopy("emptyFiltered"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(MacDesignColor.subtleFill.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    ForEach(visibleBots) { bot in
+                        let isSelected = !isCreating && selectedID == bot.id
+                        let tint = bot.avatar_color.flatMap(AppleExpertBubbleColor.init(rawValue:)) ?? AppleExpertBubbleColor.deterministic(for: bot.id)
+                        Button { onSelect(bot.id) } label: {
+                            HStack(spacing: 10) {
+                                AppleBotAvatarBadge(
+                                    bot: AppleBotReplyIdentity(id: bot.id, name: bot.name, avatarColor: tint.rawValue, avatarImage: bot.avatar_image),
+                                    size: 28
+                                )
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 5) {
+                                        Text(bot.name)
+                                            .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        if !bot.enabled {
+                                            Image(systemName: "pause.circle")
+                                                .foregroundStyle(.secondary)
+                                                .accessibilityLabel(botCopy("paused"))
+                                        }
+                                        if bot.isMobileAccessible {
+                                            Image(systemName: "iphone")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(Color.green)
+                                        }
+                                    }
+                                    Text(bot.description.isEmpty ? bot.workspace_path : bot.description)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    if !bot.resolvedTags.isEmpty {
+                                        HStack(spacing: 4) {
+                                            ForEach(bot.resolvedTags.prefix(3), id: \.self) { tag in
+                                                Text("#\(tag)")
+                                                    .font(.system(size: 10))
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .background(isSelected ? MacDesignColor.subtleFill : Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(isSelected ? tint.accent(colorScheme).opacity(0.35) : Color.clear, lineWidth: 1)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+        }
+        .padding(14)
+        .frame(width: 256)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .background(MacDesignColor.canvas)
+        .onChange(of: allTags) { _, tags in
+            if let tag = filter.filterTag, !tags.contains(tag) { filter.filterTag = nil }
         }
     }
+}
 
-    private var activeDocStats: (lines: Int, chars: Int) {
-        let text: String
-        switch activeTab {
-        case .overview: return (0, 0)
-        case .soul: text = docDrafts.soul_md
-        case .agents: text = docDrafts.agents_md
-        case .memory: text = docDrafts.memory_md
-        }
-        let lines = text.isEmpty ? 0 : text.split(separator: "\n", omittingEmptySubsequences: false).count
-        return (lines, text.count)
+/// Dedicated top-level Long-lived Bot center with per-bot workspace (`soul.md` / `agents.md` / `memory.md`),
+/// tags, and host-side mobile client access authorization.
+struct MacBotsCenterView: View {
+    let port: MacApplicationPort
+    var onOpenConversation: ((String) -> Void)? = nil
+
+    private enum DetailTab: String, CaseIterable, Identifiable {
+        case overview = "Overview"
+        case soul = "soul.md"
+        case agents = "agents.md"
+        case memory = "memory.md"
+        var id: String { rawValue }
+    }
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
+    private var botCopy: AppleBotText { AppleBotText(locale) }
+    @State private var nameFocusRequest = 0
+    @State private var bots: [MacBotRecord] = []
+    private enum Destination { case create, existing(String), start, conversation(String) }
+    private struct DocumentChange: Identifiable {
+        let doc: AppleBotWorkspaceDocs.Document
+        let latest: String
+        var id: String { doc.rawValue }
+    }
+    @State private var pendingDestination: Destination?
+    @State private var selectionVersion = 0
+    @State private var selectedBot: MacBotRecord?
+    @State private var docs = AppleBotWorkspaceDocs()
+    @State private var docDrafts = AppleBotWorkspaceDocs()
+    @State private var recentConversations: [MacBotRecentConversation] = []
+    @State private var conversationCount = 0
+    @State private var activeTab: DetailTab = .overview
+    @State private var isCreating = false
+    @State private var isBusy = true
+    @State private var hoveredRecentConvID: String?
+    @State private var confirmsDelete = false
+    @State private var notice: String?
+    @State private var errorMessage: String?
+
+    @State private var form = MacBotSettingsDraft()
+    @State private var savedForm = MacBotSettingsDraft()
+    @State private var conflict: DocumentChange?
+    @State private var confirmRevert = false
+
+    @State private var filter = MacBotFilter()
+    @State private var showsBotAdvanced = false
+
+    private var hasDocEdits: Bool { docs != docDrafts }
+    private var hasSettingsEdits: Bool { form != savedForm }
+    private var activeDocument: AppleBotWorkspaceDocs.Document? {
+        AppleBotWorkspaceDocs.Document(rawValue: activeTab.rawValue)
+    }
+    private var activeDocDirty: Bool {
+        activeDocument.map { docDrafts.changed($0, since: docs) } ?? false
+    }
+
+    private func documentBinding(_ doc: AppleBotWorkspaceDocs.Document) -> Binding<String> {
+        Binding(get: { docDrafts[doc] }, set: { docDrafts[doc] = $0 })
     }
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                Button {
-                    isCreating = true
-                    selectedBot = nil
-                    activeTab = .overview
-                    formName = ""
-                    formDescription = ""
-                    formColor = .blue
-                    formAvatarImage = nil
-                    formWorkspace = ""
-                    formBackend = ""
-                    formModel = ""
-                    formReasoningEffort = ""
-                    formPermissionProfile = ""
-                    formEnabled = true
-                    formMobileAccessible = false
-                    formTags = []
-                    formCapabilities = AppleBotCapabilities()
-                    tagInput = ""
-                    showsBotAdvanced = false
-                    notice = nil
-                    errorMessage = nil
-                    DispatchQueue.main.async { focusedField = .name }
-                } label: {
-                    Label(MacBotL10n.newBot(locale), systemImage: "plus")
-                        .font(.system(size: 13, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.nolaProminent)
-                .accessibilityIdentifier("mac-bot-create")
-
-                if !bots.isEmpty {
-                    AppleExpertDirectorySearchBar(
-                        query: $searchQuery,
-                        placeholder: MacBotL10n.searchBots(locale),
-                        clearLabel: String(localized: "Clear search")
-                    )
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            Button {
-                                filterMobileOnly.toggle()
-                            } label: {
-                                Label(MacBotL10n.mobileFilter(locale), systemImage: "iphone")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(filterMobileOnly ? Color.accentColor.opacity(0.18) : MacDesignColor.subtleFill, in: Capsule())
-                                    .foregroundStyle(filterMobileOnly ? Color.accentColor : .secondary)
-                            }
-                            .buttonStyle(.plain)
-
-                            ForEach(allTags, id: \.self) { tag in
-                                let active = filterTag == tag
-                                Button {
-                                    filterTag = active ? nil : tag
-                                } label: {
-                                    Text("#\(tag)")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(active ? Color.accentColor.opacity(0.18) : MacDesignColor.subtleFill, in: Capsule())
-                                        .foregroundStyle(active ? Color.accentColor : .secondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        if visibleBots.isEmpty && !isCreating {
-                            Text(bots.isEmpty ? MacBotL10n.emptyNoBots(locale) : MacBotL10n.emptyFiltered(locale))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .padding(10)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(MacDesignColor.subtleFill.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        ForEach(visibleBots) { bot in
-                            let isSelected = !isCreating && selectedBot?.id == bot.id
-                            let tint = bot.avatar_color.flatMap(AppleExpertBubbleColor.init(rawValue:)) ?? AppleExpertBubbleColor.deterministic(for: bot.id)
-                            Button { selectBot(bot.id) } label: {
-                                HStack(spacing: 10) {
-                                    AppleBotAvatarBadge(
-                                        bot: AppleBotReplyIdentity(id: bot.id, name: bot.name, avatarColor: tint.rawValue, avatarImage: bot.avatar_image),
-                                        size: 28
-                                    )
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 5) {
-                                            Text(bot.name)
-                                                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(1)
-                                            if bot.isMobileAccessible {
-                                                Image(systemName: "iphone")
-                                                    .font(.system(size: 10, weight: .semibold))
-                                                    .foregroundStyle(Color.green)
-                                            }
-                                        }
-                                        Text(bot.description.isEmpty ? bot.workspace_path : bot.description)
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                        if !bot.resolvedTags.isEmpty {
-                                            HStack(spacing: 4) {
-                                                ForEach(bot.resolvedTags.prefix(3), id: \.self) { tag in
-                                                    Text("#\(tag)")
-                                                        .font(.system(size: 10))
-                                                        .foregroundStyle(.secondary)
-                                                }
-                                            }
-                                        }
-                                    }
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                .background(isSelected ? MacDesignColor.subtleFill : Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .strokeBorder(isSelected ? tint.accent(colorScheme).opacity(0.35) : Color.clear, lineWidth: 1)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .scrollIndicators(.hidden)
+            MacBotDirectory(
+                bots: bots, selectedID: selectedBot?.id, isCreating: isCreating,
+                loading: isBusy, filter: $filter
+            ) { id in
+                requestDestination(id.map(Destination.existing) ?? .create)
             }
-            .padding(14)
-            .frame(width: 256)
-            .frame(maxHeight: .infinity, alignment: .topLeading)
-            .background(MacDesignColor.canvas)
 
             Divider()
 
@@ -1463,13 +1491,17 @@ struct MacBotsCenterView: View {
 
                 if isCreating || selectedBot != nil {
                     HStack(spacing: 12) {
-                        AppleExpertAvatar(name: formName.isEmpty ? "B" : formName, size: 42, tint: formColor)
+                        AppleBotAvatarBadge(
+                            bot: AppleBotReplyIdentity(id: selectedBot?.id ?? "new", name: form.name,
+                                                       avatarColor: form.color.rawValue, avatarImage: form.avatarImage),
+                            size: 42
+                        )
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 8) {
-                                Text(isCreating ? MacBotL10n.newLongLivedBot(locale) : (formName.isEmpty ? (selectedBot?.name ?? "Bot") : formName))
+                                Text(isCreating ? botCopy("newLongLivedBot") : (form.name.isEmpty ? (selectedBot?.name ?? botCopy("newBot")) : form.name))
                                     .font(.title3.weight(.semibold))
                                 if let bot = selectedBot {
-                                    Text(bot.isMobileAccessible ? MacBotL10n.mobileEnabled(locale) : MacBotL10n.hostOnly(locale))
+                                    Text(bot.isMobileAccessible ? botCopy("mobileEnabled") : botCopy("hostOnly"))
                                         .font(.system(size: 10.5, weight: .semibold))
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 2)
@@ -1479,7 +1511,7 @@ struct MacBotsCenterView: View {
                                         )
                                         .foregroundStyle(bot.isMobileAccessible ? Color.green : .secondary)
                                     if conversationCount > 0 {
-                                        Text(MacBotL10n.chatsCount(locale, conversationCount))
+                                        Text(botCopy("chatsCount", ["n": String(conversationCount)]))
                                             .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 2)
@@ -1499,17 +1531,17 @@ struct MacBotsCenterView: View {
                         Spacer()
                         if let bot = selectedBot {
                             Button {
-                                startBotConversation(bot)
+                                requestDestination(.start)
                             } label: {
-                                Label(MacBotL10n.startChat(locale), systemImage: "bubble.left.and.bubble.right")
+                                Label(bot.enabled ? botCopy("startChat") : botCopy("paused"), systemImage: "bubble.left.and.bubble.right")
                             }
                             .buttonStyle(.nolaProminent)
-                            .disabled(isBusy)
+                            .disabled(isBusy || !bot.enabled)
 
                             Button {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: bot.workspace_path)])
                             } label: {
-                                Label(MacBotL10n.finder(locale), systemImage: "folder")
+                                Label(botCopy("finder"), systemImage: "folder")
                             }
                             .buttonStyle(MacActionButtonStyle())
                         }
@@ -1518,8 +1550,9 @@ struct MacBotsCenterView: View {
                     if !isCreating && selectedBot != nil {
                         Picker("", selection: $activeTab) {
                             ForEach(DetailTab.allCases) { tab in
-                                let dirty = (tab == .soul && soulDirty) || (tab == .agents && agentsDirty) || (tab == .memory && memoryDirty)
-                                let baseLabel = tab == .overview ? MacBotL10n.overview(locale) : tab.rawValue
+                                let dirty = AppleBotWorkspaceDocs.Document(rawValue: tab.rawValue)
+                                    .map { docDrafts.changed($0, since: docs) } ?? hasSettingsEdits
+                                let baseLabel = tab == .overview ? botCopy("overview") : tab.rawValue
                                 Text(dirty ? "\(baseLabel) •" : baseLabel).tag(tab)
                             }
                         }
@@ -1532,42 +1565,46 @@ struct MacBotsCenterView: View {
                             VStack(alignment: .leading, spacing: 14) {
                                 // Card 1: Core Identity
                                 VStack(alignment: .leading, spacing: 12) {
-                                    Text(MacBotL10n.identity(locale))
+                                    Text(botCopy("identity"))
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(.secondary)
 
                                     VStack(alignment: .leading, spacing: 5) {
-                                        Text(MacBotL10n.botName(locale))
+                                        Text(botCopy("botName"))
                                             .font(.caption.weight(.medium))
                                             .foregroundStyle(.secondary)
                                         MacBotAppKitTextField(
-                                            text: $formName,
-                                            placeholder: MacBotL10n.botNamePlaceholder(locale),
-                                            autoFocus: isCreating
+                                            text: $form.name,
+                                            placeholder: botCopy("botNamePlaceholder"),
+                                            focusRequest: isCreating ? nameFocusRequest : nil
                                         )
                                     }
 
                                     VStack(alignment: .leading, spacing: 5) {
-                                        Text(MacBotL10n.botRole(locale))
+                                        Text(botCopy("botRole"))
                                             .font(.caption.weight(.medium))
                                             .foregroundStyle(.secondary)
                                         MacBotAppKitTextField(
-                                            text: $formDescription,
-                                            placeholder: MacBotL10n.botRole(locale)
+                                            text: $form.description,
+                                            placeholder: botCopy("botRole")
                                         )
+                                        Text(botCopy("roleHint"))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
 
                                     VStack(alignment: .leading, spacing: 8) {
-                                        Text(MacBotL10n.accentColor(locale))
+                                        Text(botCopy("accentColor"))
                                             .font(.caption.weight(.medium))
                                             .foregroundStyle(.secondary)
                                         HStack(spacing: 12) {
                                             AppleBotAvatarBadge(
                                                 bot: AppleBotReplyIdentity(
                                                     id: selectedBot?.id ?? "draft",
-                                                    name: formName.isEmpty ? "Bot" : formName,
-                                                    avatarColor: formColor.rawValue,
-                                                    avatarImage: formAvatarImage
+                                                    name: form.name.isEmpty ? "Bot" : form.name,
+                                                    avatarColor: form.color.rawValue,
+                                                    avatarImage: form.avatarImage
                                                 ),
                                                 size: 44
                                             )
@@ -1577,23 +1614,23 @@ struct MacBotsCenterView: View {
                                                         pickBotAvatarImage()
                                                     } label: {
                                                         Label(
-                                                            formAvatarImage == nil ? MacBotL10n.uploadAvatar(locale) : MacBotL10n.changeAvatar(locale),
+                                                            form.avatarImage == nil ? botCopy("uploadAvatar") : botCopy("changeAvatar"),
                                                             systemImage: "photo.badge.plus"
                                                         )
                                                     }
                                                     .buttonStyle(MacActionButtonStyle())
-                                                    if formAvatarImage != nil {
-                                                        Button(MacBotL10n.clearAvatar(locale)) {
-                                                            formAvatarImage = nil
+                                                    if form.avatarImage != nil {
+                                                        Button(botCopy("clearAvatar")) {
+                                                            form.avatarImage = nil
                                                         }
                                                         .buttonStyle(MacActionButtonStyle())
                                                     }
                                                 }
                                                 AppleBadgeFlowLayout(spacing: 4) {
                                                     ForEach(AppleExpertBubbleColor.allCases) { swatch in
-                                                        let isSelected = formColor == swatch
+                                                        let isSelected = form.color == swatch
                                                         let swatchAccent = swatch.accent(colorScheme)
-                                                        Button { formColor = swatch } label: {
+                                                        Button { form.color = swatch } label: {
                                                             Circle()
                                                                 .fill(swatchAccent.opacity(colorScheme == .dark ? 0.85 : 0.88))
                                                                 .frame(width: 20, height: 20)
@@ -1623,12 +1660,12 @@ struct MacBotsCenterView: View {
 
                                 // Card 2: Host & Mobile Access
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Text(MacBotL10n.hostMobileAccess(locale))
+                                    Text(botCopy("hostMobileAccess"))
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(.secondary)
-                                    Toggle(MacBotL10n.allowMobileToggle(locale), isOn: $formMobileAccessible)
+                                    Toggle(botCopy("allowMobileToggle"), isOn: $form.mobileAccessible)
                                         .toggleStyle(.macSwitch)
-                                    Text(MacBotL10n.allowMobileHint(locale))
+                                    Text(botCopy("allowMobileHint"))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -1637,10 +1674,10 @@ struct MacBotsCenterView: View {
                                 .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
                                 .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
 
-                                AppleBotCapabilitiesEditor(value: $formCapabilities) {
+                                AppleBotCapabilitiesEditor(value: $form.capabilities) {
                                     let id = selectedBot?.id
                                     return try await Task.detached(priority: .utility) {
-                                        try MacApplicationPort.shared.botCapabilityCatalog(botID: id)
+                                        try port.botCapabilityCatalog(botID: id)
                                     }.value
                                 }
                                 .id(selectedBot?.id)
@@ -1661,11 +1698,11 @@ struct MacBotsCenterView: View {
                                                 .foregroundStyle(.secondary)
                                                 .rotationEffect(.degrees(showsBotAdvanced ? 90 : 0))
                                                 .frame(width: 14)
-                                            Text(MacBotL10n.advancedSettings(locale))
+                                            Text(botCopy("advancedSettings"))
                                                 .font(.subheadline.weight(.semibold))
                                                 .foregroundStyle(.primary)
                                             Spacer()
-                                            Text(MacBotL10n.botAdvancedSummary(locale))
+                                            Text(botCopy("botAdvancedSummary"))
                                                 .font(.caption)
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
@@ -1680,26 +1717,26 @@ struct MacBotsCenterView: View {
                                         Divider()
 
                                         VStack(alignment: .leading, spacing: 6) {
-                                            Text(MacBotL10n.tagsLabel(locale))
+                                            Text(botCopy("tagsLabel"))
                                                 .font(.caption.weight(.medium))
                                                 .foregroundStyle(.secondary)
                                             HStack(spacing: 6) {
                                                 MacBotAppKitTextField(
-                                                    text: $tagInput,
-                                                    placeholder: MacBotL10n.addTagPlaceholder(locale),
+                                                    text: $form.tagInput,
+                                                    placeholder: botCopy("addTagPlaceholder"),
                                                     onSubmit: { appendTag() }
                                                 )
-                                                Button(MacBotL10n.add(locale)) { appendTag() }
+                                                Button(botCopy("add")) { appendTag() }
                                                     .buttonStyle(MacActionButtonStyle())
-                                                    .disabled(tagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                                    .disabled(form.tagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                             }
-                                            if !formTags.isEmpty {
+                                            if !form.tags.isEmpty {
                                                 AppleBadgeFlowLayout(spacing: 6) {
-                                                    ForEach(formTags, id: \.self) { tag in
+                                                    ForEach(form.tags, id: \.self) { tag in
                                                         HStack(spacing: 4) {
                                                             Text("#\(tag)").font(.caption.weight(.medium))
                                                             Button {
-                                                                formTags.removeAll { $0 == tag }
+                                                                form.tags.removeAll { $0 == tag }
                                                             } label: {
                                                                 Image(systemName: "xmark")
                                                                     .font(.system(size: 9, weight: .bold))
@@ -1715,75 +1752,75 @@ struct MacBotsCenterView: View {
                                         }
 
                                         VStack(alignment: .leading, spacing: 5) {
-                                            Text(MacBotL10n.workspacePath(locale))
+                                            Text(botCopy("workspacePath"))
                                                 .font(.caption.weight(.medium))
                                                 .foregroundStyle(.secondary)
                                             MacBotAppKitTextField(
-                                                text: $formWorkspace,
+                                                text: $form.workspace,
                                                 placeholder: "~/.nola/bots/..."
                                             )
                                         }
 
                                         HStack(spacing: 12) {
                                             VStack(alignment: .leading, spacing: 5) {
-                                                Text(MacBotL10n.executionEngine(locale))
+                                                Text(botCopy("executionEngine"))
                                                     .font(.caption.weight(.medium))
                                                     .foregroundStyle(.secondary)
-                                                Picker("", selection: $formBackend) {
+                                                Picker("", selection: $form.backend) {
                                                     Text("Nola (Default)").tag("")
-                                                    Text("Codex").tag("codex")
-                                                    Text("Claude Code").tag("claude_code")
-                                                    Text("Antigravity").tag("antigravity")
-                                                    Text("OpenCode").tag("opencode")
+                                                    Text(verbatim: "Codex").tag("codex")
+                                                    Text(verbatim: "Claude Code").tag("claude_code")
+                                                    Text(verbatim: "Antigravity").tag("antigravity")
+                                                    Text(verbatim: "OpenCode").tag("opencode")
                                                 }
                                                 .labelsHidden()
                                                 .frame(maxWidth: .infinity, alignment: .leading)
                                             }
 
                                             VStack(alignment: .leading, spacing: 5) {
-                                                Text(MacBotL10n.modelOverride(locale))
+                                                Text(botCopy("modelOverride"))
                                                     .font(.caption.weight(.medium))
                                                     .foregroundStyle(.secondary)
                                                 MacBotAppKitTextField(
-                                                    text: $formModel,
-                                                    placeholder: MacBotL10n.modelPlaceholder(locale)
+                                                    text: $form.model,
+                                                    placeholder: botCopy("modelPlaceholder")
                                                 )
                                             }
                                         }
 
                                         HStack(spacing: 12) {
                                             VStack(alignment: .leading, spacing: 5) {
-                                                Text(MacBotL10n.reasoningEffort(locale))
+                                                Text(botCopy("reasoningEffort"))
                                                     .font(.caption.weight(.medium))
                                                     .foregroundStyle(.secondary)
-                                                Picker("", selection: $formReasoningEffort) {
-                                                    Text(MacBotL10n.automatic(locale)).tag("")
-                                                    Text("none").tag("none")
-                                                    Text("minimal").tag("minimal")
-                                                    Text("low").tag("low")
-                                                    Text("medium").tag("medium")
-                                                    Text("high").tag("high")
-                                                    Text("xhigh").tag("xhigh")
-                                                    Text("max").tag("max")
+                                                Picker("", selection: $form.reasoningEffort) {
+                                                    Text(botCopy("automatic")).tag("")
+                                                    Text(String(localized: "reasoning.effort.none", table: "Reasoning")).tag("none")
+                                                    Text(String(localized: "reasoning.effort.minimal", table: "Reasoning")).tag("minimal")
+                                                    Text(String(localized: "reasoning.effort.low", table: "Reasoning")).tag("low")
+                                                    Text(String(localized: "reasoning.effort.medium", table: "Reasoning")).tag("medium")
+                                                    Text(String(localized: "reasoning.effort.high", table: "Reasoning")).tag("high")
+                                                    Text(String(localized: "reasoning.effort.xhigh", table: "Reasoning")).tag("xhigh")
+                                                    Text(String(localized: "reasoning.effort.max", table: "Reasoning")).tag("max")
                                                 }
                                                 .labelsHidden()
                                             }
 
                                             VStack(alignment: .leading, spacing: 5) {
-                                                Text(MacBotL10n.permissionProfile(locale))
+                                                Text(botCopy("permissionProfile"))
                                                     .font(.caption.weight(.medium))
                                                     .foregroundStyle(.secondary)
-                                                Picker("", selection: $formPermissionProfile) {
-                                                    Text(MacBotL10n.inheritHostDefault(locale)).tag("")
-                                                    Text("workspace_auto").tag("workspace_auto")
-                                                    Text("cautious").tag("cautious")
-                                                    Text("allow_all").tag("allow_all")
+                                                Picker("", selection: $form.permissionProfile) {
+                                                    Text(botCopy("inheritHostDefault")).tag("")
+                                                    ForEach(MacPermissionMode.allCases) { mode in
+                                                        Text(mode.title).tag(mode.permissionProfile)
+                                                    }
                                                 }
                                                 .labelsHidden()
                                             }
                                         }
 
-                                        Toggle(MacBotL10n.enabled(locale), isOn: $formEnabled)
+                                        Toggle(botCopy("enabled"), isOn: $form.enabled)
                                             .toggleStyle(.macSwitch)
                                     }
                                 }
@@ -1803,39 +1840,37 @@ struct MacBotsCenterView: View {
                         Divider()
                         HStack {
                             if selectedBot != nil {
-                                Button(MacBotL10n.removeBot(locale), role: .destructive) {
+                                Button(botCopy("removeBot"), role: .destructive) {
                                     confirmsDelete = true
                                 }
                                 .buttonStyle(MacActionButtonStyle())
                                 .disabled(isBusy)
                             }
                             Spacer()
-                            Button(MacBotL10n.saveBot(locale)) {
+                            Button(botCopy("saveBot")) {
                                 saveBot()
                             }
                             .buttonStyle(.nolaProminent)
                             .keyboardShortcut("s", modifiers: [.command])
-                            .disabled(isBusy || formName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(isBusy || !hasSettingsEdits || form.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     } else {
                         HStack(spacing: 8) {
                             Text(activeTab.rawValue)
                                 .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                            Text(MacBotL10n.linesChars(locale, lines: activeDocStats.lines, chars: activeDocStats.chars))
-                                .font(.system(size: 11).monospacedDigit())
-                                .foregroundStyle(.secondary)
+                            if let doc = activeDocument { MacBotDocumentStats(text: docDrafts[doc]).id(doc) }
                             Spacer()
                             if activeDocDirty {
-                                Text(MacBotL10n.unsaved(locale))
+                                Text(botCopy("unsaved"))
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(Color.orange)
-                                Button(MacBotL10n.revert(locale)) {
-                                    revertActiveDoc()
+                                Button(botCopy("revert")) {
+                                    confirmRevert = true
                                 }
                                 .buttonStyle(MacActionButtonStyle())
                                 .disabled(isBusy)
                             }
-                            Button(MacBotL10n.saveDoc(locale, activeTab.rawValue)) {
+                            Button(botCopy("saveDoc", ["doc": activeTab.rawValue])) {
                                 saveActiveDoc()
                             }
                             .buttonStyle(.nolaProminent)
@@ -1843,20 +1878,26 @@ struct MacBotsCenterView: View {
                             .disabled(isBusy || !activeDocDirty)
                         }
 
-                        if activeTab == .soul {
-                            MacInspectorDocumentEditor(text: $docDrafts.soul_md, placeholder: MacBotL10n.soulPlaceholder(locale), minHeight: 260, isMonospaced: true)
-                        } else if activeTab == .agents {
-                            MacInspectorDocumentEditor(text: $docDrafts.agents_md, placeholder: MacBotL10n.agentsPlaceholder(locale), minHeight: 260, isMonospaced: true)
-                        } else {
-                            MacInspectorDocumentEditor(text: $docDrafts.memory_md, placeholder: MacBotL10n.memoryPlaceholder(locale), minHeight: 260, isMonospaced: true)
+                        if let doc = activeDocument {
+                            MacInspectorDocumentEditor(
+                                text: documentBinding(doc),
+                                placeholder: botCopy(doc == .soul ? "soulPlaceholder" : doc == .agents ? "agentsPlaceholder" : "memoryPlaceholder"),
+                                minHeight: 150, isMonospaced: true, isEditable: !isBusy, fillsHeight: true
+                            )
+                            .id(doc)
+                            .accessibilityLabel(doc.rawValue)
                         }
                     }
+                } else if isBusy {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: "person.crop.rectangle.stack")
                             .font(.system(size: 28))
                             .foregroundStyle(.secondary)
-                        Text(MacBotL10n.selectPrompt(locale))
+                        Text(botCopy("selectPrompt"))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
@@ -1866,49 +1907,100 @@ struct MacBotsCenterView: View {
             .padding(16)
             .frame(minWidth: 340, maxHeight: .infinity, alignment: .topLeading)
         }
+        .disabled(isBusy)
         .background(MacPageBackground())
+        .sheet(item: $conflict) { change in
+            MacBotDocumentReview(doc: change.doc, latest: change.latest, draft: documentBinding(change.doc)) { keepDraft in
+                docs[change.doc] = change.latest
+                if !keepDraft { docDrafts[change.doc] = change.latest }
+                conflict = nil
+            }
+        }
+        .confirmationDialog(botCopy("discardDocs"), isPresented: $confirmRevert, titleVisibility: .visible) {
+            Button(botCopy("discard"), role: .destructive) {
+                if let doc = activeDocument { docDrafts[doc] = docs[doc] }
+            }
+            Button(botCopy("cancel"), role: .cancel) {}
+        }
+        .confirmationDialog(botCopy("discardTitle"), isPresented: Binding(
+            get: { pendingDestination != nil },
+            set: { if !$0 { pendingDestination = nil } }
+        ), titleVisibility: .visible, presenting: pendingDestination) { destination in
+            Button(botCopy("discard"), role: .destructive) { openDestination(destination) }
+            Button(String(localized: "Cancel"), role: .cancel) {}
+        }
         .confirmationDialog(
-            MacBotL10n.removeConfirmTitle(locale),
+            botCopy("removeConfirmTitle"),
             isPresented: $confirmsDelete,
             titleVisibility: .visible
         ) {
-            Button(MacBotL10n.removeBot(locale), role: .destructive) {
+            Button(botCopy("removeBot"), role: .destructive) {
                 if let bot = selectedBot { deleteBot(bot) }
             }
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: {
-            Text(MacBotL10n.removeConfirmMessage(locale))
+            Text(botCopy("removeConfirmMessage"))
         }
-        .task { loadBots() }
+        .task { if selectedBot == nil && !isCreating { loadBots() } }
     }
 
-    private func revertActiveDoc() {
-        switch activeTab {
-        case .soul: docDrafts.soul_md = docs.soul_md
-        case .agents: docDrafts.agents_md = docs.agents_md
-        case .memory: docDrafts.memory_md = docs.memory_md
-        case .overview: break
+    private func requestDestination(_ destination: Destination) {
+        guard !isBusy else { return }
+        if case .existing(let id) = destination, id == selectedBot?.id { return }
+        if case .create = destination, isCreating {
+            nameFocusRequest &+= 1
+            return
+        }
+        if hasDocEdits || hasSettingsEdits {
+            pendingDestination = destination
+        } else {
+            openDestination(destination)
+        }
+    }
+
+    private func openDestination(_ destination: Destination) {
+        switch destination {
+        case .start:
+            if let bot = selectedBot, bot.enabled { startBotConversation(bot) }
+        case .conversation(let id): onOpenConversation?(id)
+        case .existing(let id):
+            selectBot(id)
+        case .create:
+            selectionVersion &+= 1
+            docs = AppleBotWorkspaceDocs()
+            docDrafts = docs
+            recentConversations = []
+            conversationCount = 0
+            isCreating = true
+            selectedBot = nil
+            activeTab = .overview
+            form = MacBotSettingsDraft()
+            savedForm = form
+            showsBotAdvanced = false
+            notice = nil
+            errorMessage = nil
+            nameFocusRequest &+= 1
         }
     }
 
     private func appendTag() {
-        let parts = tagInput.split(whereSeparator: { $0 == "," || $0 == "，" }).map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        for part in parts where !formTags.contains(where: { $0.caseInsensitiveCompare(part) == .orderedSame }) {
-            formTags.append(String(part.prefix(32)))
+        let parts = form.tagInput.split(whereSeparator: { $0 == "," || $0 == "，" }).map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        for part in parts where !form.tags.contains(where: { $0.caseInsensitiveCompare(part) == .orderedSame }) {
+            form.tags.append(String(part.prefix(32)))
         }
-        tagInput = ""
+        form.tagInput = ""
     }
 
-    private func loadBots(preferID: String? = nil) {
+    private func loadBots() {
         isBusy = true
         Task {
             do {
                 let list = try await Task.detached(priority: .userInitiated) {
-                    try MacApplicationPort.shared.botsList()
+                    try port.botsList()
                 }.value
                 bots = list
                 isBusy = false
-                if let targetID = preferID ?? selectedBot?.id ?? list.first?.id, !isCreating {
+                if let targetID = list.first?.id, !isCreating && selectedBot == nil {
                     selectBot(targetID)
                 }
             } catch {
@@ -1919,88 +2011,81 @@ struct MacBotsCenterView: View {
     }
 
     private func selectBot(_ id: String) {
-        selectionVersion += 1
+        selectionVersion &+= 1
+        isBusy = true
         let version = selectionVersion
-        isCreating = false
         errorMessage = nil
         Task {
+            defer { if version == selectionVersion { isBusy = false } }
             do {
                 let detail = try await Task.detached(priority: .userInitiated) {
-                    try MacApplicationPort.shared.botGet(botID: id)
+                    try port.botGet(botID: id)
                 }.value
-                guard version == selectionVersion, !isCreating else { return }
+                guard version == selectionVersion else { return }
+                isCreating = false
+                activeTab = .overview
                 selectedBot = detail.bot
                 docs = detail.docs
                 docDrafts = detail.docs
                 recentConversations = detail.recent_conversations ?? []
                 conversationCount = detail.conversation_count ?? recentConversations.count
-                formName = detail.bot.name
-                formDescription = detail.bot.description
-                formColor = detail.bot.avatar_color.flatMap(AppleExpertBubbleColor.init(rawValue:)) ?? AppleExpertBubbleColor.deterministic(for: detail.bot.id)
-                formAvatarImage = detail.bot.avatar_image
-                formWorkspace = detail.bot.workspace_path
-                formBackend = detail.bot.execution_backend ?? ""
-                formModel = detail.bot.model_override ?? ""
-                formReasoningEffort = detail.bot.reasoning_effort ?? ""
-                formPermissionProfile = detail.bot.permission_profile ?? ""
-                formEnabled = detail.bot.enabled
-                formMobileAccessible = detail.bot.isMobileAccessible
-                formTags = detail.bot.resolvedTags
-                formCapabilities = detail.bot.capabilities ?? AppleBotCapabilities()
-                tagInput = ""
+                form = MacBotSettingsDraft(detail.bot)
+                savedForm = form
+                showsBotAdvanced = false
+                notice = nil
             } catch {
-                guard version == selectionVersion, !isCreating else { return }
+                guard version == selectionVersion else { return }
                 errorMessage = error.localizedDescription
             }
         }
     }
 
     private func saveBot() {
+        guard !isBusy, hasSettingsEdits else { return }
+        let ws = form.workspace.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let bot = selectedBot, hasDocEdits, !ws.isEmpty && ws != bot.workspace_path {
+            errorMessage = botCopy("docWorkspace")
+            return
+        }
         appendTag()
         isBusy = true
         errorMessage = nil
         notice = nil
         let targetID = selectedBot?.id
-        let name = formName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let desc = formDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        let color = formColor.rawValue
-        let avatarImage = formAvatarImage
-        let ws = formWorkspace.trimmingCharacters(in: .whitespacesAndNewlines)
-        let backend = formBackend
-        let model = formModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effort = formReasoningEffort
-        let perm = formPermissionProfile
-        let enabled = formEnabled
-        let mobileAccessible = formMobileAccessible
-        let tags = formTags
-        let capabilities = formCapabilities
+        let revision = selectedBot?.updated_at_ms
+        let submission = form
         Task {
             defer { isBusy = false }
             do {
                 let detail = try await Task.detached(priority: .userInitiated) {
-                    try MacApplicationPort.shared.botUpsert(
+                    try port.botUpsert(
                         id: targetID,
-                        name: name,
-                        description: desc,
-                        avatarColor: color,
-                        avatarImage: avatarImage,
+                        name: submission.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                        description: submission.description.trimmingCharacters(in: .whitespacesAndNewlines),
+                        avatarColor: submission.color.rawValue,
+                        avatarImage: submission.avatarImage,
                         workspacePath: ws.isEmpty ? nil : ws,
-                        executionBackend: backend.isEmpty ? nil : backend,
-                        modelOverride: model.isEmpty ? nil : model,
-                        reasoningEffort: effort.isEmpty ? nil : effort,
-                        permissionProfile: perm.isEmpty ? nil : perm,
-                        enabled: enabled,
-                        mobileAccessible: mobileAccessible,
-                        tags: tags, capabilities: capabilities
+                        executionBackend: submission.backend,
+                        modelOverride: submission.model.trimmingCharacters(in: .whitespacesAndNewlines),
+                        reasoningEffort: submission.reasoningEffort,
+                        permissionProfile: submission.permissionProfile,
+                        enabled: submission.enabled,
+                        mobileAccessible: submission.mobileAccessible,
+                        tags: submission.tags, capabilities: submission.capabilities,
+                        expectedUpdatedAtMs: revision
                     )
                 }.value
                 isCreating = false
                 selectedBot = detail.bot
-                docs = detail.docs
-                docDrafts = detail.docs
+                docs.refresh(detail.docs, drafts: &docDrafts)
+                bots.removeAll { $0.id == detail.bot.id }
+                bots.insert(detail.bot, at: 0)
+                form = MacBotSettingsDraft(detail.bot)
+                savedForm = form
                 NotificationCenter.default.post(name: .macBotDidSave, object: detail.bot)
-                notice = MacBotL10n.savedBotNotice(locale)
-                loadBots(preferID: detail.bot.id)
+                notice = botCopy("savedBotNotice")
+            } catch MacApplicationServiceError.rejected("bot_settings_changed") {
+                errorMessage = botCopy("settingsChanged")
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -2012,7 +2097,7 @@ struct MacBotsCenterView: View {
         let botAccent = (bot.avatar_color.flatMap { AppleExpertBubbleColor(rawValue: $0.lowercased()) } ?? .teal).accent(colorScheme)
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text(MacBotL10n.recentConversations(locale))
+                Text(botCopy("recentConversations"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Text("\(recentConversations.count)")
@@ -2023,14 +2108,14 @@ struct MacBotsCenterView: View {
                     .background(MacDesignColor.subtleFill, in: Capsule())
                 Spacer()
                 Button {
-                    startBotConversation(bot)
+                    requestDestination(.start)
                 } label: {
-                    Label(MacBotL10n.startChat(locale), systemImage: "plus")
+                    Label(botCopy("startChat"), systemImage: "plus")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(MacDesignColor.brand)
                 }
                 .buttonStyle(.plain)
-                .disabled(isBusy)
+                .disabled(isBusy || !bot.enabled)
             }
 
             if recentConversations.isEmpty {
@@ -2038,7 +2123,7 @@ struct MacBotsCenterView: View {
                     Image(systemName: "bubble.left.and.bubble.right")
                         .font(.system(size: 14))
                         .foregroundStyle(.tertiary)
-                    Text(MacBotL10n.noRecentConversations(locale))
+                    Text(botCopy("noRecentConversations"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -2064,7 +2149,7 @@ struct MacBotsCenterView: View {
     private func recentConversationRow(_ conv: MacBotRecentConversation, botName: String, botAccent: Color) -> some View {
         let isHovered = hoveredRecentConvID == conv.conversation_id
         Button {
-            onOpenConversation?(conv.conversation_id)
+            requestDestination(.conversation(conv.conversation_id))
         } label: {
             HStack(spacing: 10) {
                 Circle()
@@ -2117,45 +2202,24 @@ struct MacBotsCenterView: View {
     }
 
     private func pickBotAvatarImage() {
+        guard !isBusy else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        guard panel.runModal() == .OK, let url = panel.url, let source = NSImage(contentsOf: url) else { return }
-        let targetSide: CGFloat = 160
-        let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: Int(targetSide),
-            pixelsHigh: Int(targetSide),
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        )
-        guard let rep else { return }
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        NSGraphicsContext.current?.imageInterpolation = .high
-        let srcSize = source.size
-        let minSide = min(srcSize.width, srcSize.height)
-        let cropRect = NSRect(
-            x: (srcSize.width - minSide) / 2,
-            y: (srcSize.height - minSide) / 2,
-            width: minSide,
-            height: minSide
-        )
-        source.draw(
-            in: NSRect(x: 0, y: 0, width: targetSide, height: targetSide),
-            from: cropRect,
-            operation: .copy,
-            fraction: 1.0
-        )
-        NSGraphicsContext.restoreGraphicsState()
-        guard let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.84]) else { return }
-        formAvatarImage = "data:image/jpeg;base64," + jpeg.base64EncodedString()
+        let version = selectionVersion
+        isBusy = true
+        Task {
+            defer { if selectionVersion == version { isBusy = false } }
+            guard await panel.begin() == .OK, let url = panel.url else { return }
+            errorMessage = nil
+            let avatar = await Task.detached(priority: .userInitiated) {
+                AppleInlineImage.avatarDataURL(file: url)
+            }.value
+            guard version == selectionVersion else { return }
+            if let avatar { form.avatarImage = avatar }
+            else { errorMessage = botCopy("photoFailed") }
+        }
     }
 
     private func startBotConversation(_ bot: MacBotRecord) {
@@ -2166,9 +2230,13 @@ struct MacBotsCenterView: View {
             defer { isBusy = false }
             do {
                 let resp = try await Task.detached(priority: .userInitiated) {
-                    try MacApplicationPort.shared.botConversationCreate(botID: botID)
+                    try port.botConversationCreate(botID: botID)
                 }.value
                 onOpenConversation?(resp.conversation_id)
+            } catch MacApplicationServiceError.rejected("bot_paused") {
+                errorMessage = botCopy("paused")
+            } catch MacApplicationServiceError.rejected("bot_settings_changed") {
+                errorMessage = botCopy("createFailed")
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -2176,28 +2244,33 @@ struct MacBotsCenterView: View {
     }
 
     private func saveActiveDoc() {
-        guard let bot = selectedBot, activeTab != .overview else { return }
+        guard !isBusy, let bot = selectedBot, let doc = activeDocument, activeDocDirty else { return }
         isBusy = true
         errorMessage = nil
         notice = nil
         let botID = bot.id
         let docName = activeTab.rawValue
-        let nextDrafts = docDrafts
-        let content: String
-        switch activeTab {
-        case .soul: content = docDrafts.soul_md
-        case .agents: content = docDrafts.agents_md
-        case .memory: content = docDrafts.memory_md
-        case .overview: return
-        }
+        let content = docDrafts[doc]
+        let expected = docs[doc]
         Task {
             defer { isBusy = false }
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    try MacApplicationPort.shared.botDocWrite(botID: botID, doc: docName, content: content)
+                    try port.botDocWrite(botID: botID, doc: docName, content: content, expected: expected)
                 }.value
-                docs = nextDrafts
-                notice = MacBotL10n.savedDocNotice(locale, docName)
+                guard selectedBot?.id == botID else { return }
+                docs[doc] = content
+                notice = botCopy("savedDocNotice", ["doc": docName])
+            } catch MacApplicationServiceError.rejected("bot_document_changed") {
+                do {
+                    let latest = try await Task.detached(priority: .userInitiated) {
+                        try port.botDocRead(botID: botID, doc: docName)
+                    }.value
+                    guard selectedBot?.id == botID else { return }
+                    conflict = DocumentChange(doc: doc, latest: latest)
+                } catch {
+                    errorMessage = botCopy("docConflict", ["doc": docName])
+                }
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -2211,15 +2284,21 @@ struct MacBotsCenterView: View {
         let botID = bot.id
         let botName = bot.name
         Task {
-            defer { isBusy = false }
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    try MacApplicationPort.shared.botDelete(botID: botID)
+                    try port.botDelete(botID: botID)
                 }.value
                 selectedBot = nil
-                notice = MacBotL10n.removedBotNotice(locale, botName)
-                loadBots()
+                docs = AppleBotWorkspaceDocs()
+                docDrafts = docs
+                form = MacBotSettingsDraft()
+                savedForm = form
+                bots.removeAll { $0.id == botID }
+                notice = botCopy("removedBotNotice", ["name": botName])
+                isBusy = false
+                if let first = filter.matching(bots).first ?? bots.first { selectBot(first.id) }
             } catch {
+                isBusy = false
                 errorMessage = error.localizedDescription
             }
         }
@@ -2231,7 +2310,7 @@ struct MacBotsCenterView: View {
 private struct MacBotAppKitTextField: View {
     @Binding var text: String
     var placeholder: String = ""
-    var autoFocus: Bool = false
+    var focusRequest: Int?
     var onSubmit: (() -> Void)? = nil
     @State private var isFocused = false
 
@@ -2239,7 +2318,7 @@ private struct MacBotAppKitTextField: View {
         MacBotRawAppKitTextField(
             text: $text,
             placeholder: placeholder,
-            autoFocus: autoFocus,
+            focusRequest: focusRequest,
             isFocused: $isFocused,
             onSubmit: onSubmit
         )
@@ -2264,7 +2343,7 @@ private struct MacBotAppKitTextField: View {
 private struct MacBotRawAppKitTextField: NSViewRepresentable {
     @Binding var text: String
     var placeholder: String = ""
-    var autoFocus: Bool = false
+    var focusRequest: Int?
     @Binding var isFocused: Bool
     var onSubmit: (() -> Void)? = nil
 
@@ -2280,7 +2359,7 @@ private struct MacBotRawAppKitTextField: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: MacBotRawAppKitTextField
-        var didAutoFocus = false
+        var lastFocusRequest: Int?
 
         init(parent: MacBotRawAppKitTextField) {
             self.parent = parent
@@ -2341,15 +2420,18 @@ private struct MacBotRawAppKitTextField: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSTextField, context: Context) {
         context.coordinator.parent = self
+        if nsView.isEditable != context.environment.isEnabled {
+            nsView.isEditable = context.environment.isEnabled
+        }
         nsView.placeholderString = placeholder
         let isComposing = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
         if !isComposing && nsView.stringValue != text {
             nsView.stringValue = text
         }
-        if autoFocus && !context.coordinator.didAutoFocus {
-            context.coordinator.didAutoFocus = true
-            DispatchQueue.main.async {
-                nsView.window?.makeKeyAndOrderFront(nil)
+        if let focusRequest, context.coordinator.lastFocusRequest != focusRequest, nsView.isEditable {
+            context.coordinator.lastFocusRequest = focusRequest
+            DispatchQueue.main.async { [weak nsView] in
+                guard let nsView, nsView.isEditable else { return }
                 nsView.window?.makeFirstResponder(nsView)
             }
         }

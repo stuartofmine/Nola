@@ -70,5 +70,13 @@ internal fun ChatUiState.newConversationPresentation(defaultPermission: AndroidA
     v2SessionId = null,
     v2CompactionSummary = null,
     v2WorkspaceReview = null,
+    hostWorkspaceRoot = null,
+    hostWorkspaceIsScratch = false,
+    hostWorkspaceListing = null,
+    hostWorkspaceError = null,
+    hostWorkspaceLoading = false,
+    hostWorkspaceSwitching = false,
+    hostModelSwitching = false,
+    activeHostModelOverride = null,
     error = null,
 )

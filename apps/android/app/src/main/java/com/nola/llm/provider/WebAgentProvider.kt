@@ -1,5 +1,14 @@
 package com.nola.llm.provider
 
+import com.nola.data.remote.dto.VerifyNodes
+import com.nola.data.remote.dto.HostConversationProject
+import com.nola.data.remote.dto.WorkerTask
+import com.nola.data.remote.dto.WorkerTarget
+import com.nola.data.remote.dto.WorkerInvitation
+import com.nola.data.remote.dto.WorkerAccess
+import com.nola.data.remote.dto.VerifyRun
+import com.nola.data.remote.dto.VerifyRunSummary
+import com.nola.data.remote.dto.VerifyDecision
 import android.util.Base64
 import com.nola.core.*
 import com.nola.data.local.*
@@ -76,11 +85,21 @@ class WebAgentProvider @Inject constructor(
         return webHostApi.goalControl(configuration.hostBaseUrl, configuration.token, request, configuration.pinnedCertificateSha256)
     }
 
-    suspend fun conversationProgress(conversationId: String, configuration: Config): ConversationProgress {
+    suspend fun conversationProgress(
+        conversationId: String, configuration: Config, expectedSourceStoreEpoch: String? = null,
+    ): ConversationProgress {
         require(configuration.expectedHostId.isNotBlank() && conversationId.isNotBlank())
         val response = webHostApi.conversationProgress(
             configuration.hostBaseUrl, configuration.token,
-            buildJsonObject { put("expected_host_id", configuration.expectedHostId); put("conversation_id", conversationId) },
+            buildJsonObject {
+                put("expected_host_id", configuration.expectedHostId)
+                put("conversation_id", conversationId)
+                put("include_tasks", true)
+                expectedSourceStoreEpoch?.let {
+                    require(it.isNotBlank())
+                    put("expected_source_store_epoch", it)
+                }
+            },
             configuration.pinnedCertificateSha256,
         )
         return ConversationProgressRepository.decodeRemote(conversationId, configuration.expectedHostId, response)
@@ -306,8 +325,12 @@ class WebAgentProvider @Inject constructor(
     suspend fun taskGuidanceCommand(intent: JsonObject, receiptOnly: Boolean, configuration: Config): JsonObject =
         webHostApi.taskGuidanceCommand(configuration.hostBaseUrl, configuration.token, intent, receiptOnly, configuration.pinnedCertificateSha256)
 
-    fun taskProjectionEvents(conversationId: String, afterCursor: Long, configuration: Config): Flow<SseEvent> =
-        webHostApi.streamAgentTaskEvents(configuration.hostBaseUrl, configuration.token, conversationId, afterCursor, configuration.pinnedCertificateSha256)
+    fun taskProjectionEvents(
+        conversationId: String, afterCursor: Long, configuration: Config, expectedSourceStoreEpoch: String?,
+    ): Flow<SseEvent> = webHostApi.streamAgentTaskEvents(
+        configuration.hostBaseUrl, configuration.token, conversationId, afterCursor, configuration.pinnedCertificateSha256,
+        configuration.expectedHostId, expectedSourceStoreEpoch,
+    )
 
     suspend fun submitDeviceToolResult(payload: Map<String, Any>, configuration: Config? = config) = withConfig(configuration) { cfg ->
         require(payload["host_id"] == cfg.expectedHostId && payload["client_id"] == cfg.clientId)
@@ -430,8 +453,39 @@ class WebAgentProvider @Inject constructor(
         withConfig(configuration) { webHostApi.listWorkspaceDirectories(it.hostBaseUrl, it.token, path, it.pinnedCertificateSha256) }
     suspend fun updateConversationWorkspace(conversationId: String, workspaceRoot: String, configuration: Config? = config): Pair<String, Boolean> =
         withConfig(configuration) { webHostApi.updateConversationWorkspace(it.hostBaseUrl, it.token, conversationId, workspaceRoot, it.pinnedCertificateSha256) }
+    internal suspend fun workerAccess(config: Config): List<WorkerAccess> =
+        webHostApi.workerAccess(config.hostBaseUrl, config.token, config.pinnedCertificateSha256)
+
+    internal suspend fun issueWorkerCode(config: Config, target: WorkerTarget): WorkerInvitation =
+        webHostApi.issueWorkerCode(config.hostBaseUrl, config.token, config.pinnedCertificateSha256, target)
+
+    internal suspend fun revokeWorker(config: Config, record: WorkerAccess) =
+        webHostApi.revokeWorker(config.hostBaseUrl, config.token, config.pinnedCertificateSha256, record)
+
+    internal suspend fun verifyNodes(config: Config): VerifyNodes =
+        webHostApi.verifyNodes(config.hostBaseUrl, config.token, config.pinnedCertificateSha256)
+
+    internal suspend fun verifyRuns(config: Config, owner: String): List<VerifyRunSummary> =
+        webHostApi.verifyRuns(config.hostBaseUrl, config.token, config.pinnedCertificateSha256, owner)
+
+    internal suspend fun conversationProject(config: Config, owner: String): HostConversationProject =
+        webHostApi.conversationProject(config.hostBaseUrl, config.token, config.pinnedCertificateSha256, owner)
+
+    internal suspend fun dispatchWorkerTask(config: Config, owner: String, task: WorkerTask): VerifyRunSummary =
+        webHostApi.dispatchWorkerTask(config.hostBaseUrl, config.token, config.pinnedCertificateSha256, owner, task)
+
+    internal suspend fun cancelVerifyRun(config: Config, owner: String, run: VerifyRun) =
+        webHostApi.cancelVerifyRun(config.hostBaseUrl, config.token, config.pinnedCertificateSha256, owner, run)
+
+    internal suspend fun verifyDecision(config: Config, owner: String, run: VerifyRun, action: VerifyDecision) =
+        webHostApi.verifyDecision(config.hostBaseUrl, config.token, config.pinnedCertificateSha256, owner, run, action)
+
     suspend fun botContext(id: String, configuration: Config) =
         webHostApi.botContext(configuration.hostBaseUrl, configuration.token, id, configuration.pinnedCertificateSha256)
+
+    suspend fun executeSlashCommand(conversationId: String?, input: String, locale: String, configuration: Config) =
+        webHostApi.executeSlashCommand(configuration.hostBaseUrl, configuration.token, conversationId, input, locale,
+            configuration.pinnedCertificateSha256)
 
     suspend fun mutateQueue(conversationId: String, action: com.nola.data.remote.api.WebHostApiService.QueueAction,
                             value: String, configuration: Config) =

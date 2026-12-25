@@ -1,15 +1,19 @@
 <script lang="ts">
-    import { onMount } from 'svelte';
-    import { api, errorMessage } from '../lib/api';
+    import { onDestroy, onMount } from 'svelte';
+    import { api as webApi, ApiError, errorMessage } from '../lib/api';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { expertAccentPalette, expertBubbleColor, expertBubbleColors } from '../lib/expertBubbleColors';
-    import { locale } from '../lib/i18n';
+    import { locale, t } from '../lib/i18n';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { navigateWorkspace } from '../lib/workspaceNavigation';
-    import { workspacePageLocation } from '../lib/workspacePageLocation';
+    import { workspacePageApi, workspaceDialog, workspacePageLocation } from '../lib/workspacePageLocation';
     import BotCapabilities, { type Capabilities } from './BotCapabilities.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
 
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
+
+    const ownDialog = workspaceDialog();
+    const api = workspacePageApi(webApi);
     const pageLocation = workspacePageLocation();
     let tagCompositionEndMs = 0;
     let selectRequestSeq = 0;
@@ -53,11 +57,13 @@
     let selectedBot = $state<BotRecord | null>(null);
     let docs = $state<BotWorkspaceDocs>({ soul_md: '', agents_md: '', memory_md: '' });
     let docDrafts = $state<BotWorkspaceDocs>({ soul_md: '', agents_md: '', memory_md: '' });
+    let conflicts = $state<Partial<BotWorkspaceDocs>>({});
     let recentConversations = $state<BotRecentConversation[]>([]);
     let conversationCount = $state(0);
     let activeTab = $state<ActiveTab>('overview');
     let creating = $state(false);
-    let loading = $state(false);
+    let loading = $state(true);
+    let selecting = $state(false);
     let saving = $state(false);
     let notice = $state('');
     let error = $state('');
@@ -94,15 +100,17 @@
     let filterTag = $state('');
     let advancedOpen = $state(false);
 
-    const isZh = $derived($locale.startsWith('zh'));
+    const reasoningChoices = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+    const permissionChoices = ['workspace_auto', 'cautious', 'allow_all'] as const;
     const advancedSummary = $derived.by(() => {
         const parts: string[] = [];
         if (formBackend) parts.push(formBackend);
         if (formModel.trim()) parts.push(formModel.trim());
-        if (formReasoningEffort) parts.push(formReasoningEffort);
-        if (formPermissionProfile) parts.push(formPermissionProfile);
-        if (formTags.length) parts.push(`${formTags.length} ${isZh ? '标签' : 'tags'}`);
-        if (!formEnabled) parts.push(isZh ? '已暂停' : 'paused');
+        if (formReasoningEffort) parts.push(reasoningChoices.some(value => value === formReasoningEffort)
+            ? t($locale, 'modelDisplay.effort.' + formReasoningEffort) : formReasoningEffort);
+        if (formPermissionProfile) parts.push(t($locale, 'securityPolicy.mode.' + formPermissionProfile));
+        if (formTags.length) parts.push(`${formTags.length} ${t($locale, 'botEditor.tagsLabel')}`);
+        if (!formEnabled) parts.push(t($locale, 'botEditor.paused'));
         return parts.join(' · ');
     });
     const allTags = $derived.by(() => {
@@ -129,6 +137,8 @@
     const accentFor = (bot: Pick<BotRecord, 'id' | 'name' | 'avatar_color'>) =>
         expertAccentPalette[expertBubbleColor('local', bot.id || bot.name || 'bot', bot.avatar_color ?? undefined)];
 
+    const activeKey = $derived(activeTab === 'soul.md' ? 'soul_md' : activeTab === 'agents.md' ? 'agents_md' : activeTab === 'memory.md' ? 'memory_md' : null);
+    const latest = $derived(activeKey ? conflicts[activeKey] : undefined);
     const soulDirty = $derived(docDrafts.soul_md !== docs.soul_md);
     const agentsDirty = $derived(docDrafts.agents_md !== docs.agents_md);
     const memoryDirty = $derived(docDrafts.memory_md !== docs.memory_md);
@@ -181,10 +191,9 @@
         const parts = tagInput.split(/[,，]/).map(s => s.trim()).filter(Boolean);
         if (!parts.length) return;
         const next = [...formTags];
-        for (const p of parts) {
-            if (!next.some(t => t.toLowerCase() === p.toLowerCase())) {
-                next.push(p.slice(0, 32));
-            }
+        for (const part of parts) {
+            const tag = Array.from(part).slice(0, 32).join('');
+            if (!next.some(existing => existing.toLowerCase() === tag.toLowerCase())) next.push(tag);
         }
         formTags = next;
         tagInput = '';
@@ -194,22 +203,57 @@
         formTags = formTags.filter(t => t !== tag);
     }
 
-    async function loadBots(preferId?: string) {
+    const docKeys = ['soul_md', 'agents_md', 'memory_md'] as const;
+    const dirtyDocs = $derived(soulDirty || agentsDirty || memoryDirty);
+    function hasSettingsEdits() {
+        const bot = selectedBot;
+        if (!bot && !creating) return false;
+        return formName !== (bot?.name ?? '') || formDescription !== (bot?.description ?? '')
+            || formColor !== (bot ? bot.avatar_color || expertBubbleColor('local', bot.id || bot.name) : 'blue')
+            || formAvatarImage !== (bot?.avatar_image ?? '') || formWorkspace !== (bot?.workspace_path ?? '')
+            || formBackend !== (bot?.execution_backend ?? '') || formModel !== (bot?.model_override ?? '')
+            || formReasoningEffort !== (bot?.reasoning_effort ?? '')
+            || formPermissionProfile !== (bot?.permission_profile ?? '')
+            || formEnabled !== (bot?.enabled !== false) || formMobileAccessible !== Boolean(bot?.mobile_accessible)
+            || Boolean(tagInput.trim()) || JSON.stringify(formTags) !== JSON.stringify(bot?.tags ?? [])
+            || JSON.stringify(formCapabilities) !== JSON.stringify(bot?.capabilities ?? {});
+    }
+
+    async function canLeaveEditor() {
+        if (!dirtyDocs && !hasSettingsEdits() && latest === undefined) return true;
+        return confirmation?.ask({
+            title: t($locale, 'botEditor.discardTitle'),
+            description: t($locale, 'botEditor.discardHint'),
+            confirmLabel: t($locale, 'botEditor.discard'),
+            cancelLabel: t($locale, 'botEditor.cancel'),
+            destructive: true,
+        }) ?? false;
+    }
+
+    function clearEditor() {
+        ++selectRequestSeq;
+        selecting = false;
+        selectedBot = null;
+        activeTab = 'overview';
+        docs = { soul_md: '', agents_md: '', memory_md: '' };
+        docDrafts = { ...docs };
+        conflicts = {};
+        recentConversations = [];
+        conversationCount = 0;
+        hydrateForm(null);
+    }
+
+    async function loadBots() {
+        if (saving || selecting) return;
         loading = true;
         error = '';
         try {
-            const res = await api<{ bots: BotRecord[] }>('/api/bots');
+            const res = await api<{ bots: BotRecord[] }>('/api/bots', { cache: 'no-store' });
             bots = res.bots ?? [];
-            const target = preferId
-                ? bots.find(b => b.id === preferId) ?? null
-                : selectedBot
-                  ? bots.find(b => b.id === selectedBot?.id) ?? bots[0] ?? null
-                  : bots[0] ?? null;
-            if (target && !creating) {
-                await selectBot(target.id);
-            } else if (!target) {
-                selectedBot = null;
-            }
+            if (creating || dirtyDocs || hasSettingsEdits()) return;
+            const target = bots.find(bot => bot.id === selectedBot?.id) ?? bots[0];
+            if (target) await selectBot(target.id, true);
+            else clearEditor();
         } catch (cause) {
             error = errorMessage(cause);
         } finally {
@@ -217,9 +261,11 @@
         }
     }
 
-    async function selectBot(botId: string) {
+    async function selectBot(botId: string, refresh = false) {
+        if (saving || (!refresh && (loading || botId === selectedBot?.id && !selecting))) return;
+        if (!refresh && !(await canLeaveEditor())) return;
         const reqSeq = ++selectRequestSeq;
-        creating = false;
+        selecting = true;
         error = '';
         notice = '';
         try {
@@ -228,28 +274,31 @@
                 docs: BotWorkspaceDocs;
                 conversation_count?: number;
                 recent_conversations?: BotRecentConversation[];
-            }>(`/api/bots/${encodeURIComponent(botId)}`);
+            }>(`/api/bots/${encodeURIComponent(botId)}`, { cache: 'no-store' });
             if (reqSeq !== selectRequestSeq) return;
+            if (!refresh || botId !== selectedBot?.id) activeTab = 'overview';
+            creating = false;
             selectedBot = res.bot;
-            docs = res.docs ?? { soul_md: '', agents_md: '', memory_md: '' };
+            docs = res.docs;
             docDrafts = { ...docs };
+            conflicts = {};
             recentConversations = res.recent_conversations ?? [];
             conversationCount = res.conversation_count ?? recentConversations.length;
             hydrateForm(res.bot);
         } catch (cause) {
             if (reqSeq !== selectRequestSeq) return;
             error = errorMessage(cause);
+        } finally {
+            if (reqSeq === selectRequestSeq) selecting = false;
         }
     }
 
-    function startCreate() {
-        ++selectRequestSeq;
+    async function startCreate() {
+        if (saving || loading || creating || !(await canLeaveEditor())) return;
+        clearEditor();
         creating = true;
-        selectedBot = null;
-        activeTab = 'overview';
         notice = '';
         error = '';
-        hydrateForm(null);
     }
 
     function clampCropOffsets(zoom: number, x: number, y: number): { x: number; y: number } {
@@ -264,26 +313,65 @@
         };
     }
 
-    function handleAvatarFileChange(event: Event) {
+    let avatarRead = 0;
+    let cropImage: HTMLImageElement | null = null;
+    let avatarLoading = $state(false);
+
+    function releaseCrop() {
+        ++avatarRead;
+        if (cropSrc) URL.revokeObjectURL(cropSrc);
+        cropSrc = '';
+        cropImage = null;
+        avatarLoading = false;
+        cropDragging = false;
+    }
+
+    async function handleAvatarFileChange(event: Event) {
         const input = event.currentTarget as HTMLInputElement;
         const file = input.files?.[0];
         input.value = '';
-        if (!file || !file.type.startsWith('image/')) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-            const dataUrl = String(reader.result ?? '');
-            const img = new Image();
-            img.onload = () => {
-                cropImgW = Math.max(1, img.naturalWidth || img.width);
-                cropImgH = Math.max(1, img.naturalHeight || img.height);
-                cropZoom = 1;
-                cropOffsetX = 0;
-                cropOffsetY = 0;
-                cropSrc = dataUrl;
-            };
-            img.src = dataUrl;
+        if (!file || saving || selecting) return;
+        error = '';
+        const owner = ++avatarRead;
+        const selection = selectRequestSeq;
+        avatarLoading = true;
+        const url = URL.createObjectURL(file);
+        try {
+            const image = new Image();
+            image.src = url;
+            await image.decode();
+            if (owner !== avatarRead || selection !== selectRequestSeq || !pageLocation.active()) return;
+            cropImgW = image.naturalWidth;
+            cropImgH = image.naturalHeight;
+            cropZoom = 1;
+            cropOffsetX = 0;
+            cropOffsetY = 0;
+            cropImage = image;
+            cropSrc = url;
+        } catch {
+            if (owner === avatarRead && selection === selectRequestSeq) error = t($locale, 'botEditor.photoFailed');
+        } finally {
+            if (owner === avatarRead) avatarLoading = false;
+            if (cropSrc !== url) URL.revokeObjectURL(url);
+        }
+    }
+
+    function openCrop(node: HTMLDialogElement) {
+        node.showModal();
+        return { destroy: () => node.close() };
+    }
+
+    function adjustCrop(event: KeyboardEvent) {
+        const steps: Record<string, [number, number]> = {
+            ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0],
         };
-        reader.readAsDataURL(file);
+        const step = steps[event.key];
+        if (!step) return;
+        event.preventDefault();
+        const size = event.shiftKey ? 10 : 2;
+        const offset = clampCropOffsets(cropZoom, cropOffsetX + step[0] * size, cropOffsetY + step[1] * size);
+        cropOffsetX = offset.x;
+        cropOffsetY = offset.y;
     }
 
     function onCropPointerDown(event: PointerEvent) {
@@ -319,15 +407,15 @@
     }
 
     function confirmAvatarCrop() {
-        if (!cropSrc) return;
-        const img = new Image();
-        img.onload = () => {
+        const img = cropImage;
+        if (!img) return;
+        try {
             const outSide = 200;
             const canvas = document.createElement('canvas');
             canvas.width = outSide;
             canvas.height = outSide;
             const ctx = canvas.getContext('2d');
-            if (!ctx) return;
+            if (!ctx) throw new Error();
             const baseScale = Math.max(CROP_STAGE / Math.max(1, img.width), CROP_STAGE / Math.max(1, img.height));
             const totalScale = baseScale * cropZoom;
             const ratio = outSide / CROP_STAGE;
@@ -337,19 +425,26 @@
             const drawY = (outSide - drawH) / 2 + cropOffsetY * ratio;
             ctx.drawImage(img, drawX, drawY, drawW, drawH);
             formAvatarImage = canvas.toDataURL('image/jpeg', 0.86);
-            cropSrc = '';
-        };
-        img.src = cropSrc;
+        } catch {
+            error = t($locale, 'botEditor.photoFailed');
+        } finally {
+            releaseCrop();
+        }
     }
 
     async function saveBot() {
-        if (!formName.trim() || saving) return;
+        if (!hasSettingsEdits() || !formName.trim() || saving || selecting || loading || avatarLoading || cropSrc) return;
+        if (selectedBot && dirtyDocs && formWorkspace.trim() && formWorkspace.trim() !== selectedBot.workspace_path) {
+            error = t($locale, 'botEditor.docWorkspace');
+            return;
+        }
+        addTagFromInput();
         saving = true;
         error = '';
         notice = '';
         try {
             const payload = {
-                ...(selectedBot ? { id: selectedBot.id } : {}),
+                ...(selectedBot ? { id: selectedBot.id, expected_updated_at_ms: selectedBot.updated_at_ms } : {}),
                 name: formName.trim(),
                 description: formDescription.trim(),
                 avatar_color: formColor,
@@ -370,48 +465,71 @@
             });
             creating = false;
             selectedBot = res.bot;
-            docs = res.docs ?? { soul_md: '', agents_md: '', memory_md: '' };
-            docDrafts = { ...docs };
+            // A settings receipt does not acknowledge edits on the document tabs.
+            for (const key of docKeys) {
+                if (docDrafts[key] !== docs[key] || conflicts[key] !== undefined) continue;
+                docs[key] = res.docs[key];
+                docDrafts[key] = res.docs[key];
+            }
             hydrateForm(res.bot);
-            await loadBots(res.bot.id);
-            notice = isZh ? 'Bot 已保存，独立工作区与三份核心文档已就绪。' : 'Bot saved and dedicated workspace docs initialized.';
+            bots = [res.bot, ...bots.filter(bot => bot.id !== res.bot.id)];
+            notice = t($locale, 'botEditor.savedBotNotice');
         } catch (cause) {
-            error = errorMessage(cause);
+            error = cause instanceof ApiError && cause.status === 409
+                ? t($locale, 'botEditor.settingsChanged') : errorMessage(cause);
         } finally {
             saving = false;
         }
     }
 
     async function saveActiveDoc() {
-        if (!selectedBot || activeTab === 'overview' || saving) return;
+        if (!selectedBot || !activeKey || latest !== undefined || saving || selecting || loading || !activeDocDirty) return;
         saving = true;
         error = '';
         notice = '';
         const docName = activeTab;
-        const content =
-            docName === 'soul.md'
-                ? docDrafts.soul_md
-                : docName === 'agents.md'
-                  ? docDrafts.agents_md
-                  : docDrafts.memory_md;
+        const owner = selectedBot.id;
+        const key = activeKey;
+        const content = docDrafts[key];
         try {
-            await api(`/api/bots/${encodeURIComponent(selectedBot.id)}/docs/${encodeURIComponent(docName)}`, {
+            await api(`/api/bots/${encodeURIComponent(owner)}/docs/${encodeURIComponent(docName)}`, {
                 method: 'PUT',
-                body: JSON.stringify({ content }),
+                body: JSON.stringify({ content, expected_content: docs[key] }),
             });
-            if (docName === 'soul.md') docs.soul_md = content;
-            else if (docName === 'agents.md') docs.agents_md = content;
-            else docs.memory_md = content;
-            notice = isZh ? `已保存 ${docName}` : `Saved ${docName}`;
+            if (selectedBot?.id !== owner) return;
+            docs[key] = content;
+            notice = t($locale, 'botEditor.savedDocNotice', { doc: docName });
         } catch (cause) {
-            error = errorMessage(cause);
+            if (cause instanceof ApiError && cause.status === 409) {
+                try {
+                    const current = await api<{ content: string }>(
+                        `/api/bots/${encodeURIComponent(owner)}/docs/${encodeURIComponent(docName)}`, { cache: 'no-store' },
+                    );
+                    if (selectedBot?.id === owner) conflicts[key] = current.content;
+                } catch {
+                    error = t($locale, 'botEditor.docConflict', { doc: docName });
+                }
+            } else {
+                error = errorMessage(cause);
+            }
         } finally {
             saving = false;
         }
     }
 
+    async function resolveConflict(keepDraft: boolean) {
+        const key = activeKey;
+        const current = latest;
+        if (!key || current === undefined) return;
+        if (!keepDraft && !(await canLeaveEditor())) return;
+        if (key !== activeKey || latest !== current) return;
+        docs[key] = current;
+        if (!keepDraft) docDrafts[key] = current;
+        delete conflicts[key];
+    }
+
     async function startBotChat(bot: BotRecord) {
-        if (saving) return;
+        if (saving || loading || selecting || avatarLoading || !bot.enabled || !(await canLeaveEditor())) return;
         saving = true;
         error = '';
         try {
@@ -420,11 +538,14 @@
                 { method: 'POST', body: JSON.stringify({}) },
             );
             const convId = res.conversationId || res.conversation_id;
-            if (convId) {
+            if (!convId) error = t($locale, 'botEditor.createFailed');
+            else {
                 navigateWorkspace(`/chat?conversation=${encodeURIComponent(convId)}`);
             }
         } catch (cause) {
-            error = errorMessage(cause);
+            error = errorMessage(cause) === 'bot_paused'
+                ? t($locale, 'botEditor.paused') : errorMessage(cause) === 'bot_settings_changed'
+                    ? t($locale, 'botEditor.createFailed') : errorMessage(cause);
         } finally {
             saving = false;
         }
@@ -437,9 +558,9 @@
     }
 
     function handleKeydown(event: KeyboardEvent) {
-        if (!pageLocation.active()) return;
+        if (!pageLocation.active() || isImeComposingKeyEvent(event, tagCompositionEndMs)) return;
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
-            if (!creating && !selectedBot) return;
+            if (cropSrc || selecting || loading || (!creating && !selectedBot)) return;
             event.preventDefault();
             if (activeTab === 'overview' || creating) {
                 void saveBot();
@@ -450,14 +571,12 @@
     }
 
     async function removeBot(bot: BotRecord) {
-        if (saving) return;
-        if (confirmation) {
+        if (saving || selecting || loading || !confirmation) return;
+        {
             const ok = await confirmation.ask({
-                title: isZh ? `移除 Bot「${bot.name}」？` : `Remove Bot "${bot.name}"?`,
-                description: isZh
-                    ? '仅移除 Bot 注册记录，不会删除其独立工作区目录中的 soul.md / agents.md / memory.md 文件。'
-                    : 'Only unregisters this Bot. Its dedicated workspace files (soul.md, agents.md, memory.md) remain intact on disk.',
-                confirmLabel: isZh ? '确认移除' : 'Remove Bot',
+                title: t($locale, 'botEditor.removeNamed', { name: bot.name }),
+                description: t($locale, 'botEditor.removeConfirmMessage'),
+                confirmLabel: t($locale, 'botEditor.removeBot'),
                 destructive: true,
             });
             if (!ok) return;
@@ -467,11 +586,11 @@
         notice = '';
         try {
             await api(`/api/bots/${encodeURIComponent(bot.id)}`, { method: 'DELETE' });
-            selectedBot = null;
-            recentConversations = [];
-            conversationCount = 0;
-            notice = isZh ? `已移除 Bot「${bot.name}」（其独立工作区目录已保留）` : `Removed Bot "${bot.name}" (workspace directory preserved).`;
-            await loadBots();
+            clearEditor();
+            bots = bots.filter(item => item.id !== bot.id);
+            notice = t($locale, 'botEditor.removedBotNotice', { name: bot.name });
+            saving = false;
+            if (bots[0]) await selectBot(bots[0].id);
         } catch (cause) {
             error = errorMessage(cause);
         } finally {
@@ -479,6 +598,7 @@
         }
     }
 
+    onDestroy(releaseCrop);
     onMount(() => {
         void loadBots();
     });
@@ -490,22 +610,24 @@
 <div class="bot-mgr">
     <header class="bot-header">
         <div class="bot-title-group">
-            <div>
+            {#if pageLocation.key}
+                <span class="bot-muted">{t($locale, 'botEditor.botCount', { n: bots.length })}</span>
+            {:else}
                 <div class="bot-title-line">
-                    <h2>{isZh ? 'Bot' : 'Bots'}</h2>
+                    <h2>{t($locale, 'botEditor.title')}</h2>
                     <span class="bot-count-badge">{bots.length}</span>
                 </div>
                 <p class="bot-subtitle">
-                    {isZh ? '长期智能体 · 独立工作区与 soul.md / agents.md / memory.md' : 'Long-lived agents with dedicated workspaces and persistent memory'}
+                    {t($locale, 'botEditor.summary')}
                 </p>
-            </div>
+            {/if}
         </div>
         <div class="bot-header-actions">
-            <button type="button" class="primary compact-btn" onclick={startCreate}>
-                {isZh ? '+ 新建 Bot' : '+ New Bot'}
+            <button type="button" class="primary compact-btn" onclick={startCreate} disabled={saving || loading || creating}>
+                + {t($locale, 'botEditor.newBot')}
             </button>
-            <button type="button" class="compact-btn" onclick={() => void loadBots()} disabled={loading}>
-                {isZh ? '刷新' : 'Refresh'}
+            <button type="button" class="compact-btn" onclick={() => void loadBots()} disabled={loading || saving || selecting}>
+                {t($locale, 'rooms.refresh')}
             </button>
         </div>
     </header>
@@ -520,8 +642,8 @@
                     type="search"
                     class="bot-search"
                     bind:value={searchQuery}
-                    placeholder={isZh ? '搜索 Bot 名称、职责或标签…' : 'Search Bots by name, role, or tag…'}
-                    aria-label={isZh ? '搜索 Bot' : 'Search Bots'}
+                    placeholder={t($locale, 'botEditor.searchBots')}
+                    aria-label={t($locale, 'botEditor.searchBots')}
                 />
                 <div class="bot-filters">
                     <button
@@ -530,7 +652,7 @@
                         class:active={filterMobileOnly}
                         onclick={() => (filterMobileOnly = !filterMobileOnly)}
                     >
-                        {isZh ? '仅看移动端可访问' : 'Mobile-accessible'}
+                        {t($locale, 'botEditor.mobileEnabled')}
                     </button>
                     {#each allTags as tag (tag)}
                         <button
@@ -545,17 +667,17 @@
                 </div>
             {/if}
             {#if loading && bots.length === 0}
-                <p class="bot-muted">{isZh ? '加载中…' : 'Loading…'}</p>
+                <p class="bot-muted">{t($locale, 'botEditor.loading')}</p>
             {:else if visibleBots.length === 0 && !creating}
                 <div class="bot-empty">
                     <p class="bot-muted">
                         {bots.length === 0
-                            ? (isZh ? '还没有长期 Bot。创建一个拥有独立工作区与记忆的专属 Bot。' : 'No long-lived Bots yet. Create one with its own workspace and memory.')
-                            : (isZh ? '当前筛选条件下没有匹配的 Bot。' : 'No Bots match the current filter.')}
+                            ? (t($locale, 'botEditor.emptyNoBots'))
+                            : (t($locale, 'botEditor.emptyFiltered'))}
                     </p>
                     {#if bots.length === 0}
-                        <button type="button" class="primary compact-btn" onclick={startCreate}>
-                            {isZh ? '创建第一个 Bot' : 'Create first Bot'}
+                        <button type="button" class="primary compact-btn" onclick={startCreate} disabled={saving || loading || creating}>
+                            {t($locale, 'botEditor.create')}
                         </button>
                     {/if}
                 </div>
@@ -569,7 +691,7 @@
                                 class="bot-item"
                                 class:selected={!creating && selectedBot?.id === bot.id}
                                 style:--bot-accent={accent}
-                                onclick={() => void selectBot(bot.id)}
+                                disabled={loading || saving} onclick={() => void selectBot(bot.id)}
                             >
                                 <span class="bot-avatar" aria-hidden="true">
                                     {#if bot.avatar_image}<img class="bot-avatar-img" src={bot.avatar_image} alt="" />{:else}{(bot.name.trim() || 'B').slice(0, 1).toUpperCase()}{/if}
@@ -578,7 +700,7 @@
                                     <span class="bot-item-title-row">
                                         <strong>{bot.name}</strong>
                                         {#if bot.mobile_accessible}
-                                            <span class="bot-mobile-badge">{isZh ? '移动端' : 'Mobile'}</span>
+                                            <span class="bot-mobile-badge">{t($locale, 'botEditor.mobileFilter')}</span>
                                         {/if}
                                     </span>
                                     <small>{bot.description || bot.workspace_path}</small>
@@ -597,7 +719,7 @@
             {/if}
         </aside>
 
-        <section class="bot-detail">
+        <section class="bot-detail" aria-busy={selecting} inert={selecting || loading || Boolean(cropSrc)}>
             {#if creating || selectedBot}
                 {@const detailAccent = expertAccentPalette[expertBubbleColor('local', selectedBot?.id || formName || 'bot', formColor)]}
                 <div class="bot-detail-head" style:--bot-accent={detailAccent}>
@@ -606,25 +728,25 @@
                     </span>
                     <div class="bot-detail-title">
                         <div class="bot-detail-title-row">
-                            <h3>{creating ? (isZh ? '新建长期 Bot' : 'New Long-lived Bot') : formName || selectedBot?.name}</h3>
+                            <h3>{creating ? (t($locale, 'botEditor.newLongLivedBot')) : formName || selectedBot?.name}</h3>
                             {#if selectedBot}
                                 <span class="bot-scope-badge" class:mobile={selectedBot.mobile_accessible}>
-                                    {selectedBot.mobile_accessible ? (isZh ? '移动端可访问' : 'Mobile Enabled') : (isZh ? '仅宿主机' : 'Host Only')}
+                                    {selectedBot.mobile_accessible ? (t($locale, 'botEditor.mobileEnabled')) : (t($locale, 'botEditor.hostOnly'))}
                                 </span>
                                 {#if conversationCount > 0}
-                                    <span class="bot-meta-pill">{isZh ? `${conversationCount} 个会话` : `${conversationCount} chats`}</span>
+                                    <span class="bot-meta-pill">{t($locale, 'botEditor.chatsCount', { n: conversationCount })}</span>
                                 {/if}
                             {/if}
                         </div>
                         {#if selectedBot}
                             <code class="bot-ws-path" title={selectedBot.workspace_path}>{selectedBot.workspace_path}</code>
                         {:else}
-                            <small class="bot-muted">{isZh ? '创建后自动生成独立工作区与 soul.md / agents.md / memory.md' : 'Automatically initializes a dedicated workspace with soul.md, agents.md, and memory.md'}</small>
+                            <small class="bot-muted">{t($locale, 'botEditor.summary')}</small>
                         {/if}
                     </div>
                     {#if selectedBot}
-                        <button type="button" class="primary compact-btn" disabled={saving} onclick={() => selectedBot && void startBotChat(selectedBot)}>
-                            {isZh ? '开启 Bot 对话' : 'Start Bot Chat'}
+                        <button type="button" class="primary compact-btn" disabled={saving || !selectedBot.enabled} onclick={() => selectedBot && void startBotChat(selectedBot)}>
+                            {t($locale, 'botEditor.startChat')}
                         </button>
                     {/if}
                 </div>
@@ -632,7 +754,7 @@
                 {#if !creating && selectedBot}
                     <div class="bot-tabs" role="tablist">
                         <button type="button" role="tab" class="bot-tab" class:active={activeTab === 'overview'} aria-selected={activeTab === 'overview'} onclick={() => (activeTab = 'overview')}>
-                            {isZh ? '基础配置' : 'Overview'}
+                            {t($locale, 'botEditor.overview')}
                         </button>
                         <button type="button" role="tab" class="bot-tab" class:active={activeTab === 'soul.md'} aria-selected={activeTab === 'soul.md'} onclick={() => (activeTab = 'soul.md')}>
                             soul.md{#if soulDirty}<span class="tab-dirty-dot" aria-hidden="true"></span>{/if}
@@ -649,23 +771,24 @@
                 {#if creating || activeTab === 'overview'}
                     <form class="bot-form" onsubmit={e => { e.preventDefault(); void saveBot(); }}>
                         <label class="bot-field">
-                            <span>{isZh ? 'Bot 名称' : 'Bot Name'}</span>
-                            <input type="text" bind:value={formName} required maxlength="80" placeholder={isZh ? '例如：研发搭档 / 个人助理' : 'e.g. Research Partner'} disabled={saving} />
+                            <span>{t($locale, 'botEditor.botName')}</span>
+                            <input type="text" bind:value={formName} required maxlength="80" placeholder={t($locale, 'botEditor.botNamePlaceholder')} disabled={saving} />
                         </label>
                         <label class="bot-field">
-                            <span>{isZh ? '长期职责与定位' : 'Long-term Role & Purpose'}</span>
-                            <input type="text" bind:value={formDescription} maxlength="240" placeholder={isZh ? '描述这个 Bot 长期负责的领域与目标' : 'Describe this Bot’s ongoing responsibilities'} disabled={saving} />
+                            <span>{t($locale, 'botEditor.botRole')}</span>
+                            <input type="text" bind:value={formDescription} maxlength="240" disabled={saving} />
+                            <small class="bot-muted">{t($locale, 'botEditor.roleHint')}</small>
                         </label>
                         <div class="bot-field">
-                            <span>{isZh ? '头像与主题色' : 'Avatar & Accent Color'}</span>
+                            <span>{t($locale, 'botEditor.accentColor')}</span>
                             <div class="bot-avatar-upload-row">
                                 <input bind:this={avatarInputEl} type="file" accept="image/*" hidden onchange={handleAvatarFileChange} />
-                                <button type="button" class="secondary compact-btn" disabled={saving} onclick={() => avatarInputEl?.click()}>
-                                    {formAvatarImage ? (isZh ? '更换头像' : 'Change Avatar') : (isZh ? '上传头像' : 'Upload Avatar')}
+                                <button type="button" class="secondary compact-btn" disabled={saving || avatarLoading} aria-busy={avatarLoading} onclick={() => avatarInputEl?.click()}>
+                                    {formAvatarImage ? (t($locale, 'botEditor.changeAvatar')) : (t($locale, 'botEditor.uploadAvatar'))}
                                 </button>
                                 {#if formAvatarImage}
                                     <button type="button" class="secondary compact-btn" disabled={saving} onclick={() => (formAvatarImage = '')}>
-                                        {isZh ? '移除' : 'Remove'}
+                                        {t($locale, 'botEditor.clearAvatar')}
                                     </button>
                                 {/if}
                             </div>
@@ -675,8 +798,8 @@
                                         type="button"
                                         class="bot-swatch"
                                         class:selected={formColor === color}
-                                        style:background={expertAccentPalette[color]}
-                                        aria-label={color}
+                                        style:--swatch={expertAccentPalette[color]}
+                                        aria-label={t($locale, 'botEditor.color.' + color)} disabled={saving}
                                         aria-pressed={formColor === color}
                                         onclick={() => (formColor = color)}
                                     ></button>
@@ -686,8 +809,8 @@
                         <label class="bot-mobile-toggle-card">
                             <input type="checkbox" bind:checked={formMobileAccessible} disabled={saving} />
                             <span class="bot-mobile-toggle-copy">
-                                <strong>{isZh ? '允许移动端访问（宿主机授权）' : 'Allow paired mobile access'}</strong>
-                                <small>{isZh ? '开启后，配对的 iOS / Android 客户端可发现并与此 Bot 对话。' : 'When enabled, paired iOS / Android clients can discover and chat with this Bot.'}</small>
+                                <strong>{t($locale, 'botEditor.allowMobileToggle')}</strong>
+                                <small>{t($locale, 'botEditor.allowMobileHint')}</small>
                             </span>
                         </label>
                         {#key selectedBot?.id}
@@ -695,26 +818,26 @@
                         {/key}
                         <details class="bot-advanced" bind:open={advancedOpen}>
                             <summary class="bot-advanced-summary">
-                                <span>{isZh ? '高级设置' : 'Advanced Settings'}</span>
+                                <span>{t($locale, 'botEditor.advancedSettings')}</span>
                                 {#if advancedSummary}
                                     <small class="bot-advanced-meta">{advancedSummary}</small>
                                 {/if}
                             </summary>
                             <div class="bot-advanced-body">
                                 <div class="bot-field">
-                                    <span>{isZh ? '标签（Tags）' : 'Tags'}</span>
+                                    <span>{t($locale, 'botEditor.tagsLabel')}</span>
                                     <div class="bot-tags-editor">
                                         {#each formTags as tag (tag)}
                                             <span class="bot-tag-pill">
                                                 #{tag}
-                                                <button type="button" class="bot-tag-remove" aria-label={`Remove ${tag}`} onclick={() => removeTag(tag)}>×</button>
+                                                <button type="button" class="bot-tag-remove" aria-label={t($locale, 'chatTextAttachment.remove', { name: tag })} onclick={() => removeTag(tag)}>×</button>
                                             </span>
                                         {/each}
                                         <input
                                             type="text"
                                             class="bot-tag-input"
                                             bind:value={tagInput}
-                                            placeholder={isZh ? '输入标签后按回车…' : 'Add tag and press Enter…'}
+                                            placeholder={t($locale, 'botEditor.addTagPlaceholder')}
                                             disabled={saving}
                                             oncompositionend={() => { tagCompositionEndMs = Date.now(); }}
                                             onkeydown={e => {
@@ -728,14 +851,14 @@
                                     </div>
                                 </div>
                                 <label class="bot-field">
-                                    <span>{isZh ? '独有工作区路径（留空自动生成）' : 'Dedicated Workspace Path (auto-created if blank)'}</span>
+                                    <span>{t($locale, 'botEditor.workspacePath')}</span>
                                     <input type="text" bind:value={formWorkspace} placeholder="~/.nola/bots/..." disabled={saving} />
                                 </label>
                                 <div class="bot-form-row">
                                     <label class="bot-field">
-                                        <span>{isZh ? '执行引擎' : 'Execution Engine'}</span>
+                                        <span>{t($locale, 'botEditor.executionEngine')}</span>
                                         <select bind:value={formBackend} disabled={saving}>
-                                            <option value="">Nola (Default)</option>
+                                            <option value="">Nola ({t($locale, 'remote.default_active')})</option>
                                             <option value="codex">Codex</option>
                                             <option value="claude_code">Claude Code</option>
                                             <option value="antigravity">Antigravity</option>
@@ -743,54 +866,50 @@
                                         </select>
                                     </label>
                                     <label class="bot-field">
-                                        <span>{isZh ? '模型覆盖' : 'Model Override'}</span>
-                                        <input type="text" bind:value={formModel} placeholder={isZh ? '留空继承全局默认' : 'Inherit default'} disabled={saving} />
+                                        <span>{t($locale, 'botEditor.modelOverride')}</span>
+                                        <input type="text" bind:value={formModel} placeholder={t($locale, 'botEditor.modelPlaceholder')} disabled={saving} />
                                     </label>
                                 </div>
                                 <div class="bot-form-row">
                                     <label class="bot-field">
-                                        <span>{isZh ? '推理强度' : 'Reasoning Effort'}</span>
+                                        <span>{t($locale, 'botEditor.reasoningEffort')}</span>
                                         <select bind:value={formReasoningEffort} disabled={saving}>
-                                            <option value="">{isZh ? '自动（继承默认）' : 'Automatic'}</option>
-                                            <option value="none">none</option>
-                                            <option value="minimal">minimal</option>
-                                            <option value="low">low</option>
-                                            <option value="medium">medium</option>
-                                            <option value="high">high</option>
-                                            <option value="xhigh">xhigh</option>
-                                            <option value="max">max</option>
+                                            <option value="">{t($locale, 'botEditor.automatic')}</option>
+                                            {#each reasoningChoices as value (value)}
+                                                <option {value}>{t($locale, 'modelDisplay.effort.' + value)}</option>
+                                            {/each}
                                         </select>
                                     </label>
                                     <label class="bot-field">
-                                        <span>{isZh ? '默认权限模式' : 'Default Permission Profile'}</span>
+                                        <span>{t($locale, 'botEditor.permissionProfile')}</span>
                                         <select bind:value={formPermissionProfile} disabled={saving}>
-                                            <option value="">{isZh ? '继承宿主机默认' : 'Inherit host default'}</option>
-                                            <option value="workspace_auto">workspace_auto</option>
-                                            <option value="cautious">cautious</option>
-                                            <option value="allow_all">allow_all</option>
+                                            <option value="">{t($locale, 'botEditor.inheritHostDefault')}</option>
+                                            {#each permissionChoices as value (value)}
+                                                <option {value}>{t($locale, 'securityPolicy.mode.' + value)}</option>
+                                            {/each}
                                         </select>
                                     </label>
                                 </div>
                                 <label class="bot-enabled-row">
                                     <input type="checkbox" bind:checked={formEnabled} disabled={saving} />
-                                    <span>{isZh ? '启用此 Bot（暂停后不会出现在移动端列表中）' : 'Enabled (paused Bots are hidden from mobile clients)'}</span>
+                                    <span>{t($locale, 'botEditor.enabled')}</span>
                                 </label>
                             </div>
                         </details>
                         <div class="bot-form-actions">
-                            <button type="submit" class="primary compact-btn" disabled={saving || !formName.trim()}>
-                                {saving ? (isZh ? '保存中…' : 'Saving…') : (isZh ? '保存 Bot' : 'Save Bot')}
+                            <button type="submit" class="primary compact-btn" disabled={saving || avatarLoading || !formName.trim() || !hasSettingsEdits()}>
+                                {saving ? (t($locale, 'rooms.saving')) : (t($locale, 'botEditor.saveBot'))}
                             </button>
                             {#if selectedBot}
                                 <button type="button" class="compact-btn danger" disabled={saving} onclick={() => selectedBot && void removeBot(selectedBot)}>
-                                    {isZh ? '移除 Bot' : 'Remove Bot'}
+                                    {t($locale, 'botEditor.removeBot')}
                                 </button>
                             {/if}
                         </div>
                     </form>
                     {#if selectedBot && recentConversations.length > 0}
                         <div class="bot-recent-chats">
-                            <h4>{isZh ? '该 Bot 的历史会话' : 'Recent Conversations'}</h4>
+                            <h4>{t($locale, 'botEditor.recentConversations')}</h4>
                             <div class="bot-recent-list">
                                 {#each recentConversations as conv (conv.conversationId || conv.conversation_id)}
                                     {@const cid = conv.conversationId || conv.conversation_id || ''}
@@ -811,38 +930,49 @@
                         <div class="bot-doc-bar">
                             <span class="bot-doc-hint">
                                 {#if activeTab === 'soul.md'}
-                                    {isZh ? '定义该 Bot 的灵魂、性格、价值观与长期对话风格' : 'Defines this Bot’s identity, tone, and core values'}
+                                    {t($locale, 'botEditor.soulPlaceholder')}
                                 {:else if activeTab === 'agents.md'}
-                                    {isZh ? '定义该 Bot 的工作准则、边界与协作规范' : 'Defines operating procedures, boundaries, and collaboration rules'}
+                                    {t($locale, 'botEditor.agentsPlaceholder')}
                                 {:else}
-                                    {isZh ? '沉淀该 Bot 跨会话的长期记忆与关键结论（Bot 也会在对话中持续更新）' : 'Durable cross-session facts and decisions (also updated by the Bot during conversations)'}
+                                    {t($locale, 'botEditor.memoryPlaceholder')}
                                 {/if}
                             </span>
                             <div class="bot-doc-actions">
-                                <span class="bot-doc-stats">{activeDocStats.lines} {isZh ? '行' : 'L'} · {activeDocStats.chars} {isZh ? '字' : 'ch'}</span>
-                                {#if activeDocDirty}
-                                    <span class="bot-dirty-pill">{isZh ? '未保存' : 'Unsaved'}</span>
+                                <span class="bot-doc-stats">{t($locale, 'botEditor.linesChars', activeDocStats)}</span>
+                                {#if activeDocDirty && latest === undefined}
+                                    <span class="bot-dirty-pill">{t($locale, 'botEditor.unsaved')}</span>
                                     <button type="button" class="compact-btn" disabled={saving} onclick={revertActiveDoc}>
-                                        {isZh ? '还原' : 'Revert'}
+                                        {t($locale, 'botEditor.revert')}
                                     </button>
                                 {/if}
-                                <button type="button" class="primary compact-btn" disabled={saving || !activeDocDirty} onclick={() => void saveActiveDoc()}>
-                                    {saving ? (isZh ? '保存中…' : 'Saving…') : (isZh ? `保存 ${activeTab}` : `Save ${activeTab}`)}
+                                <button type="button" class="primary compact-btn" disabled={saving || !activeDocDirty || latest !== undefined} onclick={() => void saveActiveDoc()}>
+                                    {saving ? t($locale, 'rooms.saving') : t($locale, 'botEditor.saveDoc', { doc: activeTab })}
                                 </button>
                             </div>
                         </div>
+                        {#if latest !== undefined}
+                            <div class="bot-conflict">
+                                <p role="alert" class="bot-error">{t($locale, 'botEditor.reviewConflict', { doc: activeTab })}</p>
+                                <strong>{t($locale, 'botEditor.latest')}</strong>
+                                <pre>{latest}</pre>
+                                <div class="bot-doc-actions">
+                                    <button type="button" class="compact-btn" onclick={() => void resolveConflict(false)}>{t($locale, 'botEditor.useLatest')}</button>
+                                    <button type="button" class="primary compact-btn" onclick={() => void resolveConflict(true)}>{t($locale, 'botEditor.continueEditing')}</button>
+                                </div>
+                            </div>
+                        {/if}
                         {#if activeTab === 'soul.md'}
-                            <textarea class="bot-md-area" rows="16" bind:value={docDrafts.soul_md} disabled={saving}></textarea>
+                            <textarea class="bot-md-area" aria-label={activeTab} rows="16" bind:value={docDrafts.soul_md} disabled={saving}></textarea>
                         {:else if activeTab === 'agents.md'}
-                            <textarea class="bot-md-area" rows="16" bind:value={docDrafts.agents_md} disabled={saving}></textarea>
+                            <textarea class="bot-md-area" aria-label={activeTab} rows="16" bind:value={docDrafts.agents_md} disabled={saving}></textarea>
                         {:else}
-                            <textarea class="bot-md-area" rows="16" bind:value={docDrafts.memory_md} disabled={saving}></textarea>
+                            <textarea class="bot-md-area" aria-label={activeTab} rows="16" bind:value={docDrafts.memory_md} disabled={saving}></textarea>
                         {/if}
                     </div>
                 {/if}
             {:else}
                 <div class="bot-empty">
-                    <p class="bot-muted">{isZh ? '在左侧选择一个 Bot，或点击「+ 新建 Bot」。' : 'Select a Bot on the left, or click "+ New Bot".'}</p>
+                    <p class="bot-muted">{t($locale, 'botEditor.selectPrompt')}</p>
                 </div>
             {/if}
         </section>
@@ -854,16 +984,19 @@
     {@const dispW = cropImgW * baseScale}
     {@const dispH = cropImgH * baseScale}
     {@const previewRatio = 44 / CROP_STAGE}
-    <div class="bot-crop-backdrop" role="dialog" aria-modal="true" aria-label={isZh ? '裁剪头像' : 'Crop Avatar'}>
+    <dialog use:ownDialog use:openCrop use:dialogBackdropDismiss={releaseCrop}
+            class="bot-crop-modal" oncancel={releaseCrop} aria-label={t($locale, 'botEditor.crop')}>
         <div class="bot-crop-dialog">
             <div class="bot-crop-head">
-                <strong>{isZh ? '裁剪头像' : 'Crop Avatar'}</strong>
-                <button type="button" class="secondary compact-btn" onclick={() => (cropSrc = '')}>{isZh ? '取消' : 'Cancel'}</button>
+                <strong>{t($locale, 'botEditor.crop')}</strong>
+                <button type="button" class="secondary compact-btn" onclick={releaseCrop}>{t($locale, 'botEditor.cancel')}</button>
             </div>
-            <div
+            <button
+                type="button"
                 class="bot-crop-stage"
-                role="application"
-                aria-label={isZh ? '头像裁剪区域' : 'Avatar crop area'}
+                onclick={event => { if (event.detail === 0) { cropOffsetX = 0; cropOffsetY = 0; } }}
+                onkeydown={adjustCrop}
+                aria-label={t($locale, 'botEditor.cropArea')}
                 onpointerdown={onCropPointerDown}
                 onpointermove={onCropPointerMove}
                 onpointerup={onCropPointerUp}
@@ -879,10 +1012,10 @@
                     style:height={`${dispH}px`}
                     style:transform={`translate(${cropOffsetX}px, ${cropOffsetY}px) scale(${cropZoom})`}
                 />
-                <div class="bot-crop-ring" aria-hidden="true"></div>
-            </div>
+                <span class="bot-crop-ring" aria-hidden="true"></span>
+            </button>
             <div class="bot-crop-controls">
-                <div class="bot-crop-preview" aria-label={isZh ? '实时预览' : 'Live Preview'}>
+                <div class="bot-crop-preview" aria-label={t($locale, 'botEditor.preview')}>
                     <img
                         src={cropSrc}
                         alt=""
@@ -892,7 +1025,7 @@
                     />
                 </div>
                 <label class="bot-crop-slider">
-                    <span>{isZh ? '拖动调整区域 · 缩放' : 'Drag to pan · Zoom'} ({cropZoom.toFixed(1)}x)</span>
+                    <span>{t($locale, 'botEditor.cropHint')} ({cropZoom.toFixed(1)}x)</span>
                     <input
                         type="range"
                         min="1"
@@ -905,20 +1038,20 @@
             </div>
             <div class="bot-crop-actions">
                 <button type="button" class="secondary compact-btn" onclick={() => { cropZoom = 1; cropOffsetX = 0; cropOffsetY = 0; }}>
-                    {isZh ? '重置' : 'Reset'}
+                    {t($locale, 'botEditor.reset')}
                 </button>
                 <button type="button" class="primary compact-btn" onclick={confirmAvatarCrop}>
-                    {isZh ? '使用头像' : 'Use Avatar'}
+                    {t($locale, 'botEditor.useAvatar')}
                 </button>
             </div>
         </div>
-    </div>
+    </dialog>
 {/if}
 
 <style>
-    .bot-mgr { display: flex; flex-direction: column; gap: 14px; width: 100%; min-width: 0; }
+    .bot-mgr { box-sizing: border-box; padding: clamp(12px, 2vw, 24px); max-width: 1380px; margin-inline: auto; container: bots / inline-size; display: flex; flex-direction: column; gap: 14px; width: 100%; min-width: 0; }
     .bot-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
-    .bot-title-group { display: flex; align-items: center; gap: 10px; }
+    .bot-title-group { display: grid; gap: 2px; }
     .bot-title-line { display: flex; align-items: center; gap: 8px; }
     .bot-title-group h2 { margin: 0; font-size: var(--text-title, 18px); letter-spacing: -0.02em; }
     .bot-subtitle { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); }
@@ -933,9 +1066,9 @@
     .bot-notice { border: 1px solid var(--glass-rim); background: var(--canvas); color: var(--content); }
     .bot-error { border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger); }
     .bot-layout { display: grid; grid-template-columns: minmax(220px, 270px) minmax(0, 1fr); gap: 16px; align-items: start; }
-    .bot-sidebar { display: flex; flex-direction: column; gap: 8px; }
+    .bot-sidebar { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
     .bot-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-    .bot-item { width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid transparent; background: var(--surface); color: var(--content); text-align: left; cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; }
+    .bot-item { box-sizing: border-box; width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid transparent; background: var(--surface); color: var(--content); text-align: left; cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; }
     .bot-item:hover { border-color: color-mix(in srgb, var(--bot-accent, var(--primary)) 40%, var(--glass-rim)); }
     .bot-item.selected { border-color: color-mix(in srgb, var(--bot-accent, var(--primary)) 55%, var(--glass-rim)); background: color-mix(in srgb, var(--bot-accent, var(--primary)) 8%, var(--surface)); }
     .bot-avatar { width: 32px; height: 32px; flex: none; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 650; color: var(--bot-accent, var(--primary)); background: color-mix(in srgb, var(--bot-accent, var(--primary)) 14%, transparent); border: 1px solid color-mix(in srgb, var(--bot-accent, var(--primary)) 30%, transparent); overflow: hidden; }
@@ -948,7 +1081,7 @@
     .bot-detail { display: flex; flex-direction: column; gap: 14px; padding: 16px; border-radius: var(--radius-card, 16px); border: 1px solid var(--glass-rim); background: var(--surface); min-width: 0; }
     .bot-detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
     .bot-detail-title { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 180px; }
-    .bot-detail-title h3 { margin: 0; font-size: 16px; }
+    .bot-detail-title h3 { overflow-wrap: anywhere; margin: 0; font-size: 16px; }
     .bot-ws-path { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .bot-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
     .bot-tab { padding: 6px 12px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--canvas); color: var(--muted); font-size: 12px; font-weight: 550; cursor: pointer; }
@@ -958,14 +1091,26 @@
     .bot-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
     .bot-field span { font-weight: 600; color: var(--muted); }
     .bot-field :is(input, select) { width: 100%; padding: 8px 12px; border-radius: var(--radius-control, 10px); border: 1px solid var(--input-border); background: var(--input-bg); color: var(--content); font-size: 12.5px; box-sizing: border-box; }
-    .bot-swatches { display: flex; flex-wrap: wrap; gap: 8px; }
-    .bot-swatch { width: 24px; height: 24px; border-radius: 999px; border: 2px solid transparent; cursor: pointer; padding: 0; }
-    .bot-swatch.selected { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--content); }
+    .bot-swatches { display: flex; flex-wrap: wrap; gap: 2px; }
+    .bot-swatches .bot-swatch {
+        display: grid; place-items: center; place-content: center; padding: 0; border: 0;
+        border-radius: 50%; width: 38px; height: 38px; min-height: 0; min-width: 0;
+        background: transparent; box-shadow: none;
+    }
+    .bot-swatch::before {
+        content: ''; grid-area: 1 / 1; width: 26px; height: 26px; border-radius: 50%; background: var(--swatch);
+    }
+    .bot-swatch:hover::before { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px var(--muted); }
+    .bot-swatch.selected::before { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--content); }
+    .bot-swatch.selected::after {
+        content: ''; grid-area: 1 / 1; width: 5px; height: 10px; transform: translateY(-1px) rotate(45deg);
+        border: solid #fff; border-width: 0 2px 2px 0; filter: drop-shadow(0 1px 1px rgb(0 0 0 / .4));
+    }
     .bot-form-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
     .bot-doc-editor { display: flex; flex-direction: column; gap: 10px; }
     .bot-doc-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
     .bot-doc-hint { font-size: 12px; color: var(--muted); }
-    .bot-doc-actions { display: flex; align-items: center; gap: 8px; }
+    .bot-doc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .bot-dirty-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, #e59326 16%, transparent); color: #e59326; font-weight: 600; }
     .bot-md-area { width: 100%; min-height: 320px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--input-border); background: var(--input-bg); color: var(--content); font-family: var(--font-mono, ui-monospace, monospace); font-size: 12.5px; line-height: 1.55; resize: vertical; box-sizing: border-box; }
     .bot-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 28px 16px; border: 1px dashed var(--glass-rim); border-radius: 14px; text-align: center; }
@@ -1000,18 +1145,37 @@
     .bot-mobile-toggle-copy small { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
     .bot-muted { margin: 0; font-size: 12.5px; color: var(--muted); }
     .compact-btn { min-height: 30px; padding: 4px 12px; font-size: 12px; border-radius: 999px; }
-    .bot-crop-backdrop { position: fixed; inset: 0; z-index: 1200; background: rgba(0, 0, 0, 0.62); display: flex; align-items: center; justify-content: center; padding: 16px; }
+    .bot-crop-modal { width: min(340px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); padding: 0; border: 0; border-radius: 18px; margin: auto; color: inherit; background: var(--surface); }
+    .bot-crop-modal::backdrop { background: rgba(0, 0, 0, 0.55); }
     .bot-crop-dialog { width: min(100%, 340px); border-radius: 18px; border: 1px solid var(--glass-rim); background: var(--surface); padding: 16px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35); }
     .bot-crop-head { display: flex; align-items: center; justify-content: space-between; }
-    .bot-crop-stage { position: relative; width: 240px; height: 240px; margin: 0 auto; border-radius: 14px; overflow: hidden; background: #0b0c10; cursor: grab; touch-action: none; display: flex; align-items: center; justify-content: center; user-select: none; }
+    .bot-crop-stage { padding: 0; border: 0; flex: none; position: relative; width: 240px; height: 240px; margin: 0 auto; border-radius: 14px; overflow: hidden; background: #0b0c10; cursor: grab; touch-action: none; display: flex; align-items: center; justify-content: center; user-select: none; }
     .bot-crop-stage:active { cursor: grabbing; }
-    .bot-crop-img { max-width: none; pointer-events: none; will-change: transform; }
+    .bot-crop-img { flex: none; max-width: none; pointer-events: none; will-change: transform; }
     .bot-crop-ring { position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.56); border: 1.5px solid rgba(255, 255, 255, 0.85); pointer-events: none; }
     .bot-crop-controls { display: flex; align-items: center; gap: 12px; }
     .bot-crop-preview { width: 44px; height: 44px; flex: none; border-radius: 50%; overflow: hidden; border: 1px solid var(--glass-rim); background: #0b0c10; display: flex; align-items: center; justify-content: center; }
-    .bot-crop-preview img { max-width: none; pointer-events: none; }
-    .bot-crop-slider { flex: 1; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); }
+    .bot-crop-preview img { flex: none; max-width: none; pointer-events: none; }
+    .bot-crop-slider { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); }
     .bot-crop-slider input { width: 100%; }
     .bot-crop-actions { display: flex; justify-content: flex-end; gap: 8px; }
-    @media (max-width: 760px) { .bot-layout { grid-template-columns: minmax(0, 1fr); } }
+    .bot-conflict { display: grid; min-width: 0; gap: 10px; font-size: 13px; }
+    .bot-conflict pre { max-height: 25vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 12px; background: var(--canvas); border-radius: 10px; }
+    .bot-detail[aria-busy="true"] { cursor: progress; }
+    @container bots (max-width: 760px) {
+        .bot-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+        .bot-list { max-height: 26dvh; overflow-y: auto; overscroll-behavior: contain; }
+        .bot-detail { padding: 14px; gap: 12px; }
+        .bot-detail-title { min-width: min(135px, 100%); }
+        .bot-header-actions { flex-wrap: wrap; }
+        .bot-tabs { gap: 4px; }
+        .bot-tab { flex: 1 0 auto; padding-inline: 6px; min-height: 36px; }
+        .bot-doc-actions button, .bot-form-actions button, .bot-header-actions button { min-height: 36px; }
+        .bot-swatches { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); max-width: 390px; }
+        .bot-swatches .bot-swatch { width: 44px; height: 44px; justify-self: center; }
+        .bot-form-row { grid-template-columns: minmax(0, 1fr); }
+    }
+    @container bots (max-width: 400px) {
+        .bot-swatches { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
 </style>

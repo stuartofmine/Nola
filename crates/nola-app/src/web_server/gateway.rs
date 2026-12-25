@@ -2,6 +2,7 @@
 //! Messaging channel gateway routing, worker reconciliation, and webhook secret normalization.
 
 use crate::json_args::JsonValueExt;
+use crate::web_api::normalize_messaging_channel;
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,7 +10,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use nola_llm::is_loopback_url;
-use nola_modules::automations_messaging::spawn_messaging_channel_worker_with_tools;
+use nola_modules::automations_messaging::{spawn_messaging_channel_worker_with_tools, update_messaging_worker};
 use nola_modules::ModulesSuite;
 use nola_store::{Store, Vault};
 use nola_types::{new_id, now_ms, sha256_hex};
@@ -50,20 +51,20 @@ pub(super) fn reconcile_messaging_worker(
     store: &Store,
     workspace_root: &Path,
 ) -> bool {
-    let snap = load_messaging_worker_snapshot(store);
-    let explicitly_enabled = snap.bool_any(&["enabled"]).unwrap_or(false);
-    let has_native_im = has_enabled_native_im_channel(store);
-    let should_run = explicitly_enabled || has_native_im;
-
-    if has_native_im && !explicitly_enabled {
-        let mut updated = snap;
-        if let Some(obj) = updated.as_object_mut() {
-            obj.insert("enabled".into(), json!(true));
-        }
-        let _ = store.set_kv("messaging_channel_worker", &updated);
-    }
-
     let mut guard = worker_slot.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(saved) = store.get_kv("messaging_channel_worker") else { return guard.is_some() };
+    let preference = saved.as_ref().and_then(|s| s.bool_any(&["enabled"]));
+    let should_run = match preference {
+        Some(enabled) => enabled,
+        None if has_enabled_native_im_channel(store) => {
+            // Never override an explicit pause, even if a channel changed concurrently.
+            update_messaging_worker(store, |fields| {
+                fields.entry("enabled").or_insert(json!(true));
+                Ok(())
+            }).is_ok_and(|v| v["enabled"] == true)
+        }
+        None => false,
+    };
     if should_run {
         // Keep existing worker alive so ImGatewaySupervisor hot-reconciles channel
         // additions/removals without dropping already-connected WS/long-poll sessions.
@@ -438,39 +439,80 @@ pub(super) fn handle_gateway_route(
     }
 }
 
-pub(super) fn load_messaging_worker_snapshot(store: &Store) -> Value {
-    let saved = store
-        .get_kv("messaging_channel_worker")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| json!({}));
-    let poll_secs = saved.i64_any(&["poll_seconds", "poll_interval_secs"])
-        .unwrap_or(5)
-        .clamp(1, 300);
-    let mut out = json!({
-        "enabled": saved.bool_any(&["enabled"]).unwrap_or(false),
-        "backend_url": saved.str_or(&["backend_url", "url"], ""),
-        "has_access_token": saved.bool_any(&["has_access_token"]).unwrap_or(false),
-        "execution_backend": saved.str_or(&["execution_backend"], "nola"),
-        "turn_timeout_seconds": saved.i64_any(&["turn_timeout_seconds"]).unwrap_or(600).clamp(30, 14400),
-        "poll_seconds": poll_secs,
-        "poll_interval_secs": poll_secs,
-        "project_root": saved.str_any(&["project_root"]).filter(|s| !s.is_empty()).map(|s| json!(s)).unwrap_or(Value::Null)
-    });
-    if let Some(dst) = out.as_object_mut() {
-        for key in [
-            "heartbeat_at_ms",
-            "polls",
-            "messages_processed",
-            "outbound_sent",
-            "last_error",
-        ] {
-            if let Some(val) = saved.get(key) {
-                dst.insert(key.into(), val.clone());
-            }
-        }
+fn messaging_worker_snapshot(saved: &Value) -> Value {
+    let mut out = crate::web_api::messaging_worker_settings(saved);
+    out["poll_interval_secs"] = out["poll_seconds"].clone();
+    if let Some(time) = saved.get("last_heartbeat_ms").or_else(|| saved.get("heartbeat_at_ms")) {
+        out["heartbeat_at_ms"] = time.clone();
+    }
+    for key in ["polls", "messages_processed", "outbound_sent", "last_error"] {
+        if let Some(value) = saved.get(key) { out[key] = value.clone(); }
     }
     out
+}
+
+pub(super) fn load_messaging_worker_snapshot(store: &Store) -> Result<Value, nola_store::StoreError> {
+    let saved = store.get_kv("messaging_channel_worker")?.unwrap_or_else(|| json!({}));
+    Ok(messaging_worker_snapshot(&saved))
+}
+
+pub(super) fn save_messaging_worker_settings(store: &Store, body: &Value) -> Result<Value, (u16, &'static str)> {
+    let mut patch = serde_json::Map::new();
+    if let Some(raw) = body.get("project_root") {
+        let path = match raw {
+            Value::Null => None,
+            Value::String(s) if s.trim().is_empty() => None,
+            Value::String(s) if Path::new(s).is_absolute() => {
+                Some(nola_tools::canonicalize_clean(Path::new(s)).ok()
+                    .filter(|p| p.is_dir()).ok_or((422, "workspace_unavailable"))?)
+            }
+            _ => return Err((422, "workspace_unavailable")),
+        };
+        patch.insert("project_root".into(), json!(path));
+    }
+    if let Some(v) = body.bool_any(&["enabled"]) { patch.insert("enabled".into(), json!(v)); }
+    if let Some(backend) = body.str_any(&["backend_url"]).map(str::trim) {
+        if !backend.is_empty() && !reqwest::Url::parse(backend).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https") && url.host().is_some()
+                && url.username().is_empty() && url.password().is_none()
+                && url.query().is_none() && url.fragment().is_none()
+        }) { return Err((422, "invalid_url")); }
+        patch.insert("backend_url".into(), json!(backend));
+    }
+    if let Some(v) = body.str_non_empty(&["execution_backend"]) { patch.insert("execution_backend".into(), json!(v)); }
+    if let Some(v) = body.i64_any(&["turn_timeout_seconds"]) { patch.insert("turn_timeout_seconds".into(), json!(v.clamp(30, 14400))); }
+    if let Some(v) = body.i64_any(&["poll_seconds", "poll_interval_secs"]) {
+        let seconds = v.clamp(1, 300);
+        patch.insert("poll_seconds".into(), json!(seconds));
+        patch.insert("poll_interval_secs".into(), json!(seconds));
+    }
+    let clear = body.bool_any(&["clear_access_token"]).unwrap_or(false);
+    let token = body.str_non_empty(&["access_token"]);
+    if token.is_some_and(|s| clear || s.len() > 8192 || !s.bytes().all(|b| b.is_ascii_graphic())) {
+        return Err((422, "invalid_token"));
+    }
+    let vault = (clear || token.is_some()).then(|| Vault::open(resolve_vault_path_for_store(store)))
+        .transpose().map_err(|_| (500, "storage_error"))?;
+    let result = update_messaging_worker(store, |fields| {
+        let previous_backend = fields.get("backend_url").or_else(|| fields.get("url")).and_then(Value::as_str).unwrap_or("");
+        if fields.get("has_access_token") == Some(&json!(true)) && vault.is_none()
+            && patch.get("backend_url").is_some_and(|v| v != previous_backend.trim()) {
+            return Err(nola_store::StoreError::Conflict("credential_target_changed".into()));
+        }
+        if let Some(vault) = vault {
+            if let Some(token) = token { vault.set_secret("messaging_worker_access_token", token)?; }
+            else { vault.delete_secret("messaging_worker_access_token")?; }
+            fields.insert("has_access_token".into(), json!(token.is_some()));
+            fields.remove("access_token");
+        }
+        fields.extend(patch);
+        Ok(())
+    });
+    match result {
+        Ok(value) => Ok(messaging_worker_snapshot(&value)),
+        Err(nola_store::StoreError::Conflict(code)) if code == "credential_target_changed" => Err((409, "credential_target_changed")),
+        Err(_) => Err((500, "storage_error")),
+    }
 }
 
 pub(super) fn channel_vault_secret_key(conn_id: &str) -> String {
@@ -480,87 +522,43 @@ pub(super) fn channel_vault_secret_key(conn_id: &str) -> String {
     )
 }
 
-pub(super) fn persist_channel_secret_and_normalize(store: &Store, raw: &Value) -> Value {
-    let conn_id = raw.str_any(&["connection_id", "id"])
-        .filter(|s| !s.trim().is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(new_id);
-    if let Some(secret) = raw.str_non_empty(&["webhook_secret"])
-    {
-        if let Ok(vault) = Vault::open(resolve_vault_path_for_store(store)) {
-            let _ = vault.set_secret(&channel_vault_secret_key(&conn_id), secret);
+pub(super) fn save_messaging_channels(
+    store: &Store, rows: &[Value], must_exist: Option<bool>,
+) -> Result<Vec<Value>, nola_store::StoreError> {
+    use nola_store::StoreError;
+    let vault = Vault::open_shared(&resolve_vault_path_for_store(store))?;
+    store.with_write_tx(|tx| {
+        let keys: std::collections::HashSet<_> = vault.list_keys()?.into_iter().collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut saved = Vec::with_capacity(rows.len());
+        let mut secrets = Vec::new();
+        for raw in rows {
+            if !raw.is_object() { return Err(StoreError::Conflict("invalid_argument".into())); }
+            let id = raw.str_non_empty(&["connection_id", "id"]).map(str::to_owned).unwrap_or_else(new_id);
+            if !seen.insert(id.clone()) { return Err(StoreError::Conflict("duplicate_channel".into())); }
+            let current = tx.get_module_record::<Value>("messaging_channel", &id)?;
+            if must_exist.is_some_and(|required| current.is_some() != required) {
+                return Err(StoreError::Conflict("channel_changed".into()));
+            }
+            let secret = raw.str_non_empty(&["webhook_secret"]);
+            let has_secret = secret.is_some() || nola_modules::automations_messaging::channel_secret_vault_keys(&id)
+                .iter().any(|key| keys.contains(key));
+            let mut item = normalize_messaging_channel(raw, &id, has_secret);
+            if let Some(existing) = current {
+                if let Some(received) = existing.get("last_received_at") {
+                    item["last_received_at"] = received.clone();
+                }
+                if raw.get("endpoint").is_none() && item["endpoint"] == "" && existing["endpoint"].is_string() {
+                    item["endpoint"] = existing["endpoint"].clone();
+                }
+            }
+            tx.put_module_record("messaging_channel", &id, &item)?;
+            if let Some(secret) = secret { secrets.push((channel_vault_secret_key(&id), secret)); }
+            saved.push(item);
         }
-    }
-    let mut cleaned = raw.clone();
-    if let Some(obj) = cleaned.as_object_mut() {
-        obj.insert("connection_id".into(), json!(conn_id));
-        obj.remove("webhook_secret");
-    }
-    normalize_messaging_channel(store, &cleaned)
-}
-
-pub(super) fn normalize_messaging_channel(store: &Store, raw: &Value) -> Value {
-    let conn_id = raw.str_any(&["connection_id", "id"])
-        .filter(|s| !s.trim().is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(new_id);
-    let kind = raw.str_or(&["kind"], "telegram");
-    let display_name = raw.str_any(&["display_name", "name"])
-        .unwrap_or(&conn_id);
-    let account_id = raw.str_or(&["account_id"], "");
-    let credential_ref = raw.str_or(&["credential_ref"], "");
-    let webhook_secret_ref = raw.str_or(&["webhook_secret_ref"], "");
-    let verify_token_ref = raw.str_or(&["verify_token_ref"], "");
-    let provider_config = raw
-        .get("provider_config")
-        .filter(|v| v.is_object())
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let enabled = raw.bool_any(&["enabled"])
-        .unwrap_or(false);
-    let state = raw.str_any(&["state"])
-        .unwrap_or(if enabled { "ready" } else { "disabled" });
-    let has_vault_secret = Vault::open(resolve_vault_path_for_store(store))
-        .ok()
-        .and_then(|v| {
-            nola_modules::automations_messaging::resolve_channel_secret_from_vault(&v, &conn_id)
-        })
-        .is_some();
-    let has_legacy_secret = raw.str_any(&["webhook_secret"])
-        .is_some_and(|s| !s.trim().is_empty());
-    let has_webhook_secret = has_vault_secret || has_legacy_secret;
-
-    let endpoint = raw
-        .get("endpoint")
-        .or_else(|| provider_config.get("endpoint"))
-        .or_else(|| provider_config.get("webhook_url"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let updated_at_ms = raw.i64_any(&["updated_at_ms"])
-        .unwrap_or_else(now_ms);
-
-    let mut out = json!({
-        "id": conn_id,
-        "connection_id": conn_id,
-        "kind": kind,
-        "name": display_name,
-        "display_name": display_name,
-        "endpoint": endpoint,
-        "account_id": account_id,
-        "credential_ref": credential_ref,
-        "webhook_secret_ref": webhook_secret_ref,
-        "verify_token_ref": verify_token_ref,
-        "provider_config": provider_config,
-        "enabled": enabled,
-        "state": state,
-        "has_webhook_secret": has_webhook_secret,
-        "updated_at_ms": updated_at_ms
-    });
-    if let Some(last_rx) = raw.str_any(&["last_received_at"]) {
-        out["last_received_at"] = json!(last_rx);
-    }
-    // SEC-7: NEVER expose plaintext `webhook_secret` in API responses!
-    out
+        vault.set_secrets(secrets.iter().map(|(key, secret)| (key.as_str(), *secret)))?;
+        Ok(saved)
+    })
 }
 
 pub(super) fn resolve_channel_webhook_secret(store: &Store, channel: &Value) -> String {

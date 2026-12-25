@@ -40,7 +40,7 @@ nonisolated struct AppleExpertChildConversations: Codable, Equatable, Sendable {
         }
         guard version == 1, conversationID == parentID, validID(parentID),
               (roomID == nil) == (roomRevision == nil),
-              roomID.map(validID) ?? true, roomRevision.map { $0 >= 0 } ?? true,
+              roomID.map(validID) ?? true, roomRevision.map({ $0 >= 0 }) ?? true,
               children.isEmpty || roomID != nil,
               offset >= 0, Set(children.map(\.conversationID)).count == children.count,
               children.allSatisfy({ validID($0.conversationID) && $0.conversationID != parentID

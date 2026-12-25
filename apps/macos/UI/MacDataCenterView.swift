@@ -1039,9 +1039,9 @@ private struct MacCanonicalDataSourceEditor: View {
                     }
                 }
                 if kind == .imap {
-                    TextField(macDataCenterText("mac.data_sources.form.imap_username", "Email Address"), text: $imapUsername, prompt: Text("you@gmail.com"))
+                    TextField(macDataCenterText("mac.data_sources.form.imap_username", "Email Address"), text: $imapUsername, prompt: Text(verbatim: "you@gmail.com"))
                         .accessibilityIdentifier("data.sources.imap.username")
-                    TextField(macDataCenterText("mac.data_sources.form.imap_mailbox", "Mailbox / Label"), text: $imapMailbox, prompt: Text("INBOX"))
+                    TextField(macDataCenterText("mac.data_sources.form.imap_mailbox", "Mailbox / Label"), text: $imapMailbox, prompt: Text(verbatim: "INBOX"))
                         .accessibilityIdentifier("data.sources.imap.mailbox")
                     SecureField(macDataCenterText("mac.data_sources.form.imap_password", "App Password"), text: $imapPassword,
                                 prompt: Text(hasSavedImapSecret ? macDataCenterText("mac.data_sources.form.imap_password_saved", "Saved in encrypted Vault (leave blank to keep)") : "xxxx xxxx xxxx xxxx"))

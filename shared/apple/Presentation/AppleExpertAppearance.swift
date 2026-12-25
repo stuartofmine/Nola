@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Device-local Apple presentation contract. No execution or permission authority.
 import SwiftUI
+import ImageIO
+import UniformTypeIdentifiers
 #if canImport(AppKit)
 import AppKit
 #elseif canImport(UIKit)
@@ -111,36 +113,152 @@ nonisolated struct AppleBotReplyIdentity: Hashable, Sendable {
     }
 }
 
-private enum AppleBotAvatarImageCache {
-    #if canImport(AppKit)
-    nonisolated(unsafe) static let cache = NSCache<NSString, NSImage>()
-    static func image(for dataURL: String?) -> NSImage? {
-        guard let dataURL = dataURL?.trimmingCharacters(in: .whitespacesAndNewlines),
-              dataURL.hasPrefix("data:image/"),
-              let comma = dataURL.firstIndex(of: ",") else { return nil }
-        let key = dataURL as NSString
-        if let cached = cache.object(forKey: key) { return cached }
-        let b64 = String(dataURL[dataURL.index(after: comma)...])
-        guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
-              let img = NSImage(data: data) else { return nil }
-        cache.setObject(img, forKey: key)
-        return img
+/// UTF-8 comparison is normally a pointer/length check for an unchanged Swift string.
+/// A reused id (including two hosts with the same Bot id) never authorizes a cache hit.
+nonisolated struct AppleInlineImage: Equatable, Sendable {
+    enum Kind: Sendable { case avatar, attachment }
+
+    let kind: Kind
+    let id: String
+    let encoded: String
+
+    private var cache: Storage { kind == .avatar ? Self.avatars : Self.attachments }
+    private static let avatars = Storage()
+    private static let attachments = Storage()
+    private static let decoder = Decoder()
+
+    nonisolated final class Loaded: Sendable {
+        let source: AppleInlineImage
+        let image: CGImage?
+
+        init(source: AppleInlineImage, image: CGImage?) {
+            self.source = source
+            self.image = image
+        }
     }
-    #elseif canImport(UIKit)
-    nonisolated(unsafe) static let cache = NSCache<NSString, UIImage>()
-    static func image(for dataURL: String?) -> UIImage? {
-        guard let dataURL = dataURL?.trimmingCharacters(in: .whitespacesAndNewlines),
-              dataURL.hasPrefix("data:image/"),
-              let comma = dataURL.firstIndex(of: ",") else { return nil }
-        let key = dataURL as NSString
-        if let cached = cache.object(forKey: key) { return cached }
-        let b64 = String(dataURL[dataURL.index(after: comma)...])
-        guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
-              let img = UIImage(data: data) else { return nil }
-        cache.setObject(img, forKey: key)
-        return img
+
+    // NSCache permits concurrent reads. The decoder actor serializes misses so
+    // rows appearing together decode a shared avatar only once.
+    private final class Storage: @unchecked Sendable {
+        let values = NSCache<NSString, Loaded>()
+
+        init() {
+            values.countLimit = 64
+            values.totalCostLimit = 12 * 1024 * 1024
+        }
+    }
+
+    func cached() -> Loaded? {
+        guard let hit = cache.values.object(forKey: id as NSString), hit.source == self else { return nil }
+        return hit
+    }
+
+    func load() async -> Loaded? {
+        if let hit = cached() { return hit }
+        return await Self.decoder.decode(self)
+    }
+
+    private actor Decoder {
+        func decode(_ source: AppleInlineImage) -> Loaded? {
+            guard !Task.isCancelled else { return nil }
+            if let hit = source.cached() { return hit }
+            let image = source.decodeImage()
+            guard !Task.isCancelled else { return nil }
+            let result = Loaded(source: source, image: image)
+            let bytes = image.map { $0.bytesPerRow * $0.height } ?? 0
+            let cost = source.encoded.utf8.count + bytes
+            if cost <= source.cache.values.totalCostLimit {
+                source.cache.values.setObject(result, forKey: source.id as NSString, cost: cost)
+            }
+            return result
+        }
+    }
+
+    private func decodeImage() -> CGImage? {
+        let base64: String
+        let size: Int
+        switch kind {
+        case .avatar:
+            guard encoded.utf8.count <= 512 * 1024, encoded.hasPrefix("data:image/"),
+                  let comma = encoded.firstIndex(of: ","), encoded[..<comma].hasSuffix(";base64") else { return nil }
+            base64 = String(encoded[encoded.index(after: comma)...])
+            size = 200
+        case .attachment:
+            base64 = encoded
+            size = 96
+        }
+        guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else { return nil }
+        return Self.thumbnail(data: data, maxPixels: size)
+    }
+
+    static func thumbnail(data: Data, maxPixels: Int) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+        else { return nil }
+        return thumbnail(source: source, maxPixels: maxPixels)
+    }
+
+    private static func thumbnail(source: CGImageSource, maxPixels: Int) -> CGImage? {
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels
+        ] as CFDictionary
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options)
+    }
+
+    #if os(macOS)
+    static func avatarDataURL(file: URL) -> String? {
+        guard file.isFileURL,
+              let attributes = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              attributes.isRegularFile == true, attributes.isSymbolicLink != true,
+              let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = thumbnail(source: source, maxPixels: 1600) else { return nil }
+        let side = 200
+        guard let context = CGContext(
+            data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return nil }
+        let rect = CGRect(x: 0, y: 0, width: side, height: side)
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(rect)
+        context.interpolationQuality = .high
+        let scale = CGFloat(side) / CGFloat(min(image.width, image.height))
+        let width = CGFloat(image.width) * scale
+        let height = CGFloat(image.height) * scale
+        context.draw(image, in: CGRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height))
+        let data = NSMutableData()
+        guard let result = context.makeImage(),
+              let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)
+        else { return nil }
+        CGImageDestinationAddImage(destination, result, [kCGImageDestinationLossyCompressionQuality: 0.84] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return "data:image/jpeg;base64," + (data as Data).base64EncodedString()
     }
     #endif
+}
+
+struct AppleInlineThumbnail<Content: View, Placeholder: View>: View {
+    let source: AppleInlineImage
+    @ViewBuilder var content: (Image) -> Content
+    @ViewBuilder var placeholder: () -> Placeholder
+    @State private var loaded: AppleInlineImage.Loaded?
+
+    var body: some View {
+        let result = loaded?.source == source ? loaded : source.cached()
+        Group {
+            if let image = result?.image {
+                content(Image(decorative: image, scale: 1, orientation: .up))
+            } else {
+                placeholder()
+            }
+        }
+        .task(id: source) {
+            guard loaded?.source != source else { return }
+            let value = await source.load()
+            if !Task.isCancelled { loaded = value }
+        }
+    }
 }
 
 struct AppleBotAvatarBadge: View {
@@ -151,29 +269,18 @@ struct AppleBotAvatarBadge: View {
     var body: some View {
         let accent = bot.bubbleColor.accent(colorScheme)
         ZStack {
-            #if canImport(AppKit)
-            if let nsImage = AppleBotAvatarImageCache.image(for: bot.avatarImage) {
-                Image(nsImage: nsImage)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: size, height: size)
-                    .clipShape(Circle())
+            if let data = bot.avatarImage, !data.isEmpty {
+                AppleInlineThumbnail(source: .init(kind: .avatar, id: bot.id, encoded: data)) { image in
+                    image.resizable()
+                        .scaledToFill()
+                        .frame(width: size, height: size)
+                        .clipShape(Circle())
+                } placeholder: {
+                    fallbackBadge(accent: accent)
+                }
             } else {
                 fallbackBadge(accent: accent)
             }
-            #elseif canImport(UIKit)
-            if let uiImage = AppleBotAvatarImageCache.image(for: bot.avatarImage) {
-                Image(uiImage: uiImage)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: size, height: size)
-                    .clipShape(Circle())
-            } else {
-                fallbackBadge(accent: accent)
-            }
-            #else
-            fallbackBadge(accent: accent)
-            #endif
         }
         .frame(width: size, height: size)
         .overlay(

@@ -6,46 +6,7 @@ enum IOSConversationInspectorPane: String, Identifiable {
     var id: String { rawValue }
 }
 
-nonisolated struct IOSInspectorProgressFacts: Decodable, Sendable {
-    struct GoalProjection: Decodable, Sendable {
-        struct Goal: Decodable, Sendable {
-            struct Requirement: Decodable, Identifiable, Sendable { let id, description, status: String }
-            struct Work: Decodable, Sendable {
-                struct Entry: Decodable, Identifiable, Sendable { let id, content: String; let progress, supersedes: String? }
-                let entries: [Entry]
-                var current: [Entry] {
-                    let replaced = Set(entries.compactMap(\.supersedes))
-                    return entries.filter { !replaced.contains($0.id) }
-                }
-            }
-            let id, objective, status: String
-            let constraints: [String]?
-            let next_wake_at_epoch_ms: Int64?
-            let requirements: [String: Requirement]
-            let work: Work
-
-            var unlistedConstraints: [String] {
-                var shown = Set(requirements.values.map { $0.description.trimmingCharacters(in: .whitespacesAndNewlines) })
-                return (constraints ?? []).filter {
-                    let text = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return !text.isEmpty && shown.insert(text).inserted
-                }
-            }
-        }
-        let active: Goal?
-        let control_token: String?
-        let can_pause, can_resume, can_cancel: Bool
-        let applied_operations: [String: AppleGoalOperation]
-    }
-    struct Plan: Decodable, Sendable {
-        struct Todo: Decodable, Identifiable, Sendable { let id, content, status: String }
-        let conversation_id: String
-        let todos: [Todo]
-    }
-    let conversation_id: String
-    let goal_projection: GoalProjection?
-    let task_projection: AgentCoreTaskProjection?
-}
+typealias IOSInspectorProgressFacts = AppleInspectorProgress
 
 nonisolated struct IOSInspectorProgressSnapshot: Sendable {
     var supportsGoalControl = false
@@ -55,58 +16,31 @@ nonisolated struct IOSInspectorProgressSnapshot: Sendable {
     let facts: IOSInspectorProgressFacts?
     let plan: IOSInspectorProgressFacts.Plan?
 
-    static func applyingGoalObservation(_ observation: AgentCoreJSONValue, to session: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
-        guard case .object(var fields) = session, case .object(var goal) = fields["goal_projection"] else { return session }
-        let controls: [String: AgentCoreJSONValue]
-        if case .object(let value) = observation {
-            guard case .object(let active) = goal["active"], active["id"] == value["goal_id"] else { throw IOSApplicationRuntimeError.invalidResponse }
-            controls = value
-        } else if observation == .null, goal["active"] == nil {
-            controls = [:]
-        } else {
+    static func decode(_ value: AgentCoreJSONValue, sourceHostID: String?, conversationID: String) throws -> Self {
+        guard case .object(let fields) = value, sourceHostID?.isEmpty != true else {
             throw IOSApplicationRuntimeError.invalidResponse
         }
-        for key in ["can_pause", "can_resume", "can_cancel"] {
-            if controls.isEmpty { goal[key] = .bool(false) }
-            else {
-                guard let value = controls[key], case .bool = value else { throw IOSApplicationRuntimeError.invalidResponse }
-                goal[key] = value
-            }
-        }
-        goal["control_token"] = controls["control_token"] ?? .null
-        fields["goal_projection"] = .object(goal)
-        return .object(fields)
-    }
-
-    static func remote(_ value: AgentCoreJSONValue, sourceHostID: String, conversationID: String) throws -> Self {
-        guard !sourceHostID.isEmpty, !conversationID.isEmpty,
-              case .object(let fields) = value,
-              Set(fields.keys) == ["source_host_id", "conversation_id", "goal_projection", "plan"],
-              fields["source_host_id"] == .string(sourceHostID),
-              fields["conversation_id"] == .string(conversationID),
-              let goal = fields["goal_projection"], let planValue = fields["plan"] else {
+        let base: Set<String> = ["conversation_id", "goal_projection", "plan"]
+        let required = sourceHostID == nil ? base : base.union(["source_host_id"])
+        let keys = Set(fields.keys)
+        guard keys == required || keys == required.union(["task_projection"]) else {
             throw IOSApplicationRuntimeError.invalidResponse
         }
-        let projection = try AppleJSONCodec.decoder.decode(IOSInspectorProgressFacts.GoalProjection?.self, from: AppleJSONCodec.encoder.encode(goal))
-        let plan = try AppleJSONCodec.decoder.decode(IOSInspectorProgressFacts.Plan?.self, from: AppleJSONCodec.encoder.encode(planValue))
-        guard plan.map({ $0.conversation_id == conversationID }) ?? true else { throw IOSApplicationRuntimeError.invalidResponse }
-        return Self(facts: .init(conversation_id: conversationID, goal_projection: projection, task_projection: nil), plan: plan)
+        let projection = try AppleJSONCodec.decoder.decode(AppleInspectorProgress.self, from: AppleJSONCodec.encoder.encode(value))
+        guard projection.matches(owner: conversationID, host: sourceHostID) else { throw IOSApplicationRuntimeError.invalidResponse }
+        return Self(facts: projection, plan: projection.plan)
     }
 }
 
-@MainActor
-private enum IOSInspectorProgressCache {
-    struct Entry {
-        let facts: IOSInspectorProgressFacts?
-        let plan: IOSInspectorProgressFacts.Plan?
-        let supportsGoalControl: Bool
-    }
-    static var byConversationID: [String: Entry] = [:]
+struct IOSInspectorDisplayEntry {
+    let facts: IOSInspectorProgressFacts?
+    let plan: IOSInspectorProgressFacts.Plan?
 }
 
 struct IOSConversationInspector: View {
     let pane: IOSConversationInspectorPane
     let conversationID: String?
+    let displayCache: AppleInspectorDisplayCache<IOSInspectorDisplayEntry>
     let loadProgress: @MainActor (String) async throws -> IOSInspectorProgressSnapshot
     var submitGoalControl: (@MainActor (String, AppleGoalControl?) async throws -> Bool)? = nil
     var discardGoalControl: (@MainActor (String) async throws -> Void)? = nil
@@ -115,6 +49,7 @@ struct IOSConversationInspector: View {
     var initialObjective: String = ""
     var embeddedInNavigationStack: Bool = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var facts: IOSInspectorProgressFacts?
     @State private var plan: IOSInspectorProgressFacts.Plan?
     @State private var loadedOwner: String?
@@ -126,7 +61,16 @@ struct IOSConversationInspector: View {
     @State private var pendingGoalControl: AppleGoalControlIntent?
     @State private var goalControlNotice: String?
     @State private var sendingGoalControl = false
-    private enum GoalSheet: String, Identifiable { case start, schedule; var id: String { rawValue } }
+    private enum GoalSheet: Identifiable {
+        case start
+        case schedule(owner: String, goalID: String, token: String)
+        var id: String {
+            switch self {
+            case .start: "start"
+            case .schedule: "schedule"
+            }
+        }
+    }
     @State private var activeGoalSheet: GoalSheet?
     @State private var goalObjective = ""
     @State private var goalConstraints = ""
@@ -137,22 +81,24 @@ struct IOSConversationInspector: View {
 
     init(
         pane: IOSConversationInspectorPane, conversationID: String?,
+        displayCache: AppleInspectorDisplayCache<IOSInspectorDisplayEntry>,
         loadProgress: @escaping @MainActor (String) async throws -> IOSInspectorProgressSnapshot,
         submitGoalControl: (@MainActor (String, AppleGoalControl?) async throws -> Bool)? = nil,
         discardGoalControl: (@MainActor (String) async throws -> Void)? = nil,
         documents: [UserUploadedContextItem], processingState: ChatProcessingState,
         initialObjective: String = "", embeddedInNavigationStack: Bool = false
     ) {
+        self.displayCache = displayCache
         self.pane = pane; self.conversationID = conversationID; self.loadProgress = loadProgress
         self.submitGoalControl = submitGoalControl; self.discardGoalControl = discardGoalControl
         self.documents = documents; self.processingState = processingState
         self.initialObjective = initialObjective; self.embeddedInNavigationStack = embeddedInNavigationStack
-        let cached = conversationID.flatMap { IOSInspectorProgressCache.byConversationID[$0] }
+        let cached = conversationID.flatMap { displayCache[$0] }
         _facts = State(initialValue: cached?.facts)
         _plan = State(initialValue: cached?.plan)
         _loadedOwner = State(initialValue: cached != nil ? conversationID : nil)
         _loading = State(initialValue: cached == nil)
-        _supportsGoalControl = State(initialValue: cached?.supportsGoalControl ?? false)
+        _supportsGoalControl = State(initialValue: false)
     }
 
     private var inspectorContent: some View {
@@ -226,7 +172,10 @@ struct IOSConversationInspector: View {
                             status(processingState.blocksInput ? "running" : "idle")
                         }
                     }
-                    if pane == .goals && supportsGoalControl && submitGoalControl != nil { goalControls }
+                    let currentTasks = facts?.task_projection?.items(for: conversationID ?? "") ?? []
+                    if pane == .goals, facts?.goal_projection?.active == nil, supportsGoalControl, submitGoalControl != nil {
+                        Section { goalControls }
+                    }
                     if pane == .goals, let goal = facts?.goal_projection?.active {
                         Section(goalText("goal.section.goal", "Goal")) {
                             VStack(alignment: .leading, spacing: 8) { Text(goal.objective).font(.headline); status(goal.status) }
@@ -236,12 +185,14 @@ struct IOSConversationInspector: View {
                                 }
                                 .font(.caption).foregroundStyle(.secondary)
                             }
-                            if ["paused", "needs_user"].contains(goal.status) {
-                                Text(goalText("goal.paused_reply_hint", "Paused for your input. Send a reply in chat or tap Continue."))
-                                    .font(.caption).foregroundStyle(.secondary)
+                            if goal.status == "paused", supportsGoalControl, submitGoalControl != nil,
+                               facts?.goal_projection?.can_resume == true, pendingGoalControl == nil {
+                                Text(goalText("goal.feedback.paused", "Select Continue when you’re ready."))
+                                    .font(.subheadline).foregroundStyle(.secondary)
                             }
+                            if supportsGoalControl && submitGoalControl != nil { goalControls }
                         }
-                        let constraints = goal.unlistedConstraints
+                        let constraints = goal.constraintsOutsideRequirements
                         if !constraints.isEmpty {
                             Section(goalText("goal.constraints", "Constraints")) {
                                 ForEach(constraints.indices, id: \.self) { Text(verbatim: constraints[$0]).accessibilityIdentifier("goal.constraint.\($0)") }
@@ -272,7 +223,7 @@ struct IOSConversationInspector: View {
                         }
                         if !currentTasks.isEmpty {
                             Section(goalText("inspector.section.tasks", "Tasks")) {
-                                ForEach(currentTasks) { inspectorStatusRow(title: taskDisplayTitle($0), state: $0.state.rawValue) }
+                                ForEach(currentTasks) { inspectorStatusRow(title: taskDisplayTitle($0), state: $0.state) }
                             }
                         }
                     }
@@ -306,13 +257,16 @@ struct IOSConversationInspector: View {
         Group {
             if embeddedInNavigationStack { inspectorContent } else { NavigationStack { inspectorContent } }
         }
-        .task(id: "\(conversationID ?? ""):\(retry)") {
+        .task(id: "\(conversationID ?? ""):\(pane.rawValue):\(scenePhase):\(sendingGoalControl):\(retry)") {
             if loadedOwner != conversationID {
-                let cached = conversationID.flatMap { IOSInspectorProgressCache.byConversationID[$0] }
-                facts = cached?.facts; plan = cached?.plan; supportsGoalControl = cached?.supportsGoalControl ?? false
+                let cached = conversationID.flatMap { displayCache[$0] }
+                facts = cached?.facts; plan = cached?.plan; supportsGoalControl = false
+                appliedInitialObjective = false
                 pendingGoalControl = nil; goalControlNotice = nil; sendingGoalControl = false
                 activeGoalSheet = nil; goalObjective = ""; goalConstraints = ""; goalToCancel = nil
             }
+            guard !sendingGoalControl else { return }
+            if scenePhase != .active && loadedOwner == conversationID && supportsGoalControl { return }
             loadedOwner = conversationID; loading = (facts == nil && plan == nil); failed = false
             guard pane != .resources, let owner = conversationID else { loading = false; return }
             repeat {
@@ -321,10 +275,15 @@ struct IOSConversationInspector: View {
                     guard !Task.isCancelled, conversationID == owner else { return }
                     guard result.facts.map({ $0.conversation_id == owner }) ?? true,
                           result.plan.map({ $0.conversation_id == owner }) ?? true else { throw IOSApplicationRuntimeError.invalidResponse }
-                    facts = result.facts; plan = result.plan; loading = false; failed = false
+                    if facts != result.facts { facts = result.facts }
+                    if plan != result.plan { plan = result.plan }
+                    loading = false; failed = false
                     supportsGoalControl = result.supportsGoalControl
-                    IOSInspectorProgressCache.byConversationID[owner] = .init(facts: result.facts, plan: result.plan, supportsGoalControl: result.supportsGoalControl)
-                    if pendingGoalControl?.control.action == .start, result.pendingGoalControl == nil, result.goalControlNotice == nil { goalObjective = "" }
+                    displayCache[owner] = .init(facts: result.facts, plan: result.plan)
+                    if let pending = pendingGoalControl, result.pendingGoalControl == nil, result.goalControlNotice == nil {
+                        goalControlNotice = nil
+                        if pending.control.action == .start { goalObjective = ""; goalConstraints = "" }
+                    }
                     pendingGoalControl = result.pendingGoalControl
                     if !appliedInitialObjective {
                         appliedInitialObjective = true
@@ -339,18 +298,22 @@ struct IOSConversationInspector: View {
                         if goalConstraints.isEmpty { goalConstraints = draft.constraints.joined(separator: "\n") }
                     }
                     if let notice = result.goalControlNotice { goalControlNotice = notice }
-                    else if result.pendingGoalControl == nil { goalControlNotice = nil }
                 } catch {
                     guard !Task.isCancelled, conversationID == owner else { return }
+                    supportsGoalControl = false
                     failed = true; loading = false; return
                 }
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                guard scenePhase == .active else { return }
+                let hasTasks = facts?.task_projection?.tasks.values.contains(where: \.isActive) ?? false
+                let active = processingState.blocksInput || hasTasks || pendingGoalControl != nil
+                    || ["running", "pending"].contains(facts?.goal_projection?.active?.status ?? "")
+                do { try await Task.sleep(for: .seconds(active ? 3 : 15)) } catch { return }
             } while !Task.isCancelled
         }
     }
 
     @ViewBuilder private var goalControls: some View {
-        Section {
+        Group {
             if let notice = goalControlNotice { Text(notice).font(.caption).foregroundStyle(.secondary) }
             if pendingGoalControl != nil {
                 Text(goalText("goal.pending", "Waiting for Host confirmation"))
@@ -363,7 +326,7 @@ struct IOSConversationInspector: View {
                             .buttonStyle(.borderless).frame(minHeight: 44).disabled(sendingGoalControl)
                     }
                 }
-            } else if let projection = facts?.goal_projection, projection.can_pause || projection.can_resume || projection.can_cancel {
+            } else if let projection = facts?.goal_projection, projection.hasControls {
                 HStack {
                     if projection.can_pause {
                         Button(goalText("goal.pause", "Pause")) { sendObservedGoalControl(.pause) }.buttonStyle(.borderless).frame(minHeight: 44)
@@ -373,7 +336,12 @@ struct IOSConversationInspector: View {
                     }
                     Spacer()
                     Menu {
-                        Button(goalText("goal.schedule", "Schedule continuation")) { activeGoalSheet = .schedule }
+                        if let owner = conversationID, let goal = projection.active, let token = projection.control_token, projection.can_cancel {
+                            Button(goalText("goal.schedule", "Schedule continuation")) {
+                                if goalWake <= Date() { goalWake = Date().addingTimeInterval(3600) }
+                                activeGoalSheet = .schedule(owner: owner, goalID: goal.id, token: token)
+                            }
+                        }
                         if projection.can_cancel {
                             Button(goalText("goal.cancel", "Cancel Goal"), role: .destructive) {
                                 if let goal = projection.active, let token = projection.control_token {
@@ -387,7 +355,7 @@ struct IOSConversationInspector: View {
                     }
                     .buttonStyle(.borderless)
                 }
-                .disabled(sendingGoalControl || facts?.goal_projection?.control_token == nil)
+                .disabled(sendingGoalControl)
             } else if canStartNewGoal {
                 Button(goalText("goal.start", "Start a Goal")) { activeGoalSheet = .start }.disabled(sendingGoalControl)
             }
@@ -412,7 +380,10 @@ struct IOSConversationInspector: View {
                             TextField(goalText("goal.objective", "What should this Goal achieve?"), text: $goalObjective, axis: .vertical).lineLimit(3...8).focused($goalObjectiveFocused)
                             TextField(goalText("goal.optional_constraints", "Constraints (optional)"), text: $goalConstraints, axis: .vertical).lineLimit(2...5)
                             Text(goalText("goal.example", "Example: review the CLI, fix interaction issues, and run tests.")).font(.callout).foregroundStyle(.secondary)
-                            Text(goalText("goal.model_note", "Uses this conversation’s selected model and current tool permissions.")).font(.caption).foregroundStyle(.secondary)
+                            Text(facts?.source_host_id == nil
+                                 ? goalText("goal.model_note", "Uses this conversation’s selected model and current tool permissions.")
+                                 : goalText("goal.feedback.host_model", "Uses the model and tool permissions set on the host."))
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                         .listRowBackground(DesignTokens.surfaceColor)
                     }
@@ -433,10 +404,17 @@ struct IOSConversationInspector: View {
                     }
                 }
                 .toggleStyle(NolaSwitchToggleStyle())
-            case .schedule:
+            case .schedule(let owner, let goalID, let token):
                 NavigationStack {
                     Form {
-                        DatePicker(goalText("goal.wake", "Continue at"), selection: $goalWake, in: Date()...).listRowBackground(DesignTokens.cardBackgroundColor)
+                        Section {
+                            DatePicker(goalText("goal.wake", "Continue at"), selection: $goalWake, in: Date()...)
+                                .listRowBackground(DesignTokens.cardBackgroundColor)
+                        } footer: {
+                            if facts?.source_host_id == nil {
+                                Text("goal.feedback.foreground", tableName: "ConversationInspector")
+                            }
+                        }
                     }
                     .nolaGroupedSurface()
                     .navigationTitle(goalText("goal.schedule", "Schedule continuation"))
@@ -445,8 +423,15 @@ struct IOSConversationInspector: View {
                         ToolbarItem(placement: .confirmationAction) {
                             Button(goalText("goal.schedule_action", "Schedule")) {
                                 activeGoalSheet = nil
-                                sendObservedGoalControl(.schedule, wake: Int64(goalWake.timeIntervalSince1970 * 1_000))
+                                guard conversationID == owner, loadedOwner == owner else { return }
+                                guard facts?.goal_projection?.active?.id == goalID, facts?.goal_projection?.control_token == token else {
+                                    goalControlNotice = goalText("goal.feedback.conflict", "The goal changed. Check its status and try again.")
+                                    return
+                                }
+                                sendGoalControl(.init(action: .schedule, expectedGoalId: goalID, expectedControlToken: token,
+                                                      wakeAtEpochMs: Int64(goalWake.timeIntervalSince1970 * 1_000)))
                             }
+                            .disabled(sendingGoalControl || goalWake <= Date())
                         }
                     }
                 }
@@ -455,13 +440,13 @@ struct IOSConversationInspector: View {
         }
     }
 
-    private func sendObservedGoalControl(_ action: AppleGoalControl.Action, wake: Int64? = nil) {
+    private func sendObservedGoalControl(_ action: AppleGoalControl.Action) {
         guard let projection = facts?.goal_projection, let goal = projection.active, let token = projection.control_token else { return }
-        sendGoalControl(AppleGoalControl(action: action, expectedGoalId: goal.id, expectedControlToken: token, wakeAtEpochMs: wake))
+        sendGoalControl(AppleGoalControl(action: action, expectedGoalId: goal.id, expectedControlToken: token))
     }
 
     private func sendGoalControl(_ control: AppleGoalControl?) {
-        guard !sendingGoalControl, let owner = conversationID, let submitGoalControl else { return }
+        guard !sendingGoalControl, let owner = conversationID, loadedOwner == owner, supportsGoalControl, let submitGoalControl else { return }
         sendingGoalControl = true; goalControlNotice = nil
         Task { @MainActor in
             do {
@@ -478,7 +463,7 @@ struct IOSConversationInspector: View {
     }
 
     private func discardPendingControl() {
-        guard !sendingGoalControl, let owner = conversationID, let discardGoalControl else { return }
+        guard !sendingGoalControl, let owner = conversationID, loadedOwner == owner, supportsGoalControl, let discardGoalControl else { return }
         sendingGoalControl = true; goalControlNotice = nil
         Task { @MainActor in
             defer { if loadedOwner == owner && conversationID == owner { sendingGoalControl = false; retry += 1 } }
@@ -493,15 +478,13 @@ struct IOSConversationInspector: View {
         }
     }
 
-    private var canStartNewGoal: Bool {
-        guard let goal = facts?.goal_projection?.active else { return true }
-        return ["completed", "failed", "cancelled"].contains(goal.status)
-    }
+    private var canStartNewGoal: Bool { facts?.goal_projection?.canStart ?? true }
 
-    private func taskDisplayTitle(_ task: AgentCoreTaskHandle) -> String {
-        if let step = task.currentStep?.trimmingCharacters(in: .whitespacesAndNewlines), !step.isEmpty { return step }
-        if let custom = task.lineage?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty { return custom }
-        switch task.kind {
+    private func taskDisplayTitle(_ task: AppleInspectorTaskList.Item) -> String {
+        for candidate in [task.current_step, task.title, task.lineage?.title] {
+            if let text = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { return text }
+        }
+        switch AgentCoreTaskKind(rawValue: task.kind ?? "") ?? .tool {
         case .agent: return NSLocalizedString("chat.task.agent", value: "Background agent", comment: "Core task kind")
         case .tool: return NSLocalizedString("chat.task.tool", value: "Background tool", comment: "Core task kind")
         case .skill: return NSLocalizedString("chat.task.skill", value: "Skill task", comment: "Core task kind")
@@ -511,11 +494,6 @@ struct IOSConversationInspector: View {
 
     private func goalText(_ key: String, _ fallback: String) -> String {
         NSLocalizedString(key, tableName: "ConversationInspector", value: fallback, comment: "Goal control")
-    }
-
-    private var currentTasks: [AgentCoreTaskHandle] {
-        guard let projection = facts?.task_projection else { return [] }
-        return projection.order.compactMap { projection.tasks[$0] }.filter { $0.ownerSessionId == conversationID }
     }
 
     private func inspectorStatusRow(title: String, state: String) -> some View {

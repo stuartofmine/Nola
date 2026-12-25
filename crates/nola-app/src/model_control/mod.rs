@@ -5,6 +5,7 @@
 pub mod chatgpt_plan;
 pub(crate) mod connections;
 pub(crate) mod discovery;
+pub(crate) mod edit;
 pub(crate) mod endpoint;
 pub mod local;
 pub mod remote;

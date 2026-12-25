@@ -279,7 +279,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             "sessions" | "session" => handle_sessions_cmd(&store, &suite, rest, opts.json_mode),
             "web" => crate::web_server::run_web_server(store, suite, rest, opts.json_mode),
             "tui" => crate::tui::run_tui(store, suite, &workspace, tui_launch_opts(&db_path, &opts)),
-            "model" => handle_model_cmd(&store, &workspace, rest),
+            "model" => handle_model_cmd(&store, &workspace, rest, TuiLocale::from_env_or_override(opts.lang.as_deref(), None)),
             "channel" | "channels" => channel_cmd::handle_channel_cmd(&store, &suite, &db_path, &workspace, rest),
             "model-import-bridge" => handle_model_import_bridge_cmd(&store, &suite, rest),
             "model-siwc-bridge" => handle_model_siwc_bridge_cmd(&store, &db_path, rest),

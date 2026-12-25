@@ -133,7 +133,7 @@ struct MacThinkingProcessRow: View {
             let base: String
             if let runningTool = runningToolTrace {
                 let realTitle = runningTool.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                base = (!realTitle.isEmpty && realTitle.caseInsensitiveCompare(runningTool.capabilityID ?? "") != .orderedSame) ? realTitle : collapsedTitle
+                base = (!realTitle.isEmpty && realTitle.caseInsensitiveCompare(runningTool.capabilityID) != .orderedSame) ? realTitle : collapsedTitle
             } else { base = String(localized: "Thinking") }
             let elapsed = max(0, Int(now.timeIntervalSince(thinkingStartedAt ?? now)))
             return elapsed >= 1 ? "\(base) · \(elapsed)s" : base

@@ -242,6 +242,9 @@ final class MacRealWorkflowExpertsRecoveryLifecycleE2ETests: XCTestCase {
         let initialSequence = model.selectedMessages.last?.journalReference?.cursor.sequence
         var revisions = Set<String>()
         var intervals = [Double]()
+        var wheelWork = [Double]()
+        var displayWork = [Double]()
+        var wakeDelay = [Double]()
         var last = ProcessInfo.processInfo.systemUptime
         for frame in 0...120 {
             let delta: Int32 = frame == 120 ? 0 : (frame % 40 < 24 ? 8 : -6)
@@ -252,19 +255,31 @@ final class MacRealWorkflowExpertsRecoveryLifecycleE2ETests: XCTestCase {
             event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: Double(delta))
             event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
             event.setIntegerValueField(.scrollWheelEventScrollPhase, value: frame == 0 ? 1 : frame == 120 ? 4 : 2)
+            let wheelStart = ProcessInfo.processInfo.systemUptime
             scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
             // Drive the clip view deterministically even in an occluded test window.
             let origin = scroll.contentView.bounds.origin
             scroll.contentView.scroll(to: NSPoint(x: origin.x, y: origin.y - CGFloat(delta)))
             scroll.reflectScrolledClipView(scroll.contentView)
+            let drawStart = ProcessInfo.processInfo.systemUptime
             window.displayIfNeeded()
+            let sleepStart = ProcessInfo.processInfo.systemUptime
             try await Task.sleep(for: .milliseconds(16))
+            wheelWork.append(1000 * (drawStart - wheelStart))
+            displayWork.append(1000 * (sleepStart - drawStart))
+            wakeDelay.append(max(0, 1000 * (ProcessInfo.processInfo.systemUptime - sleepStart) - 16))
             if let sequence = model.selectedMessages.last?.journalReference?.cursor.sequence { revisions.insert(sequence) }
             if MacTranscriptScrollActivity.isScrolling { scrollingFrames += 1 }
             distance = max(distance, abs(scroll.documentVisibleRect.minY - start))
             let now = ProcessInfo.processInfo.systemUptime
             intervals.append((now - last) * 1000)
             last = now
+        }
+        // This measures the work triggered by a real scroll plus main actor
+        // availability. A timed sleep is not a measurement of display FPS.
+        for (label, samples) in [("wheel", wheelWork), ("display", displayWork), ("wake_delay", wakeDelay)] {
+            let sorted = samples.sorted()
+            print("SCROLL_WORK stage=\(label) p50_ms=\(sorted[60]) p95_ms=\(sorted[114]) max_ms=\(sorted[120])")
         }
         print("SCROLL revisions=\(revisions.count) start=\(start) distance=\(distance) active=\(scrollingFrames) samples=\(intervals.count) p95_ms=\(intervals.sorted()[114]) max_ms=\(intervals.max() ?? 0) over33=\(intervals.filter { $0 > 33 }.count)")
         XCTAssertNotEqual(initialSequence, model.selectedMessages.last?.journalReference?.cursor.sequence)

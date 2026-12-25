@@ -4,7 +4,7 @@
 //! `needs_user` pause/resume transitions, and autonomous background polling via
 //! `spawn_background_goal_worker`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -46,17 +46,59 @@ impl GoalWorker {
         lease_ms: i64,
         now: i64,
     ) -> Result<Option<GoalRecord>, String> {
-        store
-            .update_module_record(KIND_GOAL, goal_id, |goal: &mut GoalRecord| {
-                if !Self::is_runnable(goal, now) {
-                    return false;
+        Self::acquire(store, goal_id, lease_ms, now, None, None)
+            .map(|acquired| acquired.map(|(goal, _)| goal))
+    }
+
+    fn acquire(
+        store: &Store, id: &str, lease_ms: i64, now: i64, device: Option<(&str, &str, i64)>,
+        expected_workspace: Option<&Path>,
+    ) -> Result<Option<(GoalRecord, Vec<String>)>, String> {
+        store.with_write_tx(|tx| {
+            let view = tx.snapshot();
+            let binding = if let Some((owner, token, _)) = device {
+                let Some(binding) = view.get_kv(&format!("conv_goal:{owner}"))? else { return Ok(None) };
+                if token.is_empty() || binding["control_token"] != token || binding["execution_driver"] != "device"
+                    || !view.goal_belongs_to(owner, id, &binding)? || tx.conversation_deleted(owner)?
+                    || view.conversation_source_owner(owner)? != nola_store::db::ConversationSourceOwner::Local {
+                    return Ok(None);
                 }
-                goal.status = GoalStatus::Running;
-                goal.lease_until_ms = Some(now.saturating_add(lease_ms.max(1_000)));
-                goal.updated_at_ms = now;
-                true
-            })
-            .map_err(|e| e.to_string())
+                Some(binding)
+            } else if let Some((owner, binding)) = view.goal_binding(id)? {
+                if binding["execution_driver"] == "device"
+                    || view.conversation_source_owner(&owner)? != nola_store::db::ConversationSourceOwner::Local
+                    || tx.conversation_deleted(&owner)? {
+                    return Ok(None);
+                }
+                Some(binding)
+            } else { None };
+            let constraints = binding.as_ref().and_then(|b| b["constraints"].as_array())
+                .into_iter().flatten().filter_map(|value| value.as_str().map(str::to_owned)).collect();
+            let Some(mut goal) = view.get_module_record::<GoalRecord>(KIND_GOAL, id)? else { return Ok(None) };
+            if goal.id != id || !Self::is_runnable(&goal, now)
+                || device.is_some_and(|(_, _, stamp)| goal.updated_at_ms != stamp)
+                || expected_workspace.is_some_and(|root| {
+                    let saved = Path::new(&goal.workspace_root);
+                    // A foreground Host supplies the resolved tool root. Published goals
+                    // may still use its original spelling (e.g. /var vs /private/var).
+                    if root == saved { return !root.is_dir(); }
+                    if device.is_none() || !root.is_absolute() || !saved.is_absolute() { return true; }
+                    match (nola_tools::canonicalize_clean(root), nola_tools::canonicalize_clean(saved)) {
+                        (Ok(a), Ok(b)) => a != b || !a.is_dir(),
+                        _ => true,
+                    }
+                }) {
+                return Ok(None);
+            }
+            // A pause and a new acquisition can occur within a single millisecond.
+            // Do not reuse the deadline that identifies the previous lease.
+            let stamp = now.max(goal.updated_at_ms.saturating_add(1));
+            goal.status = GoalStatus::Running;
+            goal.lease_until_ms = Some(stamp.saturating_add(lease_ms.max(1_000)));
+            goal.updated_at_ms = stamp;
+            tx.put_module_record(KIND_GOAL, id, &goal)?;
+            Ok(Some((goal, constraints)))
+        }).map_err(|e| e.to_string())
     }
 
     fn is_runnable(goal: &GoalRecord, now: i64) -> bool {
@@ -98,8 +140,9 @@ impl GoalWorker {
                 {
                     return false;
                 }
-                goal.lease_until_ms = Some(now.saturating_add(lease_ms.max(1_000)));
-                goal.updated_at_ms = now;
+                let stamp = now.max(goal.updated_at_ms.saturating_add(1));
+                goal.lease_until_ms = Some(stamp.saturating_add(lease_ms.max(1_000)));
+                goal.updated_at_ms = stamp;
                 true
             })
             .map_err(|e| e.to_string())?
@@ -196,12 +239,15 @@ impl GoalWorker {
 
     /// List goals currently eligible for autonomous execution (due pending goals or expired leases).
     pub fn find_runnable_goals(store: &Store, now: i64) -> Vec<GoalRecord> {
-        let mut goals: Vec<GoalRecord> = store
-            .list_module_records(KIND_GOAL)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|g| Self::is_runnable(g, now))
-            .collect();
+        let mut goals: Vec<GoalRecord> = store.with_read_snapshot(|view| {
+            let goals = view.list_module_records::<GoalRecord>(KIND_GOAL)?;
+            let mut runnable: Vec<_> = goals.into_iter().filter(|g| Self::is_runnable(g, now)).collect();
+            if !runnable.is_empty() {
+                let device = view.device_goal_ids()?;
+                runnable.retain(|g| !device.contains(&g.id));
+            }
+            Ok(runnable)
+        }).unwrap_or_default();
         goals.sort_by_key(|g| g.updated_at_ms);
         goals
     }
@@ -244,21 +290,19 @@ impl GoalWorker {
                 goal.workspace_root,
                 suite.workspace_root.display()
             );
-            let mut failed_goal = goal;
-            failed_goal.status = GoalStatus::Failed;
-            failed_goal.progress_notes.push(format!("Blocked: {reason}"));
-            failed_goal.updated_at_ms = now;
-            let _ = suite.store.put_module_record(KIND_GOAL, goal_id, &failed_goal);
+            // Another workspace or a foreground device can own this goal.
+            // Never mutate a record for which this worker holds no lease.
             return Err(reason);
         }
 
-        let goal = Self::try_acquire_lease(&suite.store, goal_id, DEFAULT_GOAL_LEASE_MS, now)?
+        let (goal, constraints) = Self::acquire(&suite.store, goal_id, DEFAULT_GOAL_LEASE_MS,
+            now, None, Some(goal_ws))?
             .ok_or_else(|| format!("goal '{goal_id}' is not ready to run"))?;
         let run_cancel = Arc::new(AtomicBool::new(cancel.load(Ordering::Acquire)));
 
         let mut registry = suite.tool_registry();
-        let evidence = Arc::new(std::sync::Mutex::new(GoalRunEvidence::default()));
-        registry.register(Arc::new(GoalCompleteTool::for_run(goal.clone(), Arc::clone(&evidence))));
+        let execution = GoalExecution::watch(suite.store.clone(), goal.clone(), constraints, cancel, Arc::clone(&run_cancel))?;
+        execution.register(&mut registry);
         let engine = AgentEngine::new(suite.store.clone(), Arc::new(registry), caller);
 
         let mut ctx = ToolContext::new(goal_ws);
@@ -267,14 +311,6 @@ impl GoalWorker {
         ctx.sandbox_mode = SandboxMode::from_env();
         ctx.cancel = Some(Arc::clone(&run_cancel));
 
-        let criteria_block = if goal.acceptance_criteria.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "\nAcceptance criteria:\n- {}",
-                goal.acceptance_criteria.join("\n- ")
-            )
-        };
         let hooks = crate::local_models_plugins::load_configured_hooks(
             &suite.store,
             goal_ws,
@@ -285,17 +321,7 @@ impl GoalWorker {
             session_id: Some(goal.worker_session_id()),
             resume: true,
             route,
-            frozen_system_blocks: vec![FrozenSystemBlock {
-                id: "goal_worker".into(),
-                text: format!(
-                    "You are executing an autonomous Nola Goal.\n\
-                     Goal ID: {}\n\
-                     Title: {}\n\
-                     Workspace: {}{}\n\
-                     Verify all changes with real commands/tests and call `goal_complete` when done (or `goal_manage(action: \"update\", status: \"needs_user\")` if blocked on user input).",
-                    goal.id, goal.title, goal.workspace_root, criteria_block
-                ),
-            }],
+            frozen_system_blocks: vec![execution.instructions()],
             host_capabilities: HostCapabilities {
                 interactive_user_input: false,
                 network_allowed: policy.network_allowed,
@@ -312,14 +338,42 @@ impl GoalWorker {
             inbox: None,
         };
 
-        // Renew independently of model/tool events: a single quiet call may outlast the lease.
-        let mut deadline = goal.lease_until_ms;
-        let result = std::thread::scope(|scope| {
-            let (done, wait) = std::sync::mpsc::channel::<()>();
-            let mut until = deadline;
-            let run_cancel = &run_cancel;
-            let cancel = &cancel;
-            let heartbeat = scope.spawn(move || {
+        let result = engine.run(&ctx, &goal.objective, run_cfg, |event| execution.observe(&event));
+        execution.finish(&result, max_steps)
+    }
+}
+
+/// One durable lease and its evidence, shared by the Host worker and
+/// foreground device runs using their own selected model and tool policy.
+pub struct GoalExecution {
+    store: Store,
+    goal: GoalRecord,
+    constraints: Vec<String>,
+    evidence: Arc<std::sync::Mutex<GoalRunEvidence>>,
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    heartbeat: Option<JoinHandle<Option<i64>>>,
+}
+
+impl GoalExecution {
+    pub fn acquire_device(
+        store: &Store, owner: &str, id: &str, token: &str, stamp: i64,
+        workspace: &std::path::Path, run_cancel: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
+        let (goal, constraints) = GoalWorker::acquire(store, id, DEFAULT_GOAL_LEASE_MS, now_ms(),
+            Some((owner, token, stamp)), Some(workspace))?
+            .ok_or_else(|| "goal_revision_conflict".to_owned())?;
+        Self::watch(store.clone(), goal, constraints, Arc::clone(&run_cancel), run_cancel)
+    }
+
+    fn watch(
+        store: Store, goal: GoalRecord, constraints: Vec<String>, cancel: Arc<AtomicBool>, run_cancel: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let monitor = store.clone();
+        let id = goal.id.clone();
+        let mut until = goal.lease_until_ms;
+        let heartbeat = std::thread::Builder::new().name("nola-goal-lease".into()).spawn(move || {
+                let goal_id = id.as_str();
                 while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
                     wait.recv_timeout(Duration::from_millis(250))
                 {
@@ -328,20 +382,18 @@ impl GoalWorker {
                         break;
                     }
                     let ts = now_ms();
-                    if until.is_some_and(|end| end - ts > DEFAULT_GOAL_LEASE_MS / 2) {
+                    if let Some(deadline) = until.filter(|end| end.saturating_sub(ts) > DEFAULT_GOAL_LEASE_MS / 2) {
                         // Pause, delete and reassignment revoke an in-flight lease even between renewals.
-                        let owned = matches!(
-                            suite.store.get_module_record::<GoalRecord>(KIND_GOAL, goal_id),
-                            Ok(Some(current)) if current.status == GoalStatus::Running && current.lease_until_ms == until
-                        );
+                        let owned = monitor.with_read_snapshot(|view| view.goal_lease_matches(goal_id, deadline))
+                            .unwrap_or(false);
                         if !owned {
                             run_cancel.store(true, Ordering::Release);
                             break;
                         }
                         continue;
                     }
-                    match Self::renew_owned_lease(
-                        &suite.store,
+                    match GoalWorker::renew_owned_lease(
+                        &monitor,
                         goal_id,
                         until,
                         DEFAULT_GOAL_LEASE_MS,
@@ -355,31 +407,89 @@ impl GoalWorker {
                     }
                 }
                 until
-            });
-            let result = engine.run(&ctx, &goal.objective, run_cfg, |event| {
-                if let nola_engine::AgentEvent::ToolFinished { name, call_id, is_error, .. } = event {
-                    if !matches!(name.as_str(), "goal_complete" | "goal_manage") {
-                        let mut run = evidence.lock().unwrap_or_else(|e| e.into_inner());
-                        run.declaration = None;
-                        if is_error { run.receipts.remove(&call_id); } else { run.receipts.insert(call_id, name); }
-                    }
-                }
-            });
-            drop(done);
-            deadline = heartbeat.join().expect("goal lease heartbeat panicked");
-            result
+        }).map_err(|e| {
+            Self::pause_if_owned(&store, &goal.id, goal.lease_until_ms);
+            e.to_string()
+        })?;
+        Ok(Self { store, goal, constraints, evidence: Arc::default(), stop:Some(done), heartbeat:Some(heartbeat) })
+    }
+
+    pub fn objective(&self) -> &str { &self.goal.objective }
+
+    pub fn register(&self, registry: &mut nola_tools::ToolRegistry) {
+        registry.register(Arc::new(GoalCompleteTool::for_run(self.goal.clone(), Arc::clone(&self.evidence))));
+    }
+
+    pub fn instructions(&self) -> FrozenSystemBlock {
+        let goal = &self.goal;
+        let mut criteria_block = if goal.acceptance_criteria.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\nAcceptance criteria:\n- {}",
+                goal.acceptance_criteria.join("\n- ")
+            )
+        };
+        if !self.constraints.is_empty() {
+            criteria_block.push_str("\nConstraints:\n- ");
+            criteria_block.push_str(&self.constraints.join("\n- "));
+        }
+        FrozenSystemBlock {
+                id: "goal_worker".into(),
+                text: format!(
+                    "You are executing an autonomous Nola Goal.\n\
+                     Goal ID: {}\n\
+                     Title: {}\n\
+                     Workspace: {}{}\n\
+                     Verify all changes with real commands/tests and call `goal_complete` when done (or `goal_manage(action: \"update\", status: \"needs_user\")` if blocked on user input).",
+                    goal.id, goal.title, goal.workspace_root, criteria_block
+                ),
+            }
+    }
+
+    pub fn observe(&self, event: &nola_engine::AgentEvent) {
+        if let nola_engine::AgentEvent::ToolFinished { name, call_id, is_error, .. } = event {
+            if !matches!(name.as_str(), "goal_complete" | "goal_manage") {
+                let mut run = self.evidence.lock().unwrap_or_else(|e| e.into_inner());
+                run.declaration = None;
+                if *is_error { run.receipts.remove(call_id); }
+                else { run.receipts.insert(call_id.clone(), name.clone()); }
+            }
+        }
+    }
+
+    fn pause_if_owned(store: &Store, id: &str, deadline: Option<i64>) {
+        let _ = store.update_module_record(KIND_GOAL, id, |current: &mut GoalRecord| {
+            if current.status != GoalStatus::Running || current.lease_until_ms != deadline { return false; }
+            current.lease_until_ms = None;
+            current.updated_at_ms = now_ms().max(current.updated_at_ms.saturating_add(1));
+            current.status = GoalStatus::Paused;
+            true
         });
-        let declaration = evidence.lock().unwrap_or_else(|e| e.into_inner()).declaration.take();
-        let finished = suite
-            .store
+    }
+
+    fn stop(&mut self) -> Result<Option<i64>, String> {
+        self.stop.take();
+        self.heartbeat.take().ok_or("goal lease already released")?
+            .join().map_err(|_| "goal lease monitor failed".to_owned())
+    }
+
+    pub fn finish(
+        mut self, result: &Result<nola_engine::AgentRunResult, nola_engine::AgentError>, max_steps: usize,
+    ) -> Result<GoalRecord, String> {
+        let deadline = self.stop()?;
+        let declaration = self.evidence.lock().unwrap_or_else(|e| e.into_inner()).declaration.take();
+        let goal = &self.goal;
+        let goal_id = &self.goal.id;
+        let finished = self.store
             .update_module_record(KIND_GOAL, goal_id, |current: &mut GoalRecord| {
                 if current.status != GoalStatus::Running || current.lease_until_ms != deadline {
                     return false;
                 }
-                let ts = now_ms();
+                let ts = now_ms().max(current.updated_at_ms.saturating_add(1));
                 current.lease_until_ms = None;
                 current.updated_at_ms = ts;
-                match &result {
+                match result {
                     Ok(run) if run.cancelled => current.status = GoalStatus::Paused,
                     Ok(run) if declaration.is_some() && run.stop_reason.is_none()
                         && current.acceptance_criteria == goal.acceptance_criteria && current.objective == goal.objective
@@ -388,14 +498,16 @@ impl GoalWorker {
                         current.accepted = true;
                         if let Some(summary) = &declaration { current.progress_notes.push(format!("[complete] {summary}")); }
                     }
+                    // A limit without evidence is an incomplete turn. An immediate
+                    // requeue would bypass the retry budget on foreground devices.
                     Ok(run) if max_steps > 0 && run.steps >= max_steps => {
-                        current.status = GoalStatus::Pending;
-                        current.next_retry_at_ms = None;
+                        GoalWorker::record_retry(current, "step limit reached without goal acceptance", ts);
                     }
-                    Ok(_) => Self::record_retry(current, "turn ended without goal acceptance", ts),
-                    Err(e) => Self::record_retry(current, &e.to_string(), ts),
+                    Ok(_) => GoalWorker::record_retry(current, "turn ended without goal acceptance", ts),
+                    Err(nola_engine::AgentError::Cancelled) => current.status = GoalStatus::Paused,
+                    Err(e) => GoalWorker::record_retry(current, &e.to_string(), ts),
                 }
-                if let Ok(run) = &result {
+                if let Ok(run) = result {
                     let summary: String = run.final_text.chars().take(400).collect();
                     current
                         .progress_notes
@@ -409,10 +521,18 @@ impl GoalWorker {
         }
         match finished {
             Some(record) => Ok(record),
-            None => suite
-                .get_record(KIND_GOAL, goal_id)
+            None => self.store
+                .get_module_record(KIND_GOAL, goal_id)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("unknown goal '{goal_id}'")),
+        }
+    }
+}
+
+impl Drop for GoalExecution {
+    fn drop(&mut self) {
+        if self.heartbeat.is_some() {
+            if let Ok(until) = self.stop() { Self::pause_if_owned(&self.store, &self.goal.id, until); }
         }
     }
 }

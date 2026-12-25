@@ -10,19 +10,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use nola_engine::{
     audit_git_patch, normalize_rel_path, preflight_cross_platform_paths, ClusterGateSnapshot,
     SpawnGatekeeper, SubtaskDispatchSpec, VerifyAccessMode, VerifyTaskMode,
 };
-use nola_store::Store;
+use nola_store::{db::StoreSnapshot, Store, StoreError, StoreTx};
 use nola_types::{new_id, now_ms, sha256_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 mod coordination;
+
+pub(crate) const DEFAULT_VERIFY_BATCH_BUDGET_USD: f64 = 1.0;
 pub(crate) mod envelope;
 pub(crate) mod model;
 pub(crate) mod pairing;
@@ -41,9 +42,9 @@ pub const DEFAULT_JOB_LEASE_MS: i64 = 45_000;
 pub const MAX_UNTRACKED_FILE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_ARTIFACT_BLOB_BYTES: usize = 32 * 1024 * 1024;
 
-fn verify_mutation_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
+pub(crate) fn verify_mutation_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn ct_eq(a: &str, b: &str) -> bool {
@@ -67,7 +68,7 @@ fn verify_artifacts_root(store: &Store) -> PathBuf {
     base.join("verify_artifacts")
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyWorkerTokenRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secure_source: Option<String>,
@@ -98,13 +99,36 @@ pub struct VerifyNodeRecord {
     pub ttl_ms: i64,
 }
 
+// Persist the registration owner without adding a token identifier to a node
+// reply. Existing v2 rows get their owner on the next actual heartbeat.
+#[derive(Serialize, Deserialize)]
+struct RegisteredNode {
+    #[serde(flatten)]
+    node: VerifyNodeRecord,
+    #[serde(default)]
+    registered_token_id: Option<String>,
+}
+
+impl RegisteredNode {
+    fn belongs_to(&self, worker: &VerifyWorkerTokenRecord) -> bool {
+        self.node.node_id == worker.node_id && self.node.os == worker.os
+            && self.registered_token_id.as_ref().is_none_or(|id| id == &worker.token_id)
+    }
+}
+
+fn authorization_active(view: &StoreSnapshot<'_>, worker: &VerifyWorkerTokenRecord) -> Result<bool, StoreError> {
+    Ok(!worker.revoked && view.get_module_record::<VerifyWorkerTokenRecord>(
+        KIND_VERIFY_WORKER_TOKEN, &worker.token_id,
+    )?.as_ref() == Some(worker))
+}
+
 impl VerifyNodeRecord {
     pub fn is_online(&self, now: i64) -> bool {
         now.saturating_sub(self.last_heartbeat_ms) <= self.ttl_ms.max(1_000)
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyRunRecord {
     pub run_id: String,
     pub conversation_id: String,
@@ -199,6 +223,18 @@ pub(crate) fn issue_scoped_worker_token(
     allowed_caps: Vec<String>,
     secure_source: Option<String>,
 ) -> Result<(String, VerifyWorkerTokenRecord), (&'static str, String)> {
+    let (token, record) = prepare_scoped_worker_token(node_id, os, allowed_caps, secure_source)?;
+    store.put_module_record(KIND_VERIFY_WORKER_TOKEN, &record.token_id, &record)
+        .map_err(storage_error)?;
+    Ok((token, record))
+}
+
+pub(crate) fn prepare_scoped_worker_token(
+    node_id: &str,
+    os: &str,
+    allowed_caps: Vec<String>,
+    secure_source: Option<String>,
+) -> Result<(String, VerifyWorkerTokenRecord), (&'static str, String)> {
     let node_id = node_id.trim();
     let os = os.trim().to_ascii_lowercase();
     if node_id.is_empty() {
@@ -233,10 +269,6 @@ pub(crate) fn issue_scoped_worker_token(
         created_at_ms: now_ms(),
         revoked: false,
     };
-    let val = serde_json::to_value(&rec).map_err(|e| ("internal_error", e.to_string()))?;
-    store
-        .put_module_record(KIND_VERIFY_WORKER_TOKEN, &token_id, &val)
-        .map_err(|e| ("storage_error", e.to_string()))?;
     Ok((raw_token, rec))
 }
 
@@ -302,7 +334,6 @@ pub fn upsert_worker_heartbeat_scoped(
     {
         return Err(("worker_token_scope_denied", "Model source is outside the paired scope".into()));
     }
-    let _guard = verify_mutation_lock().lock().unwrap();
     let caps: Vec<String> = if capabilities.is_empty() {
         worker.allowed_caps.clone()
     } else {
@@ -312,39 +343,41 @@ pub fn upsert_worker_heartbeat_scoped(
             .filter(|c| !c.is_empty() && (worker.allowed_caps.contains(c) || worker.allowed_caps.iter().any(|a| a == "*")))
             .collect()
     };
+    if caps.is_empty() {
+        return Err(("worker_token_scope_denied", "Worker has no permitted capability".into()));
+    }
+    let _guard = verify_mutation_guard();
     let rec = VerifyNodeRecord {
         task_scope: scope,
         model_source: source.map(str::to_owned),
         node_id: worker.node_id.clone(),
         os: worker.os.clone(),
-        capabilities: if caps.is_empty() {
-            worker.allowed_caps.clone()
-        } else {
-            caps
-        },
+        capabilities: caps,
         max_slots: max_slots.max(1),
         busy_slots,
         lockfile_hashes,
         last_heartbeat_ms: now_ms(),
         ttl_ms: DEFAULT_NODE_TTL_MS,
     };
-    let val = serde_json::to_value(&rec).map_err(|e| ("internal_error", e.to_string()))?;
-    store
-        .put_module_record(KIND_VERIFY_NODE, &rec.node_id, &val)
-        .map_err(|e| ("storage_error", e.to_string()))?;
-
-    let mut cancel_job_ids = Vec::new();
-    for job in store
-        .list_module_records::<VerifyJobRecord>(KIND_VERIFY_JOB)
-        .unwrap_or_default()
-    {
-        if job.claimed_by_node_id.as_deref() == Some(worker.node_id.as_str())
-            && job.status == "running"
-            && job.cancel_requested
-        {
-            cancel_job_ids.push(job.job_id);
-        }
+    let registration = RegisteredNode {
+        node: rec,
+        registered_token_id: Some(worker.token_id.clone()),
+    };
+    let accepted = store.with_write_tx(|tx| {
+        if !authorization_active(&tx.snapshot(), worker)? { return Ok(false); }
+        tx.put_module_record(KIND_VERIFY_NODE, &worker.node_id, &registration)?;
+        Ok(true)
+    }).map_err(storage_error)?;
+    if !accepted {
+        return Err(("worker_token_scope_denied", "Worker authorization is no longer active".into()));
     }
+    let rec = registration.node;
+
+    // Cancellation receipts must remain visible until the original lease
+    // expires. A heartbeat never needs to decode every completed job.
+    let cancel_job_ids = store.pending_worker_cancellations(
+        &worker.node_id, &worker.token_id, rec.last_heartbeat_ms,
+    ).map_err(storage_error)?;
     Ok((rec, cancel_job_ids))
 }
 
@@ -356,8 +389,11 @@ pub fn list_nodes(store: &Store) -> Vec<VerifyNodeRecord> {
     nodes
 }
 
-fn validate_task_scopes(store: &Store, specs: &[SubtaskDispatchSpec]) -> Result<(), (&'static str, String)> {
-    let nodes = list_nodes(store);
+// Validate eligibility and build the gate snapshot from the same heartbeats.
+fn validated_capabilities(
+    store: &Store, specs: &[SubtaskDispatchSpec],
+) -> Result<BTreeSet<String>, (&'static str, String)> {
+    let nodes = store.list_module_records::<VerifyNodeRecord>(KIND_VERIFY_NODE).map_err(storage_error)?;
     let now = now_ms();
     for spec in specs {
         let model = spec.mode == VerifyTaskMode::AgentLoop && spec.command.is_none() && !spec.goal.trim().is_empty();
@@ -367,18 +403,20 @@ fn validate_task_scopes(store: &Store, specs: &[SubtaskDispatchSpec]) -> Result<
             && (os.eq_ignore_ascii_case("any") || os.eq_ignore_ascii_case(&node.os))
             && node.capabilities.iter().any(|c| c == "*" || c.eq_ignore_ascii_case(cap))).peekable();
         // Preserve unbound "any" queues when no matching worker is online yet.
-        if matching.peek().is_some() && !matching.any(|node| node.task_scope.allows(model)
-            ) {
+        if matching.peek().is_some() && !matching.any(|node| node.task_scope.allows(model)) {
             return Err(("spawn_gate_rejected", "No matching online worker allows this task type".into()));
         }
     }
-    Ok(())
+    Ok(online_capabilities_for(&nodes, now))
 }
 
 pub fn online_capability_set(store: &Store) -> BTreeSet<String> {
-    let now = now_ms();
+    online_capabilities_for(&list_nodes(store), now_ms())
+}
+
+fn online_capabilities_for(nodes: &[VerifyNodeRecord], now: i64) -> BTreeSet<String> {
     let mut caps = BTreeSet::new();
-    for node in list_nodes(store) {
+    for node in nodes {
         if node.is_online(now) {
             for cap in &node.capabilities {
                 caps.insert(format!("{}:{}", node.os, cap));
@@ -389,23 +427,7 @@ pub fn online_capability_set(store: &Store) -> BTreeSet<String> {
 }
 
 fn run_git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .map_err(|e| format!("failed to run git {:?}: {e}", args))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let msg = if !stderr.trim().is_empty() {
-            stderr.trim().to_string()
-        } else {
-            stdout.trim().to_string()
-        };
-        return Err(format!("git {:?} failed: {msg}", args));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    run_git_env(dir, args, &[])
 }
 
 fn looks_like_secret_filename(rel: &str) -> bool {
@@ -420,23 +442,19 @@ fn looks_like_secret_filename(rel: &str) -> bool {
 }
 
 fn run_git_env(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<String, String> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir).args(args);
-    for (k, v) in envs {
-        cmd.env(k, v);
-    }
-    let out = cmd.output().map_err(|e| format!("failed to run git {:?}: {e}", args))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let msg = if !stderr.trim().is_empty() {
-            stderr.trim().to_string()
-        } else {
-            stdout.trim().to_string()
-        };
-        return Err(format!("git {:?} failed: {msg}", args));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    let bytes = snapshot_git_bytes(dir, args, envs)?;
+    String::from_utf8(bytes).map_err(|_| "Invalid Git response encoding".into())
+}
+
+fn snapshot_git_bytes(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<Vec<u8>, String> {
+    const LIMIT: usize = 32 * 1024 * 1024;
+    let bin = nola_modules::local_models_plugins::find_binary_on_path("git")
+        .unwrap_or_else(|| PathBuf::from("git"));
+    let bytes = nola_tools::git::workspace_git_bytes(
+        &bin, dir, args, envs, std::time::Duration::from_secs(90), LIMIT,
+    )?;
+    if bytes.len() > LIMIT { return Err("Git output exceeded snapshot limit".into()); }
+    Ok(bytes)
 }
 
 fn preflight_and_bundle_snapshot(
@@ -444,42 +462,40 @@ fn preflight_and_bundle_snapshot(
     bundle_path: &Path,
     include_dirty_worktree: bool,
 ) -> Result<String, (&'static str, String)> {
-    let tracked = run_git(sandbox_path, &["ls-files"])
+    // A bundle includes the entire repository, even when git -C points into
+    // a subfolder. Do not widen the project displayed in the confirmation.
+    let scope = run_git(sandbox_path, &["rev-parse", "--is-inside-work-tree", "--show-prefix"])
         .map_err(|e| ("git_error", e))?;
-    let untracked = run_git(sandbox_path, &["ls-files", "--others", "--exclude-standard"])
-        .map_err(|e| ("git_error", e))?;
-
-    let mut all_paths = Vec::new();
-    for line in tracked.lines().chain(untracked.lines()) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if looks_like_secret_filename(trimmed) {
-            return Err((
-                "secret_blocked",
-                format!("snapshot blocked: sensitive file '{trimmed}' present in sandbox"),
-            ));
-        }
-        all_paths.push(trimmed.to_string());
+    if scope.trim_end_matches(['\r', '\n']) != "true" || scope.lines().count() != 2 {
+        return Err(("git_error", "Select the Git repository root before dispatch".into()));
     }
 
-    for line in untracked.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let full = sandbox_path.join(trimmed);
-        if let Ok(meta) = fs::metadata(&full) {
-            if meta.len() > MAX_UNTRACKED_FILE_BYTES {
-                return Err((
-                    "untracked_file_too_large",
-                    format!(
-                        "untracked file '{trimmed}' exceeds 16 MiB limit ({} bytes)",
-                        meta.len()
-                    ),
-                ));
+    let mut all_paths = Vec::new();
+    for untracked in [false, true] {
+        let args = if untracked {
+            &["ls-files", "-z", "--others", "--exclude-standard"][..]
+        } else {
+            &["ls-files", "-z", "--cached"][..]
+        };
+        let bytes = snapshot_git_bytes(sandbox_path, args, &[]).map_err(|e| ("git_error", e))?;
+        for entry in bytes.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
+            let path = std::str::from_utf8(entry).map_err(|_| (
+                "cross_platform_preflight_failed", "Git paths must use UTF-8".to_string(),
+            ))?;
+            if looks_like_secret_filename(path) {
+                return Err(("secret_blocked", "Snapshot includes a sensitive file".into()));
             }
+            if untracked {
+                let meta = fs::symlink_metadata(sandbox_path.join(path))
+                    .map_err(|e| ("io_error", e.to_string()))?;
+                if !meta.is_file() {
+                    return Err(("cross_platform_preflight_failed", "Unsupported untracked file type".into()));
+                }
+                if meta.len() > MAX_UNTRACKED_FILE_BYTES {
+                    return Err(("untracked_file_too_large", "An untracked file exceeds 16 MiB".into()));
+                }
+            }
+            all_paths.push(path.to_owned());
         }
     }
 
@@ -499,7 +515,7 @@ fn preflight_and_bundle_snapshot(
     }
     let bundle_str = bundle_path.to_string_lossy().to_string();
 
-    let porcelain = run_git(sandbox_path, &["--no-optional-locks", "status", "--porcelain"])
+    let porcelain = run_git(sandbox_path, &["status", "--porcelain", "-z"])
         .map_err(|e| ("git_error", e))?;
     if !include_dirty_worktree && !porcelain.trim().is_empty() {
         return Err(("dirty_workspace", "Commit changes or provide an isolated sandbox before verification".into()));
@@ -507,6 +523,12 @@ fn preflight_and_bundle_snapshot(
     if porcelain.trim().is_empty() {
         run_git(sandbox_path, &["bundle", "create", &bundle_str, "HEAD"])
             .map_err(|e| ("git_error", e))?;
+        let bundled = run_git(sandbox_path, &["bundle", "list-heads", &bundle_str, "HEAD"])
+            .map_err(|e| ("git_error", e))?;
+        if bundled.split_whitespace().next() != Some(head_oid.as_str()) {
+            let _ = fs::remove_file(bundle_path);
+            return Err(("dirty_workspace", "Branch changed while packing the snapshot".into()));
+        }
         return Ok(head_oid);
     }
 
@@ -558,7 +580,15 @@ pub fn create_verify_run(
     store: &Store,
     input: CreateVerifyRunInput,
 ) -> Result<(VerifyRunRecord, Vec<VerifyJobRecord>), (&'static str, String)> {
-    let _guard = verify_mutation_lock().lock().unwrap();
+    // New runs have a unique id. Never block unrelated claims, heartbeats or
+    // conversation deletion while Git packs a potentially large repository.
+    let owner = input.conversation_id.trim();
+    if owner.is_empty() {
+        return Err(("invalid_params", "Missing conversation id".into()));
+    }
+    if store.conversation_deleted(owner).map_err(storage_error)? {
+        return Err(("not_found", "Conversation was deleted".into()));
+    }
     let repo_root = input
         .repo_root
         .canonicalize()
@@ -570,12 +600,12 @@ pub fn create_verify_run(
         .map_err(|e| ("invalid_params", format!("invalid sandbox_path: {e}")))?;
 
     if !input.specs.is_empty() {
-        validate_task_scopes(store, &input.specs)?;
+        let online_caps = validated_capabilities(store, &input.specs)?;
         let cluster = ClusterGateSnapshot {
             current_depth: input.current_depth,
             max_depth: input.max_depth.max(1),
             remaining_budget_usd: input.remaining_budget_usd,
-            online_caps: online_capability_set(store),
+            online_caps,
         };
         SpawnGatekeeper::validate_batch(&input.specs, &cluster)
             .map_err(|reason| ("spawn_gate_rejected", reason))?;
@@ -595,7 +625,7 @@ pub fn create_verify_run(
     };
     let run = VerifyRunRecord {
         run_id: run_id.clone(),
-        conversation_id: input.conversation_id,
+        conversation_id: owner.to_owned(),
         epoch,
         snapshot_oid,
         phase: phase.to_string(),
@@ -609,8 +639,39 @@ pub fn create_verify_run(
         let job = make_job_record(&run, spec, input.lockfile_hash.clone());
         jobs.push(job);
     }
-    save_batch(store, &run, &jobs)?;
+    let _guard = verify_mutation_guard();
+    if let Err(error) = save_batch(store, None, &run, &jobs) {
+        // This uncommitted bundle belongs exclusively to the new run.
+        let _ = fs::remove_file(&bundle_path);
+        return Err(error);
+    }
     Ok((run, jobs))
+}
+
+/// Optional selection from an existing v2 control page. Old clients can
+/// still identify a run by ID alone. Every supplied field must match the
+/// same stored run, even if the page was open across retries.
+pub(crate) struct VerifySelection<'a> {
+    pub id: &'a str,
+    pub fields: &'a Value,
+}
+
+impl VerifySelection<'_> {
+    fn validate(&self, run: &VerifyRunRecord) -> Result<(), (&'static str, String)> {
+        if self.id != run.run_id || self.fields.get("conversation_id").is_some_and(|v| v != &run.conversation_id) {
+            return Err(("not_found", "Run does not belong to this conversation".into()));
+        }
+        if self.fields.get("epoch").is_some_and(|v| v.as_u64() != Some(u64::from(run.epoch))) {
+            return Err(("epoch_mismatch", "Task round changed".into()));
+        }
+        if self.fields.get("oid").is_some_and(|v| v != &run.snapshot_oid) {
+            return Err(("oid_mismatch", "Task snapshot changed".into()));
+        }
+        if self.fields.get("phase").is_some_and(|v| v != &run.phase) {
+            return Err(("invalid_phase", "Task phase changed".into()));
+        }
+        Ok(())
+    }
 }
 
 pub fn dispatch_verify_jobs(
@@ -622,32 +683,53 @@ pub fn dispatch_verify_jobs(
     remaining_budget_usd: f64,
     lockfile_hash: Option<String>,
 ) -> Result<(VerifyRunRecord, Vec<VerifyJobRecord>), (&'static str, String)> {
-    let _guard = verify_mutation_lock().lock().unwrap();
-    let run = load_run(store, run_id)?;
-    dispatch_locked(store, run, specs, current_depth, max_depth, remaining_budget_usd, lockfile_hash)
+    dispatch_selected_run(
+        store, VerifySelection { id: run_id, fields: &Value::Null }, specs,
+        current_depth, max_depth, remaining_budget_usd, lockfile_hash,
+    )
 }
 
-fn dispatch_locked(
+pub(crate) fn dispatch_selected_run(
     store: &Store,
-    mut run: VerifyRunRecord,
+    selection: VerifySelection<'_>,
     specs: Vec<SubtaskDispatchSpec>,
     current_depth: u8,
     max_depth: u8,
     remaining_budget_usd: f64,
     lockfile_hash: Option<String>,
 ) -> Result<(VerifyRunRecord, Vec<VerifyJobRecord>), (&'static str, String)> {
-    validate_task_scopes(store, &specs)?;
+    let guard = verify_mutation_guard();
+    let run = load_run(store, selection.id)?;
+    selection.validate(&run)?;
+    // An isolated sandbox may be in the middle of patch application. A
+    // clean project can be packed without blocking unrelated heartbeats.
+    let _sandbox_guard = (run.repo_root != run.sandbox_path).then_some(guard);
     let cluster = ClusterGateSnapshot {
         current_depth,
         max_depth: max_depth.max(1),
         remaining_budget_usd,
-        online_caps: online_capability_set(store),
+        online_caps: validated_capabilities(store, &specs)?,
     };
+    dispatch_from_record(store, &run, None, specs, cluster, lockfile_hash)
+}
+
+fn dispatch_from_record(
+    store: &Store,
+    expected: &VerifyRunRecord,
+    repair_sandbox: Option<&Path>,
+    specs: Vec<SubtaskDispatchSpec>,
+    cluster: ClusterGateSnapshot,
+    lockfile_hash: Option<String>,
+) -> Result<(VerifyRunRecord, Vec<VerifyJobRecord>), (&'static str, String)> {
     SpawnGatekeeper::validate_batch(&specs, &cluster)
         .map_err(|reason| ("spawn_gate_rejected", reason))?;
 
-    if !matches!(run.phase.as_str(), "CODING" | "FAILED" | "AWAITING_APPROVAL") {
+    if !matches!(expected.phase.as_str(), "CODING" | "FAILED" | "AWAITING_APPROVAL") {
         return Err(("invalid_phase", "Run is not ready for dispatch".into()));
+    }
+    let mut run = expected.clone();
+    if let Some(sandbox) = repair_sandbox {
+        run.sandbox_path = sandbox.to_string_lossy().into_owned();
     }
     if run.phase != "CODING" || list_jobs_for_run(store, &run.run_id)?.iter().any(|j| j.epoch == run.epoch) {
         run.epoch = run.epoch.checked_add(1).ok_or(("epoch_mismatch", "Epoch exhausted".into()))?;
@@ -665,7 +747,11 @@ fn dispatch_locked(
     }
     run.phase = "VERIFYING".to_string();
     run.updated_at_ms = now_ms();
-    save_batch(store, &run, &jobs)?;
+    if let Err(error) = save_batch(store, Some(expected), &run, &jobs) {
+        // The filename belongs to this dispatch alone.
+        let _ = fs::remove_file(&path);
+        return Err(error);
+    }
     Ok((run, jobs))
 }
 
@@ -730,51 +816,62 @@ pub(crate) fn pull_worker_job_scoped(
         && worker.secure_source.as_deref() != model_source {
         return Err(("worker_token_scope_denied", "Model source is outside the paired scope".into()));
     }
-    let _guard = verify_mutation_lock().lock().unwrap();
+    let _guard = verify_mutation_guard();
     let now = now_ms();
-    let node = store.get_module_record::<VerifyNodeRecord>(KIND_VERIFY_NODE, &worker.node_id)
-        .map_err(|e| ("storage_error", e.to_string()))?
-        .filter(|n| n.os == worker.os && n.is_online(now) && slot_id < n.max_slots)
+    let node = store.get_module_record::<RegisteredNode>(KIND_VERIFY_NODE, &worker.node_id)
+        .map_err(storage_error)?
+        .filter(|registration| registration.belongs_to(worker))
+        .map(|registration| registration.node)
+        .filter(|n| n.is_online(now) && slot_id < n.max_slots)
         .ok_or(("worker_token_scope_denied", "Worker must register an active slot".into()))?;
-    let jobs = store.list_module_records::<VerifyJobRecord>(KIND_VERIFY_JOB)
-        .map_err(|e| ("storage_error", e.to_string()))?;
-    if jobs.iter().any(|job| job.status == "running" && job.lease_expires_at_ms > now
-        && job.slot_id == Some(slot_id) && job.claimed_by_node_id.as_deref() == Some(&worker.node_id)) {
-        return Ok(None);
-    }
-    let mut candidates: Vec<VerifyJobRecord> = jobs.into_iter()
-        .filter(|job| {
-            if job.mode == VerifyTaskMode::AgentLoop && job.command.is_none() && !job.goal.is_empty()
-                && (!fenced || !matches!(model_source, Some("host" | "worker" | "delegated"))) { return false; }
-            let model_job=job.mode==VerifyTaskMode::AgentLoop && job.command.is_none() && !job.goal.is_empty();
-            if !node.task_scope.allows(model_job) { return false; }
-            if (task_scope=="models" && !model_job) || (task_scope=="commands" && model_job){return false;}
-            let os_ok = job.target_os == "any" || job.target_os == worker.os;
-            let cap_ok = worker.allowed_caps.iter().any(|c| c == "*" || c == &job.target_cap)
-                && node.capabilities.iter().any(|c| c == "*" || c == &job.target_cap);
-            let claimable = !job.cancel_requested
-                && (job.status == "queued"
-                    || (fenced && job.status == "running" && job.lease_expires_at_ms > 0 && job.lease_expires_at_ms < now));
-            os_ok && cap_ok && claimable && load_run(store, &job.run_id)
-                .is_ok_and(|r| r.phase == "VERIFYING" && r.epoch == job.epoch)
-        })
-        .collect();
-
-    if candidates.is_empty() {
-        return Ok(None);
-    }
-
-    // Prefer lockfile_hash affinity first, then FIFO by updated_at_ms.
-    candidates.sort_by_key(|j| {
-        let affinity = j
-            .lockfile_hash
-            .as_ref()
-            .is_some_and(|h| lockfile_hashes.iter().any(|lh| lh == h));
-        (!affinity, j.updated_at_ms)
-    });
-
-    let mut chosen = candidates.remove(0);
+    let candidate = store.with_read_snapshot(|view| {
+        let jobs = view.list_module_records_matching::<VerifyJobRecord>(
+            KIND_VERIFY_JOB, "$.status", &["queued", "running"],
+        )?;
+        let mut epochs = BTreeMap::new();
+        // Prefer a warm lockfile cache, then the oldest queued job. Use the id to
+        // break timestamp ties deterministically, without sorting the queue.
+        let rank = |job: &VerifyJobRecord| {
+            let warm = job.lockfile_hash.as_ref().is_some_and(|hash| lockfile_hashes.contains(hash));
+            (!warm, job.updated_at_ms)
+        };
+        let mut best: Option<VerifyJobRecord> = None;
+        for job in jobs {
+            if job.status == "running" && job.lease_expires_at_ms > now
+                && job.slot_id == Some(slot_id) && job.claimed_by_node_id.as_ref() == Some(&worker.node_id)
+            {
+                return Ok(None);
+            }
+            let reclaimable = fenced && job.status == "running"
+                && job.lease_expires_at_ms > 0 && job.lease_expires_at_ms <= now;
+            if job.cancel_requested || (job.status != "queued" && !reclaimable) { continue; }
+            let model = job.mode == VerifyTaskMode::AgentLoop && job.command.is_none() && !job.goal.trim().is_empty();
+            if (model && (!fenced || !matches!(model_source, Some("host" | "worker" | "delegated"))))
+                || !node.task_scope.allows(model)
+                || (task_scope == "models" && !model) || (task_scope == "commands" && model)
+            { continue; }
+            let accepts = |cap: &String| cap == "*" || cap.eq_ignore_ascii_case(&job.target_cap);
+            if !(job.target_os.eq_ignore_ascii_case("any") || job.target_os.eq_ignore_ascii_case(&worker.os))
+                || !worker.allowed_caps.iter().any(accepts) || !node.capabilities.iter().any(accepts)
+            { continue; }
+            let epoch = match epochs.entry(job.run_id.clone()) {
+                std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::btree_map::Entry::Vacant(entry) => *entry.insert(
+                    view.get_module_record::<VerifyRunRecord>(KIND_VERIFY_RUN, &job.run_id)?
+                        .filter(|run| run.phase == "VERIFYING").map(|run| run.epoch)
+                ),
+            };
+            if epoch == Some(job.epoch) && best.as_ref().is_none_or(|prev|
+                (rank(&job), &job.job_id) < (rank(prev), &prev.job_id))
+            {
+                best = Some(job);
+            }
+        }
+        Ok(best)
+    }).map_err(storage_error)?;
+    let Some(mut chosen) = candidate else { return Ok(None); };
     let previous_lease = chosen.lease_expires_at_ms;
+    let previous_lease_id = chosen.lease_id.take();
     chosen.claimed_by_node_id = Some(worker.node_id.clone());
     chosen.slot_id = Some(slot_id);
     chosen.model_source = if chosen.mode == VerifyTaskMode::AgentLoop && chosen.command.is_none() && !chosen.goal.is_empty() {
@@ -787,12 +884,29 @@ pub(crate) fn pull_worker_job_scoped(
     chosen.status = "running".to_string();
     chosen.lease_expires_at_ms = now + DEFAULT_JOB_LEASE_MS;
     chosen.updated_at_ms = now;
-    store.update_module_record(KIND_VERIFY_JOB, &chosen.job_id, |current: &mut VerifyJobRecord| {
+    store.with_write_tx(|tx| {
+        // Another Host process may have retired the run or revoked this
+        // registration between the queue snapshot and lease publication.
+        if !authorization_active(&tx.snapshot(), worker)?
+            || !tx.get_module_record::<RegisteredNode>(KIND_VERIFY_NODE, &worker.node_id)?
+                .is_some_and(|row| row.belongs_to(worker) && row.node.last_heartbeat_ms == node.last_heartbeat_ms)
+            || !tx.get_module_record::<VerifyRunRecord>(KIND_VERIFY_RUN, &chosen.run_id)?
+                .is_some_and(|run| run.phase == "VERIFYING" && run.epoch == chosen.epoch)
+        {
+            return Ok(None);
+        }
+        let Some(current) = tx.get_module_record::<VerifyJobRecord>(KIND_VERIFY_JOB, &chosen.job_id)? else {
+            return Ok(None);
+        };
         if current.cancel_requested || !matches!(current.status.as_str(), "queued" | "running")
-            || current.lease_expires_at_ms != previous_lease { return false; }
-        *current = chosen.clone();
-        true
-    }).map_err(|e| ("storage_error", e.to_string()))
+            || current.lease_expires_at_ms != previous_lease || current.lease_id != previous_lease_id
+            || current.epoch != chosen.epoch || current.run_id != chosen.run_id
+        {
+            return Ok(None);
+        }
+        tx.put_module_record(KIND_VERIFY_JOB, &chosen.job_id, &chosen)?;
+        Ok(Some(chosen))
+    }).map_err(storage_error)
 }
 
 fn check_lease(
@@ -817,7 +931,7 @@ pub fn renew_worker_job(
     job_id: &str,
     progress_summary: Option<String>,
 ) -> Result<(VerifyJobRecord, bool), (&'static str, String)> {
-    let _guard = verify_mutation_lock().lock().unwrap();
+    let _guard = verify_mutation_guard();
     let mut job = load_job(store, job_id)?;
     if job.claimed_by_node_id.as_deref() != Some(worker.node_id.as_str())
         || job.claimed_token_id.as_ref().is_some_and(|id| id != &worker.token_id)
@@ -838,7 +952,7 @@ pub fn renew_worker_job(
     }
     job.updated_at_ms = now;
     let cancel = job.cancel_requested;
-    save_job(store, &job)?;
+    commit_worker_job(store, worker, &job)?;
     Ok((job, cancel))
 }
 
@@ -848,8 +962,12 @@ pub fn verify_worker_bundle_access(
     run_id: &str,
     epoch: u32,
 ) -> Result<PathBuf, (&'static str, String)> {
+    let _guard = verify_mutation_guard();
+    if !store.with_read_snapshot(|view| authorization_active(view, worker)).map_err(storage_error)? {
+        return Err(("worker_token_scope_denied", "Worker authorization is no longer active".into()));
+    }
     let run = load_run(store, run_id)?;
-    if run.epoch != epoch {
+    if run.phase != "VERIFYING" || run.epoch != epoch {
         return Err(("not_found", format!("epoch {epoch} not active for run '{run_id}'")));
     }
     let owns_job = list_jobs_for_run(store, run_id)?
@@ -879,7 +997,7 @@ pub fn record_worker_blob(
     content_type: &str,
     bytes: &[u8],
 ) -> Result<VerifyArtifactRef, (&'static str, String)> {
-    let _guard = verify_mutation_lock().lock().unwrap();
+    let _guard = verify_mutation_guard();
     if bytes.len() > MAX_ARTIFACT_BLOB_BYTES {
         return Err(("payload_too_large", "artifact exceeds 32 MiB limit".into()));
     }
@@ -904,7 +1022,10 @@ pub fn record_worker_blob(
     let dir = verify_artifacts_root(store).join(&job.run_id).join(&job.job_id);
     fs::create_dir_all(&dir).map_err(|e| ("io_error", e.to_string()))?;
     let dest = dir.join(&safe_name);
-    fs::write(&dest, bytes).map_err(|e| ("io_error", e.to_string()))?;
+    if dest.symlink_metadata().is_ok_and(|m| !m.file_type().is_file()) {
+        return Err(("invalid_params", "Artifact is not a regular file".into()));
+    }
+    nola_store::atomic_write_restricted(&dest, bytes).map_err(|e| ("io_error", e.to_string()))?;
 
     let artifact = VerifyArtifactRef {
         name: safe_name.clone(),
@@ -921,7 +1042,7 @@ pub fn record_worker_blob(
     job.artifacts.retain(|a| a.name != safe_name);
     job.artifacts.push(artifact.clone());
     job.updated_at_ms = now_ms();
-    save_job(store, &job)?;
+    commit_worker_job(store, worker, &job)?;
     Ok(artifact)
 }
 
@@ -934,7 +1055,7 @@ pub fn complete_worker_job(
     exit_code: Option<i32>,
     summary: String,
 ) -> Result<(VerifyJobRecord, VerifyRunRecord), (&'static str, String)> {
-    let _guard = verify_mutation_lock().lock().unwrap();
+    let _guard = verify_mutation_guard();
     let mut job = load_job(store, job_id)?;
     if job.claimed_by_node_id.as_deref() != Some(worker.node_id.as_str())
         || job.claimed_token_id.as_ref().is_some_and(|id| id != &worker.token_id)
@@ -954,55 +1075,79 @@ pub fn complete_worker_job(
     job.exit_code = exit_code;
     job.summary = summary;
     job.updated_at_ms = now_ms();
-    let mut run = load_run(store, &job.run_id)?;
-    if run.phase != "CANCELLED" && run.phase != "APPROVED" {
-        let epoch_jobs: Vec<VerifyJobRecord> = list_jobs_for_run(store, &run.run_id)?
-            .into_iter()
-            .filter(|j| j.epoch == run.epoch)
-            .map(|j| if j.job_id == job.job_id { job.clone() } else { j })
-            .collect();
-        let all_done = !epoch_jobs.is_empty()
-            && epoch_jobs
-                .iter()
-                .all(|j| matches!(j.status.as_str(), "completed" | "failed" | "cancelled"));
-        if all_done {
-            if epoch_jobs.iter().all(|j| j.status == "completed" && j.access == VerifyAccessMode::ReadOnly)
-                && epoch_jobs.iter().any(|j| j.mode == VerifyTaskMode::DeterministicJob) {
-                run.phase = "AWAITING_APPROVAL".to_string();
-            } else {
-                run.phase = if epoch_jobs.iter().all(|j| j.status == "completed" && j.access == VerifyAccessMode::ReadOnly) {
-                    "CODING"
-                } else { "FAILED" }.to_string();
-            }
-            run.updated_at_ms = now_ms();
+    let run = commit_worker_job(store, worker, &job)?;
+    Ok((job, run))
+}
+
+fn cancel_active_job(job: &mut VerifyJobRecord, now: i64) -> bool {
+    if !matches!(job.status.as_str(), "queued" | "running") { return false; }
+    job.cancel_requested = true;
+    job.status = "cancelled".to_owned();
+    job.updated_at_ms = now;
+    true
+}
+
+/// Called inside the session-tree deletion transaction. Keep the audit records
+/// and invalidate all outstanding leases before any worker can claim the work.
+pub(crate) fn retire_conversation_runs(
+    tx: &nola_store::StoreTx<'_>, owners: &[String],
+) -> Result<(), StoreError> {
+    let owners: Vec<_> = owners.iter().map(String::as_str).collect();
+    let mut runs = tx.snapshot().conversation_records::<VerifyRunRecord>(KIND_VERIFY_RUN, &owners)?;
+    let now = now_ms();
+    for run in &mut runs {
+        if matches!(run.phase.as_str(), "VERIFYING" | "FIXING" | "AWAITING_APPROVAL" | "CODING") {
+            run.phase = "CANCELLED".into();
+            run.updated_at_ms = now;
+            tx.put_module_record(KIND_VERIFY_RUN, &run.run_id, run)?;
         }
     }
-    save_batch(store, &run, std::slice::from_ref(&job))?;
-    Ok((job, run))
+    let ids: Vec<_> = runs.iter().filter(|r| r.phase != "APPROVED")
+        .map(|r| r.run_id.as_str()).collect();
+    for mut job in tx.list_module_records_matching::<VerifyJobRecord>(KIND_VERIFY_JOB, "$.run_id", &ids)? {
+        if cancel_active_job(&mut job, now) {
+            tx.put_module_record(KIND_VERIFY_JOB, &job.job_id, &job)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn cancel_verify_run(
     store: &Store,
     run_id: &str,
 ) -> Result<(VerifyRunRecord, usize), (&'static str, String)> {
-    let _guard = verify_mutation_lock().lock().unwrap();
-    let mut run = load_run(store, run_id)?;
-    if run.phase == "APPROVED" {
-        return Err(("invalid_phase", "Approved run is immutable".into()));
-    }
-    let mut cancelled_jobs = Vec::new();
-    for mut job in list_jobs_for_run(store, run_id)? {
-        if matches!(job.status.as_str(), "queued" | "running") {
-            job.cancel_requested = true;
-            job.status = "cancelled".to_string();
-            job.updated_at_ms = now_ms();
-            cancelled_jobs.push(job);
+    cancel_selected_run(store, VerifySelection { id: run_id, fields: &Value::Null })
+}
+
+pub(crate) fn cancel_selected_run(
+    store: &Store,
+    selection: VerifySelection<'_>,
+) -> Result<(VerifyRunRecord, usize), (&'static str, String)> {
+    let _guard = verify_mutation_guard();
+    store.with_write_tx(|tx| {
+        let Some(mut run) = tx.get_module_record::<VerifyRunRecord>(KIND_VERIFY_RUN, selection.id)? else {
+            return Ok(Err(("not_found", "Task not found".into())));
+        };
+        if let Err(error) = selection.validate(&run) { return Ok(Err(error)); }
+        if run.phase == "APPROVED" {
+            return Ok(Err(("invalid_phase", "Approved run is immutable".into())));
         }
-    }
-    run.phase = "CANCELLED".to_string();
-    run.updated_at_ms = now_ms();
-    save_batch(store, &run, &cancelled_jobs)?;
-    Ok((run, cancelled_jobs.len()))
+        if tx.conversation_deleted(&run.conversation_id)? {
+            return Ok(Err(("not_found", "Conversation was deleted".into())));
+        }
+        if run.phase == "CANCELLED" { return Ok(Ok((run, 0))); }
+        run.phase = "CANCELLED".into();
+        run.updated_at_ms = now_ms();
+        let mut cancelled = 0;
+        for mut job in tx.list_module_records_matching::<VerifyJobRecord>(KIND_VERIFY_JOB, "$.run_id", &[selection.id])? {
+            if cancel_active_job(&mut job, run.updated_at_ms) {
+                tx.put_module_record(KIND_VERIFY_JOB, &job.job_id, &job)?;
+                cancelled += 1;
+            }
+        }
+        tx.put_module_record(KIND_VERIFY_RUN, selection.id, &run)?;
+        Ok(Ok((run, cancelled)))
+    }).map_err(storage_error)?
 }
 
 /// Secondary audit + safe `git apply` of a Fixer `.patch` artifact into the Mac sandbox.
@@ -1012,7 +1157,7 @@ pub fn apply_audited_worker_patch(
     job_id: &str,
     blob_name: &str,
 ) -> Result<Vec<String>, (&'static str, String)> {
-    let _guard = verify_mutation_lock().lock().unwrap();
+    let _guard = verify_mutation_guard();
     let run = load_run(store, run_id)?;
     let job = load_job(store, job_id)?;
     if job.run_id != run.run_id {
@@ -1050,19 +1195,20 @@ pub fn apply_audited_worker_patch(
                 target_cap: j.target_cap, goal: j.goal, touch_paths: Vec::new(), max_steps: 1,
                 hard_timeout_sec: j.hard_timeout_sec, command: j.command,
             }).collect();
-        validate_task_scopes(store, &checks)?;
-        SpawnGatekeeper::validate_batch(&checks, &ClusterGateSnapshot {
-            current_depth: 0, max_depth: 1, remaining_budget_usd: 0.0, online_caps: online_capability_set(store),
-        }).map_err(|e| ("spawn_gate_rejected", e))?;
-        Some(checks)
+        let online_caps = validated_capabilities(store, &checks)?;
+        let cluster = ClusterGateSnapshot {
+            current_depth: 0, max_depth: 1, remaining_budget_usd: 0.0, online_caps,
+        };
+        SpawnGatekeeper::validate_batch(&checks, &cluster).map_err(|e| ("spawn_gate_rejected", e))?;
+        Some((checks, cluster))
     } else { None };
     let patch_arg = patch_path.to_string_lossy().to_string();
     run_git(&sandbox, &["apply", "--check", &patch_arg])
         .map_err(|e| ("git_apply_failed", e))?;
     run_git(&sandbox, &["apply", &patch_arg])
         .map_err(|e| ("git_apply_failed", e))?;
-    if let Some(checks) = checks {
-        if let Err(e) = dispatch_locked(store, run, checks, 0, 1, 0.0, None) {
+    if let Some((checks, cluster)) = checks {
+        if let Err(e) = dispatch_from_record(store, &run, None, checks, cluster, None) {
             run_git(&sandbox, &["apply", "--reverse", &patch_arg])
                 .map_err(|rollback| ("git_apply_failed", format!("{}; rollback failed: {rollback}", e.1)))?;
             return Err(e);
@@ -1081,7 +1227,7 @@ pub fn decide_verify_approval(
     feedback: String,
     actor: String,
 ) -> Result<(VerifyApprovalRecord, VerifyRunRecord), (&'static str, String)> {
-    let _guard = verify_mutation_lock().lock().unwrap();
+    let _guard = verify_mutation_guard();
     let mut run = load_run(store, run_id)?;
     let normalized_action = match action.trim().to_ascii_uppercase().as_str() {
         "APPROVE" => "APPROVE",
@@ -1182,64 +1328,83 @@ pub fn decide_verify_approval(
     Ok((approval, run))
 }
 
+fn storage_error(error: StoreError) -> (&'static str, String) {
+    ("storage_error", error.to_string())
+}
+
+fn error_json((code, message): (&'static str, String)) -> Value {
+    json!({ "ok": false, "error": code, "message": message })
+}
+
+fn runs_for_conversation(
+    view: &StoreSnapshot<'_>,
+    conversation_id: &str,
+) -> Result<Vec<VerifyRunRecord>, StoreError> {
+    if conversation_id.is_empty() { return Ok(Vec::new()); }
+    view.conversation_records(KIND_VERIFY_RUN, &[conversation_id])
+}
+
+fn records_for_runs<T: serde::de::DeserializeOwned>(
+    view: &StoreSnapshot<'_>,
+    kind: &str,
+    runs: &[VerifyRunRecord],
+) -> Result<Vec<T>, StoreError> {
+    let ids: Vec<_> = runs.iter().map(|run| run.run_id.as_str()).collect();
+    view.list_module_records_matching(kind, "$.run_id", &ids)
+}
+
+fn sort_jobs(jobs: &mut [VerifyJobRecord]) {
+    jobs.sort_unstable_by(|a, b| a.updated_at_ms.cmp(&b.updated_at_ms).then_with(|| a.job_id.cmp(&b.job_id)));
+}
+
 pub fn list_verify_runs_json(store: &Store, conversation_id: Option<&str>) -> Value {
-    let mut runs: Vec<VerifyRunRecord> = store
-        .list_module_records::<VerifyRunRecord>(KIND_VERIFY_RUN)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|r| {
-            conversation_id
-                .map(str::trim)
-                .filter(|c| !c.is_empty())
-                .is_none_or(|cid| r.conversation_id == cid)
-        })
-        .collect();
-    runs.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+    try_list_verify_runs_json(store, conversation_id).unwrap_or_else(error_json)
+}
 
-    let all_jobs: Vec<VerifyJobRecord> = store
-        .list_module_records::<VerifyJobRecord>(KIND_VERIFY_JOB)
-        .unwrap_or_default();
-    let all_approvals: Vec<VerifyApprovalRecord> = store
-        .list_module_records::<VerifyApprovalRecord>(KIND_VERIFY_APPROVAL)
-        .unwrap_or_default();
+pub(crate) fn try_list_verify_runs_json(
+    store: &Store, conversation_id: Option<&str>,
+) -> Result<Value, (&'static str, String)> {
+    let (mut runs, jobs, approvals) = store.with_read_snapshot(|view| {
+        let runs = match conversation_id.map(str::trim) {
+            Some(id) => runs_for_conversation(view, id)?,
+            None => view.list_module_records(KIND_VERIFY_RUN)?,
+        };
+        let jobs = records_for_runs::<VerifyJobRecord>(view, KIND_VERIFY_JOB, &runs)?;
+        let approvals = records_for_runs::<VerifyApprovalRecord>(view, KIND_VERIFY_APPROVAL, &runs)?;
+        Ok((runs, jobs, approvals))
+    }).map_err(storage_error)?;
 
-    let items: Vec<Value> = runs
-        .into_iter()
-        .map(|run| {
-            let mut jobs: Vec<&VerifyJobRecord> = all_jobs
-                .iter()
-                .filter(|j| j.run_id == run.run_id)
-                .collect();
-            jobs.sort_by_key(|j| j.updated_at_ms);
-            let approvals: Vec<&VerifyApprovalRecord> = all_approvals
-                .iter()
-                .filter(|a| a.run_id == run.run_id)
-                .collect();
-            json!({
-                "run": run,
-                "jobs": jobs,
-                "approvals": approvals,
-            })
-        })
-        .collect();
-    json!({ "ok": true, "runs": items })
+    // Release the WAL snapshot before grouping and serializing a potentially long history.
+    runs.sort_unstable_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms).then_with(|| a.run_id.cmp(&b.run_id)));
+    let mut by_run = BTreeMap::<_, Vec<_>>::new();
+    for job in jobs {
+        by_run.entry(job.run_id.clone()).or_default().push(job);
+    }
+    let mut decisions = BTreeMap::<_, Vec<_>>::new();
+    for approval in approvals {
+        decisions.entry(approval.run_id.clone()).or_default().push(approval);
+    }
+    let items: Vec<_> = runs.into_iter().map(|run| {
+        let mut jobs = by_run.remove(&run.run_id).unwrap_or_default();
+        sort_jobs(&mut jobs);
+        let approvals = decisions.remove(&run.run_id).unwrap_or_default();
+        json!({ "run": run, "jobs": jobs, "approvals": approvals })
+    }).collect();
+    Ok(json!({ "ok": true, "runs": items }))
 }
 
 pub fn get_verify_run_snapshot(store: &Store, run_id: &str) -> Result<Value, (&'static str, String)> {
-    let run = load_run(store, run_id)?;
-    let jobs = list_jobs_for_run(store, run_id)?;
-    let approvals: Vec<VerifyApprovalRecord> = store
-        .list_module_records::<VerifyApprovalRecord>(KIND_VERIFY_APPROVAL)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|a| a.run_id == run_id)
-        .collect();
-    Ok(json!({
-        "ok": true,
-        "run": run,
-        "jobs": jobs,
-        "approvals": approvals,
-    }))
+    let (run, mut jobs, approvals) = store.with_read_snapshot(|view| {
+        let Some(run) = view.get_module_record::<VerifyRunRecord>(KIND_VERIFY_RUN, run_id)? else {
+            return Ok(None);
+        };
+        let jobs = records_for_runs::<VerifyJobRecord>(view, KIND_VERIFY_JOB, std::slice::from_ref(&run))?;
+        let approvals = records_for_runs::<VerifyApprovalRecord>(view, KIND_VERIFY_APPROVAL, std::slice::from_ref(&run))?;
+        Ok(Some((run, jobs, approvals)))
+    }).map_err(storage_error)?
+        .ok_or_else(|| ("not_found", format!("verify run '{run_id}' not found")))?;
+    sort_jobs(&mut jobs);
+    Ok(json!({ "ok": true, "run": run, "jobs": jobs, "approvals": approvals }))
 }
 
 pub fn resolve_run_blob_path(
@@ -1274,14 +1439,23 @@ fn load_run(store: &Store, run_id: &str) -> Result<VerifyRunRecord, (&'static st
         .ok_or_else(|| ("not_found", format!("verify run '{run_id}' not found")))
 }
 
-fn save_batch(store: &Store, run: &VerifyRunRecord, jobs: &[VerifyJobRecord]) -> Result<(), (&'static str, String)> {
-    store.with_write_tx(|tx| {
+fn save_batch(
+    store: &Store, expected: Option<&VerifyRunRecord>, run: &VerifyRunRecord, jobs: &[VerifyJobRecord],
+) -> Result<(), (&'static str, String)> {
+    let committed = store.with_write_tx(|tx| {
+        if tx.conversation_deleted(&run.conversation_id)? {
+            return Err(StoreError::Other("conversation_deleted".into()));
+        }
+        if tx.get_module_record::<VerifyRunRecord>(KIND_VERIFY_RUN, &run.run_id)?.as_ref() != expected {
+            return Ok(false);
+        }
         tx.put_module_record(KIND_VERIFY_RUN, &run.run_id, run)?;
         for job in jobs {
             tx.put_module_record(KIND_VERIFY_JOB, &job.job_id, job)?;
         }
-        Ok(())
-    }).map_err(|e| ("storage_error", e.to_string()))
+        Ok(true)
+    }).map_err(storage_error)?;
+    committed.then_some(()).ok_or(("invalid_phase", "Task changed while preparing the snapshot".into()))
 }
 
 fn load_job(store: &Store, job_id: &str) -> Result<VerifyJobRecord, (&'static str, String)> {
@@ -1291,11 +1465,51 @@ fn load_job(store: &Store, job_id: &str) -> Result<VerifyJobRecord, (&'static st
         .ok_or_else(|| ("not_found", format!("verify job '{job_id}' not found")))
 }
 
-fn save_job(store: &Store, job: &VerifyJobRecord) -> Result<(), (&'static str, String)> {
-    let val = serde_json::to_value(job).map_err(|e| ("internal_error", e.to_string()))?;
-    store
-        .put_module_record(KIND_VERIFY_JOB, &job.job_id, &val)
-        .map_err(|e| ("storage_error", e.to_string()))
+/// Only the current lease may publish a result. Read the run and siblings
+/// after the job update so simultaneous completions cannot strand an epoch.
+fn commit_worker_job(
+    store: &Store, worker: &VerifyWorkerTokenRecord, job: &VerifyJobRecord,
+) -> Result<VerifyRunRecord, (&'static str, String)> {
+    store.with_write_tx(|tx| {
+        if !authorization_active(&tx.snapshot(), worker)? { return Ok(None); }
+        let Some(mut run) = tx.get_module_record::<VerifyRunRecord>(KIND_VERIFY_RUN, &job.run_id)?
+        else { return Ok(None); };
+        let Some(current) = tx.get_module_record::<VerifyJobRecord>(KIND_VERIFY_JOB, &job.job_id)?
+        else { return Ok(None); };
+        if run.phase != "VERIFYING" || run.epoch != job.epoch || current.epoch != job.epoch
+            || current.run_id != run.run_id || current.cancel_requested || current.status != "running"
+            || current.lease_id != job.lease_id || current.lease_expires_at_ms <= now_ms()
+            || current.claimed_token_id != job.claimed_token_id || current.claimed_by_node_id != job.claimed_by_node_id
+        {
+            return Ok(None);
+        }
+        tx.put_module_record(KIND_VERIFY_JOB, &job.job_id, job)?;
+        if job.status != "running" { finish_epoch(tx, &mut run, job.updated_at_ms)?; }
+        Ok(Some(run))
+    }).map_err(storage_error)?.ok_or(("stale_lease", "Job lease no longer active".into()))
+}
+
+fn finish_epoch(tx: &StoreTx<'_>, run: &mut VerifyRunRecord, now: i64) -> Result<(), StoreError> {
+    if run.phase != "VERIFYING" { return Ok(()); }
+    let jobs = tx.list_module_records_matching::<VerifyJobRecord>(
+        KIND_VERIFY_JOB, "$.run_id", &[&run.run_id],
+    )?;
+    let mut current = jobs.iter().filter(|j| j.epoch == run.epoch);
+    if current.clone().next().is_none()
+        || !current.clone().all(|j| matches!(j.status.as_str(), "completed" | "failed" | "cancelled"))
+    {
+        return Ok(());
+    }
+    let passed = current.clone().all(|j| j.status == "completed" && j.access == VerifyAccessMode::ReadOnly);
+    run.phase = if !passed {
+        "FAILED"
+    } else if current.any(|j| j.mode == VerifyTaskMode::DeterministicJob) {
+        "AWAITING_APPROVAL"
+    } else {
+        "CODING"
+    }.into();
+    run.updated_at_ms = now;
+    tx.put_module_record(KIND_VERIFY_RUN, &run.run_id, run)
 }
 
 fn list_jobs_for_run(store: &Store, run_id: &str) -> Result<Vec<VerifyJobRecord>, (&'static str, String)> {
@@ -1305,7 +1519,7 @@ fn list_jobs_for_run(store: &Store, run_id: &str) -> Result<Vec<VerifyJobRecord>
         .into_iter()
         .filter(|j| j.run_id == run_id)
         .collect();
-    jobs.sort_by_key(|j| j.updated_at_ms);
+    sort_jobs(&mut jobs);
     Ok(jobs)
 }
 
@@ -1323,49 +1537,54 @@ pub fn parse_dispatch_specs(val: &Value) -> Result<Vec<SubtaskDispatchSpec>, (&'
 }
 
 pub fn summarize_nodes_json(store: &Store) -> Value {
+    try_summarize_nodes_json(store).unwrap_or_else(error_json)
+}
+
+pub(crate) fn try_summarize_nodes_json(store: &Store) -> Result<Value, (&'static str, String)> {
+    let (mut raw_nodes, active_runs, jobs) = store.with_read_snapshot(|view| {
+        let nodes = view.list_module_records::<VerifyNodeRecord>(KIND_VERIFY_NODE)?;
+        let runs = view.list_module_records_matching::<VerifyRunRecord>(
+            KIND_VERIFY_RUN, "$.phase", &["VERIFYING", "FIXING"],
+        )?;
+        let jobs = if runs.is_empty() {
+            Vec::new()
+        } else {
+            view.list_module_records_matching::<VerifyJobRecord>(KIND_VERIFY_JOB, "$.status", &["running"])?
+        };
+        Ok((nodes, runs, jobs))
+    }).map_err(storage_error)?;
     let now = now_ms();
-    let all_jobs: Vec<VerifyJobRecord> = store
-        .list_module_records::<VerifyJobRecord>(KIND_VERIFY_JOB)
-        .unwrap_or_default();
-    let all_runs: Vec<VerifyRunRecord> = store
-        .list_module_records::<VerifyRunRecord>(KIND_VERIFY_RUN)
-        .unwrap_or_default();
-
-    let active_runs_count = all_runs
-        .iter()
-        .filter(|r| r.phase == "VERIFYING" || r.phase == "FIXING")
-        .count();
-
-    let running_jobs: Vec<&VerifyJobRecord> = all_jobs
-        .iter()
-        .filter(|j| j.status == "running" && !j.cancel_requested)
-        .collect();
-
+    raw_nodes.sort_unstable_by(|a, b| a.node_id.cmp(&b.node_id));
+    let online_caps = online_capabilities_for(&raw_nodes, now);
+    let epochs: BTreeMap<_, _> = active_runs.iter().map(|r| (r.run_id.as_str(), r.epoch)).collect();
+    let mut active_by_node = BTreeMap::<_, Vec<_>>::new();
+    let mut active_job_count = 0usize;
+    for job in jobs {
+        if job.cancel_requested || job.lease_expires_at_ms <= now
+            || epochs.get(job.run_id.as_str()) != Some(&job.epoch) { continue; }
+        let Some(node_id) = job.claimed_by_node_id else { continue; };
+        active_by_node.entry(node_id).or_default().push(json!({
+            "job_id": job.job_id,
+            "run_id": job.run_id,
+            "subtask_id": job.subtask_id,
+            "command": job.command,
+            "slot_id": job.slot_id,
+        }));
+        active_job_count += 1;
+    }
+    let mut by_os: BTreeMap<String, usize> = BTreeMap::new();
     let mut online_nodes_count = 0usize;
     let mut busy_nodes_count = 0usize;
-    let raw_nodes = list_nodes(store);
     let total_nodes_count = raw_nodes.len();
-
     let nodes: Vec<Value> = raw_nodes
         .into_iter()
         .map(|n| {
             let online = n.is_online(now);
             if online {
                 online_nodes_count += 1;
+                *by_os.entry(n.os.clone()).or_default() += 1;
             }
-            let node_active_jobs: Vec<Value> = running_jobs
-                .iter()
-                .filter(|j| j.claimed_by_node_id.as_deref() == Some(n.node_id.as_str()))
-                .map(|j| {
-                    json!({
-                        "job_id": j.job_id,
-                        "run_id": j.run_id,
-                        "subtask_id": j.subtask_id,
-                        "command": j.command,
-                        "slot_id": j.slot_id,
-                    })
-                })
-                .collect();
+            let node_active_jobs = active_by_node.remove(&n.node_id).unwrap_or_default();
             let active_job_count = node_active_jobs.len();
             let effective_busy = n.busy_slots.max(active_job_count);
             let invoked = online && (active_job_count > 0 || effective_busy > 0);
@@ -1389,15 +1608,6 @@ pub fn summarize_nodes_json(store: &Store) -> Value {
             })
         })
         .collect();
-    let online_caps: Vec<String> = online_capability_set(store).into_iter().collect();
-    let mut by_os: BTreeMap<String, usize> = BTreeMap::new();
-    for n in &nodes {
-        if n["online"].as_bool() == Some(true) {
-            if let Some(os) = n["os"].as_str() {
-                *by_os.entry(os.to_string()).or_default() += 1;
-            }
-        }
-    }
     let host_os = if cfg!(target_os = "macos") {
         "macos"
     } else if cfg!(target_os = "windows") {
@@ -1405,14 +1615,14 @@ pub fn summarize_nodes_json(store: &Store) -> Value {
     } else {
         "linux"
     };
-    let host_invoked = active_runs_count > 0 || !running_jobs.is_empty();
-    json!({
+    let host_invoked = !active_runs.is_empty();
+    Ok(json!({
         "ok": true,
         "host": {
             "os": host_os,
             "invoked": host_invoked,
-            "active_runs": active_runs_count,
-            "active_jobs": running_jobs.len(),
+            "active_runs": active_runs.len(),
+            "active_jobs": active_job_count,
             "online_nodes": online_nodes_count,
             "busy_nodes": busy_nodes_count,
             "total_nodes": total_nodes_count,
@@ -1420,5 +1630,5 @@ pub fn summarize_nodes_json(store: &Store) -> Value {
         "nodes": nodes,
         "online_caps": online_caps,
         "online_by_os": by_os,
-    })
+    }))
 }

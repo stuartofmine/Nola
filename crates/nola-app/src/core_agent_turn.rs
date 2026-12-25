@@ -39,8 +39,6 @@ const DESKTOP_ONLY_BUILTIN_TOOLS: &[&str] = &[
 /// Opaque handle for an active Core-owned `AgentEngine` turn pump.
 pub struct CoreAgentTurnPump {
     rx: mpsc::Receiver<Value>,
-    store: Store,
-    workspace_root: PathBuf,
     conversation_id: String,
     run_id: String,
     approval_prefix: String,
@@ -76,7 +74,6 @@ impl CoreAgentTurnPump {
         let (ev_tx, ev_rx) = mpsc::channel::<Value>();
 
         let (conversation_id, run_id) = (parsed.conversation_id.clone(), parsed.run_id.clone());
-        let (pump_store, pump_ws) = (store.clone(), workspace_root.clone());
         let approval_prefix = format!("approval-{}-", new_id());
         let (worker_prefix, worker_cancel, worker_pending) =
             (approval_prefix.clone(), Arc::clone(&cancel), Arc::clone(&pending));
@@ -93,7 +90,7 @@ impl CoreAgentTurnPump {
             .map_err(|e| format!("failed to spawn Core agent turn worker: {e}"))?;
 
         Ok(Self {
-            rx: ev_rx, store: pump_store, workspace_root: pump_ws, conversation_id, run_id,
+            rx: ev_rx, conversation_id, run_id,
             approval_prefix, cancel, pending, worker: Some(worker),
         })
     }
@@ -123,8 +120,9 @@ impl CoreAgentTurnPump {
             return json!({"ok": false, "error": "missing request_id"});
         };
         if self.cancel.load(Ordering::Acquire)
+            || payload.get("run_id").is_some_and(|s| s != &self.run_id)
             || payload.get("conversation_id").is_some_and(|id| {
-                id.as_str().is_none_or(|s| !s.eq_ignore_ascii_case(&self.conversation_id))
+                id.as_str().is_none_or(|s| !nola_types::same_session_id(s, &self.conversation_id))
             })
         {
             return json!({"ok": false, "error": "inactive_request_owner"});
@@ -134,18 +132,7 @@ impl CoreAgentTurnPump {
                 return json!({"ok": false, "error": "invalid_permission_decision"});
             };
             let interactions = crate::shared_conversation_runtime().interactions();
-            let pending_info = matches!(decision, ApprovalResolution::AllowSession | ApprovalResolution::AllowAlways)
-                .then(|| interactions.peek_approval_with_reason(&self.conversation_id, req_id))
-                .flatten();
             let resolved = interactions.resolve_approval(&self.conversation_id, req_id, decision);
-            if resolved {
-                if let Some((tool_name, args, reason, true)) = pending_info {
-                    crate::turn_context::persist_approval_grants(
-                        &self.store, &self.conversation_id, &self.workspace_root,
-                        &tool_name, &args, &reason, decision == ApprovalResolution::AllowAlways, true,
-                    );
-                }
-            }
             return json!({"ok": resolved, "request_id": req_id});
         }
         let Some(tx) = self.pending.lock().ok().and_then(|map| map.get(req_id).cloned()) else {
@@ -360,6 +347,7 @@ impl ToolHandler for DeviceProxyToolHandler {
 
 struct ParsedTurnRequest {
     conversation_id: String,
+    goal_instruction: Option<Value>,
     run_id: String,
     user_message_id: String,
     assistant_message_id: String,
@@ -486,6 +474,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     let publish_live_journal = obj.bool_any(&["publish_live_journal"]).unwrap_or(true);
 
     Ok(ParsedTurnRequest {
+        goal_instruction: obj.get("goal_instruction").filter(|v| !v.is_null()).cloned(),
         conversation_id, run_id, user_message_id, assistant_message_id,
         persist_user_message: obj.bool_any(&["persist_user_message"]).unwrap_or(publish_live_journal),
         attachment_caption: obj.str_any(&["user_content_json"]).and_then(|raw| {
@@ -588,12 +577,19 @@ fn run_agent_turn_worker(
         }
     };
 
-    let effective_workspace_root = store.get_session(&req.conversation_id).ok().flatten()
-        .map(|s| s.workspace_root)
-        .filter(|w| !w.trim().is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| workspace_root.clone());
+    let emit_turn_failed = |canon: CanonicalError, cancelled: bool| {
+        let _ = ev_tx.send(json!({
+            "kind": "turn_failed", "session_id": req.conversation_id, "run_id": req.run_id,
+            "error": canon.user_message, "canonical_error": canon, "error_detail": canon, "cancelled": cancelled,
+        }));
+    };
+    let effective_workspace_root = match crate::turn_context::live_turn_workspace(&store, &req.conversation_id, &workspace_root) {
+        Ok(root) => root,
+        Err((code, message)) => {
+            emit_turn_failed(CanonicalError::from_code(code, message), false);
+            return;
+        }
+    };
 
     // Resolve workspace-local skills and plugin servers in the same directory as the turn.
     let suite = Arc::new(ModulesSuite::new(store.clone(), effective_workspace_root.clone(), suite.user_home.clone()));
@@ -638,11 +634,11 @@ fn run_agent_turn_worker(
         crate::turn_context::build_hub_approval_callback(
             store.clone(), crate::shared_conversation_runtime().interactions(),
             req.conversation_id.clone(), Some(req.run_id.clone()), effective_workspace_root.clone(),
-            false, approval_prefix, Duration::from_secs(300), Arc::clone(&cancel), None,
+            approval_prefix, Duration::from_secs(300), Arc::clone(&cancel), None,
             move |p| events.send(json!({
                 "kind": "approval_request", "request_id": p.request_id,
                 "conversation_id": owner, "run_id": run, "tool": p.tool_name,
-                "arguments": p.review_args, "reason": nola_llm::PrivacyRedactor::redact_text(p.reason),
+                "arguments": p.review_args, "reason": p.reason,
                 "allow_session_grant": p.meta.allow_session_grant, "risk_level": p.meta.risk_level,
                 "target_preview": p.meta.target_preview, "expires_at_ms": p.expires_at_ms,
             })).is_ok(),
@@ -674,7 +670,7 @@ fn run_agent_turn_worker(
     let hooks = crate::web_api::load_configured_hooks(&store, &effective_workspace_root, user_home.as_deref(), policy.workspace_trusted);
 
     let mut frozen_system_blocks = req.frozen_system_blocks.clone();
-    if !frozen_system_blocks.iter().any(|b| b.id == "conversation_goal") {
+    if req.goal_instruction.is_none() && !frozen_system_blocks.iter().any(|b| b.id == "conversation_goal") {
         if let Some(block) = crate::web_api::conversation_goal_block(&store, &req.conversation_id) {
             frozen_system_blocks.push(block);
         }
@@ -693,7 +689,7 @@ fn run_agent_turn_worker(
         }
     }
 
-    let run_cfg = AgentRunConfig {
+    let mut run_cfg = AgentRunConfig {
         session_id: Some(req.conversation_id.clone()), resume: req.resume, route: req.route.clone(),
         frozen_system_blocks,
         host_capabilities: HostCapabilities {
@@ -712,12 +708,6 @@ fn run_agent_turn_worker(
     ctx.interactive_user_input = req.enable_user_input_callback;
 
     let runtime = crate::shared_conversation_runtime();
-    let emit_turn_failed = |canon: CanonicalError, cancelled: bool| {
-        let _ = ev_tx.send(json!({
-            "kind": "turn_failed", "session_id": req.conversation_id, "run_id": req.run_id,
-            "error": canon.user_message, "canonical_error": canon, "error_detail": canon, "cancelled": cancelled,
-        }));
-    };
     if crate::execution_backends::is_external_backend(req.execution_backend.as_deref()) {
         emit_turn_failed(
             CanonicalError::from_code(
@@ -769,6 +759,25 @@ fn run_agent_turn_worker(
         run_id: req.run_id.clone(), assistant_message_id: req.assistant_message_id.clone(),
     };
 
+    let execution = if let Some(instruction) = &req.goal_instruction {
+        let lease = match crate::conversation_goals::begin_device_execution(
+            &store, &req.conversation_id, &req.run_id, &req.assistant_message_id, instruction,
+            &effective_workspace_root, Arc::clone(&cancel),
+        ) {
+            Ok(lease) => lease,
+            Err(error) => {
+                emit_turn_failed(CanonicalError::from_code("goal_revision_conflict", &error), false);
+                return;
+            }
+        };
+        if req.prompt != lease.objective() {
+            emit_turn_failed(CanonicalError::from_code("goal_ownership_mismatch", "goal_ownership_mismatch"), false);
+            return;
+        }
+        lease.register(&mut reg);
+        run_cfg.frozen_system_blocks.push(lease.instructions());
+        Some(lease)
+    } else { None };
     let mut control_state = crate::runtime_state::load_conversation_control_state(&store, &req.conversation_id);
     control_state.plan_mode = effective_plan_mode;
     if req.persist_user_message {
@@ -783,7 +792,7 @@ fn run_agent_turn_worker(
         if !req.attachments.is_empty() { event["attachments"] = json!(req.attachments); }
         if req.is_edited_resend { event["is_edited_resend"] = json!(true); }
         if let Err(error) = store.with_write_tx(|tx| {
-            if tx.get_kv(&format!("conversation_tombstone:{}", req.conversation_id))?.is_some() {
+            if tx.conversation_deleted(&req.conversation_id)? {
                 return Err(nola_store::StoreError::Other("conversation_deleted".into()));
             }
             if tx.get_session(&req.conversation_id)?.is_none() {
@@ -890,6 +899,7 @@ fn run_agent_turn_worker(
     let result = engine.run_identified(
         &ctx, &effective_prompt, input.media, run_cfg, Some(&run_id_ref),
         |mut agent_ev| {
+            if let Some(lease) = &execution { lease.observe(&agent_ev); }
             if runtime.active_run_id(&req.conversation_id).as_deref() != Some(&run_id_ref) {
                 cancel.store(true, Ordering::Release);
                 return;
@@ -941,6 +951,11 @@ fn run_agent_turn_worker(
         },
     );
 
+    let result = match execution.map(|lease| lease.finish(&result, req.max_steps)) {
+        Some(Err(error)) if result.is_ok() =>
+            Err(nola_engine::AgentError::Store(nola_store::StoreError::Other(error))),
+        _ => result,
+    };
     if let Some(compiler) = ui_compiler.as_mut() {
         emit_streaming_ui_output(compiler.finish(), &mut visible_text_acc, &mut journal);
     }
@@ -998,7 +1013,7 @@ fn run_agent_turn_worker(
         );
         if let Err(error) = &result { event["error"] = json!(error.user_friendly_message()); }
         if let Err(error) = store.with_write_tx(|tx| {
-            if tx.get_kv(&format!("conversation_tombstone:{}", req.conversation_id))?.is_some() {
+            if tx.conversation_deleted(&req.conversation_id)? {
                 return Err(nola_store::StoreError::Other("conversation_deleted".into()));
             }
             if checkpoint {

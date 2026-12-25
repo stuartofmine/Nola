@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Paired mobile/remote host protocol helpers, task cancellation/guidance, resources, and tool plans.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use nola_engine::{AgentEvent, ConversationRuntime, SubagentManager};
 use nola_modules::ModulesSuite;
-use nola_store::{EventPage, Store};
+use nola_store::{Store, StoreError};
 use nola_types::{new_id, now_ms, sha256_hex};
 use serde_json::{json, Value};
 
 use crate::daemon::live_journal::LiveJournalPublisher;
 use crate::json_args::JsonValueExt;
 use crate::web_api::ensure_source_store_epoch;
-use super::auth::{base64_decode, base64_encode};
 use super::interactions::pending_permissions_list;
 
 pub(super) fn has_expected_host_id(body: &Value) -> bool {
@@ -583,96 +582,19 @@ pub(super) fn percent_encode_path_segment(input: &str) -> String {
     out
 }
 
-pub(super) fn extract_resource_raw_bytes(res: &Value) -> Option<Vec<u8>> {
-    if let Some(b64) = res.str_non_empty(&["data_base64", "dataBase64", "content_base64", "data"]) {
-        if let Ok(bytes) = base64_decode(b64.split_once(',').map_or(b64, |(_, r)| r)) { return Some(bytes); }
-    }
-    if let Some(data_url) = res.str_non_empty(&["dataUrl", "data_url"]) {
-        if let Some((_, b64)) = data_url.split_once(',') {
-            if let Ok(bytes) = base64_decode(b64) { return Some(bytes); }
-        }
-    }
-    res.str_any(&["extracted_text", "text", "content"]).filter(|s| !s.is_empty()).map(|t| t.as_bytes().to_vec())
+pub(super) fn resource_preview(owner: &str, mut meta: Value) -> Value {
+    let preview = format!("/api/chat/conversations/{}/resources/{}",
+        percent_encode_path_segment(owner),
+        percent_encode_path_segment(meta.str_or(&["resourceId", "resource_id", "id"], "")),
+    );
+    meta["previewUrl"] = Value::String(preview);
+    meta
 }
 
-pub(super) fn normalize_canonical_resource(conv_id: &str, rid: &str, raw: &Value, include_data: bool) -> Value {
-    let display_name: String = raw.str_non_empty(&["displayName", "filename", "name"]).unwrap_or("document.pdf").chars().take(256).collect();
-    let mime_type = raw.str_non_empty(&["mimeType", "mime_type"])
-        .unwrap_or_else(|| if display_name.to_ascii_lowercase().ends_with(".pdf") { "application/pdf" } else { "application/octet-stream" });
-    let raw_bytes = extract_resource_raw_bytes(raw);
-    let byte_count = raw.u64_any(&["byteCount", "size_bytes", "size"]).filter(|&n| n > 0)
-        .or_else(|| raw_bytes.as_ref().map(|b| b.len() as u64)).unwrap_or(1);
-    let sha256 = raw.str_any(&["sha256"]).filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).map(ToString::to_string)
-        .unwrap_or_else(|| raw_bytes.as_ref().map_or_else(|| sha256_hex(format!("{conv_id}:{rid}:{display_name}").as_bytes()), |b| sha256_hex(b)));
-    let preview_url = format!("/api/chat/conversations/{}/resources/{}", percent_encode_path_segment(conv_id), percent_encode_path_segment(rid));
-    let mut obj = raw.as_object().cloned().unwrap_or_default();
-    if !include_data {
-        for k in ["data_base64", "dataBase64", "content_base64", "dataUrl", "data_url", "data"] { obj.remove(k); }
-    }
-    for (k, v) in [
-        ("id", json!(rid)), ("resourceId", json!(rid)), ("conversationId", json!(conv_id)),
-        ("displayName", json!(display_name)), ("mimeType", json!(mime_type)),
-        ("byteCount", json!(byte_count)), ("sha256", json!(sha256)), ("previewUrl", json!(preview_url)),
-    ] { obj.insert(k.into(), v); }
-    Value::Object(obj)
+pub(super) fn collect_conversation_resources(store: &Store, owner: &str) -> Result<Vec<Value>, StoreError> {
+    Ok(crate::conversation_resources::list(store, owner)?.into_iter()
+        .map(|item| resource_preview(owner, item)).collect())
 }
-
-pub(super) fn store_conversation_resource_upload(store: &Store, conv_id: &str, body: &Value) -> Result<Value, String> {
-    let display_name = body.str_non_empty(&["displayName", "filename", "name"]).unwrap_or("document.pdf");
-    let b64 = body.str_any(&["dataBase64", "data_base64", "content_base64", "base64", "data"]).ok_or("missing dataBase64")?;
-    let bytes = base64_decode(b64)?;
-    if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 { return Err("resource size must be between 1 byte and 8 MiB".into()); }
-    let resource_id = body.str_non_empty(&["resourceId", "resource_id", "id"]).map(ToString::to_string).unwrap_or_else(new_id);
-    let mime_type = body.str_non_empty(&["mimeType", "mime_type"]).unwrap_or("application/pdf");
-    let ts = now_ms();
-    let record = json!({
-        "resource_id": resource_id, "resourceId": resource_id, "id": resource_id,
-        "conversation_id": conv_id, "conversationId": conv_id, "kind": "pdf",
-        "mime_type": mime_type, "mimeType": mime_type, "filename": display_name, "displayName": display_name,
-        "size_bytes": bytes.len() as u64, "byteCount": bytes.len() as u64,
-        "sha256": sha256_hex(&bytes), "data_base64": base64_encode(&bytes), "created_at_ms": ts, "updated_at_ms": ts
-    });
-    store.put_module_record("conversation_resource", &format!("{conv_id}:{resource_id}"), &record).map_err(|e| e.to_string())?;
-    Ok(normalize_canonical_resource(conv_id, &resource_id, &record, false))
-}
-
-pub(super) fn collect_conversation_resources_inner(store: &Store, conv_id: &str, include_data: bool) -> Vec<Value> {
-    let (mut resources, mut seen_ids) = (Vec::new(), HashSet::new());
-    let mut push = |rid: String, val: &Value| {
-        if seen_ids.insert(rid.clone()) { resources.push(normalize_canonical_resource(conv_id, &rid, val, include_data)); }
-    };
-    if let Ok(module_recs) = store.list_module_records::<Value>("conversation_resource") {
-        for (idx, res) in module_recs.into_iter().enumerate() {
-            if res.str_any(&["conversation_id", "conversationId"]) != Some(conv_id) { continue; }
-            let rid = res.str_non_empty(&["resourceId", "resource_id", "id"]).map(ToString::to_string).unwrap_or_else(|| format!("mod-res-{idx}"));
-            push(rid, &res);
-        }
-    }
-    if let Ok(Some(Value::Array(saved))) = store.get_kv(&format!("conv_resources:{conv_id}")) {
-        for (idx, res) in saved.into_iter().enumerate() {
-            let rid = res.str_non_empty(&["resourceId", "id", "resource_id"]).map(ToString::to_string).unwrap_or_else(|| format!("kv-res-{idx}"));
-            push(rid, &res);
-        }
-    }
-    if let Ok(EventPage::Events(events)) = store.events_after(conv_id, 0, 2000) {
-        for ev in events {
-            for (idx, att) in ev.payload.arr_any(&["attachments"]).into_iter().flatten().enumerate() {
-                let rid = att.str_non_empty(&["resourceId", "id", "resource_id"]).map(ToString::to_string).unwrap_or_else(|| format!("res-{}-{idx}", ev.seq));
-                let mut entry = att.clone();
-                if let Some(obj) = entry.as_object_mut() { obj.entry("seq".to_string()).or_insert_with(|| json!(ev.seq)); }
-                push(rid, &entry);
-            }
-            if let Some(res) = ev.payload.get("resource").filter(|v| v.is_object()) {
-                let rid = res.str_non_empty(&["resourceId", "id", "resource_id"]).map(ToString::to_string).unwrap_or_else(|| format!("res-{}", ev.seq));
-                push(rid, res);
-            }
-        }
-    }
-    resources
-}
-
-pub(super) fn collect_conversation_resources_raw(store: &Store, conv_id: &str) -> Vec<Value> { collect_conversation_resources_inner(store, conv_id, true) }
-pub(super) fn collect_conversation_resources(store: &Store, conv_id: &str) -> Vec<Value> { collect_conversation_resources_inner(store, conv_id, false) }
 
 pub(super) fn tool_catalog(suite: &Arc<ModulesSuite>, paired: bool) -> Vec<Value> {
     suite.tool_registry().all_specs().into_iter().map(|spec| {

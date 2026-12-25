@@ -4,7 +4,11 @@ import './theme.css';
 import { initializeLocaleAsync, observeLocaleChanges } from './lib/i18n';
 import { pageLoader } from './lib/pageRoutes';
 
+import { installFormImeGuard } from './lib/ime';
 import { installSelectLabelPickers } from './lib/selectLabelPicker';
+const stopFormImeGuard = installFormImeGuard(document);
+import.meta.hot?.dispose(stopFormImeGuard);
+
 const stopSelectLabelPickers = installSelectLabelPickers(document);
 import.meta.hot?.dispose(stopSelectLabelPickers);
 

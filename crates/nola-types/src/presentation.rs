@@ -2,6 +2,12 @@
 //! Shared presentation policy. Regenerate client bindings with generate_command_contract.py.
 //! Only credential keys apply to structured review payloads. Broader diagnostic
 //! filters must never hide the command or document being approved.
+/// Conversation directory preferences. Zero disables automatic archiving.
+pub const DEFAULT_ARCHIVE_DAYS: u16 = 7;
+pub const MAX_ARCHIVE_DAYS: u16 = 365;
+pub const ARCHIVE_DAY_PRESETS: &[u16] = &[0, 3, 7, 14, 30, 90];
+pub const ARCHIVE_DAY_MS: i64 = 86_400_000;
+
 pub const EXTERNAL_WEB_SCHEMES: &[&str] = &["http", "https"];
 pub const CREDENTIAL_KEYS: &[&str] = &[
     "password",

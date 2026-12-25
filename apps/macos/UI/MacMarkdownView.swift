@@ -362,7 +362,7 @@ struct MacInlineMarkdownContent {
     }
 
     func text(reveals: [AppleInlineAppendRevealState.Segment]) -> Text {
-        var output = Text("")
+        var output = Text(verbatim: "")
         var offset = 0
         for piece in pieces {
             switch piece {

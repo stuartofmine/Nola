@@ -20,7 +20,7 @@
             // Keep raw path when URL parsing fails.
         }
         if (pathname === '/bots') {
-            return { icon: 'person', labelKey: 'Bots' };
+            return { icon: 'person', labelKey: 'botEditor.title', subtitleKey: 'botEditor.summary' };
         }
         if (pathname === '/models' || pathname.startsWith('/models/')) {
             return { icon: 'models', labelKey: 'shell.nav.models', subtitleKey: 'models.subtitle' };

@@ -300,6 +300,14 @@ pub(super) fn handle_sse_chat_turn(
         }
     };
 
+    let effective_workspace_root = match crate::turn_context::turn_workspace(sess.as_ref(), &suite.workspace_root) {
+        Ok(root) => root,
+        Err((code, message)) => {
+            let _ = respond_api_json(req, 404, &json!({"error": code, "message": message}), crypto_tok.as_deref());
+            return;
+        }
+    };
+
     let mut settings = store.get_kv("agent_settings").ok().flatten().unwrap_or_else(|| json!({}));
     if let Some(obj) = settings.as_object_mut() {
         obj.entry("permission_profile").or_insert_with(|| json!(crate::web_api::global_default_permission_profile(&store).as_str()));
@@ -390,9 +398,6 @@ pub(super) fn handle_sse_chat_turn(
         };
     }
     let turn_reasoning_effort = route.reasoning_effort.clone();
-
-    let effective_workspace_root = sess.as_ref().map(|s| PathBuf::from(&s.workspace_root))
-        .filter(|p| p.is_dir()).unwrap_or_else(|| suite.workspace_root.clone());
 
     let (prepared_attachments, persisted_attachments) = stage_binary_attachments_for_turn(&effective_workspace_root, &attachments);
     let turn_attachments = TurnAttachments::prepare(Vec::new(), &prepared_attachments, route.capabilities.native_pdf_input, true);
@@ -572,7 +577,7 @@ pub(super) fn handle_sse_chat_turn(
     let (tx_ap_res, crypto_ap_res, cancel_ap_res) = (tx.clone(), crypto_tok.clone(), Arc::clone(&cancel));
     let approval_cb: ApprovalCallback = crate::turn_context::build_hub_approval_callback(
         store.clone(), runtime.interactions(), conversation_id.clone(), Some(runtime_run_id.clone()),
-        effective_workspace_root.clone(), true, String::new(), Duration::from_secs(120), Arc::clone(&cancel), None,
+        effective_workspace_root.clone(), String::new(), Duration::from_secs(120), Arc::clone(&cancel), None,
         move |p| tx_ap_req.send(encode_sse_frame(&json!({
             "type": "permission_requested", "request_id": p.request_id, "tool": p.tool_name,
             "reason": p.reason, "risk_level": p.meta.risk_level, "allow_session_grant": p.meta.allow_session_grant,

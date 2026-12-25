@@ -8,12 +8,18 @@ import AppKit
 @MainActor
 private enum MacModelConnectionsCache {
     struct Entry {
+        weak var owner: MacApplicationPort?
         let connections: [MacModelConnectionSnapshot]
         let accounts: [MacModelAccountSnapshot]
         let enabledByConnection: [String: Set<String>]
     }
 
     static var latest: Entry?
+
+    static func entry(for owner: MacApplicationPort) -> Entry? {
+        guard latest?.owner === owner else { return nil }
+        return latest
+    }
 }
 
 struct MacModelConnectionsView: View {
@@ -47,11 +53,11 @@ struct MacModelConnectionsView: View {
         }
     }
 
-    private enum SheetTarget: Hashable, Identifiable {
-        case api, edit(String), imports, accounts, host, siwc(String?)
+    private enum SheetTarget: Equatable, Identifiable {
+        case api, edit(MacModelConnectionSnapshot), imports, accounts, host, siwc(String?)
         var id: String {
             switch self {
-            case .api: "api"; case .edit(let id): "edit:\(id)"; case .imports: "imports"
+            case .api: "api"; case .edit(let snapshot): "edit:\(snapshot.id)"; case .imports: "imports"
             case .accounts: "accounts"; case .host: "host"; case .siwc(let id): "siwc:\(id ?? "new")"
             }
         }
@@ -76,7 +82,7 @@ struct MacModelConnectionsView: View {
         self.focusRevision = focusRevision
         self.pendingAction = pendingAction
         self.pendingActionRevision = pendingActionRevision
-        let cached = MacModelConnectionsCache.latest
+        let cached = MacModelConnectionsCache.entry(for: service.application)
         _connections = State(initialValue: cached?.connections ?? [])
         _accounts = State(initialValue: cached?.accounts ?? [])
         _enabled = State(initialValue: cached?.enabledByConnection ?? [:])
@@ -100,7 +106,11 @@ struct MacModelConnectionsView: View {
     @State private var copiedEndpointID: String?
 
     // Add API sheet form state
-    @State private var selectedPreset: ProviderPreset = .openai
+    private var selectedPreset: ProviderPreset {
+        let address = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ProviderPreset.allCases.first { $0.defaultEndpoint == address && $0.defaultWire == wire } ?? .custom
+    }
+    @State private var clearedDraftKey = false
     @State private var showsAdvancedProtocol = false
     @State private var name = "OpenAI"
     @State private var endpoint = "https://api.openai.com/v1"
@@ -124,6 +134,7 @@ struct MacModelConnectionsView: View {
     @State private var busy = false
     @State private var busyAccountIDs: Set<String> = []
     @State private var discovering = false
+    @State private var localNetworkDenied = false
     @State private var operationTask: Task<Void, Never>?
     @State private var reloadTask: Task<Void, Never>?
     @State private var reloadGeneration = 0
@@ -285,6 +296,9 @@ struct MacModelConnectionsView: View {
             }
         }
         .sheet(item: $activeSheet, onDismiss: {
+            secret = ""
+            editSecret = ""
+            clearedDraftKey = false
             guard let next = pendingSheetAfterDismiss else { return }
             pendingSheetAfterDismiss = nil
             Task { @MainActor in
@@ -587,7 +601,10 @@ struct MacModelConnectionsView: View {
                 }
             }
             Spacer(minLength: 8)
-            Button(action: onDismiss) { Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }.buttonStyle(.plain)
+            Button(action: onDismiss) { Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
+                .buttonStyle(.plain)
+                .help(String(localized: "Dismiss", table: "ModelCenter"))
+                .accessibilityLabel(Text(String(localized: "Dismiss", table: "ModelCenter")))
         }
         .padding(12)
         .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous))
@@ -598,10 +615,10 @@ struct MacModelConnectionsView: View {
     private var bannerStack: some View {
         if let error {
             statusBanner(text: error, icon: "exclamationmark.triangle.fill", color: MacDesignColor.danger,
-                         selectable: true, showLocalNetworkButton: error.localizedCaseInsensitiveContains("local network")) { self.error = nil }
-        }
-        if let status {
-            statusBanner(text: status, icon: "checkmark.circle.fill", color: MacDesignColor.success) { self.status = nil }
+                         selectable: true, showLocalNetworkButton: localNetworkDenied) { self.error = nil }
+        } else if let status {
+            statusBanner(text: status, icon: discovering ? "arrow.triangle.2.circlepath" : "checkmark.circle.fill",
+                         color: discovering ? MacDesignColor.brand : MacDesignColor.success) { self.status = nil }
         }
     }
 
@@ -732,13 +749,6 @@ struct MacModelConnectionsView: View {
                     Text(String(localized: "No models discovered yet", table: "ModelCenter")).font(.body.weight(.semibold))
                     Text(String(localized: "Click “Discover models” above to query the endpoint’s model list without running inference, then toggle the models you want available in chat.", table: "ModelCenter"))
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if connection.document.connection.enabled && connection.document.connection.source != "nola_chatgpt" {
-                        Button { discoverModels(for: connection) } label: {
-                            Label(String(localized: "Discover models", table: "ModelCenter"), systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        .buttonStyle(.nolaProminent)
-                        .disabled(busy)
-                    }
                 }.padding(16).frame(maxWidth: .infinity, alignment: .leading).macPanel()
             } else {
                 searchField(String(localized: "Search models", table: "ModelCenter"), text: $modelSearch, fontSize: 13, hPad: 10, vPad: 7,
@@ -805,9 +815,8 @@ struct MacModelConnectionsView: View {
                 if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
                 switch target {
                 case .api: apiConnectionSection
-                case .edit(let connectionID):
-                    if let snapshot = connections.first(where: { $0.id == connectionID }) { editConnectionSection(snapshot) }
-                    else { Text(String(localized: "Connection is no longer available.", table: "ModelCenter")).foregroundStyle(.secondary) }
+                case .edit(let snapshot):
+                    editConnectionSection(snapshot)
                 case .imports: sourceImportSection
                 case .accounts: accountsSection
                 case .host: hostManagementSection
@@ -823,7 +832,28 @@ struct MacModelConnectionsView: View {
                     }.padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)).padding(12)
                 }
             }
-        }.frame(minWidth: 480, idealWidth: 560, minHeight: 420, idealHeight: 580).interactiveDismissDisabled(isEditorBusy)
+            if case .api = target {
+                Divider()
+                HStack(spacing: 16) {
+                    Text("model.setup.discovery_intro")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("model.setup.connect_discover", action: createAndDiscover)
+                        .buttonStyle(.nolaProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .fixedSize()
+                        .accessibilityIdentifier("model.setup.connect")
+                        .disabled(isEditorBusy || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !Self.isValidEndpoint(endpoint))
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+            }
+        }
+        .frame(minWidth: 480, idealWidth: 560, minHeight: 420, idealHeight: 580)
+        .background(MacDesignColor.canvas)
+        .interactiveDismissDisabled(isEditorBusy)
     }
 
     private func sheetTitle(_ target: SheetTarget) -> String {
@@ -837,47 +867,42 @@ struct MacModelConnectionsView: View {
         }
     }
 
-    private var apiConnectionSection: some View {
-        let isZh = Locale.current.identifier.lowercased().hasPrefix("zh")
-        return Group {
-            Section {
-                HStack(spacing: 10) {
-                    ForEach(Array([
-                        (1, isZh ? "选择服务商" : "Provider", true),
-                        (2, isZh ? "接口与密钥" : "Credentials", !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
-                        (3, isZh ? "自动发现模型" : "Discover", Self.isValidEndpoint(endpoint) && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    ].enumerated()), id: \.offset) { _, step in
-                        HStack(spacing: 6) {
-                            Text("\(step.0)")
-                                .font(.system(size: 11, weight: .bold, design: .rounded))
-                                .foregroundStyle(step.2 ? Color.white : .secondary)
-                                .frame(width: 20, height: 20)
-                                .background(step.2 ? MacDesignColor.brand : MacDesignColor.subtleFill, in: Circle())
-                            Text(step.1)
-                                .font(.system(size: 12, weight: step.2 ? .semibold : .regular))
-                                .foregroundStyle(step.2 ? .primary : .secondary)
-                        }
-                        if step.0 < 3 {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 4)
-                Text(isZh
-                     ? "先选择服务商预设（或自定义接口），填入 API Key 后点击连接，Nola 将自动拉取可用模型列表供你一键启用。"
-                     : "Pick a provider preset (or Custom), enter your API key, and connect. Nola will automatically discover available models for you to enable.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+    private func createAndDiscover() {
+        let connectionName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let connectionWire = wire
+        let key = secret
+        perform {
+            let created = try await Task.detached(priority: .userInitiated) { [service] in
+                try service.create(name: connectionName, endpoint: url, wireProtocol: connectionWire, secret: key)
+            }.value
+            applyPreset(.openai)
+            // Use the committed Core snapshot directly. A second perform()
+            // would be refused while this operation owns the busy state.
+            reloadTask?.cancel()
+            reloadGeneration &+= 1
+            if !connections.contains(where: { $0.id == created.id }) { connections.append(created) }
+            selectConnectionImmediately(created.id)
+            activeSheet = nil
+            status = String(localized: "model.setup.saved_discovering")
+            do {
+                try await loadCatalog(for: created)
+            } catch {
+                status = nil
+                try Task.checkCancellation()
+                guard selectedConnectionID == created.id else { return }
+                self.error = [String(localized: "model.setup.saved_retry"), error.localizedDescription].joined(separator: " ")
             }
-            Section(isZh ? "1. 选择服务商" : "1. " + String(localized: "Provider preset", table: "ModelCenter")) {
+        }
+    }
+
+    private var apiConnectionSection: some View {
+        Group {
+            Section("1. " + String(localized: "Provider preset", table: "ModelCenter")) {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 8)], alignment: .leading, spacing: 8) {
                     ForEach(ProviderPreset.allCases) { preset in
                         let isSelected = selectedPreset == preset
-                        Button { applyPreset(preset) } label: {
+                        Button { if !isSelected { applyPreset(preset) } } label: {
                             Text(preset.title).font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
                                 .foregroundStyle(isSelected ? MacDesignColor.brand : .primary).frame(maxWidth: .infinity).padding(.vertical, 7).padding(.horizontal, 10)
                                 .background(isSelected ? MacDesignColor.brand.opacity(0.12) : MacDesignColor.subtleFill,
@@ -887,12 +912,18 @@ struct MacModelConnectionsView: View {
                     }
                 }.padding(.vertical, 2)
             }
-            Section(isZh ? "2. 填写接口地址与密钥" : "2. Endpoint & API Key") {
+            Section("2. " + String(localized: "model.setup.endpoint_title")) {
                 TextField(String(localized: "Connection name", table: "ModelCenter"), text: $name)
-                TextField(String(localized: "API endpoint", table: "ModelCenter"), text: $endpoint, prompt: Text("https://api.example.com/v1")).autocorrectionDisabled()
+                TextField(String(localized: "API endpoint", table: "ModelCenter"),
+                          text: Binding(get: { endpoint }, set: { changeAddress($0, editing: false) }),
+                          prompt: Text(verbatim: "https://api.example.com/v1"))
+                    .autocorrectionDisabled().accessibilityIdentifier("model.setup.endpoint")
                 SecureField(String(localized: "API key · optional for anonymous endpoints", table: "ModelCenter"), text: $secret)
+                    .accessibilityIdentifier("model.setup.key")
+                    .onChange(of: secret) { _, value in if !value.isEmpty { clearedDraftKey = false } }
+                if clearedDraftKey { credentialNotice("model.setup.key_cleared") }
                 if selectedPreset == .ollama {
-                    Label(isZh ? "本地 Ollama 默认无需 API Key，确保本机 Ollama 服务已启动即可。" : "Local Ollama doesn't need an API key—just make sure Ollama is running.", systemImage: "info.circle")
+                    Label("model.setup.ollama_note", systemImage: "info.circle")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -900,40 +931,22 @@ struct MacModelConnectionsView: View {
                 if !endpoint.isEmpty && !Self.isValidEndpoint(endpoint) {
                     Text(String(localized: "Enter an HTTP or HTTPS address without embedded credentials.", table: "ModelCenter")).font(.callout).foregroundStyle(MacDesignColor.danger)
                 }
-                HStack {
-                    Spacer()
-                    Button(isZh ? "连接并拉取模型" : String(localized: "Connect account", table: "ModelCenter")) {
-                        let tn = name.trimmingCharacters(in: .whitespacesAndNewlines), te = endpoint.trimmingCharacters(in: .whitespacesAndNewlines), sw = wire, es = secret
-                        perform {
-                            let created = try await Task.detached(priority: .userInitiated) { [service] in
-                                try service.create(name: tn, endpoint: te, wireProtocol: sw, secret: es)
-                            }.value
-                            secret = ""; applyPreset(.openai); selectedConnectionID = created.id; showsCompactDetail = true; activeSheet = nil
-                            status = isZh
-                                ? "连接已保存，正在自动拉取可用模型…"
-                                : String(localized: "Connection saved. Discover and enable models below.", table: "ModelCenter")
-                            reload()
-                            let createdID = created.id
-                            Task { @MainActor in
-                                if let snap = connections.first(where: { $0.id == createdID }) {
-                                    discoverModels(for: snap)
-                                }
-                            }
-                        }
-                    }.buttonStyle(.nolaProminent).disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !Self.isValidEndpoint(endpoint))
-                }
             }
         }
     }
 
     private func editConnectionSection(_ snapshot: MacModelConnectionSnapshot) -> some View {
         let old = snapshot.document.connection
-        let routeWillChange = editEndpoint.trimmingCharacters(in: .whitespacesAndNewlines) != old.base_url || old.protocols != [editWire]
-        let hasExistingAccount = old.account_id != nil
+        let routeWillChange = editEndpoint.trimmingCharacters(in: .whitespacesAndNewlines) != old.base_url || old.protocols.first != editWire
+        let hasExistingAccount = old.hasBoundCredential
+        let requiresDecision = routeWillChange && hasExistingAccount && !editClearSecret && editSecret.isEmpty
         return Group {
             Section(String(localized: "Connection details", table: "ModelCenter")) {
                 TextField(String(localized: "Connection name", table: "ModelCenter"), text: $editName)
-                TextField(String(localized: "API endpoint", table: "ModelCenter"), text: $editEndpoint, prompt: Text("https://api.example.com/v1")).autocorrectionDisabled()
+                TextField(String(localized: "API endpoint", table: "ModelCenter"),
+                          text: Binding(get: { editEndpoint }, set: { changeAddress($0, editing: true) }),
+                          prompt: Text(verbatim: "https://api.example.com/v1"))
+                    .autocorrectionDisabled().accessibilityIdentifier("model.edit.endpoint")
                 protocolPicker(selection: $editWire)
                 if !editEndpoint.isEmpty && !Self.isValidEndpoint(editEndpoint) {
                     Text(String(localized: "Enter an HTTP or HTTPS address without embedded credentials.", table: "ModelCenter")).font(.callout).foregroundStyle(MacDesignColor.danger)
@@ -943,7 +956,13 @@ struct MacModelConnectionsView: View {
                 }
             }
             Section(String(localized: "API Key", table: "ModelCenter")) {
-                SecureField(hasExistingAccount ? String(localized: "Leave blank to keep existing API key", table: "ModelCenter") : String(localized: "Enter API key (optional)", table: "ModelCenter"), text: $editSecret).disabled(editClearSecret)
+                SecureField(hasExistingAccount && !routeWillChange
+                    ? String(localized: "Leave blank to keep existing API key", table: "ModelCenter")
+                    : String(localized: "Enter API key (optional)", table: "ModelCenter"), text: $editSecret)
+                    .disabled(editClearSecret).accessibilityIdentifier("model.edit.key")
+                    .onChange(of: editSecret) { _, value in if !value.isEmpty { clearedDraftKey = false } }
+                if requiresDecision { credentialNotice("model.setup.replace_secret") }
+                else if clearedDraftKey && !editClearSecret { credentialNotice("model.setup.key_cleared") }
                 if hasExistingAccount {
                     Toggle(String(localized: "Remove saved API key (switch to anonymous)", table: "ModelCenter"), isOn: $editClearSecret)
                         .toggleStyle(.macSwitch).onChange(of: editClearSecret) { _, cleared in if cleared { editSecret = "" } }
@@ -964,7 +983,9 @@ struct MacModelConnectionsView: View {
                             editSecret = ""; editClearSecret = false; selectedConnectionID = updated.id; activeSheet = nil
                             status = routeWillChange ? String(localized: "Connection updated. Click “Discover models” to refresh the model catalog.", table: "ModelCenter") : String(localized: "Connection updated.", table: "ModelCenter")
                         }
-                    }.buttonStyle(.nolaProminent).disabled(editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !Self.isValidEndpoint(editEndpoint))
+                    }.buttonStyle(.nolaProminent)
+                        .accessibilityIdentifier("model.edit.save")
+                        .disabled(isEditorBusy || requiresDecision || editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !Self.isValidEndpoint(editEndpoint))
                 }
             }
         }
@@ -1008,7 +1029,7 @@ struct MacModelConnectionsView: View {
     private func openEditSheet(for snapshot: MacModelConnectionSnapshot) {
         let conn = snapshot.document.connection
         editName = conn.display_name; editEndpoint = conn.base_url; editWire = conn.protocols.first ?? "chat_completions"
-        editSecret = ""; editClearSecret = false; openSheet(.edit(snapshot.id))
+        editSecret = ""; editClearSecret = false; openSheet(.edit(snapshot))
     }
     private func requestSelectConnection(_ id: String) {
         if id == selectedConnection?.id { showsCompactDetail = true; return }
@@ -1018,11 +1039,25 @@ struct MacModelConnectionsView: View {
         selectedConnectionID = id; showsCompactDetail = true; modelSearch = ""; modelFilter = .all; expandedModelID = nil; error = nil; status = nil
     }
     private func discoverModels(for connection: MacModelConnectionSnapshot) {
-        perform {
-            discovering = true; defer { discovering = false }
-            let count = (try await service.discover(connection)).document.catalog?.models.count ?? 0
-            status = String(format: String(localized: "Discovered %d models. Toggle the ones you want and click Apply.", table: "ModelCenter"), count)
+        perform { try await loadCatalog(for: connection) }
+    }
+
+    private func loadCatalog(for connection: MacModelConnectionSnapshot) async throws {
+        discovering = true
+        defer { discovering = false }
+        let count: Int
+        do {
+            count = (try await service.discover(connection)).document.catalog?.models.count ?? 0
+        } catch {
+            guard selectedConnectionID == connection.id else { return }
+            if case AppleModelCatalogDiscovery.DiscoveryError.localNetworkProhibited = error {
+                localNetworkDenied = true
+            }
+            throw error
         }
+        try Task.checkCancellation()
+        guard selectedConnectionID == connection.id else { return }
+        status = String(format: String(localized: "Discovered %d models. Toggle the ones you want and click Apply.", table: "ModelCenter"), count)
     }
     private func toggleEnabled(for connection: MacModelConnectionSnapshot) {
         let wasEnabled = connection.document.connection.enabled
@@ -1043,10 +1078,23 @@ struct MacModelConnectionsView: View {
             status = String(format: String(localized: "Deleted “%@”.", table: "ModelCenter"), removedName)
         }
     }
+    private func credentialNotice(_ label: LocalizedStringKey) -> some View {
+        Label(label, systemImage: "key")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+    private func changeAddress(_ value: String, editing: Bool) {
+        let old = editing ? editEndpoint : endpoint
+        if old.trimmingCharacters(in: .whitespacesAndNewlines) != value.trimmingCharacters(in: .whitespacesAndNewlines) {
+            if editing && !editSecret.isEmpty { editSecret = ""; clearedDraftKey = true }
+            if !editing && !secret.isEmpty { secret = ""; clearedDraftKey = true }
+        }
+        if editing { editEndpoint = value } else { endpoint = value }
+    }
     private func applyPreset(_ preset: ProviderPreset) {
-        selectedPreset = preset; wire = preset.defaultWire
-        if preset == .custom { name = ""; endpoint = ""; showsAdvancedProtocol = true }
-        else { name = preset.title; endpoint = preset.defaultEndpoint; showsAdvancedProtocol = false }
+        changeAddress(preset.defaultEndpoint, editing: false)
+        wire = preset.defaultWire
+        name = preset == .custom ? "" : preset.title
+        showsAdvancedProtocol = preset == .custom
     }
     private func applyPendingActionIfNeeded() {
         guard let pendingAction, handledPendingActionRevision != pendingActionRevision else { return }
@@ -1084,10 +1132,7 @@ struct MacModelConnectionsView: View {
     }
 
     nonisolated static func isValidEndpoint(_ value: String) -> Bool {
-        guard let url = URL(string: value.trimmingCharacters(in: .whitespacesAndNewlines)),
-              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-              let host = url.host, !host.isEmpty else { return false }
-        return url.user == nil && url.password == nil && url.query == nil && url.fragment == nil
+        MacModelConnectionService.isValidEndpoint(value.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private var hostManagementSection: some View {
@@ -1449,6 +1494,7 @@ struct MacModelConnectionsView: View {
             savedEnabled = inventory.enabledByConnection
             hasLoadedOnce = true
             MacModelConnectionsCache.latest = .init(
+                owner: service.application,
                 connections: inventory.connections,
                 accounts: inventory.accounts,
                 enabledByConnection: inventory.enabledByConnection
@@ -1505,7 +1551,7 @@ struct MacModelConnectionsView: View {
 
     private func perform(_ action: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
-        busy = true; error = nil; status = nil
+        busy = true; error = nil; status = nil; localNetworkDenied = false
         operationTask = Task {
             defer { busy = false; operationTask = nil }
             do {

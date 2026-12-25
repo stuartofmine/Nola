@@ -40,36 +40,53 @@ export interface GitBadgeInfo {
 }
 
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
-const DIFF_GIT_RE = /^diff --git a\/(.+?) b\/(.+)$/;
+const GIT_ESCAPES: Record<string, string> = {
+    a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '"': '"', '\\': '\\',
+};
 
 function unquoteGitPath(raw: string): string {
-    const trimmed = raw.trim();
-    if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
-        return trimmed.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-    }
-    return trimmed;
+    // Git C-quotes literal tabs, newlines, backslashes and sometimes UTF-8
+    // bytes. Spaces outside the quotes may be part of the filename.
+    if (!raw.startsWith('"') || !raw.endsWith('"')) return raw;
+    return raw.slice(1, -1).replace(/(?:\\[0-3][0-7]{2})+|\\./g, escape => {
+        if (escape.length === 2) return GIT_ESCAPES[escape[1]] ?? escape;
+        const bytes = new Uint8Array(escape.length / 4);
+        for (let i = 0; i < bytes.length; ++i) bytes[i] = Number.parseInt(escape.slice(4 * i + 1, 4 * i + 4), 8);
+        return new TextDecoder().decode(bytes);
+    });
 }
 
 function stripDiffPrefix(raw: string): string {
     const clean = unquoteGitPath(raw);
-    if (clean === '/dev/null') return '/dev/null';
-    if (clean.startsWith('a/') || clean.startsWith('b/')) {
-        return clean.slice(2);
+    return clean.startsWith('a/') || clean.startsWith('b/') ? clean.slice(2) : clean;
+}
+
+function diffHeaderPaths(header: string): [string, string] | null {
+    // A path may itself include " b/". Split matching old and new paths at
+    // the centre. A rename or copy will also have explicit from/to headers.
+    const middle = (header.length - 1) / 2;
+    if (Number.isInteger(middle) && header[middle] === ' ') {
+        const old = stripDiffPrefix(header.slice(0, middle));
+        if (old === stripDiffPrefix(header.slice(middle + 1))) return [old, old];
     }
-    return clean;
+    const match = /^(?:"((?:[^"\\]|\\.)*)"|(a\/.*?)) ("b\/.*"|b\/.*)$/.exec(header);
+    if (!match) return null;
+    return [stripDiffPrefix(match[2] ?? '"' + match[1] + '"'), stripDiffPrefix(match[3])];
 }
 
 export function parseUnifiedDiffByFile(diffText: string | null | undefined): ParsedFileDiff[] {
     if (!diffText || !diffText.trim()) return [];
-    const normalized = diffText.replace(/\r\n/g, '\n');
-    const lines = normalized.split('\n');
+    const lines = diffText.split('\n');
 
     const blocks: string[][] = [];
     let current: string[] = [];
 
     for (const line of lines) {
         if (line.startsWith('diff --git ')) {
-            if (current.length > 0) blocks.push(current);
+            if (current.length > 0) {
+                current.push(''); // preserve the newline before the next file when copying
+                blocks.push(current);
+            }
             current = [line];
         } else if (
             current.length === 0 &&
@@ -97,13 +114,12 @@ export function parseUnifiedDiffByFile(diffText: string | null | undefined): Par
         let newLine = 0;
 
         for (let i = 0; i < block.length; i += 1) {
-            const line = block[i];
+            const line = block[i].endsWith('\r') ? block[i].slice(0, -1) : block[i];
 
             if (!activeHunk && line.startsWith('diff --git ')) {
-                const match = DIFF_GIT_RE.exec(line);
+                const match = diffHeaderPaths(line.slice('diff --git '.length));
                 if (match) {
-                    const aPath = unquoteGitPath(match[1]);
-                    const bPath = unquoteGitPath(match[2]);
+                    const [aPath, bPath] = match;
                     path = bPath;
                     if (aPath !== bPath) oldPath = aPath;
                 }
@@ -147,7 +163,7 @@ export function parseUnifiedDiffByFile(diffText: string | null | undefined): Par
                     continue;
                 }
                 if (line.startsWith('--- ')) {
-                    const candidate = stripDiffPrefix(line.slice(4));
+                    const candidate = stripDiffPrefix(line.slice(4).split('\t', 1)[0]);
                     if (candidate === '/dev/null') {
                         status = 'A';
                     } else if (!oldPath && !path) {
@@ -156,7 +172,7 @@ export function parseUnifiedDiffByFile(diffText: string | null | undefined): Par
                     continue;
                 }
                 if (line.startsWith('+++ ')) {
-                    const candidate = stripDiffPrefix(line.slice(4));
+                    const candidate = stripDiffPrefix(line.slice(4).split('\t', 1)[0]);
                     if (candidate === '/dev/null') {
                         status = 'D';
                         if (!path && oldPath) path = oldPath;
@@ -247,7 +263,7 @@ export function parseUnifiedDiffByFile(diffText: string | null | undefined): Par
             deletions,
             isBinary,
             hunks,
-            rawText: block.join('\n').trimEnd(),
+            rawText: block.join('\n'),
         });
     }
 
@@ -255,7 +271,7 @@ export function parseUnifiedDiffByFile(diffText: string | null | undefined): Par
 }
 
 export function splitPathForDisplay(fullPath: string): { fileName: string; dirPath: string } {
-    const normalized = fullPath.replace(/\\/g, '/');
+    const normalized = fullPath; // Git paths use / on every platform.
     const lastSlash = normalized.lastIndexOf('/');
     if (lastSlash < 0) {
         return { fileName: normalized, dirPath: '' };

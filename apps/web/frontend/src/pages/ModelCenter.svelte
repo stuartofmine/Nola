@@ -819,7 +819,7 @@
                 <a class="button" href={tab === 'local' ? '/model-test?target=local' : '/model-test'}>{t($locale, 'modelTest.title')}…</a>
             {/if}
             {#if tab === 'api'}
-                <button type="button" class="primary" onclick={() => { requestedEndpointName = '__new__'; }}>{t($locale, 'remote.add_endpoint_model')}</button>
+                <button type="button" class="primary" data-testid="model-new-endpoint" onclick={() => { requestedEndpointName = '__new__'; }}>{t($locale, 'remote.add_endpoint_model')}</button>
             {:else if tab === 'external'}
                 <button type="button" class="secondary" disabled={externalAgentUsageLoading} onclick={() => void loadExternalAgentUsage(true)}>
                     {t($locale, 'models.reload')}

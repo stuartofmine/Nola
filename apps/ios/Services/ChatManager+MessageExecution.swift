@@ -27,7 +27,8 @@ extension ChatManager {
         inputOrigin: AgentCoreInputOrigin = .interactiveUser,
         selectedExperts: [AppleMainExpertSelectionEntry] = [],
         expertMentions: AppleExpertMentions? = nil,
-        expertSelectionSourceEpoch: String? = nil
+        expertSelectionSourceEpoch: String? = nil,
+        goalInstruction: AgentCoreJSONValue? = nil
     ) async throws -> String {
         if !isConversationExecution {
             guard let conversationID = ensureCurrentConversation(),
@@ -42,7 +43,8 @@ extension ChatManager {
                 message, displayMessage: displayMessage, userMessageMeta: userMessageMeta,
                 attachments: attachments, userMessageID: userMessageID, assistantMessageID: assistantMessageID,
                 responseStyle: responseStyle, inputOrigin: inputOrigin, selectedExperts: selectedExperts,
-                expertMentions: expertMentions, expertSelectionSourceEpoch: expertSelectionSourceEpoch
+                expertMentions: expertMentions, expertSelectionSourceEpoch: expertSelectionSourceEpoch,
+                goalInstruction: goalInstruction
             )
         }
         if !selectedExperts.isEmpty { try AppleMainExpertSelectionContext(selectedExperts: selectedExperts).validate() }
@@ -55,6 +57,7 @@ extension ChatManager {
             messageInFlight = false
             scheduleQueuedSuccessorIfReady()
             if remoteUIWakeRequested { wakeRemoteUIQueue() }
+            wakeDeferredLocalGoalIfReady()
         }
         if remoteObservationUnresolved && observedRemoteRun == nil && remoteRunObservationError != nil {
             remoteObservationUnresolved = false
@@ -106,6 +109,15 @@ extension ChatManager {
         }
         if !model.isWebBackend && !IOSApplicationRuntime.isAvailable { throw IOSApplicationRuntimeError.applicationUnavailable }
         let useAutomaticDeviceAgent = !model.isWebBackend
+        if let goalInstruction {
+            guard useAutomaticDeviceAgent, let owner = currentConversationId,
+                  let instruction = goalInstruction.objectFields, instruction.string("type") == "execute_goal",
+                  instruction.string("conversation_id").flatMap(UUID.init(uuidString:)) == owner,
+                  instruction.string("objective") == message, !isWebProvider, submissionCommitted == nil,
+                  queuedUIInput == nil, remoteQueuedUIIdentity == nil else {
+                throw IOSApplicationRuntimeError.invalidResponse
+            }
+        }
         hostToolEvents = []; v2CompactionSummary = nil
         var enteredStreamingPhase = false
         defer { if !enteredStreamingPhase, activeGenerationId == myGeneration, processingState.blocksInput { processingState = .idle } }
@@ -255,7 +267,7 @@ extension ChatManager {
                 guard let preparedRunModel else { throw NolaError.llm(.invalidInput(reason: "Run model was not prepared")) }
                 await recordPreparedDataSourceUsage()
                 return try await runDeviceAgentTurn(
-                    sessionId: generationConversationId?.uuidString, input: preparedAgentTurn.input,
+                    sessionId: generationConversationId?.uuidString, input: goalInstruction == nil ? preparedAgentTurn.input : message,
                     history: (preparedCorePayload?.preparedContextHistory ?? []) + preparedAgentTurn.history.map { AgentCoreMessage(role: $0.role, content: $0.content) },
                     conversationId: generationConversationId, preparedModel: preparedRunModel, turnIdentity: turnIdentity,
                     persistedUserText: expertMentions == nil ? message : (displayMessage ?? message),
@@ -263,7 +275,8 @@ extension ChatManager {
                     attachments: attachments, inputOrigin: inputOrigin, expectedConfigurationRevision: submittedConfigurationRevision,
                     expectedParentMessageID: submittedParentMessageID,
                     contextComponents: (preparedCorePayload?.contextComponents ?? []) + (try mainExpertSelectionComponents(selectedExperts, expectedSourceEpoch: expertSelectionSourceEpoch, mentions: expertMentions)),
-                    promptComposition: preparedPromptComposition, queuedUserAdmission: queuedUIInput?.admission
+                    promptComposition: preparedPromptComposition, queuedUserAdmission: queuedUIInput?.admission,
+                    goalInstruction: goalInstruction
                 )
             }
 
@@ -707,7 +720,8 @@ extension ChatManager {
         sessionId: String?, input: String, conversationId: UUID?, preparedModel: IOSPreparedRunModel,
         turnIdentity: IOSCanonicalAgentTurnIdentity?, userContentJSON: String?,
         attachments: [ModelInput.Attachment], contextComponents: [AgentCoreContextComponent],
-        promptComposition: AgentCorePromptComposition?, owningGeneration: UInt64
+        promptComposition: AgentCorePromptComposition?, owningGeneration: UInt64,
+        goalInstruction: AgentCoreJSONValue? = nil
     ) async throws -> String {
         let applicationStore = container.applicationRuntime
         let canonicalIdentity = turnIdentity ?? IOSCanonicalAgentTurnIdentity(userMessageID: UUID())
@@ -728,6 +742,7 @@ extension ChatManager {
         observeCommittedAssistant(conversationID: canonicalConversationID, assistantMessageID: canonicalIdentity.assistantMessageID, generation: owningGeneration)
 
         var pendingTextDelta = "", pendingReasoningDelta = "", lastCoalescedProgress: Double = 0.05
+        var renderedCharacterCount = 0
         var streamFlushTask: Task<Void, Never>?
 
         @MainActor func flushPendingStreamDeltas() {
@@ -743,8 +758,9 @@ extension ChatManager {
             if !pendingTextDelta.isEmpty {
                 if !thinking.isEmpty && !thinkingFinished { thinkingFinished = true }
                 if retrievalInProgress { retrievalInProgress = false }
+                if renderedCharacterCount < 4_000 { renderedCharacterCount += pendingTextDelta.count }
                 currentResponse += pendingTextDelta; pendingTextDelta.removeAll(keepingCapacity: true)
-                let nextProg = min(0.98, Double(currentResponse.count) / 4_000.0)
+                let nextProg = min(0.98, Double(renderedCharacterCount) / 4_000.0)
                 if nextProg - lastCoalescedProgress >= 0.02 { lastCoalescedProgress = nextProg; processingState = .streaming(progress: nextProg) }
             }
         }
@@ -781,6 +797,7 @@ extension ChatManager {
                 guard let self, self.activeGenerationId == owningGeneration else { return }
                 streamFlushTask?.cancel(); streamFlushTask = nil
                 pendingTextDelta.removeAll(keepingCapacity: false); pendingReasoningDelta.removeAll(keepingCapacity: false)
+                renderedCharacterCount = 0; lastCoalescedProgress = 0.05
                 if !self.currentResponse.isEmpty { self.currentResponse = "" }
                 if !self.thinking.isEmpty { self.thinking = "" }
                 if self.thinkingFinished { self.thinkingFinished = false }
@@ -853,7 +870,8 @@ extension ChatManager {
             try await IOSCoreAgentTurnRunner.run(
                 runtime: applicationStore, conversationID: canonicalConversationID, runID: canonicalIdentity.submissionID,
                 userMessageID: canonicalIdentity.userMessageID, assistantMessageID: canonicalIdentity.assistantMessageID,
-                prompt: input, userContentJSON: userContentJSON, systemPrompt: systemPrompt, media: mediaPayloads,
+                prompt: input, userContentJSON: userContentJSON, goalInstruction: goalInstruction,
+                systemPrompt: systemPrompt, media: mediaPayloads,
                 documents: attachments.filter { $0.text != nil }.map(\.corePayload), systemBlocks: systemBlocks,
                 route: route, deviceTools: deviceTools, healthTool: IOSHealthTool(container: container),
                 dataTools: IOSDataSourceTools(fetcher: container.urlFetcher, disclosesToCloud: !preparedModel.displayModel.isLocal),
@@ -893,12 +911,14 @@ extension ChatManager {
         expectedParentMessageID: String? = nil, contextComponents: [AgentCoreContextComponent] = [],
         promptComposition: AgentCorePromptComposition? = nil, automationLease: IOSAutomationExecutionLease? = nil,
         automationSpec: IOSAutomationExecutionSpec? = nil, recovering: IOSExactRunInvocation? = nil,
-        queuedUserAdmission: IOSQueuedUserAdmission? = nil, freshResendTarget: String? = nil
+        queuedUserAdmission: IOSQueuedUserAdmission? = nil, freshResendTarget: String? = nil,
+        goalInstruction: AgentCoreJSONValue? = nil
     ) async throws -> String {
         let finalText = try await runCoreAgentTurn(
             sessionId: sessionId, input: input, conversationId: conversationId, preparedModel: preparedModel,
             turnIdentity: turnIdentity, userContentJSON: userContentJSON, attachments: attachments,
-            contextComponents: contextComponents, promptComposition: promptComposition, owningGeneration: activeGenerationId
+            contextComponents: contextComponents, promptComposition: promptComposition, owningGeneration: activeGenerationId,
+            goalInstruction: goalInstruction
         )
         let applicationStore = container.applicationRuntime
         let canonicalConversationID = conversationId?.uuidString ?? sessionId ?? ""

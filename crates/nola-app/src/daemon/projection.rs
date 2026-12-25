@@ -11,7 +11,7 @@ use nola_types::{new_id, now_ms};
 use serde_json::{json, Value};
 
 use super::context::build_conversation_projection_response;
-use super::{clear_active_run, get_session_case_insensitive, lookup_active_run};
+use super::{get_session_case_insensitive, lookup_active_run};
 
 pub(super) fn projection_event_scope_key(scope_type: &str, conv_id: Option<&str>) -> String {
     match (scope_type, conv_id) {
@@ -57,15 +57,18 @@ fn wait_for_projection_change(observed_epoch: u64, deadline: std::time::Instant)
     }
 }
 
-pub(crate) fn append_projection_event(store: &Store, conv_id: &str, mutation: Value) {
-    let scope_key = Store::conversation_projection_scope(conv_id);
-    let payload = json!({
+pub(super) fn projection_event(conv_id: &str, mutation: Value) -> Value {
+    json!({
         "event_id": new_id(),
         "conversation_id": conv_id,
         "mutation": mutation,
         "occurred_at": Utc::now().to_rfc3339()
-    });
-    let _ = store.append_event(&scope_key, "projection", payload, 50_000);
+    })
+}
+
+pub(crate) fn append_projection_event(store: &Store, conv_id: &str, mutation: Value) {
+    let scope_key = Store::conversation_projection_scope(conv_id);
+    let _ = store.append_event(&scope_key, "projection", projection_event(conv_id, mutation), 50_000);
     notify_projection_waiters();
 }
 
@@ -509,220 +512,6 @@ pub(super) fn dispatch_read_conversation_tool_source_range(
     }))
 }
 
-pub(super) fn dispatch_begin_receive_assistant_run_terminal(
-    store: &Store,
-    args: &Value,
-) -> Result<Value, (&'static str, String)> {
-    let source_host = args.str_or(&["source_host_id", "sourceHostID"], "remote");
-    let seal = args
-        .get("seal")
-        .cloned()
-        .ok_or(("invalid_argument", "missing 'seal'".into()))?;
-    let conv_id = seal
-        .pointer("/identity/conversation_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let run_id = seal
-        .pointer("/identity/run_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let total = seal
-        .get("entry_count")
-        .and_then(|v| {
-            v.as_str()
-                .and_then(|s| s.parse::<u64>().ok())
-                .or_else(|| v.as_u64())
-        })
-        .unwrap_or(0);
-    let key = format!("terminal_reception:{source_host}:{conv_id}:{run_id}");
-    if let Ok(Some(existing)) = store.get_kv(&key) {
-        if existing.get("seal") == Some(&seal) {
-            return Ok(existing);
-        }
-    }
-    let state = json!({
-        "seal": seal,
-        "next_entry": "0",
-        "manifest_complete": total == 0,
-        "committed": false
-    });
-    store
-        .set_kv(&key, &state)
-        .storage_err()?;
-    Ok(state)
-}
-
-pub(super) fn dispatch_stage_assistant_run_terminal_manifest(
-    store: &Store,
-    args: &Value,
-) -> Result<Value, (&'static str, String)> {
-    let source_host = args.str_or(&["source_host_id", "sourceHostID"], "remote");
-    let page = args
-        .get("page")
-        .ok_or(("invalid_argument", "missing 'page'".into()))?;
-    let seal = page
-        .get("seal")
-        .cloned()
-        .ok_or(("invalid_argument", "missing 'page.seal'".into()))?;
-    let conv_id = seal
-        .pointer("/identity/conversation_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let run_id = seal
-        .pointer("/identity/run_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let next_entry = page
-        .get("next_entry")
-        .and_then(|v| {
-            v.as_str()
-                .map(ToString::to_string)
-                .or_else(|| v.as_u64().map(|n| n.to_string()))
-        })
-        .unwrap_or_else(|| "0".to_string());
-    let complete = page.bool_any(&["complete"])
-        .unwrap_or(false);
-    let manifest_key = format!("terminal_manifest_staged:{source_host}:{conv_id}:{run_id}");
-    let mut staged = store
-        .get_kv(&manifest_key)
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
-    if let Some(entries) = page.arr_any(&["entries"]) {
-        staged.extend(entries.iter().cloned());
-    }
-    let _ = store.set_kv(&manifest_key, &Value::Array(staged));
-    let state = json!({
-        "seal": seal,
-        "next_entry": next_entry,
-        "manifest_complete": complete,
-        "committed": false
-    });
-    let key = format!("terminal_reception:{source_host}:{conv_id}:{run_id}");
-    store
-        .set_kv(&key, &state)
-        .storage_err()?;
-    Ok(state)
-}
-
-pub(super) fn dispatch_commit_received_assistant_run_terminal(
-    store: &Store,
-    args: &Value,
-) -> Result<Value, (&'static str, String)> {
-    let source_host = args.str_or(&["source_host_id", "sourceHostID"], "remote");
-    let seal = args
-        .get("seal")
-        .cloned()
-        .ok_or(("invalid_argument", "missing 'seal'".into()))?;
-    let conv_id = seal
-        .pointer("/identity/conversation_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let run_id = seal
-        .pointer("/identity/run_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let entry_count = seal
-        .get("entry_count")
-        .and_then(|v| {
-            v.as_str()
-                .map(ToString::to_string)
-                .or_else(|| v.as_u64().map(|n| n.to_string()))
-        })
-        .unwrap_or_else(|| "0".to_string());
-    let state = json!({
-        "seal": seal,
-        "next_entry": entry_count,
-        "manifest_complete": true,
-        "committed": true
-    });
-    let key = format!("terminal_reception:{source_host}:{conv_id}:{run_id}");
-    store
-        .set_kv(&key, &state)
-        .storage_err()?;
-    if !conv_id.is_empty() && !run_id.is_empty() {
-        let _ = store.set_kv(&format!("run_terminal_seal:{conv_id}:{run_id}"), &seal);
-        if let Some(active) = lookup_active_run(store, conv_id) {
-            if active.str_any(&["run_id"]) == Some(run_id) {
-                clear_active_run(store, conv_id);
-                let _ = store.set_kv(&format!("active_run:{conv_id}"), &Value::Null);
-            }
-        }
-        // Materialize the committed assistant message into the receiver's session events
-        // if not already present so the canonical window exposes the assistant row + journal head.
-        let assistant_id = store
-            .get_kv(&format!("journal_head:{conv_id}:{run_id}"))
-            .ok()
-            .flatten()
-            .and_then(|h| {
-                h.pointer("/identity/assistant_message_id")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string)
-            })
-            .unwrap_or_else(|| format!("{run_id}:assistant"));
-        let existing_msgs = crate::web_api::reconstruct_v2_messages_only(store, conv_id);
-        let already_has_assistant = existing_msgs.iter().any(|m| {
-            m.str_any(&["id"]) == Some(assistant_id.as_str())
-                || (m.str_any(&["role"]) == Some("assistant")
-                    && m.str_any(&["run_id"]) == Some(run_id))
-        });
-        if !already_has_assistant {
-            // Tool inputs, outputs and reasoning remain in the expandable journal.
-            // Only disclosed Markdown belongs in the persisted reply.
-            let mut parts = store
-                .list_module_records_with_prefix::<Value>(
-                    "assistant_journal_part",
-                    &format!("{conv_id}:{run_id}:"),
-                )
-                .storage_err()?;
-            parts.retain(|part| part["identity"] == seal["identity"]
-                && part.pointer("/metadata/kind").and_then(Value::as_str) == Some("text")
-                && part.pointer("/metadata/data/visibility").and_then(Value::as_str) == Some("public"));
-            parts.sort_by_key(|part| part.pointer("/order_key/position")
-                .and_then(Value::as_str).and_then(|position| position.parse::<u64>().ok()).unwrap_or(0));
-            let mut body_texts = Vec::new();
-            for part in parts {
-                if let Some(pid) = part["part_id"].as_str() {
-                    let key = format!("assistant_journal_content:{conv_id}:{run_id}:{pid}:markdown");
-                    if let Some(content) = store.get_kv(&key).storage_err()? {
-                        if let Some(text) = content["text"].as_str().filter(|s| !s.is_empty()) {
-                            body_texts.push(text.to_owned());
-                        }
-                    }
-                }
-            }
-            let payload = json!({
-                "id": assistant_id,
-                "message_id": assistant_id,
-                "run_id": run_id,
-                "role": "assistant",
-                "status": "completed",
-                "content": body_texts.join("\n\n"),
-                "created_at_ms": now_ms(),
-                "completed_at_ms": now_ms()
-            });
-            let _ = store.append_event(conv_id, "assistant_message", payload, 50_000);
-        }
-        let meta_key = crate::web_api::session_meta_key(conv_id);
-        let mut meta = store.get_kv(&meta_key).ok().flatten().unwrap_or_else(
-            || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
-        );
-        let next_rev = meta.u64_any(&["revision"]).unwrap_or(1) + 1;
-        meta["revision"] = json!(next_rev);
-        let _ = store.set_kv(&meta_key, &meta);
-        append_projection_event(
-            store,
-            conv_id,
-            json!({
-                "type": "invalidate_projection",
-                "revision": next_rev
-            }),
-        );
-    }
-    Ok(state)
-}
-
 pub(super) fn dispatch_peek_agent_command(
     store: &Store,
     args: &Value,
@@ -1160,12 +949,10 @@ pub(super) fn dispatch_read_admitted_remote_run_identity(
             .get_kv(&format!("observed_remote_run:{conv_id}:{run_id}"))
             .ok()
             .flatten(),
-        store
-            .get_kv(&format!("remote_sub_intent:{conv_id}"))
-            .ok()
-            .flatten(),
     ];
     for cand in candidates.into_iter().flatten() {
+        if !matches!(nola_store::db::ConversationSourceOwner::from_admission(&cand),
+            nola_store::db::ConversationSourceOwner::Remote { .. }) { continue; }
         let Some(ident) = cand.get("identity") else {
             continue;
         };

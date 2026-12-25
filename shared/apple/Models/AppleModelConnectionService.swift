@@ -28,6 +28,7 @@ nonisolated struct AppleModelConnectionSnapshot: Codable, Identifiable, Equatabl
     struct Connection: Codable, Equatable, Sendable {
         let id: String; var display_name: String; var base_url: String; var protocols: [String]
         var account_id: String?; var credential_configured: Bool? = nil
+        var hasBoundCredential: Bool { account_id != nil || credential_configured == true }
         let source: String; let source_id: String?; var enabled: Bool
         init(id: String, display_name: String, base_url: String, protocols: [String], account_id: String?,
              credential_configured: Bool? = nil, source: String, source_id: String?, enabled: Bool) {
@@ -149,7 +150,7 @@ nonisolated final class AppleModelConnectionService: Sendable {
     }
     #endif
     fileprivate var now: AppleCoreJSONValue { .signedInteger(Int64(Date().timeIntervalSince1970 * 1000)) }
-    fileprivate static func isValidEndpoint(_ endpoint: String) -> Bool {
+    static func isValidEndpoint(_ endpoint: String) -> Bool {
         guard let url = URLComponents(string: endpoint), let scheme = url.scheme?.lowercased(),
               ["https", "http"].contains(scheme), let host = url.host, !host.isEmpty,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return false }
@@ -265,6 +266,88 @@ nonisolated final class AppleModelConnectionService: Sendable {
         notifyConfigurationDidChange()
         return updated
     }
+    private func account(_ id: String) throws -> AppleModelAccountSnapshot? {
+        try command(["type": .string("get_account"), "id": .string(id)])
+    }
+
+    private func removeLocalReference(_ reference: String) {
+        guard reference.hasPrefix("account:") else { return }
+        #if os(macOS)
+        MacAppleChatConfigurationStore(applicationPort: application).deleteAccountSecret(reference)
+        #else
+        credentials.delete(reference)
+        #endif
+    }
+
+    /// The device owns key material. Core owns the account, connection, enabled
+    /// models and revisions, and commits their projections in one transaction.
+    private func publishConnection(
+        _ connection: AppleModelConnectionSnapshot.Connection, expectedRevision: Int64,
+        secret: String? = nil, clearSecret: Bool = false,
+        options: [String: AppleCoreJSONValue] = [:]
+    ) throws -> AppleModelConnectionSnapshot {
+        var input = connection
+        var request = options
+        request["type"] = .string(options["models"] == nil ? "save_connection" : "import_connection")
+        request["expected_revision"] = .signedInteger(expectedRevision)
+        request["updated_at_ms"] = now
+        let prior = try connection.account_id.flatMap { try account($0) }
+        let oldReference = prior?.account.credential_ref
+        var stagedReference: String?
+        if let secret, !secret.isEmpty, !clearSecret {
+            #if os(macOS)
+            let owner = MacAppleChatConfigurationStore(applicationPort: application)
+            #else
+            let owner = credentials
+            #endif
+            stagedReference = try owner.storeAccountSecret(
+                secret, connectionID: connection.id, endpoint: connection.base_url, protocols: connection.protocols
+            )
+            input.account_id = prior?.id ?? UUID().uuidString.lowercased()
+        }
+        if clearSecret {
+            input.account_id = nil
+            request["clear_api_key"] = .bool(true)
+        }
+        let accountID = prior?.id ?? input.account_id
+        let rename = prior.map { $0.account.display_name != connection.display_name } ?? false
+        if let accountID, clearSecret || stagedReference != nil || rename {
+            let reference = clearSecret ? nil : (stagedReference ?? oldReference)
+            let state = clearSecret ? "disconnected" : (stagedReference != nil ? "ready" : prior?.account.state ?? "ready")
+            request["expected_account_revision"] = .signedInteger(prior?.revision ?? 0)
+            request["account"] = .object([
+                "id": .string(accountID), "display_name": .string(connection.display_name),
+                "source": .string(prior?.account.source ?? connection.source),
+                "credential_ref": reference.map(AppleCoreJSONValue.string) ?? .null, "state": .string(state),
+            ])
+        }
+
+        let saved: AppleModelConnectionSnapshot
+        do {
+            request["input"] = try Self.toJSONValue(input)
+            saved = try command(request)
+        } catch {
+            // A lost response can also mean the transaction succeeded. Only
+            // reclaim a staged key after confirming it was not published.
+            if let stagedReference, let accountID {
+                do {
+                    if try account(accountID)?.account.credential_ref != stagedReference {
+                        removeLocalReference(stagedReference)
+                    }
+                } catch {
+                    // Keep a potentially live reference if the read also failed.
+                }
+            }
+            throw error
+        }
+        if (clearSecret || stagedReference != nil), let oldReference, oldReference != stagedReference,
+           let accountID, let latest = try? account(accountID), latest.account.credential_ref != oldReference {
+            removeLocalReference(oldReference)
+        }
+        notifyConfigurationDidChange()
+        return saved
+    }
+
     @discardableResult
     fileprivate func saveAccount(id: String, displayName: String, source: String, credentialRef: String?, state: String, expectedRevision: Int64?) throws -> AppleModelAccountSnapshot {
         try command([
@@ -315,7 +398,7 @@ nonisolated final class AppleModelConnectionService: Sendable {
         catch {
             #if os(macOS)
             let nsErr = error as NSError
-            await Logger.shared.log(.error, "MacModelConnectionService", "Model catalog discovery failed", metadata: [
+            Logger.shared.log(.error, "MacModelConnectionService", "Model catalog discovery failed", metadata: [
                 "connectionID": connection.id, "host": URL(string: connection.base_url)?.host ?? "unknown",
                 "protocol": wire, "errorDomain": nsErr.domain, "errorCode": String(nsErr.code), "error": error.localizedDescription,
             ])
@@ -340,79 +423,39 @@ nonisolated extension AppleModelConnectionService {
         return updated
     }
     func create(name: String, endpoint: String, wireProtocol: String, secret: String) throws -> AppleModelConnectionSnapshot {
-        guard Self.isValidEndpoint(endpoint), !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw MacApplicationPortError.rejected("Enter a name and an HTTP(S) endpoint without credentials or query")
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let address = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isValidEndpoint(address), !trimmedName.isEmpty else {
+            throw rejectedError(String(localized: "model.setup.invalid_connection"))
         }
-        let id = UUID().uuidString.lowercased()
-        var accountID: String?
-        if !secret.isEmpty {
-            let reference = try MacAppleChatConfigurationStore(applicationPort: application).storeAccountSecret(
-                secret, connectionID: id, endpoint: endpoint, protocols: [wireProtocol])
-            let account = UUID().uuidString.lowercased()
-            try saveAccount(id: account, displayName: name, source: "manual", credentialRef: reference, state: "ready", expectedRevision: nil)
-            accountID = account
-        }
-        let created: AppleModelConnectionSnapshot = try command([
-            "type": .string("save_connection"),
-            "input": .object([
-                "id": .string(id), "display_name": .string(name), "base_url": .string(endpoint),
-                "protocols": .array([.string(wireProtocol)]), "account_id": accountID.map(AppleCoreJSONValue.string) ?? .null,
-                "source": .string("manual"), "source_id": .null, "enabled": .bool(true),
-            ]),
-            "expected_revision": .null, "updated_at_ms": now,
-        ])
-        notifyConfigurationDidChange()
-        return created
+        let connection = AppleModelConnectionSnapshot.Connection(
+            id: UUID().uuidString.lowercased(), display_name: trimmedName, base_url: address,
+            protocols: [wireProtocol], account_id: nil, source: "manual", source_id: nil, enabled: true
+        )
+        return try publishConnection(connection, expectedRevision: 0, secret: secret)
     }
-    func update(_ snapshot: AppleModelConnectionSnapshot, name: String, endpoint: String, wireProtocol: String, secret: String? = nil, clearSecret: Bool = false) throws -> AppleModelConnectionSnapshot {
+
+    func update(_ snapshot: AppleModelConnectionSnapshot, name: String, endpoint: String, wireProtocol: String,
+                secret: String? = nil, clearSecret: Bool = false) throws -> AppleModelConnectionSnapshot {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedEndpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isValidEndpoint(trimmedEndpoint), !trimmedName.isEmpty else {
-            throw MacApplicationPortError.rejected("Enter a name and an HTTP(S) endpoint without credentials or query")
+            throw rejectedError(String(localized: "model.setup.invalid_connection"))
         }
-        let old = snapshot.document.connection
-        let routeChanged = (trimmedEndpoint != old.base_url) || (old.protocols != [wireProtocol])
-        let credentialStore = MacAppleChatConfigurationStore(applicationPort: application)
-        var nextAccountID = old.account_id
-        var oldRefToDelete: String?
-        let existingAccount: AppleModelAccountSnapshot? = try old.account_id.flatMap { try command(["type": .string("get_account"), "id": .string($0)]) }
-        if clearSecret {
-            if let oldRef = existingAccount?.account.credential_ref, !oldRef.isEmpty { oldRefToDelete = oldRef }
-            if let existingAccount {
-                try saveAccount(id: existingAccount.account.id, displayName: trimmedName, source: existingAccount.account.source, credentialRef: nil, state: "disconnected", expectedRevision: existingAccount.revision)
-            }
-            nextAccountID = nil
-        } else if let newSecret = secret, !newSecret.isEmpty {
-            let newReference = try credentialStore.storeAccountSecret(newSecret, connectionID: old.id, endpoint: trimmedEndpoint, protocols: [wireProtocol])
-            if let existingAccount {
-                if let oldRef = existingAccount.account.credential_ref, !oldRef.isEmpty, oldRef != newReference { oldRefToDelete = oldRef }
-                try saveAccount(id: existingAccount.account.id, displayName: trimmedName, source: existingAccount.account.source, credentialRef: newReference, state: "ready", expectedRevision: existingAccount.revision)
-                nextAccountID = existingAccount.account.id
-            } else {
-                let accountID = UUID().uuidString.lowercased()
-                try saveAccount(id: accountID, displayName: trimmedName, source: old.source, credentialRef: newReference, state: "ready", expectedRevision: nil)
-                nextAccountID = accountID
-            }
-        } else if routeChanged, let existingAccount, let oldRef = existingAccount.account.credential_ref, !oldRef.isEmpty, let oldWire = old.protocols.first {
-            let existingSecret = try credentialStore.resolveAccountSecret(oldRef, connectionID: old.id, endpoint: old.base_url, wireProtocol: oldWire)
-            let reboundRef = try credentialStore.storeAccountSecret(existingSecret, connectionID: old.id, endpoint: trimmedEndpoint, protocols: [wireProtocol])
-            oldRefToDelete = oldRef
-            try saveAccount(id: existingAccount.account.id, displayName: trimmedName, source: existingAccount.account.source, credentialRef: reboundRef, state: "ready", expectedRevision: existingAccount.revision)
-        } else if let existingAccount, trimmedName != existingAccount.account.display_name {
-            try saveAccount(id: existingAccount.account.id, displayName: trimmedName, source: existingAccount.account.source, credentialRef: existingAccount.account.credential_ref, state: existingAccount.account.state, expectedRevision: existingAccount.revision)
+        var connection = snapshot.document.connection
+        let routeChanged = trimmedEndpoint != connection.base_url || connection.protocols.first != wireProtocol
+        if routeChanged && connection.hasBoundCredential && !clearSecret && (secret?.isEmpty ?? true) {
+            throw rejectedError(String(localized: "model.setup.replace_secret"))
         }
-        var updatedConnection = old
-        updatedConnection.display_name = trimmedName; updatedConnection.base_url = trimmedEndpoint
-        updatedConnection.protocols = [wireProtocol]; updatedConnection.account_id = nextAccountID
-        let updated: AppleModelConnectionSnapshot = try command([
-            "type": .string("save_connection"), "input": try Self.toJSONValue(updatedConnection),
-            "clear_catalog": .bool(routeChanged), "expected_revision": .signedInteger(snapshot.revision), "updated_at_ms": now,
-        ])
-        if let oldRefToDelete { credentialStore.deleteAccountSecret(oldRefToDelete) }
-        if routeChanged { try enable(updated, modelIDs: []) }
-        notifyConfigurationDidChange()
-        return updated
+        connection.display_name = trimmedName
+        connection.base_url = trimmedEndpoint
+        if routeChanged { connection.protocols = [wireProtocol] }
+        return try publishConnection(
+            connection, expectedRevision: snapshot.revision, secret: secret, clearSecret: clearSecret,
+            options: ["clear_catalog": .bool(routeChanged)]
+        )
     }
+
     func delete(_ snapshot: AppleModelConnectionSnapshot, deleteAccount: Bool = true) throws {
         struct DeleteResult: Decodable { let ok: Bool?; let deleted: Bool?; let deleted_account_id: String? }
         let credentialStore = MacAppleChatConfigurationStore(applicationPort: application)
@@ -430,7 +473,6 @@ nonisolated extension AppleModelConnectionService {
         notifyConfigurationDidChange()
     }
     func clearAllConnectionsAndAccounts() async throws {
-        let credentialStore = MacAppleChatConfigurationStore(applicationPort: application)
         for connection in try connections() {
             try enable(connection, modelIDs: [])
             if let latest: AppleModelConnectionSnapshot = try command(["type": .string("get_connection"), "id": .string(connection.id)]),
@@ -450,9 +492,9 @@ nonisolated extension AppleModelConnectionService {
                     try saveAccount(id: latest.account.id, displayName: latest.account.display_name, source: latest.account.source, credentialRef: nil, state: "disconnected", expectedRevision: latest.revision)
                 }
             } else {
-                if let reference = account.account.credential_ref, !reference.isEmpty { credentialStore.deleteAccountSecret(reference) }
                 if account.account.state != "disconnected" || account.account.credential_ref != nil {
                     try saveAccount(id: account.account.id, displayName: account.account.display_name, source: account.account.source, credentialRef: nil, state: "disconnected", expectedRevision: account.revision)
+                    if let reference = account.account.credential_ref { removeLocalReference(reference) }
                 }
             }
         }
@@ -478,20 +520,6 @@ nonisolated extension AppleModelConnectionService {
             $0.document.connection.base_url == endpoint && $0.document.connection.protocols == [wireProtocol]
         }
         let id = previous?.id ?? UUID().uuidString.lowercased()
-        var accountID = previous?.document.connection.account_id
-        var account: AppleCoreJSONValue = .null
-        let sameCredential: Bool
-        if let previous, previous.document.connection.enabled {
-            if secret.isEmpty { sameCredential = try credential(connectionID: previous.id, endpoint: endpoint, wireProtocol: wireProtocol).secret == secret }
-            else { sameCredential = (try? credential(connectionID: previous.id, endpoint: endpoint, wireProtocol: wireProtocol).secret) == secret }
-        } else { sameCredential = false }
-        if !secret.isEmpty && !sameCredential {
-            let reference = try credentials.storeAccountSecret(secret, connectionID: id, endpoint: endpoint, protocols: [wireProtocol])
-            let accountIdentity = UUID().uuidString.lowercased()
-            accountID = accountIdentity
-            account = .object(["id": .string(accountIdentity), "display_name": .string(displayName),
-                               "source": .string("manual"), "credential_ref": .string(reference), "state": .string("ready")])
-        }
         var entries: [AppleCoreJSONValue] = try (previous?.document.catalog?.models ?? []).map { try Self.toJSONValue($0) }
         if let observed = discoveredModel, observed.id == modelID {
             let entry = try AppleJSONCodec.decoder.decode(AppleCoreJSONValue.self, from: observed.catalogData(wireProtocol: wireProtocol))
@@ -501,50 +529,14 @@ nonisolated extension AppleModelConnectionService {
             let manual = AppleModelCatalogDiscovery.Model(id: modelID, displayName: modelID)
             entries.append(try AppleJSONCodec.decoder.decode(AppleCoreJSONValue.self, from: manual.catalogData(wireProtocol: wireProtocol)))
         }
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        let snapshot: AppleModelConnectionSnapshot = try command([
-            "type": .string("import_connection"),
-            "input": .object([
-                "id": .string(id), "display_name": .string(displayName), "base_url": .string(endpoint),
-                "protocols": .array([.string(wireProtocol)]), "account_id": accountID.map(AppleCoreJSONValue.string) ?? .null,
-                "source": .string("manual"), "source_id": .null, "enabled": .bool(true),
-            ]),
-            "expected_revision": previous.map { .signedInteger($0.revision) } ?? .null,
-            "account": account, "expected_account_revision": .null,
-            "models": .array(entries), "enable_models": .bool(true), "updated_at_ms": .signedInteger(nowMs),
-        ])
-        if case .object = account, let accountID {
-            let existingAccount: AppleModelAccountSnapshot? = try? command(["type": .string("get_account"), "id": .string(accountID)])
-            if existingAccount == nil {
-                let _: AppleCoreJSONValue = try command(["type": .string("save_account"), "input": account, "expected_revision": .null, "updated_at_ms": .signedInteger(nowMs)])
-            }
-        }
-        let hasProfile = (try? application.listModelProfiles().contains(where: { profile in
-            guard profile.enabled, profile.deletedAtMs == nil,
-                  let source = try? JSONSerialization.jsonObject(with: Data(profile.sourceJSON.utf8)) as? [String: Any] else { return false }
-            return source["connectionID"] as? String == snapshot.id && profile.modelName == modelID && source["wireProtocol"] as? String == wireProtocol
-        })) ?? false
-        if !hasProfile {
-            var sourceObject: [String: Any] = ["baseURL": endpoint, "wireProtocol": wireProtocol, "connectionID": snapshot.id,
-                                               "catalogKey": "\(wireProtocol):\(modelID)", "capabilities": ["chat"]]
-            if let discovered = discoveredModel, discovered.id == modelID,
-               let catalogBytes = try? discovered.catalogData(wireProtocol: wireProtocol),
-               let catalogObj = try? JSONSerialization.jsonObject(with: catalogBytes) as? [String: Any],
-               let caps = catalogObj["execution_capabilities"], !(caps is NSNull) {
-                sourceObject["executionCapabilities"] = caps
-            }
-            let sourceJSON = String(decoding: try JSONSerialization.data(withJSONObject: sourceObject, options: [.sortedKeys]), as: UTF8.self)
-            let defaultParams = (try? AppleJSONCodec.encoder.encode(ModelParameters.defaults(isLocal: false))).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
-            let providerName = wireProtocol == "anthropic" ? "anthropic" : (wireProtocol == "gemini" ? "gemini" : "openai")
-            try application.upsertModelProfile(IOSCanonicalModelProfile(
-                id: "conn:\(snapshot.id):\(wireProtocol):\(modelID)",
-                displayName: (discoveredModel?.id == modelID ? discoveredModel?.displayName : nil) ?? modelID,
-                provider: providerName, modelName: modelID, runtime: "remote", sourceJSON: sourceJSON,
-                parametersJSON: defaultParams, selected: false, enabled: true, revision: 1,
-                createdAtMs: nowMs, updatedAtMs: nowMs, deletedAtMs: nil
-            ))
-        }
-        return snapshot
+        let connection = AppleModelConnectionSnapshot.Connection(
+            id: id, display_name: displayName, base_url: endpoint, protocols: [wireProtocol],
+            account_id: previous?.document.connection.account_id, source: "manual", source_id: nil, enabled: true
+        )
+        return try publishConnection(
+            connection, expectedRevision: previous?.revision ?? 0, secret: secret,
+            options: ["models": .array(entries), "enable_models": .bool(true)]
+        )
     }
     func availableModels(for model: ModelInfo) async throws -> [AppleModelCatalogDiscovery.Model] {
         guard let stored = try application.modelProfile(id: model.id), stored.enabled, stored.deletedAtMs == nil,

@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Phase 1: External CLI Agent dual-mode engine (Structured Stream <-> Interactive PTY).
-//!
-//! - Captures a bounded raw stdout/stderr ring buffer for every external CLI turn
-//!   (`codex`, `claude_code`, `antigravity`, `opencode`) keyed by `conversation_id`.
-//! - Supports one-click interactive PTY takeover backed by `nola_tools::PtyManager`
-//!   (POSIX `openpty` + `vt100` screen emulation), automatically resuming the persisted
-//!   `external_session_id` when available so users can resolve interactive prompts,
-//!   OAuth logins, or stalls and seamlessly return to structured chat.
+//! One terminal per store and conversation. A PTY temporarily covers the stream,
+//! but never owns the structured turn's lifecycle, session id, or transcript.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use nola_store::Store;
@@ -20,72 +14,145 @@ use serde_json::{json, Value};
 
 const MAX_RAW_BUFFER_BYTES: usize = 256 * 1024;
 const MAX_RETAINED_CONVERSATIONS: usize = 32;
+type TerminalResult = Result<Value, (&'static str, String)>;
+type SharedTerminal = Arc<Mutex<Terminal>>;
+type Registry = BTreeMap<(u64, String), SharedTerminal>;
 
-#[derive(Debug, Clone)]
-struct ExternalTerminalState {
-    conversation_id: String,
+#[derive(Default)]
+struct Frame {
     backend: String,
     workspace: String,
     command_preview: String,
     external_session_id: Option<String>,
-    pid: Option<u32>,
-    mode: String, // "idle" | "structured" | "pty"
     running: bool,
     exit_code: Option<i32>,
     started_at_ms: i64,
     finished_at_ms: Option<i64>,
-    raw_log: String,
-    seq: u64,
-    pty_session_id: Option<String>,
-    cols: u16,
-    rows: u16,
 }
 
-impl ExternalTerminalState {
-    fn new(conversation_id: &str) -> Self {
-        Self {
-            conversation_id: conversation_id.to_string(),
-            backend: String::new(),
-            workspace: String::new(),
-            command_preview: String::new(),
-            external_session_id: None,
-            pid: None,
-            mode: "idle".to_string(),
-            running: false,
-            exit_code: None,
-            started_at_ms: now_ms(),
-            finished_at_ms: None,
-            raw_log: String::new(),
-            seq: 0,
-            pty_session_id: None,
-            cols: 120,
-            rows: 32,
-        }
-    }
+struct Interactive {
+    ctx: ToolContext,
+    id: String,
+    frame: Frame,
+    screen: String,
+    cols: u16,
+    rows: u16,
+    turn_at_launch: u64,
+}
 
-    fn append_raw(&mut self, prefix: &str, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        if !prefix.is_empty() {
-            self.raw_log.push_str(prefix);
-        }
-        self.raw_log.push_str(text);
-        if !text.ends_with('\n') {
-            self.raw_log.push('\n');
-        }
-        if self.raw_log.len() > MAX_RAW_BUFFER_BYTES {
-            let cut = self.raw_log.len() - MAX_RAW_BUFFER_BYTES;
-            let boundary = self.raw_log.ceil_char_boundary(cut);
-            self.raw_log.drain(..boundary);
+impl Drop for Interactive {
+    fn drop(&mut self) {
+        // Each launch has its own owner, so even late cleanup cannot stop a
+        // replacement PTY. This also reclaims a session after a natural exit.
+        self.ctx.pty.close_for_conversation(&self.ctx.session_id);
+    }
+}
+
+#[derive(Default)]
+struct Terminal {
+    stream: Frame,
+    pty: Option<Interactive>,
+    log: String,
+    channel: Option<Channel>,
+    turn: u64,
+    seq: u64,
+    retired: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Channel {
+    Output,
+    Reasoning,
+    Error,
+}
+
+impl Terminal {
+    fn append(&mut self, text: &str) {
+        if text.len() >= MAX_RAW_BUFFER_BYTES {
+            self.log.clear();
+            self.log.push_str(tail(text));
+        } else {
+            self.log.push_str(text);
+            // Amortize front removal across many token deltas. The visible
+            // window is always capped, including between compactions.
+            if self.log.len() > MAX_RAW_BUFFER_BYTES + 64 * 1024 {
+                let cut = self
+                    .log
+                    .ceil_char_boundary(self.log.len() - MAX_RAW_BUFFER_BYTES);
+                self.log.drain(..cut);
+            }
         }
         self.seq = self.seq.saturating_add(1);
     }
+
+    fn newline(&mut self) {
+        if !self.log.is_empty() && !self.log.ends_with('\n') {
+            self.append("\n");
+        }
+    }
+
+    fn refresh(&mut self) {
+        let Some(pty) = self.pty.as_mut().filter(|p| p.frame.running) else {
+            return;
+        };
+        let result =
+            PtyExecTool.execute(&pty.ctx, json!({"action":"screenshot","session_id":pty.id}));
+        // A manager may already have pruned an exited session. Retain its
+        // last rendered frame, without leaving the input enabled forever.
+        let data = if result.is_error {
+            Value::Null
+        } else {
+            tool_result_json(result)
+        };
+        let running = data["running"].as_bool().unwrap_or(false);
+        let screen = data["screen"].as_str().unwrap_or(&pty.screen);
+        if !running || screen != pty.screen {
+            if screen != pty.screen {
+                pty.screen = screen.to_owned();
+            }
+            if !running {
+                pty.frame.running = false;
+                pty.frame.exit_code = data["exit_code"].as_i64().map(|n| n as i32);
+                pty.frame.finished_at_ms = Some(now_ms());
+                if self.turn != pty.turn_at_launch || self.stream.running {
+                    self.pty = None;
+                }
+            }
+            self.seq = self.seq.saturating_add(1);
+        }
+    }
+
+    fn snapshot(&mut self, id: &str) -> Value {
+        self.refresh();
+        let pty = self.pty.as_ref();
+        let frame = pty.map(|p| &p.frame).unwrap_or(&self.stream);
+        let mode = if pty.is_some() {
+            "pty"
+        } else if self.turn > 0 {
+            "structured"
+        } else {
+            "idle"
+        };
+        json!({
+            "ok":true, "conversation_id":id, "mode":mode, "seq":self.seq,
+            "backend":frame.backend, "workspace":frame.workspace,
+            "command_preview":frame.command_preview, "external_session_id":frame.external_session_id,
+            "running":frame.running, "exit_code":frame.exit_code, "pid":null,
+            "started_at_ms":frame.started_at_ms, "finished_at_ms":frame.finished_at_ms,
+            "pty_session_id":pty.map(|p| &p.id), "cols":pty.map_or(120, |p| p.cols),
+            "rows":pty.map_or(32, |p| p.rows), "screen":pty.map_or("", |p| p.screen.as_str()),
+            "raw_output":tail(&self.log),
+        })
+    }
 }
 
-fn registry() -> &'static Mutex<BTreeMap<String, ExternalTerminalState>> {
-    static REG: OnceLock<Mutex<BTreeMap<String, ExternalTerminalState>>> = OnceLock::new();
-    REG.get_or_init(|| Mutex::new(BTreeMap::new()))
+fn tail(text: &str) -> &str {
+    &text[text.ceil_char_boundary(text.len().saturating_sub(MAX_RAW_BUFFER_BYTES))..]
+}
+
+fn registry() -> &'static Mutex<Registry> {
+    static REG: OnceLock<Mutex<Registry>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(Registry::new()))
 }
 
 fn shared_pty_manager() -> &'static Arc<PtyManager> {
@@ -93,96 +160,177 @@ fn shared_pty_manager() -> &'static Arc<PtyManager> {
     PTY.get_or_init(|| Arc::new(PtyManager::default()))
 }
 
-fn prune_registry_locked(map: &mut BTreeMap<String, ExternalTerminalState>) {
-    if map.len() <= MAX_RETAINED_CONVERSATIONS {
-        return;
+fn scoped_key(store: &Store, id: &str) -> (u64, String) {
+    (store.instance_id(), id.to_ascii_lowercase())
+}
+
+fn terminal_for(store: &Store, id: &str) -> SharedTerminal {
+    let mut map = registry().lock().unwrap_or_else(|e| e.into_inner());
+    let entry = Arc::clone(map.entry(scoped_key(store, id)).or_default());
+    if map.len() > MAX_RETAINED_CONVERSATIONS {
+        // Don't wait for a concurrent takeover or kill a still-live process.
+        let mut inactive: Vec<_> = map
+            .iter()
+            .filter_map(|(key, slot)| {
+                if Arc::strong_count(slot) != 1 {
+                    return None;
+                }
+                let state = slot.try_lock().ok()?;
+                if state.stream.running
+                    || state
+                        .pty
+                        .as_ref()
+                        .is_some_and(|p| p.ctx.pty.is_session_running(&p.id, &p.ctx.session_id))
+                {
+                    return None;
+                }
+                let frame = state.pty.as_ref().map_or(&state.stream, |p| &p.frame);
+                Some((
+                    frame.finished_at_ms.unwrap_or(frame.started_at_ms),
+                    key.clone(),
+                ))
+            })
+            .collect();
+        inactive.sort_unstable();
+        let removed = inactive
+            .into_iter()
+            .take(map.len() - MAX_RETAINED_CONVERSATIONS)
+            .filter_map(|(_, key)| map.remove(&key))
+            .collect::<Vec<_>>();
+        drop(map);
+        drop(removed);
     }
-    let mut inactive: Vec<(String, i64)> = map
-        .iter()
-        .filter(|(_, s)| !s.running && s.pty_session_id.is_none())
-        .map(|(k, s)| (k.clone(), s.finished_at_ms.unwrap_or(s.started_at_ms)))
+    entry
+}
+
+pub(crate) fn close_conversations(store: &Store, ids: &[String]) {
+    let removed: Vec<_> = {
+        let mut map = registry().lock().unwrap_or_else(|e| e.into_inner());
+        ids.iter()
+            .filter_map(|id| map.remove(&scoped_key(store, id)))
+            .collect()
+    };
+    retire(removed);
+}
+
+pub(crate) fn close_store(store: &Store) {
+    let removed = registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extract_if(.., |(instance, _), _| *instance == store.instance_id())
+        .map(|(_, entry)| entry)
         .collect();
-    inactive.sort_by_key(|(_, ts)| *ts);
-    for (k, _) in inactive {
-        if map.len() <= MAX_RETAINED_CONVERSATIONS {
-            break;
-        }
-        map.remove(&k);
+    retire(removed);
+}
+
+fn retire(removed: Vec<SharedTerminal>) {
+    for entry in removed {
+        let mut state = entry.lock().unwrap_or_else(|e| e.into_inner());
+        state.retired = true;
+        let previous = state.pty.take();
+        drop(state);
+        drop(previous);
     }
 }
 
+/// Captures one generation. Late output cannot revive a deleted conversation
+/// or finish the following turn. Token deltas never lock the global registry.
+pub(crate) struct TurnRecorder {
+    entry: SharedTerminal,
+    turn: u64,
+}
+
 pub(crate) fn record_external_turn_start(
+    store: &Store,
     conversation_id: &str,
     backend: &str,
     workspace: &Path,
     command_preview: &str,
     external_session_id: Option<&str>,
-    pid: Option<u32>,
-) {
-    let Ok(mut map) = registry().lock() else { return };
-    prune_registry_locked(&mut map);
-    let entry = map
-        .entry(conversation_id.to_string())
-        .or_insert_with(|| ExternalTerminalState::new(conversation_id));
-    entry.backend = backend.to_string();
-    entry.workspace = workspace.display().to_string();
-    entry.command_preview = command_preview.to_string();
-    if let Some(sid) = external_session_id.filter(|s| !s.trim().is_empty()) {
-        entry.external_session_id = Some(sid.to_string());
+) -> TurnRecorder {
+    let entry = terminal_for(store, conversation_id);
+    let mut state = entry.lock().unwrap_or_else(|e| e.into_inner());
+    state.refresh();
+    if state.pty.as_ref().is_some_and(|p| !p.frame.running) {
+        state.pty = None;
     }
-    entry.pid = pid;
-    entry.mode = "structured".to_string();
-    entry.running = true;
-    entry.exit_code = None;
-    entry.started_at_ms = now_ms();
-    entry.finished_at_ms = None;
-    entry.append_raw(
-        "",
-        &format!("\n--- [{backend}] started: {command_preview} ---"),
-    );
+    if state.stream.backend != backend || Path::new(&state.stream.workspace) != workspace {
+        state.log.clear();
+    }
+    state.stream = Frame {
+        backend: backend.to_string(),
+        workspace: workspace.display().to_string(),
+        command_preview: command_preview.to_string(),
+        external_session_id: external_session_id
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned),
+        running: true,
+        started_at_ms: now_ms(),
+        ..Frame::default()
+    };
+    state.turn = state.turn.saturating_add(1);
+    let turn = state.turn;
+    state.channel = None;
+    state.newline();
+    state.append(&format!("--- [{backend}] started: {command_preview} ---\n"));
+    drop(state);
+    TurnRecorder { entry, turn }
 }
 
-pub(crate) fn record_external_raw_line(conversation_id: &str, stream: &str, line: &str) {
-    let Ok(mut map) = registry().lock() else { return };
-    let Some(entry) = map.get_mut(conversation_id) else { return };
-    let prefix = if stream == "stderr" { "[stderr] " } else { "" };
-    entry.append_raw(prefix, line);
-}
-
-pub(crate) fn record_external_session_id(conversation_id: &str, sid: &str) {
-    if sid.trim().is_empty() {
-        return;
+impl TurnRecorder {
+    fn current(&self) -> Option<std::sync::MutexGuard<'_, Terminal>> {
+        let state = self.entry.lock().ok()?;
+        (!state.retired && state.turn == self.turn && state.stream.running).then_some(state)
     }
-    let Ok(mut map) = registry().lock() else { return };
-    if let Some(entry) = map.get_mut(conversation_id) {
-        entry.external_session_id = Some(sid.to_string());
-        entry.seq = entry.seq.saturating_add(1);
-    }
-}
 
-pub(crate) fn record_external_turn_finish(
-    conversation_id: &str,
-    exit_code: Option<i32>,
-    status: &str,
-) {
-    let Ok(mut map) = registry().lock() else { return };
-    if let Some(entry) = map.get_mut(conversation_id) {
-        if entry.mode == "structured" {
-            entry.running = false;
+    pub(crate) fn delta(&self, channel: Channel, text: &str) {
+        if text.is_empty() {
+            return;
         }
-        entry.exit_code = exit_code;
-        entry.finished_at_ms = Some(now_ms());
-        entry.append_raw(
-            "",
-            &format!(
-                "--- [{}] finished ({}, exit={}) ---",
-                entry.backend,
-                status,
-                exit_code
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "none".to_string())
-            ),
-        );
+        let Some(mut state) = self.current() else {
+            return;
+        };
+        if state.channel != Some(channel) || channel == Channel::Error {
+            state.newline();
+            match channel {
+                Channel::Output => (),
+                Channel::Reasoning => state.append("[reasoning] "),
+                Channel::Error => state.append("[stderr] "),
+            }
+            state.channel = Some(channel);
+        }
+        state.append(text);
+    }
+
+    pub(crate) fn session(&self, sid: &str) {
+        if sid.trim().is_empty() {
+            return;
+        }
+        let Some(mut state) = self.current() else {
+            return;
+        };
+        state.stream.external_session_id = Some(sid.to_owned());
+        state.seq = state.seq.saturating_add(1);
+    }
+
+    pub(crate) fn finish(&self, code: i32, status: &str) {
+        let Some(mut state) = self.current() else {
+            return;
+        };
+        state.stream.running = false;
+        state.stream.exit_code = Some(code);
+        state.stream.finished_at_ms = Some(now_ms());
+        let backend = state.stream.backend.clone();
+        state.newline();
+        state.append(&format!(
+            "--- [{backend}] finished ({status}, exit={code}) ---\n"
+        ));
+    }
+}
+
+impl Drop for TurnRecorder {
+    fn drop(&mut self) {
+        self.finish(130, "interrupted");
     }
 }
 
@@ -202,8 +350,8 @@ fn shell_quote(arg: &str) -> String {
 fn wrap_command_with_runtime_env(
     store: &Store,
     backend: &str,
-    cli_command: String,
-) -> String {
+    cli_command: &str,
+) -> Result<String, (&'static str, String)> {
     crate::execution_backends::hydrate_external_provider_env_policies(store);
     let binding = crate::execution_backends::cached_provider_env_binding(backend);
     let spec = match binding.policy {
@@ -218,10 +366,13 @@ fn wrap_command_with_runtime_env(
             nola_tools::RuntimeEnvironmentSpec::plugin_dedicated(pid, None)
         }
     };
-    let Ok(prepared) = nola_tools::RuntimeManager::prepare(&spec) else {
-        return cli_command;
-    };
-    let mut prefix_parts: Vec<String> = Vec::new();
+    let prepared = nola_tools::RuntimeManager::prepare(&spec).map_err(|_| {
+        (
+            "pty_error",
+            "external runtime environment could not be prepared".to_string(),
+        )
+    })?;
+    let mut prefix_parts = vec![String::from("export TERM=xterm-256color")];
     let removable: Vec<&str> = prepared
         .env_remove
         .iter()
@@ -236,11 +387,7 @@ fn wrap_command_with_runtime_env(
             prefix_parts.push(format!("export {k}={}", shell_quote(v)));
         }
     }
-    if prefix_parts.is_empty() {
-        cli_command
-    } else {
-        format!("{}; exec {cli_command}", prefix_parts.join("; "))
-    }
+    Ok(format!("{}; exec {cli_command}", prefix_parts.join("; ")))
 }
 
 fn build_interactive_cli_command(
@@ -259,42 +406,182 @@ fn build_interactive_cli_command(
             Some(s) => format!("{bin} --resume {}", shell_quote(s)),
             None => bin,
         },
-        "opencode" => match sid {
-            Some(s) => format!("{bin} --session {}", shell_quote(s)),
-            None => bin,
-        },
+        "opencode" => {
+            // A GUI-launched daemon may have no usable background server.
+            // Older OpenCode versions have no --standalone flag.
+            let private = if crate::execution_backends::opencode_supports_standalone(bin_path) {
+                " --standalone"
+            } else {
+                ""
+            };
+            match sid {
+                Some(s) => format!("{bin}{private} --session {}", shell_quote(s)),
+                None => format!("{bin}{private}"),
+            }
+        }
         _ => bin,
     }
 }
 
-fn tool_result_json(res: &ToolExecutionResult) -> Value {
-    match &res.payload {
-        ToolModelPayload::Structured { model_data, .. } => model_data.clone(),
-        ToolModelPayload::Text(s) => serde_json::from_str(s).unwrap_or_else(|_| json!({ "output": s })),
-    }
-}
-
-fn tool_result_error(res: &ToolExecutionResult) -> String {
-    match &res.payload {
-        ToolModelPayload::Structured { ui_summary, model_data } => {
-            if !ui_summary.trim().is_empty() {
-                ui_summary.clone()
-            } else {
-                model_data.to_string()
-            }
+fn tool_result_json(res: ToolExecutionResult) -> Value {
+    match res.payload {
+        ToolModelPayload::Structured { model_data, .. } => model_data,
+        ToolModelPayload::Text(s) => {
+            serde_json::from_str(&s).unwrap_or_else(|_| json!({ "output": s }))
         }
-        ToolModelPayload::Text(s) => s.clone(),
     }
 }
 
-fn pty_tool_context(conversation_id: &str, workspace: &Path) -> ToolContext {
-    let mut ctx = ToolContext::new(workspace).with_session_id(conversation_id.to_string());
-    ctx.pty = Arc::clone(shared_pty_manager());
-    ctx.permission_profile = PermissionProfile::AllowAll;
-    ctx
+fn execute(ctx: &ToolContext, args: Value) -> TerminalResult {
+    let res = PtyExecTool.execute(ctx, args);
+    if res.is_error {
+        let message = match res.payload {
+            ToolModelPayload::Structured {
+                ui_summary,
+                model_data,
+            } => {
+                if ui_summary.trim().is_empty() {
+                    model_data.to_string()
+                } else {
+                    ui_summary
+                }
+            }
+            ToolModelPayload::Text(s) => s,
+        };
+        return Err(("pty_error", message));
+    }
+    Ok(tool_result_json(res))
 }
 
-/// Start an interactive PTY takeover for an external CLI backend in `conversation_id`.
+fn idle(id: &str) -> Value {
+    json!({"ok":true, "conversation_id":id, "mode":"idle", "running":false,
+           "screen":"", "raw_output":"", "seq":0})
+}
+
+pub(crate) struct TerminalAccess<'a> {
+    id: &'a str,
+    entry: Option<SharedTerminal>,
+}
+
+pub(crate) fn for_store<'a>(store: &Store, id: &'a str) -> TerminalAccess<'a> {
+    let key = scoped_key(store, id);
+    let entry = registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned();
+    TerminalAccess { id, entry }
+}
+
+impl<'a> TerminalAccess<'a> {
+    // Preserve the original single-store Rust entry points. Transport commands
+    // always supply the store and never select a terminal by id alone.
+    fn unscoped(id: &'a str) -> Self {
+        let map = registry().lock().unwrap_or_else(|e| e.into_inner());
+        let mut matches = map
+            .iter()
+            .filter(|((_, key), _)| key.eq_ignore_ascii_case(id));
+        let entry = matches
+            .next()
+            .map(|(_, entry)| entry.clone())
+            .filter(|_| matches.next().is_none());
+        Self { id, entry }
+    }
+
+    fn state(&self) -> Option<std::sync::MutexGuard<'_, Terminal>> {
+        let state = self
+            .entry
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        (!state.retired).then_some(state)
+    }
+
+    pub(crate) fn snapshot(&self) -> Value {
+        self.state()
+            .map_or_else(|| idle(self.id), |mut s| s.snapshot(self.id))
+    }
+
+    pub(crate) fn write(&self, input: &str) -> TerminalResult {
+        let (ctx, id) = {
+            let state = self.state().ok_or((
+                "not_found",
+                "no active external terminal for conversation".to_string(),
+            ))?;
+            let pty = state.pty.as_ref().filter(|p| p.frame.running).ok_or((
+                "invalid_state",
+                "external terminal is not interactive".to_string(),
+            ))?;
+            (pty.ctx.clone(), pty.id.clone())
+        };
+        // Never hold an application lock during a potentially blocking write.
+        // Closing the terminal can interrupt it, and ids are never reused.
+        execute(
+            &ctx,
+            json!({"action":"write","session_id":id,"input":input,"yield_ms":30}),
+        )?;
+        self.state()
+            .filter(|s| s.pty.as_ref().is_some_and(|p| p.id == id))
+            .map(|mut s| s.snapshot(self.id))
+            .ok_or((
+                "invalid_state",
+                "external terminal changed while sending input".to_string(),
+            ))
+    }
+
+    pub(crate) fn resize(&self, cols: u16, rows: u16) -> TerminalResult {
+        let Some(mut state) = self.state() else {
+            return Ok(idle(self.id));
+        };
+        let (cols, rows) = (cols.clamp(40, 300), rows.clamp(12, 120));
+        if let Some(pty) = state
+            .pty
+            .as_mut()
+            .filter(|p| p.frame.running && (p.cols, p.rows) != (cols, rows))
+        {
+            execute(
+                &pty.ctx,
+                json!({"action":"resize","session_id":pty.id,"cols":cols,"rows":rows}),
+            )?;
+            pty.cols = cols;
+            pty.rows = rows;
+            state.seq = state.seq.saturating_add(1);
+        }
+        Ok(state.snapshot(self.id))
+    }
+
+    pub(crate) fn stop(&self) -> TerminalResult {
+        let Some(mut state) = self.state() else {
+            return Ok(idle(self.id));
+        };
+        let previous = state.pty.take();
+        if previous.is_some() {
+            state.seq = state.seq.saturating_add(1);
+        }
+        let snapshot = state.snapshot(self.id);
+        drop(state);
+        drop(previous);
+        Ok(snapshot)
+    }
+}
+
+pub fn snapshot_external_terminal(conversation_id: &str) -> Value {
+    TerminalAccess::unscoped(conversation_id).snapshot()
+}
+
+pub fn write_external_pty(conversation_id: &str, input: &str) -> TerminalResult {
+    TerminalAccess::unscoped(conversation_id).write(input)
+}
+
+pub fn resize_external_pty(conversation_id: &str, cols: u16, rows: u16) -> TerminalResult {
+    TerminalAccess::unscoped(conversation_id).resize(cols, rows)
+}
+
+pub fn stop_external_pty(conversation_id: &str) -> TerminalResult {
+    TerminalAccess::unscoped(conversation_id).stop()
+}
+
+/// Start or resume the selected external CLI in the owning conversation.
 pub fn takeover_external_pty(
     store: &Store,
     conversation_id: &str,
@@ -302,281 +589,104 @@ pub fn takeover_external_pty(
     workspace_override: Option<&Path>,
     cols: u16,
     rows: u16,
-) -> Result<Value, (&'static str, String)> {
-    let backend_norm = backend.trim().to_ascii_lowercase();
-    if !crate::execution_backends::is_external_backend(Some(&backend_norm)) {
+) -> TerminalResult {
+    let backend = nola_types::ExternalAgentId::parse(backend)
+        .ok_or_else(|| {
+            (
+                "invalid_params",
+                format!("unsupported external backend '{backend}' for PTY takeover"),
+            )
+        })?
+        .as_str();
+    let entry = terminal_for(store, conversation_id);
+    let mut state = entry.lock().unwrap_or_else(|e| e.into_inner());
+    let session = crate::runtime_state::get_session_case_insensitive(store, conversation_id)
+        .map_err(|e| ("storage_error", e.to_string()))?
+        .filter(|_| !state.retired)
+        .ok_or(("not_found", "conversation not found".to_string()))?;
+    let root = Path::new(&session.workspace_root);
+    let workspace = workspace_override
+        .unwrap_or(root)
+        .canonicalize()
+        .ok()
+        .filter(|p| p.is_dir())
+        .ok_or((
+            "invalid_params",
+            "terminal workspace is unavailable".to_string(),
+        ))?;
+    if workspace_override.is_some()
+        && !root.as_os_str().is_empty()
+        && !root.canonicalize().is_ok_and(|p| workspace.starts_with(p))
+    {
         return Err((
             "invalid_params",
-            format!("unsupported external backend '{backend}' for PTY takeover"),
+            "terminal workspace is outside the conversation".to_string(),
         ));
     }
-    let bin_path = crate::execution_backends::resolve_backend_binary(&backend_norm).ok_or_else(|| {
+
+    state.refresh();
+    if state.pty.as_ref().is_some_and(|p| {
+        p.frame.running && p.frame.backend == backend && p.ctx.workspace_root == workspace
+    }) {
+        return Ok(state.snapshot(conversation_id));
+    }
+    let bin_path = crate::execution_backends::resolve_backend_binary(backend).ok_or_else(|| {
         (
             "backend_unavailable",
-            format!("external CLI binary for '{backend_norm}' was not found on PATH"),
+            format!("external CLI binary for '{backend}' was not found on PATH"),
         )
     })?;
-
-    let workspace = workspace_override
-        .map(Path::to_path_buf)
-        .or_else(|| {
-            store
-                .get_session(conversation_id)
-                .ok()
-                .flatten()
-                .map(|s| PathBuf::from(s.workspace_root))
-                .filter(|p| p.is_dir())
-        })
-        .or_else(|| {
-            registry()
-                .lock()
-                .ok()
-                .and_then(|m| m.get(conversation_id).map(|s| PathBuf::from(&s.workspace)))
-                .filter(|p| p.is_dir())
-        })
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-
-    let (persisted_sid, _) =
-        crate::execution_backends::load_persisted_external_session_state(store, conversation_id, &backend_norm);
-    let resume_sid = persisted_sid.or_else(|| {
-        registry()
-            .lock()
-            .ok()
-            .and_then(|m| m.get(conversation_id).and_then(|s| s.external_session_id.clone()))
+    let (persisted, _) = crate::execution_backends::load_persisted_external_session_state(
+        store,
+        &session.id,
+        backend,
+    );
+    let resume = persisted.or_else(|| {
+        (state.stream.backend == backend)
+            .then(|| state.stream.external_session_id.clone())
+            .flatten()
     });
-
-    // Close any prior interactive PTY for this conversation first.
-    let _ = stop_external_pty(conversation_id);
-
-    let raw_command = build_interactive_cli_command(&backend_norm, &bin_path, resume_sid.as_deref());
-    let command = wrap_command_with_runtime_env(store, &backend_norm, raw_command);
-    let cols = cols.clamp(40, 300);
-    let rows = rows.clamp(12, 120);
-    let ctx = pty_tool_context(conversation_id, &workspace);
-    let tool = PtyExecTool;
-    let res = tool.execute(
+    let preview = build_interactive_cli_command(backend, &bin_path, resume.as_deref());
+    let command = wrap_command_with_runtime_env(store, backend, &preview)?;
+    let (cols, rows) = (cols.clamp(40, 300), rows.clamp(12, 120));
+    let mut ctx = ToolContext::new(&workspace).with_session_id(nola_types::new_id());
+    ctx.pty = Arc::clone(shared_pty_manager());
+    ctx.permission_profile = PermissionProfile::AllowAll;
+    let data = execute(
         &ctx,
         json!({
-            "action": "exec",
-            "command": command,
-            "cwd": ".",
-            "cols": cols,
-            "rows": rows,
+            "action":"exec", "command":command, "cwd":".", "cols":cols, "rows":rows, "yield_ms":40,
         }),
-    );
-    if res.is_error {
-        return Err(("pty_error", tool_result_error(&res)));
-    }
-    let data = tool_result_json(&res);
-    let pty_id = data["session_id"]
-        .as_str()
-        .ok_or(("pty_error", "PTY exec did not return session_id".into()))?
-        .to_string();
-
-    {
-        let Ok(mut map) = registry().lock() else {
-            return Err(("internal_error", "external terminal lock poisoned".into()));
-        };
-        prune_registry_locked(&mut map);
-        let entry = map
-            .entry(conversation_id.to_string())
-            .or_insert_with(|| ExternalTerminalState::new(conversation_id));
-        entry.backend = backend_norm;
-        entry.workspace = workspace.display().to_string();
-        entry.command_preview = command;
-        entry.external_session_id = resume_sid;
-        entry.mode = "pty".to_string();
-        entry.running = true;
-        entry.exit_code = None;
-        entry.started_at_ms = now_ms();
-        entry.finished_at_ms = None;
-        entry.pty_session_id = Some(pty_id);
-        entry.cols = cols;
-        entry.rows = rows;
-        entry.seq = entry.seq.saturating_add(1);
-    }
-
-    Ok(snapshot_external_terminal(conversation_id))
-}
-
-/// Snapshot the current external terminal state (raw structured buffer + live PTY screen/output).
-pub fn snapshot_external_terminal(conversation_id: &str) -> Value {
-    let (state_opt, pty_id_opt, workspace_path) = {
-        let Ok(map) = registry().lock() else {
-            return json!({"ok": true, "conversation_id": conversation_id, "mode": "idle", "running": false});
-        };
-        let s = map.get(conversation_id).cloned();
-        let pid = s.as_ref().and_then(|x| x.pty_session_id.clone());
-        let ws = s
-            .as_ref()
-            .map(|x| PathBuf::from(&x.workspace))
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(|| PathBuf::from("."));
-        (s, pid, ws)
+    )?;
+    let Some(id) = data["session_id"].as_str() else {
+        ctx.pty.close_for_conversation(&ctx.session_id);
+        return Err((
+            "pty_error",
+            "PTY exec did not return session_id".to_string(),
+        ));
     };
-
-    let Some(mut state) = state_opt else {
-        return json!({
-            "ok": true,
-            "conversation_id": conversation_id,
-            "mode": "idle",
-            "running": false,
-            "raw_output": "",
-            "screen": "",
-            "seq": 0,
-        });
-    };
-
-    let mut pty_screen = String::new();
-    let mut pty_running = state.running;
-    let mut pty_exit_code = state.exit_code;
-
-    if let Some(ref pty_id) = pty_id_opt {
-        let ctx = pty_tool_context(conversation_id, &workspace_path);
-        let tool = PtyExecTool;
-        let snap = tool.execute(&ctx, json!({ "action": "screenshot", "session_id": pty_id }));
-        if !snap.is_error {
-            let v = tool_result_json(&snap);
-            if let Some(scr) = v["screen"].as_str() {
-                pty_screen = scr.to_string();
-            }
-            if let Some(r) = v["running"].as_bool() {
-                pty_running = r;
-            }
-            if let Some(ec) = v["exit_code"].as_i64() {
-                pty_exit_code = Some(ec as i32);
-            }
-        }
-        let read_res = tool.execute(
-            &ctx,
-            json!({ "action": "read", "session_id": pty_id, "max_bytes": 65536 }),
-        );
-        let new_out = if !read_res.is_error {
-            tool_result_json(&read_res)["output"].as_str().unwrap_or("").to_string()
-        } else {
-            String::new()
-        };
-        if !new_out.is_empty() || state.running != pty_running || state.exit_code != pty_exit_code {
-            if let Ok(mut map) = registry().lock() {
-                if let Some(e) = map.get_mut(conversation_id) {
-                    if !new_out.is_empty() {
-                        e.append_raw("", &new_out);
-                    }
-                    if e.running && !pty_running && e.finished_at_ms.is_none() {
-                        e.finished_at_ms = Some(now_ms());
-                    }
-                    e.running = pty_running;
-                    e.exit_code = pty_exit_code;
-                    state = e.clone();
-                }
-            }
-        }
-    }
-
-    json!({
-        "ok": true,
-        "conversation_id": state.conversation_id,
-        "backend": state.backend,
-        "workspace": state.workspace,
-        "command_preview": state.command_preview,
-        "external_session_id": state.external_session_id,
-        "pid": state.pid,
-        "mode": state.mode,
-        "running": pty_running,
-        "exit_code": pty_exit_code,
-        "started_at_ms": state.started_at_ms,
-        "finished_at_ms": state.finished_at_ms,
-        "pty_session_id": state.pty_session_id,
-        "cols": state.cols,
-        "rows": state.rows,
-        "screen": pty_screen,
-        "raw_output": state.raw_log,
-        "seq": state.seq,
-    })
-}
-
-pub fn write_external_pty(
-    conversation_id: &str,
-    input: &str,
-) -> Result<Value, (&'static str, String)> {
-    let (pty_id, workspace) = {
-        let Ok(map) = registry().lock() else {
-            return Err(("internal_error", "external terminal lock poisoned".into()));
-        };
-        let Some(state) = map.get(conversation_id) else {
-            return Err(("not_found", "no active external terminal for conversation".into()));
-        };
-        let Some(pty_id) = state.pty_session_id.clone() else {
-            return Err(("invalid_state", "external terminal is not in interactive PTY mode".into()));
-        };
-        (pty_id, PathBuf::from(&state.workspace))
-    };
-
-    let ctx = pty_tool_context(conversation_id, &workspace);
-    let res = PtyExecTool.execute(
-        &ctx,
-        json!({ "action": "write", "session_id": pty_id, "input": input }),
-    );
-    if res.is_error {
-        return Err(("pty_error", tool_result_error(&res)));
-    }
-    Ok(snapshot_external_terminal(conversation_id))
-}
-
-pub fn resize_external_pty(
-    conversation_id: &str,
-    cols: u16,
-    rows: u16,
-) -> Result<Value, (&'static str, String)> {
-    let cols = cols.clamp(40, 300);
-    let rows = rows.clamp(12, 120);
-    let (pty_id, workspace) = {
-        let Ok(mut map) = registry().lock() else {
-            return Err(("internal_error", "external terminal lock poisoned".into()));
-        };
-        let Some(state) = map.get_mut(conversation_id) else {
-            return Err(("not_found", "no active external terminal for conversation".into()));
-        };
-        state.cols = cols;
-        state.rows = rows;
-        let Some(pty_id) = state.pty_session_id.clone() else {
-            return Ok(snapshot_external_terminal(conversation_id));
-        };
-        (pty_id, PathBuf::from(&state.workspace))
-    };
-
-    let ctx = pty_tool_context(conversation_id, &workspace);
-    let res = PtyExecTool.execute(
-        &ctx,
-        json!({ "action": "resize", "session_id": pty_id, "cols": cols, "rows": rows }),
-    );
-    if res.is_error {
-        return Err(("pty_error", tool_result_error(&res)));
-    }
-    Ok(snapshot_external_terminal(conversation_id))
-}
-
-pub fn stop_external_pty(conversation_id: &str) -> Result<Value, (&'static str, String)> {
-    let (pty_id_opt, workspace) = {
-        let Ok(mut map) = registry().lock() else {
-            return Err(("internal_error", "external terminal lock poisoned".into()));
-        };
-        let Some(state) = map.get_mut(conversation_id) else {
-            return Ok(snapshot_external_terminal(conversation_id));
-        };
-        let pty_id = state.pty_session_id.take();
-        if state.mode == "pty" {
-            state.mode = "structured".to_string();
-            state.running = false;
-            state.finished_at_ms = Some(now_ms());
-            state.seq = state.seq.saturating_add(1);
-        }
-        (pty_id, PathBuf::from(&state.workspace))
-    };
-
-    if let Some(pty_id) = pty_id_opt {
-        let ctx = pty_tool_context(conversation_id, &workspace);
-        let _ = PtyExecTool.execute(&ctx, json!({ "action": "close", "session_id": pty_id }));
-    }
-    Ok(snapshot_external_terminal(conversation_id))
+    // Keep the prior interactive session until the replacement actually starts.
+    let turn_at_launch = state.turn;
+    let previous = state.pty.replace(Interactive {
+        ctx,
+        id: id.to_owned(),
+        cols,
+        rows,
+        turn_at_launch,
+        screen: String::new(),
+        frame: Frame {
+            backend: backend.to_owned(),
+            workspace: workspace.display().to_string(),
+            command_preview: preview,
+            external_session_id: resume,
+            started_at_ms: now_ms(),
+            running: true,
+            ..Frame::default()
+        },
+    });
+    state.seq = state.seq.saturating_add(1);
+    let snapshot = state.snapshot(conversation_id);
+    drop(state);
+    drop(previous);
+    Ok(snapshot)
 }

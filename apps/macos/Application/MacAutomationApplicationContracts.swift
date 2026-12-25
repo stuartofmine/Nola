@@ -76,7 +76,7 @@ nonisolated struct MacCanonicalReconcileAutomationsInput: Codable, Equatable, Se
 /// Typed Application use cases required by automation scheduling and presentation.
 /// Implementations translate these values to the wire protocol; callers never
 /// construct generic command envelopes or access the canonical Store directly.
-protocol MacAutomationApplicationClient: Sendable {
+nonisolated protocol MacAutomationApplicationClient: Sendable {
     func upsertAutomation(_ input: MacCanonicalAutomationInput) throws -> MacCanonicalAutomation
     func reconcileAutomations(
         _ input: MacCanonicalReconcileAutomationsInput

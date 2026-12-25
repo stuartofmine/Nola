@@ -251,7 +251,7 @@ struct MacInspectorKnowledgeView: View {
                         )
                     )
                 } else {
-                    Text(" ")
+                    Text(verbatim: " ")
                         .accessibilityHidden(true)
                 }
             }

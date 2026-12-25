@@ -1346,6 +1346,41 @@ const FORBIDDEN_FLAG_OR_EQ: &[(&str, &[&str])] = &[
     ("fdfind", &["-x", "-X", "--exec", "--exec-batch"]),
 ];
 
+// Read-only classification also requires local operands. A search that starts
+// outside the project, or follows links out of it, must go through normal policy.
+// Check the actual parsed arguments, never the user's prompt or a rendered preview.
+fn local_search_operands(base: &str, args: &[String], workspace: &Path) -> bool {
+    let find = matches!(base, "find" | "gfind");
+    let recursive_search = matches!(base, "rg" | "ag" | "fd" | "fdfind" | "tree" | "du");
+    if !find && !recursive_search { return true; }
+    if args.len() > 128 { return false; }
+    let mut roots = find;
+    for raw in args {
+        let arg = raw.as_str();
+        if (find && matches!(arg, "-H" | "-L" | "-follow" | "-files0-from"))
+            || (recursive_search && (arg == "--follow" || has_short_flag(arg, if base == "tree" { 'l' } else { 'L' }))) {
+            return false;
+        }
+        if find && ((arg.starts_with('-') && !matches!(arg, "-P" | "-s" | "-x" | "-d" | "--" | "-f" | "-E" | "-X" | "-depth"))
+            || matches!(arg, "(" | "!")) {
+            roots = false;
+        }
+        if find && !roots { continue; }
+        let path = if arg.starts_with('-') {
+            let Some((_, value)) = arg.split_once('=') else { continue };
+            value
+        } else { arg };
+        if matches!(path, "" | "." | "./") { continue; }
+        if path.starts_with('~') { return false; }
+        let p = Path::new(path);
+        if (roots || p.is_absolute() || p.components().any(|c| c == std::path::Component::ParentDir)
+            || p.components().count() > 1 || workspace.join(p).is_symlink()) && !is_within_ws(workspace, path) {
+            return false;
+        }
+    }
+    true
+}
+
 fn is_readonly_safe_segment(
     cmd_name: &str,
     args: &[String],
@@ -1355,6 +1390,7 @@ fn is_readonly_safe_segment(
     let Some(base) = normalize_readonly_executable(cmd_name) else {
         return false;
     };
+    if !local_search_operands(base, args, workspace_root) { return false; }
     if ALWAYS_READONLY_CMDS.contains(&base) {
         return true;
     }
@@ -2595,7 +2631,6 @@ impl EffectivePolicy {
         }
 
         let raw_action_lc = arg_action_lc(args);
-        let is_git_read_only = tool_name == "git" && matches!(raw_action_lc.as_str(), "status" | "diff" | "log" | "show" | "blame" | "worktree_list");
         let is_git_worktree_write = tool_name == "git" && matches!(raw_action_lc.as_str(), "worktree_create" | "worktree_remove" | "worktree_integrate");
         let is_external_backend_arg = resolve_external_backend_policy_flag(tool_name, args, store);
         if is_external_backend_arg && !self.network_allowed {
@@ -2609,6 +2644,7 @@ impl EffectivePolicy {
             && arg_str(args, "isolation").is_none()
             && !is_external_backend_arg;
         let is_read_only_action = is_read_only_multi_action_tool(tool_name, args);
+        let is_git_read_only = tool_name == "git" && is_read_only_action;
         let is_reversible_coordination = is_reversible_internal_action(tool_name, args);
         let is_dry_run_preview = matches!(tool_name, "write_file" | "edit_file") && arg_bool(args, "dry_run");
         let is_shell_tool = matches!(tool_name, "bash" | "pty_exec");
@@ -2631,7 +2667,7 @@ impl EffectivePolicy {
             tool_name,
             "code_exec" | "propose_agent_plan" | "update_agent_todos" | "request_user_input"
         );
-        let is_plan_mode_allowed = spec.read_only || is_git_read_only || is_read_only_action
+        let is_plan_mode_allowed = spec.read_only || is_read_only_action
             || is_dry_run_preview || is_readonly_safe_shell || is_safe_subagent_delegation || is_builtin_safe_tool;
         let external_send = is_external_send(spec, args);
 
@@ -2985,6 +3021,7 @@ fn resolve_external_backend_policy_flag(
 /// that do not mutate files, system state, or external services.
 fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
     const TABLE: &[(&str, &[&str])] = &[
+        ("git", &["status", "diff", "log", "show", "blame", "worktree_list"]),
         ("notebook", &["read", "list", "get", "inspect", "cells"]),
         ("pty_exec", &["list", "read", "screenshot", "resize", "status", "wait", "poll", "get"]),
         ("workspace_checkpoint", &["list", "diff", "status", "show", "get"]),

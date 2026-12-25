@@ -8,11 +8,12 @@
     import { onMount, untrack } from 'svelte';
     import { locale, t } from '../lib/i18n';
     type Desktop = { platform: string; loginItem?: () => Promise<LoginItem | null>; setLoginItem?: (enabled: boolean) => Promise<{ available: boolean; enabled: boolean } | null> };
-    let bridge: Desktop | undefined;
+    let { active }: { active: boolean } = $props();
+    let bridge = $state.raw<Desktop>();
     let loginState = $state<LoginItem | null>(cachedLoginState), busy = $state(false), failed = $state(false);
     let alive = true;
     let supported = $state(false);
-    let loadedLocale = '';
+    let loadedLocale = $state('');
     async function load() {
         if (!bridge?.loginItem || busy) return;
         busy = true; failed = false;
@@ -22,18 +23,14 @@
     }
     $effect(() => {
         const currentLocale = $locale;
-        if (supported && currentLocale !== loadedLocale) {
+        if (active && supported && !busy && currentLocale !== loadedLocale) {
             loadedLocale = currentLocale;
             untrack(() => { void load(); });
         }
     });
     onMount(() => {
         bridge = (window as Window & { NolaDesktop?: Desktop }).NolaDesktop;
-        if (bridge?.platform === 'windows' && bridge.loginItem) {
-            supported = true;
-            loadedLocale = $locale;
-            void load();
-        }
+        supported = bridge?.platform === 'windows';
         return () => { alive = false; };
     });
     async function toggle() {
@@ -53,6 +50,7 @@
     }
 </script>
 {#if supported}
+{#if bridge?.loginItem}
 <section class="card" id="desktopLoginItemCard" aria-busy={busy}>
     <h2>{loginState?.labels.title ?? t($locale, 'settings.desktop.title')}</h2>
     {#if loginState}
@@ -66,6 +64,7 @@
     {#if busy && !loginState}<p role="status">{t($locale, 'rooms.loading')}</p>{/if}
     {#if failed}<p role="alert" class="error">{t($locale, 'settings.desktop.failed')}</p><button type="button" disabled={busy} onclick={load}>{t($locale, 'models.reload')}</button>{/if}
 </section>
-<DesktopWorker />
+{/if}
+<DesktopWorker {active} />
 {/if}
 <style>.toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; cursor: pointer; }</style>

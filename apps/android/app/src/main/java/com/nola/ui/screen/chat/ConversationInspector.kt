@@ -1,6 +1,9 @@
 package com.nola.ui.screen.chat
 
 import android.content.Context
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -10,6 +13,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,6 +34,9 @@ import com.nola.data.repository.*
 import com.nola.domain.model.*
 import com.nola.domain.projection.ConversationProjectionV1
 import com.nola.ui.components.*
+import com.nola.ui.screen.scheduled.ScheduleTimeFields
+import com.nola.ui.screen.scheduled.ScheduleTimeValidation
+import com.nola.ui.screen.scheduled.validateScheduleTime
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.JsonObject
 import java.io.File
@@ -46,9 +53,54 @@ internal fun toggleInspector(current: ConversationInspector?, target: Conversati
 private val GOAL_POLL_DELAYS_MS = listOf(500L, 1_000L, 2_000L, 4_000L, 6_000L, 8_000L, 10_000L, 12_000L, 15_000L)
 private val TERMINAL_GOAL_STATUSES = setOf("completed", "failed", "cancelled")
 
+@Composable
+private fun GoalContinuationDialog(
+    nextWakeAtEpochMs: Long?,
+    local: Boolean,
+    onDismiss: () -> Unit,
+    onSchedule: (Long) -> Unit,
+) {
+    var zone by rememberSaveable { mutableStateOf(java.time.ZoneId.systemDefault().id) }
+    var time by rememberSaveable {
+        val start = nextWakeAtEpochMs?.takeIf { it > System.currentTimeMillis() }?.let(java.time.Instant::ofEpochMilli)
+            ?: java.time.Instant.now().plusSeconds(3600)
+        mutableStateOf(start.atZone(java.time.ZoneId.of(zone)).withSecond(0).withNano(0).toOffsetDateTime().toString())
+    }
+    var expired by remember(time, zone) { mutableStateOf(false) }
+    val parsed = remember(time, zone) { validateScheduleTime("once", time, zone) }
+    NolaAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.goal_feedback_schedule)) },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ScheduleTimeFields("once", time, zone) { value, updatedZone ->
+                    time = value
+                    zone = updatedZone
+                }
+                if (local) Text(stringResource(R.string.goal_feedback_foreground),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (expired) Text(stringResource(R.string.goal_feedback_future), color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                modifier = Modifier.testTag("goal.schedule.confirm"),
+                enabled = parsed is ScheduleTimeValidation.Valid && !expired,
+                onClick = {
+                    val current = validateScheduleTime("once", time, zone) as? ScheduleTimeValidation.Valid
+                    if (current == null) expired = true
+                    else onSchedule(java.time.OffsetDateTime.parse(current.wireValue).toInstant().toEpochMilli())
+                },
+            ) { Text(stringResource(R.string.common_confirm)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ConversationProgressPanel(
+    sessionTitle: String?,
     state: ChatUiState,
     load: suspend (String) -> ConversationProgress,
     pendingControl: suspend (String) -> Boolean,
@@ -65,16 +117,31 @@ internal fun ConversationProgressPanel(
     var loading by remember(owner, host) { mutableStateOf(owner != null) }
     val scope = rememberCoroutineScope()
     var objective by rememberSaveable(owner) { mutableStateOf(initialObjective) }
-    LaunchedEffect(initialObjective) { if (initialObjective.isNotBlank()) objective = initialObjective }
+    var showComposer by rememberSaveable(owner) { mutableStateOf(initialObjective.isNotBlank()) }
+    LaunchedEffect(owner, initialObjective) {
+        if (initialObjective.isNotBlank()) {
+            if (objective.isBlank()) objective = initialObjective
+            showComposer = true
+        }
+    }
+    val hostList by rememberUpdatedState(state.hostTaskList?.takeIf {
+        it.conversationId == owner && (host != null || state.currentModel?.source == ModelInfo.ModelSource.WebHost)
+    })
+    var confirmedFrame by remember(owner, host) {
+        mutableStateOf<com.nola.data.remote.sse.SseEvent.TaskProjection?>(null)
+    }
     var constraintsText by rememberSaveable(owner) { mutableStateOf("") }
     var pending by remember(owner, host) { mutableStateOf(false) }
     var submitting by remember(owner, host) { mutableStateOf(false) }
-    var cancelRequest by remember(owner, host) { mutableStateOf<JsonObject?>(null) }
+    var cancelRequest by remember(owner, host) { mutableStateOf<GoalControlObservation?>(null) }
+    var scheduleRequest by remember(owner, host) { mutableStateOf<GoalControlObservation?>(null) }
+    val changedMessage = stringResource(R.string.goal_feedback_conflict)
+    val ownerMessage = stringResource(R.string.goal_feedback_owner)
     val operationFailedMessage = stringResource(R.string.goal_operation_failed)
     var controlError by remember(owner, host) { mutableStateOf<String?>(null) }
 
     fun submit(action: String?, prepared: JsonObject? = null) {
-        if (submitting || (action == "start" && objective.isBlank())) return
+        if (failed || submitting || (action == "start" && objective.isBlank())) return
         val capturedOwner = owner ?: return
         val observed = value?.goalControl?.takeUnless { action == "start" }
         val parsedConstraints = if (action == "start") constraintsText.split('\n', ',').map(String::trim).filter(String::isNotEmpty) else emptyList()
@@ -83,9 +150,28 @@ internal fun ConversationProgressPanel(
         }
         submitting = true; controlError = null
         scope.launch {
-            try { value = submitControl(capturedOwner, control) }
+            try {
+                val frame = hostList
+                val updated = submitControl(capturedOwner, control)
+                ensureActive()
+                confirmedFrame = frame
+                check(updated.conversationId == capturedOwner)
+                value = updated
+                failed = false
+                if ((action == "start" || action == null) && updated.objective != null) {
+                    objective = ""
+                    constraintsText = ""
+                    showComposer = false
+                }
+            }
             catch (c: CancellationException) { throw c }
-            catch (e: Exception) { controlError = e.message?.takeIf { it.isNotBlank() } ?: operationFailedMessage }
+            catch (e: Exception) {
+                controlError = when (e.message) {
+                    "goal_revision_conflict", "goal_already_active", "idempotency_conflict" -> changedMessage
+                    "source_store_epoch_mismatch", "goal_ownership_mismatch", "host_identity_mismatch" -> ownerMessage
+                    else -> e.localizedMessage?.takeIf { it.isNotBlank() } ?: operationFailedMessage
+                }
+            }
             finally {
                 try { pending = pendingControl(capturedOwner) }
                 catch (c: CancellationException) { throw c }
@@ -96,29 +182,55 @@ internal fun ConversationProgressPanel(
     }
 
     var refresh by remember(owner, host) { mutableIntStateOf(0) }
-    LaunchedEffect(owner, host, refresh, state.coreTaskProjection.revision) {
-        failed = false; loading = owner != null && value == null
-        if (owner != null) {
-            try { value = load(owner); pending = pendingControl(owner) }
-            catch (c: CancellationException) { throw c }
-            catch (_: Exception) { failed = true }
-        } else value = null
-        loading = false
-    }
-    LaunchedEffect(owner, host, pending, submitting) {
-        if (owner == null || host == null || !pending || submitting) return@LaunchedEffect
-        for (delayMillis in GOAL_POLL_DELAYS_MS) {
-            delay(delayMillis)
-            try {
-                value = load(owner); pending = pendingControl(owner)
-                if (!pending) { controlError = null; return@LaunchedEffect }
-            } catch (c: CancellationException) { throw c }
-            catch (failure: Exception) {
-                pending = try { pendingControl(owner) } catch (c: CancellationException) { throw c } catch (_: Exception) { true }
-                controlError = failure.message ?: operationFailedMessage
-                return@LaunchedEffect
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val busy by rememberUpdatedState(state.processingState != ProcessingState.Idle || state.activeResponseId != null)
+    LaunchedEffect(owner, host, refresh, submitting, lifecycle) {
+        if (owner == null) { value = null; loading = false; return@LaunchedEffect }
+        if (submitting) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            loading = value == null
+            var attempt = 0
+            while (isActive) {
+                try {
+                    val frame = hostList
+                    val snapshot = load(owner)
+                    check(snapshot.conversationId == owner)
+                    val outstanding = pendingControl(owner)
+                    ensureActive()
+                    if (pending && !outstanding) controlError = null
+                    pending = outstanding
+                    value = snapshot
+                    confirmedFrame = frame
+                    failed = false
+                } catch (c: CancellationException) { throw c }
+                catch (_: Exception) { failed = true; loading = false; return@repeatOnLifecycle }
+                loading = false
+                val active = busy || value?.tasks?.tasks?.values?.any { it.state.isActive } == true ||
+                    value?.status == "running" || value?.status == "pending"
+                val interval = when {
+                    pending -> GOAL_POLL_DELAYS_MS[attempt.coerceAtMost(GOAL_POLL_DELAYS_MS.lastIndex)].also { attempt++ }
+                    active -> 3_000L
+                    else -> 15_000L
+                }
+                delay(interval)
             }
         }
+    }
+    scheduleRequest?.let { observed ->
+        GoalContinuationDialog(
+            nextWakeAtEpochMs = value?.nextWakeAtEpochMs,
+            local = host == null && state.currentModel?.source != ModelInfo.ModelSource.WebHost,
+            onDismiss = { scheduleRequest = null },
+            onSchedule = { whenMs ->
+                scheduleRequest = null
+                if (value?.goalControl?.goalId != observed.goalId || value?.goalControl?.controlToken != observed.controlToken || failed || pending) {
+                    controlError = changedMessage
+                } else {
+                    submit("schedule", remoteGoalControlInput(UUID.randomUUID().toString(), "schedule",
+                        observed.goalId, observed.controlToken, wakeAtEpochMs = whenMs))
+                }
+            },
+        )
     }
     cancelRequest?.let { observed ->
         NolaAlertDialog(
@@ -126,7 +238,14 @@ internal fun ConversationProgressPanel(
             title = { Text(stringResource(R.string.goal_cancel)) },
             text = { Text(stringResource(R.string.goal_cancel_explanation)) },
             confirmButton = {
-                NolaActionButton(onClick = { cancelRequest = null; submit("cancel", observed) }, destructive = true, modifier = Modifier.heightIn(min = 44.dp)) {
+                NolaActionButton(onClick = {
+                    cancelRequest = null
+                    if (value?.goalControl?.goalId != observed.goalId || value?.goalControl?.controlToken != observed.controlToken || failed || pending) {
+                        controlError = changedMessage
+                    } else {
+                        submit("cancel", remoteGoalControlInput(UUID.randomUUID().toString(), "cancel", observed.goalId, observed.controlToken, ""))
+                    }
+                }, destructive = true, modifier = Modifier.heightIn(min = 44.dp)) {
                     Text(stringResource(R.string.goal_cancel))
                 }
             },
@@ -135,7 +254,7 @@ internal fun ConversationProgressPanel(
     }
     Column(Modifier.fillMaxSize()) {
         NolaTopAppBar(title = stringResource(R.string.inspector_progress), onBack = onClose) {
-            IconButton(onClick = { refresh++ }, enabled = !loading) { Icon(Icons.Filled.Refresh, stringResource(R.string.common_refresh)) }
+            IconButton(onClick = { refresh++ }, enabled = !loading && !submitting) { Icon(Icons.Filled.Refresh, stringResource(R.string.common_refresh)) }
         }
         Column(Modifier.weight(1f).imePadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (loading || submitting) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -143,30 +262,49 @@ internal fun ConversationProgressPanel(
                 Text(stringResource(R.string.inspector_progress_unavailable), color = MaterialTheme.colorScheme.error)
                 TextButton(onClick = { refresh++ }) { Text(stringResource(R.string.common_refresh)) }
             }
-            val hostList = state.hostTaskList?.takeIf { it.conversationId == owner && (host != null || state.currentModel?.source == ModelInfo.ModelSource.WebHost) }
-            val displayedProjection = hostList?.projection ?: state.coreTaskProjection
-            val displayedProgress = value?.let { p -> hostList?.planRows?.let { p.copy(todos = it) } ?: p }
-            val activeTasks = displayedProjection.orderedTasks.filter {
-                owner != null && (it.ownerSessionId.isBlank() || it.ownerSessionId == displayedProjection.sessionId || it.ownerSessionId == owner)
+            // Host list cursors are subscription-local. Never compare them with durable
+            // task revisions or overlay a frame that predates the completed Core read.
+            val live = hostList?.takeIf { it !== confirmedFrame || value?.tasks == null }
+            val durable = value?.tasks
+            val runtime = state.coreTaskProjection.takeIf { owner != null && it.sessionId == owner }
+            val displayedProjection = live?.projection ?: when {
+                durable == null -> runtime
+                runtime != null && runtime.revision > durable.revision -> runtime
+                else -> durable
             }
-            if (owner != null) {
+            val displayedProgress = value?.let { p -> live?.planRows?.let { p.copy(todos = it) } ?: p }
+            val activeTasks = remember(displayedProjection, owner) {
+                displayedProjection?.orderedTasks.orEmpty().filter {
+                    owner != null && it.ownerSessionId.isNotBlank() &&
+                        (it.ownerSessionId == displayedProjection?.sessionId || it.ownerSessionId == owner)
+                }
+            }
+            if (owner != null && (activeTasks.isNotEmpty() || busy || !displayedProgress?.todos.isNullOrEmpty())) {
                 FocusAndDelegationOverview(
-                    mainSessionTitle = state.conversations.firstOrNull { it.id == owner }?.title?.takeIf { it.isNotBlank() } ?: "Nola",
+                    mainSessionTitle = sessionTitle?.takeIf { it.isNotBlank() } ?: "Nola",
                     isMainRunning = state.processingState != ProcessingState.Idle || state.activeResponseId != null,
                     progress = displayedProgress, tasks = activeTasks,
                 )
             }
             displayedProgress?.let { progress ->
-                if (host != null || state.currentModel?.source != ModelInfo.ModelSource.WebHost) {
-                    controlError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    when {
-                        pending -> {
+                val canEdit = !failed && (host != null || state.currentModel?.source != ModelInfo.ModelSource.WebHost)
+                val canStart = progress.goalControl?.canSubmit ?: (progress.status == null ||
+                    (progress.status in TERMINAL_GOAL_STATUSES && progress.goalControl?.canResume != true))
+                val local = host == null && state.currentModel?.source != ModelInfo.ModelSource.WebHost
+                val hasGoal = progress.objective != null || progress.status != null ||
+                    progress.latestContractRun != null || progress.nextWakeAtEpochMs != null
+                controlError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (hasGoal || (canEdit && pending)) {
+                    GoalProgressCard(progress, local) {
+                        val observed = progress.goalControl
+                        if (canEdit && pending) {
                             Text(stringResource(R.string.goal_operation_pending))
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 TextButton(onClick = { submit(null) }, enabled = !submitting) { Text(stringResource(R.string.goal_operation_retry)) }
                                 TextButton(enabled = !submitting, onClick = {
                                     val capturedOwner = owner ?: return@TextButton
-                                    submitting = true; controlError = null
+                                    submitting = true
+                                    controlError = null
                                     scope.launch {
                                         try { discardControl(capturedOwner); pending = pendingControl(capturedOwner) }
                                         catch (c: CancellationException) { throw c }
@@ -175,57 +313,125 @@ internal fun ConversationProgressPanel(
                                     }
                                 }) { Text(stringResource(R.string.goal_discard_pending)) }
                             }
+                        } else if (canEdit && !canStart && observed?.controlToken != null) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (observed.canPause) NolaActionButton(onClick = { submit("pause") }, enabled = !submitting) {
+                                    Text(stringResource(R.string.goal_pause))
+                                }
+                                if (observed.canResume) NolaActionButton(onClick = { submit("resume") }, enabled = !submitting) {
+                                    Text(stringResource(R.string.goal_resume))
+                                }
+                                if (observed.canCancel) {
+                                    TextButton(
+                                        modifier = Modifier.testTag("goal.schedule"),
+                                        enabled = !submitting,
+                                        onClick = { scheduleRequest = observed },
+                                    ) {
+                                        Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(stringResource(R.string.scheduled_schedule))
+                                    }
+                                    TextButton(enabled = !submitting, onClick = { cancelRequest = observed }) {
+                                        Text(stringResource(R.string.goal_cancel), color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
                         }
-                        progress.status == null || (progress.status in TERMINAL_GOAL_STATUSES && progress.goalControl?.canResume != true) -> {
+                    }
+                }
+                if (canEdit && !pending && canStart) {
+                    NolaCard {
+                        TextButton(
+                            modifier = Modifier.fillMaxWidth().testTag("goal.new"),
+                            onClick = { showComposer = !showComposer }, enabled = !submitting,
+                        ) {
+                            Icon(Icons.Filled.Flag, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.goal_feedback_new), modifier = Modifier.weight(1f))
+                            Icon(if (showComposer) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null)
+                        }
+                        if (showComposer) {
                             Text(stringResource(R.string.goal_guidance), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (!local) Text(stringResource(R.string.goal_feedback_host_model),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             OutlinedTextField(objective, { objective = it }, label = { Text(stringResource(R.string.goal_objective)) },
-                                placeholder = { Text(stringResource(R.string.goal_example)) }, minLines = 3, maxLines = 8, enabled = !submitting, modifier = Modifier.fillMaxWidth())
+                                placeholder = { Text(stringResource(R.string.goal_example)) }, minLines = 3, maxLines = 8,
+                                enabled = !submitting, modifier = Modifier.fillMaxWidth().testTag("goal.objective"))
                             OutlinedTextField(constraintsText, { constraintsText = it }, label = { Text(stringResource(R.string.goal_constraints)) },
-                                placeholder = { Text(stringResource(R.string.goal_constraints_hint)) }, minLines = 1, maxLines = 4, enabled = !submitting, modifier = Modifier.fillMaxWidth())
-                            NolaActionButton(onClick = { submit("start") }, enabled = !submitting && objective.isNotBlank(), modifier = Modifier.heightIn(min = 46.dp)) {
+                                placeholder = { Text(stringResource(R.string.goal_constraints_hint)) }, minLines = 1, maxLines = 4,
+                                enabled = !submitting, modifier = Modifier.fillMaxWidth())
+                            NolaActionButton(onClick = { submit("start") }, enabled = !submitting && objective.isNotBlank(),
+                                modifier = Modifier.heightIn(min = 46.dp).testTag("goal.start")) {
                                 Text(stringResource(R.string.goal_start))
                             }
                         }
-                        else -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (progress.goalControl?.canPause == true) TextButton(onClick = { submit("pause") }, enabled = !submitting) { Text(stringResource(R.string.goal_pause)) }
-                            if (progress.goalControl?.canResume == true) TextButton(onClick = { submit("resume") }, enabled = !submitting) { Text(stringResource(R.string.goal_resume)) }
-                            if (progress.goalControl?.canCancel == true) TextButton(enabled = !submitting, onClick = {
-                                progress.goalControl?.let { o -> cancelRequest = remoteGoalControlInput(UUID.randomUUID().toString(), "cancel", o.goalId, o.controlToken, "") }
-                            }) { Text(stringResource(R.string.goal_cancel)) }
-                        }
                     }
                 }
-                if (progress.objective != null || progress.status != null || progress.latestContractRun != null || progress.nextWakeAtEpochMs != null) {
-                    NolaCard {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            progress.objective?.let { Text(it, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f)) }
-                            progress.status?.let { NolaBadge(progressStatusText(it), tint = progressStatusTint(it)) }
-                        }
-                        progress.latestContractRun?.let { run ->
-                            Column(Modifier.testTag("goal.contract.${run.runId}"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                NolaSectionTitle(title = stringResource(R.string.goal_latest_step))
-                                if (run.objective.isNotBlank() && run.objective != progress.objective) Text(run.objective, style = MaterialTheme.typography.bodyMedium)
-                                NolaBadge(progressStatusText(run.status), tint = progressStatusTint(run.status))
-                            }
-                        }
-                        val additionalConstraints = progress.constraints.filterNot { c -> progress.requirements.any { it.text == c } }
-                        if (additionalConstraints.isNotEmpty()) {
-                            NolaSectionTitle(title = stringResource(R.string.goal_saved_constraints))
-                            additionalConstraints.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                        }
-                        progress.nextWakeAtEpochMs?.let { wakeMs ->
-                            val formattedWake = remember(wakeMs) {
-                                DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(wakeMs))
-                            }
-                            Text(stringResource(R.string.goal_next_wake_format, formattedWake), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
+                if (!hasGoal && !pending && !failed && !busy && !showComposer && activeTasks.isEmpty() &&
+                    progress.requirements.isEmpty() && progress.todos.isEmpty()) {
+                    Text(stringResource(R.string.inspector_no_plan), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (progress.requirements.isEmpty() && progress.todos.isEmpty()) Text(stringResource(R.string.inspector_no_plan), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ProgressItems(stringResource(R.string.inspector_requirements), progress.requirements)
                 ProgressItems(stringResource(R.string.inspector_plan), progress.todos)
             }
             if (owner == null) Text(stringResource(R.string.inspector_conversation_needed)) else expertChildren(owner)
+        }
+    }
+}
+
+@Composable
+private fun GoalProgressCard(
+    progress: ConversationProgress,
+    local: Boolean,
+    controls: @Composable ColumnScope.() -> Unit,
+) {
+    NolaCard(modifier = Modifier.testTag("inspector.goal.card"), plain = false) {
+        if (progress.objective != null || progress.status != null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Filled.Flag, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                Text(stringResource(R.string.goal_objective), style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                progress.status?.let { NolaBadge(progressStatusText(it), tint = progressStatusTint(it)) }
+            }
+            progress.objective?.let { SelectionContainer { Text(it, style = MaterialTheme.typography.titleMedium) } }
+        }
+        progress.nextWakeAtEpochMs?.takeIf { it > 0 }?.let { wakeMs ->
+            val formattedWake = remember(wakeMs, LocalConfiguration.current) {
+                DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(wakeMs))
+            }
+            Text(stringResource(R.string.goal_next_wake_format, formattedWake), style = MaterialTheme.typography.labelLarge)
+            if (local) Text(stringResource(R.string.goal_feedback_foreground),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        val question = progress.work.lastOrNull { it.status == "needs_user" }
+        if (question != null) SelectionContainer { Text(question.text, style = MaterialTheme.typography.bodyMedium) }
+        controls()
+        val additionalConstraints = remember(progress) {
+            val shown = progress.requirements.mapTo(mutableSetOf()) { it.text.trim() }
+            progress.constraints.map(String::trim).filter { it.isNotEmpty() && shown.add(it) }
+        }
+        if (additionalConstraints.isNotEmpty()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            NolaSectionTitle(title = stringResource(R.string.goal_saved_constraints))
+            additionalConstraints.forEach { SelectionContainer { Text(it, style = MaterialTheme.typography.bodyMedium) } }
+        }
+        progress.latestContractRun?.let { run ->
+            Column(Modifier.testTag("goal.contract." + run.runId), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                NolaSectionTitle(title = stringResource(R.string.goal_latest_step))
+                if (run.objective.isNotBlank() && run.objective != progress.objective) Text(run.objective, style = MaterialTheme.typography.bodyMedium)
+                NolaBadge(progressStatusText(run.status), tint = progressStatusTint(run.status))
+            }
+        }
+        val notes = remember(progress.work) { progress.work.filterNot { it.status == "needs_user" } }
+        if (notes.isNotEmpty()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            NolaSectionTitle(title = stringResource(R.string.inspector_progress))
+            notes.forEach { note ->
+                key(note.id) {
+                    SelectionContainer { Text(note.text, style = MaterialTheme.typography.bodyMedium) }
+                    if (note.status.isNotBlank()) NolaBadge(progressStatusText(note.status), tint = progressStatusTint(note.status))
+                }
+            }
         }
     }
 }
@@ -237,7 +443,7 @@ private fun FocusAndDelegationOverview(
     progress: ConversationProgress?,
     tasks: List<AgentCoreTaskHandle>,
 ) {
-    var selectedFocusTaskId by remember(tasks.map { it.id }) { mutableStateOf<String?>(null) }
+    var selectedFocusTaskId by remember(progress?.conversationId) { mutableStateOf<String?>(null) }
     val activeSubagent = selectedFocusTaskId?.let { id -> tasks.firstOrNull { it.id == id } } ?: tasks.firstOrNull { !it.state.isTerminal }
     val activeTodo = progress?.todos?.firstOrNull { it.status == "in_progress" || it.status == "running" }
         ?: progress?.todos?.firstOrNull { it.status == "pending" }
@@ -249,20 +455,18 @@ private fun FocusAndDelegationOverview(
     val focusEyebrow = stringResource(when {
         activeSubagent != null -> R.string.inspector_focus_subagent
         activeTodo != null -> R.string.inspector_focus_plan_step
-        progress?.objective != null -> R.string.inspector_focus_goal
         else -> R.string.inspector_focus_main_session
     })
     val focusTitle = when {
         activeSubagent != null -> activeSubagent.displayTitle ?: stringResource(R.string.canonical_running)
         activeTodo != null -> activeTodo.text
-        progress?.objective != null -> progress.objective
         isMainRunning -> mainSessionTitle
         else -> stringResource(R.string.inspector_no_plan)
     }
     val focusSubtitle = activeSubagent?.currentStep?.takeIf { it.isNotBlank() && it != focusTitle }
-    val focusStatus = activeSubagent?.state?.wireValue ?: activeTodo?.status ?: progress?.status ?: if (isMainRunning) "running" else "pending"
+    val focusStatus = activeSubagent?.state?.wireValue ?: activeTodo?.status ?: "running"
 
-    NolaCard(modifier = Modifier.testTag("inspector.focus.card")) {
+    if (activeSubagent != null || activeTodo != null || (isMainRunning && tasks.isEmpty() && progress?.objective == null)) NolaCard(modifier = Modifier.testTag("inspector.focus.card")) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(if (isMainRunning || runningTaskCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline))
             Text(focusEyebrow, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
@@ -280,7 +484,7 @@ private fun FocusAndDelegationOverview(
         }
     }
 
-    if (tasks.isNotEmpty() || isMainRunning) NolaCard(modifier = Modifier.testTag("inspector.delegation.tree")) {
+    if (tasks.isNotEmpty()) NolaCard(modifier = Modifier.testTag("inspector.delegation.tree")) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             NolaSectionTitle(title = stringResource(R.string.inspector_delegation_title), modifier = Modifier.weight(1f))
             if (tasks.isNotEmpty()) NolaBadge(
@@ -341,7 +545,9 @@ private fun FocusAndDelegationOverview(
 @Composable
 private fun progressStatusText(status: String): String = when (status.trim().lowercase()) {
     "executing", "running", "in_progress" -> stringResource(R.string.canonical_running)
-    "completed", "succeeded" -> stringResource(R.string.canonical_completed)
+    "completed", "succeeded", "done" -> stringResource(R.string.canonical_completed)
+    "verified" -> stringResource(R.string.inspector_state_verified)
+    "scheduled" -> stringResource(R.string.inspector_state_scheduled)
     "sealed" -> stringResource(R.string.canonical_sealed)
     "interrupted" -> stringResource(R.string.goal_step_interrupted)
     "awaiting_audit" -> stringResource(R.string.goal_step_review_pending)
@@ -352,7 +558,7 @@ private fun progressStatusText(status: String): String = when (status.trim().low
     "pending", "queued", "planned" -> stringResource(R.string.canonical_pending)
     "waiting", "needs_user", "waiting_input", "retry_waiting" -> stringResource(R.string.goal_needs_user)
     "waiting_permission" -> stringResource(R.string.canonical_waiting_permission)
-    else -> status.replace('_', ' ').trim().replaceFirstChar { it.uppercase() }.ifBlank { stringResource(R.string.chat_cache_unknown) }
+    else -> stringResource(R.string.chat_cache_unknown)
 }
 
 @Composable
@@ -499,7 +705,7 @@ private fun InlineResourcePreview(context: Context, activePreview: AndroidInline
             IconButton(
                 onClick = { openAttachmentPreview(context, activePreview.uri, activePreview.mimeType, activePreview.title) },
                 modifier = Modifier.size(48.dp),
-            ) { Icon(Icons.Filled.OpenInNew, activePreview.title, tint = MaterialTheme.colorScheme.onSurface) }
+            ) { Icon(Icons.AutoMirrored.Filled.OpenInNew, activePreview.title, tint = MaterialTheme.colorScheme.onSurface) }
         }
         HorizontalDivider(thickness = 0.5.dp, color = NolaColors.hairlineBorder)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

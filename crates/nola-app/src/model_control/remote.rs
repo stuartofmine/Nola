@@ -4,18 +4,18 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use nola_store::{Store, Vault};
+use nola_store::{Store, StoreError};
 use serde_json::{json, Value};
 
 use crate::config::{
-    connection_has_api_key, load_active_config, resolve_vault_path_for_store, save_applied_config,
+    load_active_config, open_vault_for_store, prepare_model_edit, KV_APPLIED_CONFIG,
     vault_secret_key, ConnectionConfig, DefaultModelSelection, ModelEntry,
 };
 use crate::json_args::JsonValueExt;
 use crate::web_api::{build_model_profiles_response, infer_model_capabilities};
 
 pub(crate) fn credential_revision(store: &Store, ep_id: &str) -> i64 {
-    store.get_kv(&format!("endpoint_cred_rev:{ep_id}")).ok().flatten()
+    store.get_kv(&super::edit::credential_key(ep_id)).ok().flatten()
         .and_then(|v| v.as_i64()).unwrap_or(1)
 }
 
@@ -26,7 +26,7 @@ pub fn build_endpoint_credential_response(store: &Store, ep_id: &str) -> Option<
     let cfg = load_active_config(store);
     let conn = cfg.llm.connections.iter().find(|c| c.id == ep_id)?;
     let wire_proto = conn.model_protocol().as_str();
-    let configured = connection_has_api_key(conn);
+    let configured = conn.credential_is_bound(cfg.connection_extras.get(ep_id));
     let rev = credential_revision(store, ep_id);
     let mut expected_revs = serde_json::Map::new();
     let profiles_resp = build_model_profiles_response(store);
@@ -118,11 +118,17 @@ fn catalog_entry(model: &Value, id: &str) -> ModelEntry {
 
 const PROFILES: &str = "web_model_profiles";
 
+fn profile_endpoint_valid(endpoint: &str) -> bool {
+    url::Url::parse(endpoint).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https") && url.has_host() && url.username().is_empty()
+            && url.password().is_none() && url.fragment().is_none()
+    })
+}
+
 /// Replace only editable endpoints. The revision map covers removals as well as edits.
 pub fn replace_remote_catalog(
     store: &Store, body: &Value,
 ) -> Result<Value, (u16, Value)> {
-    use crate::config::{prepare_applied_config, KV_APPLIED_CONFIG};
     use crate::web_api::project_connection_model_profile;
     let invalid = || (400, json!({"error":"invalid_catalog"}));
     let conflict = || (409, json!({"error":"revision_conflict"}));
@@ -165,7 +171,11 @@ pub fn replace_remote_catalog(
         if id.starts_with("local:") || managed.contains(id) || preserved.iter().any(|c| c.id == id) {
             return Err(conflict());
         }
-        conn.endpoint = ep.str_non_empty(&["baseURL"]).ok_or_else(invalid)?.into();
+        let endpoint = ep.str_non_empty(&["baseURL"]).ok_or_else(invalid)?;
+        if !profile_endpoint_valid(endpoint) && conn.endpoint != endpoint { return Err(invalid()); }
+        conn.validate_endpoint_edit(endpoint, cfg.connection_extras.get(id), false)
+            .map_err(|code| (400, json!({"error":code})))?;
+        conn.endpoint = endpoint.into();
         conn.protocol = Some(protocol.as_str().into());
         conn.models.clear();
         let name = ep.str_non_empty(&["name"]).unwrap_or(id);
@@ -219,7 +229,8 @@ pub fn replace_remote_catalog(
             selections.push((key, previous, record, keys, selected));
         }
     }
-    let config = prepare_applied_config(store, &cfg).map_err(|e| (400, json!({"error":e})))?;
+    crate::config::validate_config(&cfg).map_err(|e| (400, json!({"error":e})))?;
+    let vault = open_vault_for_store(store).map_err(|_| (500, json!({"error":"storage_error"})))?;
     let committed = store.with_write_tx(|tx| {
         if tx.get_kv(KV_APPLIED_CONFIG)? != before || tx.get_kv(PROFILES)? != cached
             || tx.list_module_record_ids("model_connection")?.into_iter().collect::<HashSet<_>>() != managed
@@ -234,20 +245,35 @@ pub fn replace_remote_catalog(
                 "selected_model_id":selected,"updated_at_ms":now,
                 "revision":previous["revision"].as_u64().unwrap_or(1).saturating_add(1)}))?;
         }
-        for id in &removed { super::profiles::remove_connection(tx, id, now)?; }
+        for id in &removed {
+            super::profiles::remove_connection(tx, id, now)?;
+            super::edit::bump_credential_revision(tx, id)?;
+        }
+        let config = prepare_model_edit(&vault, &cfg, before.as_ref(), None).map_err(StoreError::Other)?;
         tx.set_kv(KV_APPLIED_CONFIG, &config)?;
         tx.set_kv(PROFILES, &Value::Array(profiles))?;
         Ok(true)
     }).map_err(|err| match err {
-        nola_store::StoreError::Conflict(_) => (409, json!({"error":"conflict"})),
+        StoreError::Conflict(_) => (409, json!({"error":"conflict"})),
+        StoreError::Other(code) if code == "invalid_credential_binding" => (400, json!({"error":code})),
         other => storage(other),
     })?;
     if !committed { return Err(conflict()); }
+    crate::web_api::invalidate_read_caches(store.instance_id());
     let mut response = build_model_profiles_response(store);
     if !removed.is_empty() {
-        let vault = Vault::open(resolve_vault_path_for_store(store)).ok();
-        response["credentialCleanupPending"] = json!(removed.iter().filter(|id|
-            vault.as_ref().is_none_or(|v| v.delete_secret(&vault_secret_key(id)).is_err())).count() > 0);
+        // Never retire a secret if another process has already reused its id.
+        let cleaned = store.with_write_tx(|tx| {
+            let Some(latest) = tx.get_kv(KV_APPLIED_CONFIG)? else { return Ok(false); };
+            let Some(routes) = latest.pointer("/llm/connections").and_then(Value::as_array) else { return Ok(false); };
+            for id in &removed {
+                if !routes.iter().any(|row| row["id"] == *id) {
+                    vault.delete_secret(&vault_secret_key(id))?;
+                }
+            }
+            Ok(true)
+        });
+        response["credentialCleanupPending"] = json!(!matches!(cleaned, Ok(true)));
     }
     Ok(response)
 }
@@ -257,13 +283,19 @@ pub fn update_endpoint_credential(
 ) -> Result<Value, (u16, Value)> {
     let _guard = CATALOG_WRITE.lock().unwrap_or_else(|err| err.into_inner());
     let missing = || (404, json!({"error":"endpoint_not_found"}));
+    let failure = |(code, _): (&'static str, String)| match code {
+        "conflict" | "revision_conflict" => (409, json!({"error":"revision_conflict"})),
+        _ => (500, json!({"error":"storage_error"})),
+    };
+    let mut edit = super::edit::ModelConfigEdit::load(store, ep_id).map_err(failure)?;
+    let profiles = store.get_kv(PROFILES).map_err(|_| (500, json!({"error":"storage_error"})))?;
     let current = build_endpoint_credential_response(store, ep_id).ok_or_else(missing)?;
     if ["baseURL", "wireProtocol", "credentialRevision", "expectedRevisions"].iter()
         .any(|key| body[*key] != current[*key])
     {
         return Err((409, json!({"error":"revision_conflict"})));
     }
-    let mut cfg = load_active_config(store);
+    let cfg = &mut edit.cfg;
     let conn = cfg.llm.connections.iter_mut().find(|c| c.id == ep_id).ok_or_else(missing)?;
     conn.api_key = match (body["action"].as_str(), body.get("secret")) {
         (Some("clear"), None) => None,
@@ -273,9 +305,6 @@ pub fn update_endpoint_credential(
     };
     conn.api_key_env = None;
     if let Some(extras) = cfg.connection_extras.get_mut(ep_id) { extras.credential_ref = None; }
-    save_applied_config(store, &cfg).map_err(|_| (500, json!({"error":"storage_error"})))?;
-    let next = credential_revision(store, ep_id).saturating_add(1);
-    store.set_kv(&format!("endpoint_cred_rev:{ep_id}"), &json!(next))
-        .map_err(|_| (500, json!({"error":"storage_error"})))?;
+    edit.commit_checked(store, true, None, |tx| Ok(tx.get_kv(PROFILES)? == profiles)).map_err(failure)?;
     build_endpoint_credential_response(store, ep_id).ok_or_else(missing)
 }

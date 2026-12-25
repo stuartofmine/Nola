@@ -1212,8 +1212,8 @@ fn run_nola_native_work_item(
         execution_backend: Some("nola".into()), model_tier: parsed_tier,
         model: item.model.clone(), reasoning_effort: item.reasoning_effort.clone(),
     };
-    let resolved_target = nola_engine::resolve_execution_target(
-        &base_caller, store, &mut route, Some(&call_spec), expert_raw.as_ref(),
+    let resolved_target = nola_engine::expert_executor::resolve_execution_target_for_owner(
+        conversation_id, &base_caller, store, &mut route, Some(&call_spec), expert_raw.as_ref(),
         expert_model_override, expert_raw.as_ref().and_then(nola_engine::subagents::expert_reasoning_effort),
         workspace_dir, network_allowed, item.expert_id.is_none(),
     )?;
@@ -1271,15 +1271,19 @@ fn run_nola_native_work_item(
 }
 
 pub fn list_background_task_summaries(store: &Store, conversation_id: &str) -> Vec<BackgroundTaskSummary> {
-    let matching_run_ids: HashSet<String> = store
-        .list_module_records_matching::<OrchestrationRun>(KIND_ORCHESTRATION_RUN, "$.conversation_id", &[conversation_id])
-        .unwrap_or_default().into_iter()
-        .filter(|r| r.conversation_id.as_deref() == Some(conversation_id))
+    store.with_read_snapshot(|view| background_task_summaries(view, conversation_id)).unwrap_or_default()
+}
+
+pub(crate) fn background_task_summaries(
+    view: &nola_store::db::StoreSnapshot<'_>, conversation_id: &str,
+) -> Result<Vec<BackgroundTaskSummary>, nola_store::StoreError> {
+    let matching_run_ids: HashSet<String> = view
+        .conversation_records::<OrchestrationRun>(KIND_ORCHESTRATION_RUN, &[conversation_id])?.into_iter()
+        .filter(|r| r.conversation_id.as_deref().is_some_and(|owner| nola_types::same_session_id(owner, conversation_id)))
         .map(|r| r.id).collect();
-    if matching_run_ids.is_empty() { return Vec::new(); }
+    if matching_run_ids.is_empty() { return Ok(Vec::new()); }
     let owners: Vec<_> = matching_run_ids.iter().map(String::as_str).collect();
-    store.list_module_records_matching::<WorkItem>(KIND_ORCHESTRATION_WORK_ITEM, "$.run_id", &owners)
-        .unwrap_or_default().into_iter()
+    Ok(view.list_module_records_matching::<WorkItem>(KIND_ORCHESTRATION_WORK_ITEM, "$.run_id", &owners)?.into_iter()
         .filter(|item| matching_run_ids.contains(&item.run_id))
         .map(|item| {
             let kind = match (item.role_kind, item.backend.as_str()) {
@@ -1305,7 +1309,7 @@ pub fn list_background_task_summaries(store: &Store, conversation_id: &str) -> V
                 execution_backend: Some(item.backend), resolved_model: item.model,
                 reasoning_effort: item.reasoning_effort, updated_at_ms: item.updated_at_ms,
             }
-        }).collect()
+        }).collect())
 }
 
 pub fn summarize_work_items_by_backend(items: &[WorkItem]) -> BTreeMap<String, usize> {

@@ -268,7 +268,7 @@ class MLXService {
                         case .chunk(let chunk):
                             continuation.yield(chunk)
                         case .info(let info):
-                            await Logger.shared.log(
+                            Logger.shared.log(
                                 "Generation complete: \(info.tokensPerSecond) tokens/sec",
                                 level: .debug
                             )

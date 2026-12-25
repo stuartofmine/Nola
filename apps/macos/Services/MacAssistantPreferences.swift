@@ -14,12 +14,12 @@ nonisolated enum MacProductSettingKeys {
     static let defaultPermissionProfile = "assistant.default_permission_profile"
     static let defaultReasoningEffort = "assistant.default_reasoning_effort"
     static let defaultResponseStyle = "assistant.default_response_style"
-    static let autoCompactTriggerPercent = "assistant.auto_compact_trigger_percent"
+    static let autoCompactTriggerPercent = AppleDirectoryPreferences.compaction.key
     static let hooksEnabled = "assistant.hooks.enabled"
     static let pluginHooksEnabled = "assistant.hooks.plugin_enabled"
     static let externalAgentMcpBridgeEnabled = "assistant.external_agent.mcp_bridge_enabled"
-    static let conversationAutoArchiveDays = "conversations.auto_archive_days"
-    static let groupConversationsByWorkspace = "conversations.group_by_workspace"
+    static let conversationAutoArchiveDays = AppleDirectoryPreferences.days.key
+    static let groupConversationsByWorkspace = AppleDirectoryPreferences.grouped.key
     static let defaultWorkspacePath = "assistant.default_workspace_path"
     static let initialSection = "app.initial_section"
     static let hiddenBuiltInSkills = "skill.builtin.hidden"
@@ -42,6 +42,7 @@ nonisolated enum MacProductSettingKeys {
         externalAgentMcpBridgeEnabled,
         conversationAutoArchiveDays,
         groupConversationsByWorkspace,
+        AppleDirectoryPreferences.order.key,
         defaultWorkspacePath,
         initialSection,
         hiddenBuiltInSkills,
@@ -49,6 +50,47 @@ nonisolated enum MacProductSettingKeys {
         defaultPromptTemplate,
         connectedHostConfiguration,
     ]
+}
+
+/// Settings and sidebar observe the same projection for the active app store.
+/// Alternate databases (including restoration previews) own their own controls.
+@MainActor
+final class MacConversationPreferences {
+    static let shared = MacConversationPreferences(store: MacApplicationPort.shared)
+    let store: MacApplicationPort
+    let days = ApplePreferenceControl(AppleDirectoryPreferences.days, normalize: { CorePresentationPolicy.archiveDays($0) })
+    let grouped = ApplePreferenceControl(AppleDirectoryPreferences.grouped)
+    let compaction = ApplePreferenceControl(
+        AppleDirectoryPreferences.compaction, normalize: { CorePresentationPolicy.effectiveCompactionPercent($0) }
+    )
+    let order: ApplePreferenceControl<[String]>
+
+    init(store: MacApplicationPort) {
+        self.store = store
+        let fallback = store === MacApplicationPort.shared
+            ? UserDefaults.standard.stringArray(forKey: "nola.mac.sidebar.workspaceOrder.v1") ?? []
+            : []
+        order = ApplePreferenceControl(AppleDirectoryPreference(key: AppleDirectoryPreferences.order.key, fallback: fallback))
+    }
+
+    var readFailed: Bool { days.readFailed || grouped.readFailed || order.readFailed }
+
+    private var reading: Task<Void, Never>?
+    func refresh(includeCompaction: Bool = false) async {
+        if let reading {
+            await reading.value
+        } else {
+            let read = Task {
+                await days.refresh(from: store)
+                await grouped.refresh(from: store)
+                await order.refresh(from: store)
+            }
+            reading = read
+            await read.value
+            reading = nil
+        }
+        if includeCompaction { await compaction.refresh(from: store) }
+    }
 }
 
 enum MacAssistantPreferences {
@@ -161,24 +203,6 @@ enum MacAssistantPreferences {
         NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
     }
 
-    static var autoCompactTriggerPercent: Int {
-        min(max(value(for: MacProductSettingKeys.autoCompactTriggerPercent, default: 85, in: MacApplicationPort.shared), 50), 92)
-    }
-
-    static func setAutoCompactTriggerPercent(_ percent: Int, in store: MacApplicationPort = MacApplicationPort.shared) {
-        set(min(max(percent, 50), 92), for: MacProductSettingKeys.autoCompactTriggerPercent, in: store)
-        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
-    }
-
-    static var conversationAutoArchiveDays: Int {
-        min(max(value(for: MacProductSettingKeys.conversationAutoArchiveDays, default: 7, in: MacApplicationPort.shared), 0), 365)
-    }
-
-    static func setConversationAutoArchiveDays(_ days: Int, in store: MacApplicationPort = MacApplicationPort.shared) {
-        set(min(max(days, 0), 365), for: MacProductSettingKeys.conversationAutoArchiveDays, in: store)
-        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
-    }
-
     static var hooksEnabled: Bool {
         value(for: MacProductSettingKeys.hooksEnabled, default: false, in: MacApplicationPort.shared)
     }
@@ -203,15 +227,6 @@ enum MacAssistantPreferences {
 
     static func setExternalAgentMcpBridgeEnabled(_ enabled: Bool, in store: MacApplicationPort = MacApplicationPort.shared) {
         set(enabled, for: MacProductSettingKeys.externalAgentMcpBridgeEnabled, in: store)
-        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
-    }
-
-    static var groupConversationsByWorkspace: Bool {
-        value(for: MacProductSettingKeys.groupConversationsByWorkspace, default: true, in: MacApplicationPort.shared)
-    }
-
-    static func setGroupConversationsByWorkspace(_ enabled: Bool, in store: MacApplicationPort = MacApplicationPort.shared) {
-        set(enabled, for: MacProductSettingKeys.groupConversationsByWorkspace, in: store)
         NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
     }
 

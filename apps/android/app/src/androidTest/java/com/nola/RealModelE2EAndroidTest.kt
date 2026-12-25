@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,10 +49,15 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeLeft
+import android.provider.MediaStore.Images.Media
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
@@ -62,6 +68,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.nola.core.AgentCoreNative
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.CanonicalModelProfile
+import com.nola.data.local.ModelProfileTarget
+import com.nola.data.local.ModelEditConflict
+import com.nola.data.local.DuplicateModelRoute
 import com.nola.data.local.datastore.MemoryProfileDataStore
 import com.nola.data.local.datastore.PreferenceDataStore
 import com.nola.data.local.security.SecureTokenStore
@@ -766,7 +775,21 @@ class RealModelE2EAndroidTest {
         val origin = args.getString("testHostUrl")
         assumeTrue("A paired Host fixture is required for the Host round trip", !origin.isNullOrBlank())
         requireIsolatedProductTestUser(context)
-        verifyChatHostRoundTrip(requireNotNull(origin), requireNotNull(args.getString("testHostToken")))
+        val token = args.getString("testHostToken") ?: File(context.filesDir, "nola-host-e2e-token").let { file ->
+            try { file.readText().trim() } finally { file.delete() }
+        }
+        try {
+            verifyChatHostRoundTrip(requireNotNull(origin), token)
+            if (args.getString("isolatedAvdRunId") != null && args.getString("testHostExpectedReply") == null) {
+                verifyPairedBotAndEditor()
+                verifyWorkerDispatch()
+                verifyEmbeddedGoalScheduling()
+                verifyAndroidModelEditing()
+            }
+        } catch (failure: Throwable) {
+            runCatching { captureScreenshot("android-host-failure.png") }
+            throw failure
+        }
     }
 
     @Test
@@ -804,12 +827,453 @@ class RealModelE2EAndroidTest {
         assertEquals(2, writes)
     }
 
+    // Only called with the disposable AVD marker and the real PNG served by
+    // the paired Host. Exercise Android's system picker and URI permissions.
+    private fun selectFixturePhoto() {
+        val fixture = File(context.filesDir, "nola-host-e2e-photo")
+        val resolver = context.contentResolver
+        val photo = requireNotNull(resolver.insert(Media.EXTERNAL_CONTENT_URI, android.content.ContentValues().apply {
+            put(Media.DISPLAY_NAME, "Nola-" + UUID.randomUUID() + ".png")
+            put(Media.MIME_TYPE, "image/png")
+            put(Media.IS_PENDING, 1)
+        }))
+        requireNotNull(resolver.openOutputStream(photo)).use {
+            it.write(android.util.Base64.decode(fixture.readBytes(), android.util.Base64.DEFAULT))
+        }
+        resolver.update(photo, android.content.ContentValues().apply { put(Media.IS_PENDING, 0) }, null, null)
+        val automation = instrumentation.uiAutomation
+        val info = automation.serviceInfo
+        val flags = info.flags
+        info.flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        automation.serviceInfo = info
+        val observed = linkedSetOf<String>()
+        fun choose(node: AccessibilityNodeInfo): Boolean {
+            val id = node.viewIdResourceName?.substringAfterLast('/') ?: ""
+            if (id.isNotEmpty()) observed += id
+            if (id == "icon_thumbnail" || id == "icon_photo" || id == "photo_grid_item") {
+                var target: AccessibilityNodeInfo? = node
+                while (target != null) {
+                    if (target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                    target = target.parent
+                }
+            }
+            for (index in 0 until node.childCount) {
+                if (node.getChild(index)?.let(::choose) == true) return true
+            }
+            return false
+        }
+        try {
+            composeRule.onNodeWithTag("bot.photo").performProductClick()
+            composeRule.waitUntil(12_000) {
+                val root = automation.rootInActiveWindow
+                root != null && root.packageName?.toString()?.contains("providers.media") == true && choose(root)
+            }
+        } catch (failure: Throwable) {
+            throw AssertionError("System picker views $observed", failure)
+        } finally {
+            info.flags = flags
+            automation.serviceInfo = info
+        }
+    }
+
+    private fun verifyPairedBotAndEditor() {
+        val runtime = EntryPointAccessors.fromApplication(
+            context.applicationContext, HistoricalPartRuntimeEntryPoint::class.java,
+        ).applicationRuntime()
+        val botCopy = com.nola.ui.components.BotEditorStrings(context)
+        val id = "bot-mobile-partner"
+        val hostName = "Mobile Partner"
+        val localName = "Device Partner"
+        val memory = "The conversation updated memory."
+        val draft = "Notes from the settings sheet."
+        val merged = "$memory\n$draft"
+        fun waitFor(tag: String): SemanticsNodeInteraction {
+            composeRule.waitUntil(20_000) { composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().size == 1 }
+            return composeRule.onNodeWithTag(tag)
+        }
+        fun getBot() = runtime.executeQuery(buildJsonObject {
+            put("type", "bot_get"); put("id", id)
+        }).jsonObject
+        runtime.execute(buildJsonObject {
+            put("type", "bot_upsert"); put("id", id); put("name", localName)
+        })
+        val before = getBot().getValue("docs").jsonObject
+        composeRule.onNodeWithTag("chat.conversation.back").performProductClick()
+        selectTab(R.string.tab_settings)
+        composeRule.onNodeWithText(botCopy("title")).performProductScrollTo().performProductClick()
+        waitFor("bot.start.host.$id").assertIsDisplayed()
+        waitFor("bot.start.device.$id").assertIsDisplayed()
+        composeRule.onNodeWithText(hostName).assertIsDisplayed()
+        composeRule.onNodeWithText(localName).assertIsDisplayed()
+        captureScreenshot("android-bots.png")
+        waitFor("bot.edit.$id").performProductClick()
+        waitFor("bot.name").assert(hasText(localName))
+        waitFor("bot.save").assertIsNotEnabled()
+        captureScreenshot("android-bot-editor.png")
+        selectFixturePhoto()
+        composeRule.waitUntil(20_000) {
+            composeRule.onAllNodesWithText(botCopy("useAvatar")).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithContentDescription(botCopy("zoom")).performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(width * 0.3f, height * 0.5f))
+        }
+        composeRule.onNodeWithContentDescription(botCopy("cropArea")).performTouchInput { swipeLeft() }
+        captureScreenshot("android-bot-crop.png")
+        composeRule.onNodeWithText(botCopy("useAvatar")).performProductClick()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithText(botCopy("useAvatar")).fetchSemanticsNodes().isEmpty()
+        }
+        waitFor("bot.role").performTextReplacement("Remember project decisions")
+        waitFor("bot.tab.memory.md").performProductScrollTo().performProductClick().assertIsSelected()
+        val document = waitFor("bot.document").performProductScrollTo()
+        document.performTextReplacement(draft)
+        document.assert(hasText(draft))
+        captureScreenshot("android-bot-docs.png")
+        // A real second writer updates Core while the form is still open.
+        runtime.execute(buildJsonObject {
+            put("type", "bot_doc_write"); put("bot_id", id); put("doc", "memory.md"); put("content", memory)
+        })
+        val concurrentDocs = getBot().getValue("docs").jsonObject
+        assertEquals(JsonPrimitive(memory), concurrentDocs["memory_md"])
+        document.assert(hasText(draft))
+        waitFor("bot.save").performProductClick()
+        composeRule.waitUntil(20_000) {
+            composeRule.onAllNodesWithTag("bot.reviewDraft").fetchSemanticsNodes().isNotEmpty() ||
+                composeRule.onAllNodesWithTag("bot.editor").fetchSemanticsNodes().isEmpty()
+        }
+        val afterConflict = getBot().getValue("docs").jsonObject
+        assertEquals(before["soul_md"], afterConflict["soul_md"])
+        assertEquals(before["agents_md"], afterConflict["agents_md"])
+        assertEquals(JsonPrimitive(memory), afterConflict["memory_md"])
+        composeRule.onNodeWithTag("bot.reviewDraft").assert(hasText(draft))
+        composeRule.onNodeWithText(memory).assertIsDisplayed()
+        captureScreenshot("android-bot-conflict.png")
+        waitFor("bot.reviewDraft").performTextReplacement(merged)
+        waitFor("bot.merge").performProductClick()
+        waitFor("bot.document").assert(hasText(merged))
+        waitFor("bot.save").performProductClick()
+        composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag("bot.editor").fetchSemanticsNodes().isEmpty() }
+        val updated = getBot()
+        val docs = updated.getValue("docs").jsonObject
+        assertEquals(before["soul_md"], docs["soul_md"])
+        assertEquals(before["agents_md"], docs["agents_md"])
+        assertEquals(JsonPrimitive(merged), docs["memory_md"])
+        val device = updated.getValue("bot").jsonObject
+        assertTrue(device["mobile_accessible"] != JsonPrimitive(true))
+        assertTrue(device["permission_profile"] == null || device["permission_profile"] == kotlinx.serialization.json.JsonNull)
+        assertEquals(JsonPrimitive("Remember project decisions"), device["description"])
+        val avatar = device.getValue("avatar_image").jsonPrimitive.content
+        assertTrue(avatar.startsWith("data:image/jpeg;base64,"))
+        val jpeg = android.util.Base64.decode(avatar.substringAfter(','), android.util.Base64.DEFAULT)
+        val result = requireNotNull(android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size))
+        assertEquals(200, result.width)
+        assertEquals(200, result.height)
+        result.recycle()
+
+        // Opening a stale identity form must not undo a separate settings update.
+        waitFor("bot.edit.$id").performProductClick()
+        waitFor("bot.name").performTextReplacement("Unsaved name")
+        runtime.execute(buildJsonObject {
+            put("type", "bot_upsert"); put("id", id); put("description", "Updated elsewhere")
+        })
+        waitFor("bot.save").performProductClick()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithText(botCopy("settingsChanged")).fetchSemanticsNodes().isNotEmpty()
+        }
+        waitFor("bot.name").assert(hasText("Unsaved name"))
+        captureScreenshot("android-bot-settings-conflict.png")
+        assertEquals(JsonPrimitive("Updated elsewhere"), getBot().getValue("bot").jsonObject["description"])
+        waitFor("bot.close").performProductClick()
+        composeRule.onNodeWithText(botCopy("discard")).performProductClick()
+        composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag("bot.editor").fetchSemanticsNodes().isEmpty() }
+        val prior = runtime.listConversations().map { it.id }.toSet()
+        waitFor("bot.start.host.$id").performProductScrollTo().performProductClick()
+        waitFor("chat.botHeader").assert(hasText(hostName))
+        val owner = runtime.listConversations().single { it.id !in prior }.id
+        val settings = Json.parseToJsonElement(requireNotNull(runtime.loadConversationSettingsJson(owner))).jsonObject
+        assertEquals(JsonPrimitive(hostName), settings["botName"])
+        assertEquals(JsonPrimitive(id), settings["botId"])
+        assertEquals(JsonPrimitive("cautious"), settings["permissionModeRawValue"])
+        assertTrue(settings["executionHostBinding"] is JsonObject)
+        val mapping = requireNotNull(runtime.productSetting(com.nola.data.repository.hostSessionKey(owner)))
+        val reference = Json.parseToJsonElement(mapping.valueJson).jsonObject
+        assertEquals(JsonPrimitive(owner), reference["session"])
+        assertTrue(reference.getValue("host").jsonPrimitive.content.isNotBlank())
+        captureScreenshot("android-bot-host-chat.png")
+        waitFor("chat.conversation.back").performProductClick()
+        waitFor("chat.conversation.$owner").performProductClick()
+        waitFor("chat.botHeader").assert(hasText(hostName))
+        assertEquals(owner, runtime.listConversations().single { it.id !in prior }.id)
+    }
+
+    private fun verifyWorkerDispatch() {
+        val root = File(context.filesDir, "nola-host-e2e-project").let { file ->
+            try { file.readText().trim() } finally { file.delete() }
+        }
+        require(root.endsWith("/workspace/checks") && "/nola-mobile-real-e2e-" in root)
+        val copy = com.nola.ui.components.WorkerPairingStrings(context)
+        fun enabled(tag: String): SemanticsNodeInteraction {
+            composeRule.waitUntil(20_000) {
+                composeRule.onAllNodes(hasTestTag(tag) and isEnabled()).fetchSemanticsNodes().size == 1
+            }
+            return composeRule.onNodeWithTag(tag)
+        }
+        fun open() {
+            enabled("chat.verify.nodes.indicator").performProductClick()
+            enabled("worker.task.open").performScrollTo().performProductClick()
+            enabled("worker.task.command").assertIsDisplayed()
+        }
+        open()
+        val command = "cat sample.txt"
+        enabled("worker.task.command").performTextReplacement(command)
+        enabled("worker.task.content").performScrollToNode(hasTestTag("worker.task.project"))
+        enabled("worker.task.project").performScrollTo().performProductClick()
+        enabled("host.sheet.custom_path_toggle").performProductClick()
+        enabled("host.sheet.custom_path_input").performProductClick().performTextReplacement(root)
+        val applyPath = enabled("host.sheet.custom_path_apply")
+        composeRule.waitUntil(10_000) {
+            val button = applyPath.fetchSemanticsNode()
+            button.size.height > 0 && button.boundsInRoot.height >= button.size.height - 1
+        }
+        captureScreenshot("android-workspace.png")
+        applyPath.assertIsDisplayed().performTouchInput { click() }
+        composeRule.waitUntil(15_000) {
+            composeRule.onAllNodesWithTag("chat.host.workspace.sheet").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithTag("chat.host.workspace.pill").assert(hasText("checks", substring = true))
+        open()
+        enabled("worker.task.command").assert(hasText(command))
+        enabled("worker.task.kind.modelCheck").performProductClick()
+        enabled("worker.task.goal").performTextReplacement("Review sample")
+        enabled("worker.task.kind.commandCheck").performProductClick()
+        enabled("worker.task.command").assert(hasText(command))
+        captureScreenshot("android-worker-task.png")
+        enabled("worker.task.review").performProductClick()
+        enabled("worker.task.send").assertIsDisplayed()
+        composeRule.onNodeWithText(root).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(command).performScrollTo().assertIsDisplayed()
+        captureScreenshot("android-worker-confirm.png")
+        enabled("worker.task.back").performProductClick()
+        enabled("worker.task.command").assert(hasText(command))
+        enabled("worker.task.review").performProductClick()
+        enabled("worker.task.send").performProductClick()
+        enabled("chat.verify.checks").performScrollToNode(hasText(command))
+        enabled("worker.task.results").performScrollTo().performProductClick()
+        composeRule.onNode(hasText("Nola mobile checks", substring = true)).performScrollTo().assertIsDisplayed()
+        enabled("worker.task.approve").performScrollTo().performProductClick()
+        enabled("worker.task.notice").assert(hasText(copy("reviewNote"))).assertIsDisplayed()
+        captureScreenshot("android-worker-approval.png")
+        enabled("worker.task.dismiss").performProductClick()
+        enabled("worker.task.approve").performScrollTo().assertIsDisplayed()
+        captureScreenshot("android-worker-result.png")
+        enabled("worker.task.approve").performProductClick()
+        enabled("worker.task.confirm").performProductClick()
+        composeRule.waitUntil(20_000) {
+            composeRule.onAllNodesWithText(context.getString(R.string.verify_approved)).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(context.getString(R.string.common_done)).performProductClick()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("chat.verify.checks").fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    private fun verifyAndroidModelEditing() {
+        val app = context.applicationContext
+        val runtime = EntryPointAccessors.fromApplication(app, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+        val secure = SecureTokenStore(app)
+        val store = MemoryProfileDataStore(app, secure, runtime)
+        runBlocking {
+            val control = runtime.directoryPreferences
+            val initial = control.refresh()
+            val custom = control.save(11, initial)
+            assertEquals(11, control.settings.value?.days)
+            assertTrue(com.nola.data.local.CorePresentationPolicy.archiveChoices(custom.days).contains(11))
+            val other = runtime.putProductSetting("conversations.auto_archive_days", """{"schemaVersion":1,"value":0}""", System.currentTimeMillis())
+            assertTrue(runCatching { control.save(90, custom) }.isFailure)
+            val latest = control.refresh()
+            assertEquals(other.revision, latest.revision)
+            assertEquals(0, latest.days)
+            control.save(initial.days, latest)
+            store.saveAutoCompactTriggerPercent(92)
+            assertEquals("92", runtime.productSetting("assistant.auto_compact_trigger_percent")?.valueJson)
+            store.saveAutoCompactTriggerPercent(com.nola.data.local.CorePresentationPolicy.autoCompactDefault)
+        }
+        val address = "https://models.example.org/v1"
+        val secret = UUID.randomUUID().toString()
+        val otherSecret = UUID.randomUUID().toString()
+        fun profile(id: String) = store.configuredApiModelProfiles().single { it.id == id }
+        fun target(row: CanonicalModelProfile) = ModelProfileTarget(row.id, row.revision)
+        fun ref(row: CanonicalModelProfile) =
+            Json.parseToJsonElement(row.sourceJson).jsonObject.getValue("credentialRef").jsonPrimitive.content
+        val first = runBlocking { store.saveAgentLlmConfig(address, secret, "draft-model,shared-model") }
+        val shared = store.configuredApiModelProfiles().single { it.modelName == "shared-model" }
+        assertEquals(ref(first), ref(shared))
+        val second = runBlocking { store.saveAgentLlmConfig(address, otherSecret, first.modelName, "responses") }
+        assertTrue(second.id != first.id)
+        assertEquals(second.id, store.configuredApiModelProfiles().single { it.selected }.id)
+        val updated = profile(first.id)
+        val duplicate = runCatching {
+            runBlocking { store.saveAgentLlmConfig(address, secret, first.modelName, "responses", target(updated)) }
+        }.exceptionOrNull()
+        assertTrue(duplicate is DuplicateModelRoute)
+        val renamed = runBlocking { store.saveAgentLlmConfig(address, otherSecret, "checks", target = target(updated)) }
+        assertEquals(first.id, renamed.id)
+        assertTrue(renamed.revision > updated.revision)
+        val stale = runCatching {
+            runBlocking { store.saveAgentLlmConfig(address, secret, first.modelName, target = target(updated)) }
+        }.exceptionOrNull()
+        assertTrue(stale is ModelEditConflict)
+        assertTrue(runCatching { store.deleteApiModelProfile(target(updated)) }.exceptionOrNull() is ModelEditConflict)
+        assertTrue(store.resolveApiProfile(profile(first.id)).second == otherSecret)
+        assertTrue(store.resolveApiProfile(profile(shared.id)).second == secret)
+        store.deleteApiModelProfile(target(profile(shared.id)))
+        assertTrue(secure.readModelAccountSecret(ref(first)) == null)
+        assertTrue(store.resolveApiProfile(profile(second.id)).second == otherSecret)
+
+        lateinit var models: com.nola.ui.screen.models.ModelsViewModel
+        val localRouting = runtime.subagentRoutingConfig()
+        composeRule.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                val viewModel = androidx.hilt.navigation.compose.hiltViewModel<com.nola.ui.screen.models.ModelsViewModel>()
+                androidx.compose.runtime.LaunchedEffect(Unit) {
+                    models = viewModel
+                    viewModel.loadModels()
+                }
+                NolaTheme {
+                    androidx.compose.material3.Surface(modifier = Modifier.fillMaxSize()) {
+                        com.nola.ui.screen.models.ModelsScreen(viewModel = viewModel)
+                    }
+                }
+            }
+        }
+        fun waitFor(tag: String): SemanticsNodeInteraction {
+            composeRule.waitUntil(20_000) { composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().size == 1 }
+            return composeRule.onNodeWithTag(tag)
+        }
+        waitFor("models.row.menu." + renamed.id).performProductScrollTo().performProductClick()
+        composeRule.onNodeWithText(context.getString(R.string.intelligence_edit)).performProductClick()
+        waitFor("model.setup.endpoint").performProductScrollTo().performTextReplacement("https://review.example.org/v1")
+        waitFor("model.setup.keyCleared")
+        composeRule.mainClock.advanceTimeBy(500)
+        composeRule.waitForIdle()
+        waitFor("model.setup.keyCleared").assertIsDisplayed()
+        captureScreenshot("android-model-key-cleared.png")
+        waitFor("model.setup.modelID").performProductScrollTo().performTextReplacement("release-checks")
+        waitFor("model.setup.save").performProductScrollTo().performProductClick()
+        composeRule.waitUntil(15_000) {
+            models.uiState.value.run { !savingEndpoint && editingApiConfig == null && selectedModelId == first.id }
+        }
+        val final = profile(first.id)
+        assertEquals("release-checks", final.modelName)
+        assertEquals(final.modelName, final.displayName)
+        assertEquals("https://review.example.org/v1", Json.parseToJsonElement(final.sourceJson).jsonObject.getValue("baseURL").jsonPrimitive.content)
+        assertTrue(store.resolveApiProfile(final).second.isBlank())
+        assertTrue(secure.readModelAccountSecret(ref(renamed)) == null)
+        assertTrue(store.resolveApiProfile(profile(second.id)).second == otherSecret)
+        waitFor("models.row." + first.id).performProductScrollTo().assertIsDisplayed()
+        composeRule.mainClock.advanceTimeBy(500)
+        captureScreenshot("android-model-committed.png")
+        composeRule.waitUntil(15_000) { models.uiState.value.run { activeHostOnline && subagentRoutingLoaded } }
+        assertTrue(com.nola.ui.screen.models.buildSubagentRoutingModelOptions(models.uiState.value).none { it.value == first.id })
+        val prior = models.uiState.value.subagentRouting.fastModel
+        val fast = if (prior == "android-fast-check") null else "android-fast-check"
+        composeRule.runOnUiThread { models.setFastModel(fast) }
+        composeRule.waitUntil(15_000) { !models.uiState.value.subagentRoutingSaving }
+        assertEquals(null, models.uiState.value.subagentRoutingError)
+        composeRule.runOnUiThread { models.reloadSubagentRouting() }
+        composeRule.waitUntil(15_000) { models.uiState.value.run { !isLoading && !subagentRoutingSaving && subagentRouting.fastModel == fast } }
+        assertEquals(localRouting, runtime.subagentRoutingConfig())
+        composeRule.runOnUiThread { models.setFastModel(prior) }
+        composeRule.waitUntil(15_000) { !models.uiState.value.subagentRoutingSaving }
+        assertEquals(localRouting, runtime.subagentRoutingConfig())
+    }
+
+    private fun verifyEmbeddedGoalScheduling() {
+        val runtime = EntryPointAccessors.fromApplication(
+            context.applicationContext, HistoricalPartRuntimeEntryPoint::class.java
+        ).applicationRuntime()
+        val id = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        runtime.createConversation(id, "核对发布计划", now, now, null)
+        val repository = com.nola.data.repository.ConversationProgressRepository(runtime)
+        fun step(action: String, observed: com.nola.data.repository.GoalControlObservation? = null) {
+            val start = action == "start"
+            val input = com.nola.data.local.remoteGoalControlInput(
+                UUID.randomUUID().toString(), action, observed?.goalId, observed?.controlToken,
+                if (start) "Release checklist · 核对变更并整理多平台发布说明" else "",
+                if (start) listOf("仅查看本机资料", "保留所有未完成的草稿") else emptyList()
+            )
+            runtime.submitMutation(buildJsonObject {
+                put("type", "step_goal")
+                put("conversation_id", id)
+                put("host_available", false)
+                put("control", input)
+            })
+        }
+        step("start")
+        step("pause", repository.load(id).goalControl)
+        assertEquals("paused", repository.load(id).status)
+        composeRule.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                val viewModel = androidx.hilt.navigation.compose.hiltViewModel<com.nola.ui.screen.chat.ChatViewModel>()
+                val state by viewModel.uiState.collectAsState()
+                androidx.compose.runtime.LaunchedEffect(id) { viewModel.loadConversation(id) }
+                NolaTheme {
+                    if (state.conversationId == id) {
+                        androidx.compose.material3.Surface(modifier = Modifier.fillMaxSize()) {
+                            com.nola.ui.screen.chat.ConversationProgressPanel(
+                                sessionTitle = "核对发布计划", state = state, load = viewModel::loadConversationProgress,
+                                pendingControl = viewModel::pendingGoalControl, submitControl = viewModel::submitGoalControl,
+                                discardControl = viewModel::discardPendingGoalControl, onClose = { activity.finish() },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        fun waitFor(tag: String): SemanticsNodeInteraction {
+            composeRule.waitUntil(20_000) { composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().size == 1 }
+            return composeRule.onNodeWithTag(tag)
+        }
+        val schedule = waitFor("goal.schedule")
+        schedule.performProductScrollTo().assertIsDisplayed()
+        captureScreenshot("android-goal-inspector.png")
+        schedule.performProductClick()
+        waitFor("schedule-date").assertIsDisplayed()
+        waitFor("schedule-time").assertIsDisplayed()
+        val confirm = waitFor("goal.schedule.confirm")
+        captureScreenshot("android-goal-schedule.png")
+        confirm.performProductClick()
+        composeRule.waitUntil(15_000) { repository.load(id).status == "scheduled" }
+        assertTrue(requireNotNull(repository.load(id).nextWakeAtEpochMs) > System.currentTimeMillis())
+    }
+
     private fun verifyChatHostRoundTrip(origin: String, token: String) {
         waitForWorkspaceReady()
         composeRule.onNodeWithTag("chat.conversations.new").performProductClick()
         val draft = "NAV_OWNER_123"
         val editableComposer = hasTestTag("chat.composer.input") and isEnabled()
         composeRule.waitUntil(10_000) { composeRule.onAllNodes(editableComposer).fetchSemanticsNodes().size == 1 }
+        composeRule.onNode(editableComposer).performProductClick()
+        composeRule.onNode(editableComposer).performTextReplacement("/help")
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("chat.command.help").fetchSemanticsNodes().isNotEmpty() }
+        // The clean emulator starts its keyboard on first input. Wait for the popup
+        // to move above it before tapping the row at its on-screen coordinates.
+        if (InstrumentationRegistry.getArguments().getString("isolatedAvdRunId") != null &&
+            android.os.Build.VERSION.SDK_INT >= 30) {
+            val window = composeRule.activity.window.decorView
+            composeRule.waitUntil(10_000) {
+                composeRule.runOnUiThread { window.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true }
+            }
+        }
+        captureScreenshot("android-composer-command.png")
+        composeRule.onNodeWithTag("chat.command.help").assertIsDisplayed().performTouchInput { click() }
+        composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag("chat.command.result.close").fetchSemanticsNodes().isNotEmpty() }
+        captureScreenshot("android-composer-help.png")
+        composeRule.onNodeWithTag("chat.command.result.close").performProductClick()
+        composeRule.onNode(editableComposer).performTextReplacement("/stop other")
+        composeRule.onNode(hasContentDescription(context.getString(R.string.chat_send)) and isEnabled()).performProductClick()
+        composeRule.onNode(editableComposer).assert(hasText("/stop other"))
         composeRule.onNode(editableComposer).performTextReplacement(draft)
         val picker = composeRule.onNodeWithTag("chat.modelPicker")
         picker.performProductClick()
@@ -825,11 +1289,15 @@ class RealModelE2EAndroidTest {
         captureScreenshot("android-host-rejected.png")
         composeRule.onNodeWithTag("models.host.url").assert(hasText(origin))
         tokenField.performTextReplacement(token)
-        verify.performProductClick()
+        // Retry from the software keyboard while the rejection message collapses.
+        verify.assert(isEnabled())
+        tokenField.performImeAction()
         composeRule.waitUntil(45_000) {
             composeRule.onAllNodesWithTag("models.host.heading").fetchSemanticsNodes().isEmpty() &&
                 composeRule.onAllNodesWithTag("models.web_host.disconnect").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.onNode(hasText(context.getString(R.string.host_status_online), substring = true) and
+            hasAnyAncestor(hasTestTag("models.host.overview"))).assertIsDisplayed()
         captureScreenshot("android-host-verified.png")
         composeRule.onNodeWithContentDescription(context.getString(R.string.common_back)).performProductClick()
         composeRule.onNodeWithTag("chat.composer.input").assert(hasText(draft))
@@ -840,10 +1308,60 @@ class RealModelE2EAndroidTest {
         composeRule.onNodeWithTag("chat.composer.input").assert(hasText(draft))
         captureScreenshot("android-chat-returned.png")
         picker.performProductClick()
-        composeRule.onNodeWithText("Nola Web Host").performProductClick()
+        // Paired hosts display their default model or the conversation override.
+        composeRule.onNodeWithTag("chat.modelPicker.webHost").performProductClick()
         composeRule.waitUntil(15_000) {
-            composeRule.onAllNodes(hasTestTag("chat.modelPicker") and hasText("Nola Web Host")).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("chat.verify.nodes.indicator").fetchSemanticsNodes().isNotEmpty()
         }
+        picker.assertIsDisplayed().performProductClick()
+        composeRule.onNodeWithTag("chat.modelPicker.webHost").assertIsSelected()
+        composeRule.onNodeWithTag("chat.host.model.pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat.modelPicker.webHost").performProductClick()
+        composeRule.onNodeWithTag("chat.verify.nodes.indicator").performProductClick()
+        composeRule.waitUntil(15_000) {
+            composeRule.onAllNodesWithTag("chat.verify.host").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("chat.verify.host").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.verify_title)).assertIsDisplayed()
+        captureScreenshot("android-host-checks.png")
+        if (InstrumentationRegistry.getArguments().getString("isolatedAvdRunId") != null &&
+            origin.startsWith("http://127.0.0.1:")) {
+            val worker = com.nola.ui.components.WorkerPairingStrings(context)
+            composeRule.onNodeWithTag("worker.pair.open").performScrollTo().performProductClick()
+            composeRule.waitUntil(10_000) {
+                composeRule.onAllNodes(hasTestTag("worker.pair.issue") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(worker("deviceSetup")).assertIsDisplayed()
+            composeRule.onNodeWithTag("worker.pair.option.linux").performProductClick()
+            composeRule.onNodeWithText(worker("pairGuideLinux")).performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("worker.pair.option.windows").performScrollTo().performProductClick()
+            composeRule.onNodeWithText(worker("pairGuideWindows")).performScrollTo().assertIsDisplayed()
+            captureScreenshot("android-worker-pairing.png")
+            composeRule.onNodeWithTag("worker.pair.issue").performScrollTo().performProductClick()
+            composeRule.waitUntil(20_000) {
+                composeRule.onAllNodesWithTag("worker.pair.code").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("worker.pair.content").performScrollToNode(hasTestTag("worker.pair.revoke"))
+            composeRule.onNodeWithTag("worker.pair.revoke").performScrollTo().assert(isEnabled()).performProductClick()
+            composeRule.waitUntil(5_000) {
+                composeRule.onAllNodesWithTag("worker.pair.confirmRevoke").fetchSemanticsNodes().size == 1
+            }
+            composeRule.onNodeWithTag("worker.pair.confirmRevoke").performProductClick()
+            composeRule.waitUntil(15_000) {
+                composeRule.onAllNodes(hasTestTag("worker.pair.issue") and isEnabled()).fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("worker.pair.code").fetchSemanticsNodes().isEmpty()
+            }
+            composeRule.onNodeWithTag("worker.pair.done").performProductClick()
+        }
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodes(hasTestTag("chat.verify.refresh") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("chat.verify.refresh").performProductClick()
+        composeRule.onNodeWithText(context.getString(R.string.common_done)).performProductClick()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("chat.verify.checks").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithTag("chat.composer.input").assert(hasText(draft))
         openConversationAccessMenu()
         composeRule.onNodeWithText(context.getString(R.string.chat_access_host)).assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.models_web_host)).performProductClick()

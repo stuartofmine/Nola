@@ -338,7 +338,7 @@ actor IOSAssistantJournalReader {
             return result
         }
         var fields = head.metadata.data
-        var kind = head.metadata.kind
+        let kind = head.metadata.kind
         if kind == "task_control", case .object(let task)? = fields["task"] {
             let guidance = fields["supports_guidance"]
             let cancellation = fields["supports_cancellation"]

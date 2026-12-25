@@ -11,6 +11,8 @@ pub(super) struct HostRunOverrides {
     pub(super) queued_user_command_id: Option<String>,
     pub(super) user_message_id: Option<String>,
     pub(super) assistant_message_id: Option<String>,
+    pub(super) goal_control: Option<Value>,
+    pub(super) goal_wake_id: Option<String>,
     pub(super) resume: Option<bool>,
     pub(super) connection_id: Option<String>,
     pub(super) model_id: Option<String>,
@@ -134,8 +136,20 @@ pub(super) fn handle_run_subcommand(
             let _ = io::stdout().flush();
             return Ok(0);
         }
-        if req.str_any(&["operation", "type"]).is_some_and(|op| op.eq_ignore_ascii_case("goal_control")) {
-            println!("{}", handle_host_goal_control_request(store, suite, &req)?);
+        let goal_control = req.get("goal_control").filter(|v| !v.is_null());
+        let goal_wake_id = req.str_non_empty(&["goal_wake_id"]);
+        if (goal_wake_id.is_none() && !req["goal_wake_id"].is_null())
+            || goal_control.is_some_and(|v| !v.is_object() || goal_wake_id.is_some()
+                || v.str_non_empty(&["operationId", "operation_id"]).is_none()) {
+            return Err("invalid_goal_control".into());
+        }
+        if req.str_any(&["operation", "type"]).is_some_and(|op| op.eq_ignore_ascii_case("goal_control"))
+            || goal_control.is_some_and(|v| !matches!(v.str_non_empty(&["action"]), Some("start" | "resume"))) {
+            let mut frame = req;
+            if frame.str_non_empty(&["session_id", "conversation_id", "conversationId"]).is_none() {
+                frame["session_id"] = json!(opts.session_id);
+            }
+            println!("{}", handle_host_goal_control_request(store, suite, &frame)?);
             let _ = io::stdout().flush();
             return Ok(0);
         }
@@ -153,6 +167,8 @@ pub(super) fn handle_run_subcommand(
         let mc = req.val_any(&["model_capabilities", "modelCapabilities"]);
         let overrides = HostRunOverrides {
             session_id, resume, connection_id,
+            goal_control: goal_control.cloned(),
+            goal_wake_id: goal_wake_id.map(str::to_owned),
             submission_id: req.str_non_empty(&["submission_id", "run_id"]).map(str::to_owned),
             queued_user_command_id: req["queued_user_command_id"].as_str().map(str::to_owned),
             user_message_id: req.str_non_empty(&["user_message_id"]).map(str::to_owned),
@@ -419,7 +435,7 @@ pub(super) fn execute_agent_turn(
         let (out_lock_ap, sid_ap) = (Arc::clone(&stdout_lock), effective_session_id.clone());
         let approval = crate::turn_context::build_hub_approval_callback(
             store.clone(), Arc::clone(&host_interactions), effective_session_id.clone(),
-            overrides.as_ref().and_then(|o| o.submission_id.clone()), workspace.to_path_buf(), false, String::new(),
+            overrides.as_ref().and_then(|o| o.submission_id.clone()), workspace.to_path_buf(), String::new(),
             Duration::from_secs(300), Arc::clone(&cancel), Some(Arc::clone(&stdin_closed)),
             move |p| {
                 let _g = out_lock_ap.lock().unwrap();
@@ -489,6 +505,32 @@ pub(super) fn execute_agent_turn(
 
     let cloud = caller.discloses_externally(&route);
     nola_modules::custom_tools::apply_active_toolsets(store, &mut registry, &active_toolsets);
+    let execution = if let Some(ov) = overrides.as_ref().filter(|o| o.goal_control.is_some() || o.goal_wake_id.is_some()) {
+        if !opts.host_request_stdin || ov.session_id.is_none() || is_external_backend_override
+            || ov.queued_user_command_id.is_some() || ov.automation_execution_lease.is_some() || opts.no_tools {
+            return Err("invalid_goal_control".into());
+        }
+        let run = ov.submission_id.as_deref().ok_or("invalid_goal_control")?;
+        let assistant = ov.assistant_message_id.as_deref().ok_or("invalid_goal_control")?;
+        let result = crate::conversation_goals::step_device(
+            store, suite, &effective_session_id, &json!({"control": ov.goal_control}),
+        ).map_err(|(_, message)| message)?;
+        let instruction = &result["instruction"];
+        if ov.goal_wake_id.as_ref().is_some_and(|id| result["goal_projection"]["active"]["id"] != id.as_str()) {
+            return Err("goal_ownership_mismatch".into());
+        }
+        if instruction["type"] != "execute_goal" {
+            emit_compact_json_line(&json!({"type":"goal_control_result","session_id":effective_session_id,"ok":true,"result":result}));
+            return Ok(0);
+        }
+        let lease = crate::conversation_goals::begin_device_execution(
+            store, &effective_session_id, run, assistant, instruction, workspace, Arc::clone(&cancel),
+        )?;
+        lease.register(&mut registry);
+        Some(lease)
+    } else { None };
+    let objective = execution.as_ref().map(|lease| lease.objective().to_owned());
+    let prompt = objective.as_deref().unwrap_or(prompt);
     let attachment_reads = !is_external_backend_override && registry.get("read_file").is_some();
     let mut engine = crate::turn_context::conversation_engine(store.clone(), Arc::new(registry), caller);
     if let Some(ref rec) = atif_recorder { engine = engine.with_atif_recorder(Arc::clone(rec)); }
@@ -499,7 +541,9 @@ pub(super) fn execute_agent_turn(
     }).transpose()?;
 
     let mut frozen_blocks = crate::config::frozen_system_blocks_with_options(workspace, &cfg, !opts.no_tools, opts.host_request_stdin);
-    if let Some(block) = crate::web_api::conversation_goal_block(store, &effective_session_id) {
+    if let Some(lease) = &execution {
+        frozen_blocks.push(lease.instructions());
+    } else if let Some(block) = crate::web_api::conversation_goal_block(store, &effective_session_id) {
         frozen_blocks.push(block);
     }
     if let Some(block) = crate::web_api::conversation_knowledge_block(store, &effective_session_id) {
@@ -547,7 +591,7 @@ pub(super) fn execute_agent_turn(
         return run_canonical_mac_host_turn(
             store, workspace, opts, prompt, overrides.as_ref().unwrap(), &effective_session_id,
             &route_endpoint, &route_model, effective_lang.as_deref(),
-            attachment_reads, &mut ctx, input, engine, run_cfg, cancel, stdout_lock,
+            attachment_reads, &mut ctx, input, engine, run_cfg, cancel, stdout_lock, execution,
         );
     }
 
@@ -630,15 +674,7 @@ fn spawn_host_stdin_reader(
             let Some(id) = single_pending(req_id, |v| matches!(v, nola_engine::PendingInteractionView::Approval { .. })) else { return };
             let scope = if decision.allow_always { "always" } else if decision.allow_in_session { "session" } else { "once" };
             let resolution = nola_engine::ApprovalResolution::from_allow_and_scope(decision.allow, scope);
-            let pending_info = (resolution == nola_engine::ApprovalResolution::AllowAlways)
-                .then(|| hub_reader.peek_approval_with_reason(&sid_reader, &id)).flatten();
-            if hub_reader.resolve_approval(&sid_reader, &id, resolution) {
-                if let Some((tool_name, tool_args, reason, true)) = pending_info {
-                    crate::turn_context::persist_approval_grants(
-                        &store_reader, &sid_reader, &suite_reader.workspace_root, &tool_name, &tool_args, &reason, true, false,
-                    );
-                }
-            } else if matches!(resolution, nola_engine::ApprovalResolution::AllowSession | nola_engine::ApprovalResolution::AllowAlways) {
+            if !hub_reader.resolve_approval(&sid_reader, &id, resolution) && resolution.grants_session() {
                 let _ = hub_reader.resolve_approval(&sid_reader, &id, nola_engine::ApprovalResolution::AllowOnce);
             }
         };
@@ -680,16 +716,23 @@ fn spawn_host_stdin_reader(
                         }
                     }
                 }
+                "slash_command_execute" => {
+                    // The per-run pipe only accepts guidance for its admitted owner.
+                    let result = crate::slash_commands::guide_host_turn(&store_reader, &sid_reader, &msg);
+                    let _g = stdout_lock_reader.lock().unwrap_or_else(|e| e.into_inner());
+                    emit_compact_json_line(&json!({
+                        "type": "slash_command_result", "request_id": req_id, "result": result,
+                        "conversation_id": sid_reader, "run_id": msg["run_id"],
+                    }));
+                }
                 "goal_control" => {
-                    let action = msg.get("action")
-                        .or_else(|| msg.pointer("/payload/action"))
-                        .or_else(|| msg.pointer("/control/action"))
-                        .and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
-                    if matches!(action.as_str(), "pause" | "cancel") {
-                        cancel_reader.store(true, Ordering::SeqCst);
-                        let _ = rt_reader.request_cancel(&sid_reader);
-                    }
-                    let resp = match handle_host_goal_control_request(&store_reader, &suite_reader, &msg) {
+                    let handled = if msg.str_non_empty(&["session_id", "conversation_id"])
+                        .is_some_and(|id| nola_types::same_session_id(id, &sid_reader)) {
+                        handle_host_goal_control_request(&store_reader, &suite_reader, &msg)
+                    } else {
+                        Err("goal_ownership_mismatch".to_owned())
+                    };
+                    let resp = match handled {
                         Ok(mut v) => {
                             if let Some(obj) = v.as_object_mut() {
                                 obj.insert("type".into(), json!("goal_control_result"));
@@ -719,6 +762,7 @@ fn run_canonical_mac_host_turn(
     conv_id: &str, route_endpoint: &str, route_model: &str, effective_lang: Option<&str>,
     attachment_reads: bool, ctx: &mut ToolContext, input: crate::turn_attachments::TurnAttachments,
     engine: AgentEngine, run_cfg: AgentRunConfig, cancel: Arc<AtomicBool>, stdout_lock: Arc<Mutex<()>>,
+    execution: Option<nola_modules::goal_worker::GoalExecution>,
 ) -> Result<u8, String> {
     let run_id = ov.submission_id.clone().unwrap();
     let assistant_msg_id = ov.assistant_message_id.clone().unwrap();
@@ -924,6 +968,7 @@ fn run_canonical_mac_host_turn(
     };
 
     let on_event = |mut ev: AgentEvent| {
+        if let Some(lease) = &execution { lease.observe(&ev); }
         match &ev {
             AgentEvent::StreamReset => {
                 ui_compiler = nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(ui_surface_prefix.clone());
@@ -985,6 +1030,7 @@ fn run_canonical_mac_host_turn(
     let turn_execution_backend = ov.execution_backend.as_deref();
     let is_external_turn = crate::execution_backends::is_external_backend(turn_execution_backend);
     let mut external_reported_model = ov.execution_model.clone();
+    let max_steps = run_cfg.max_steps;
     let run_res = if is_external_turn {
         let ext_backend = turn_execution_backend.unwrap_or("codex");
         let norm_effort = run_cfg.route.reasoning_effort.as_deref().and_then(normalize_reasoning_effort);
@@ -996,6 +1042,11 @@ fn run_canonical_mac_host_turn(
         ).map(|(res, model)| { if model.is_some() { external_reported_model = model; } res })
     } else {
         engine.run_identified(ctx, &effective_prompt, input.media, run_cfg, Some(&run_id), on_event)
+    };
+    let run_res = match execution.map(|lease| lease.finish(&run_res, max_steps)) {
+        Some(Err(error)) if run_res.is_ok() =>
+            Err(nola_engine::AgentError::Store(nola_store::StoreError::Other(error))),
+        _ => run_res,
     };
     let effective_attribution_model = if is_external_turn {
         external_reported_model.as_deref()
@@ -1044,7 +1095,7 @@ fn run_canonical_mac_host_turn(
             journal_pub.run_state["status"] = json!(status);
             journal_pub.run_state["sequence"] = json!(seq);
             emit_line(&build_committed_context_usage_event(store, conv_id, &run_id, seq.min(i64::MAX as u64) as i64, &res.usage));
-            let seal = crate::daemon::build_and_store_terminal_seal(store, &journal_pub.run_state, &finished_journal.final_text_part_id);
+            let seal = crate::daemon::build_and_store_terminal_seal(store, &journal_pub.run_state, &finished_journal.final_text_part_id).map_err(|e| e.to_string())?;
             emit_line(&json!({"type": "assistant_run_terminal_committed_v1", "session_id": conv_id, "source_host_id": source_host_id, "run_id": run_id, "seal_digest": seal["seal_digest"]}));
             if was_cancelled {
                 emit_line(&json!({"type": "turn_cancelled", "protocol_version": 1, "session_id": core_session_id, "turn_id": run_id, "canonical_run_id": run_id, "cursor": seq, "revision": seq, "reason": "cancelled_by_user"}));
@@ -1087,7 +1138,7 @@ fn run_canonical_mac_host_turn(
             journal_pub.run_state["status"] = json!(status);
             journal_pub.run_state["sequence"] = json!(seq);
             journal_pub.run_state["error"] = json!({"code": "run_failed", "message": err_msg});
-            let seal = crate::daemon::build_and_store_terminal_seal(store, &journal_pub.run_state, &finished_err.final_text_part_id);
+            let seal = crate::daemon::build_and_store_terminal_seal(store, &journal_pub.run_state, &finished_err.final_text_part_id).map_err(|e| e.to_string())?;
             emit_line(&json!({"type": "assistant_run_terminal_committed_v1", "session_id": conv_id, "source_host_id": source_host_id, "run_id": run_id, "seal_digest": seal["seal_digest"]}));
             emit_line(&json!({"type": if was_cancelled { "turn_cancelled" } else { "turn_failed" }, "protocol_version": 1, "session_id": core_session_id, "turn_id": run_id, "canonical_run_id": run_id, "cursor": seq, "revision": seq, "reason": err_msg}));
             Err(err_msg)

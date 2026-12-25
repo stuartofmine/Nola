@@ -24,6 +24,29 @@ use crate::policy::EffectivePolicy;
 /// Optional interactive user approval callback when policy evaluates to `PermissionAction::Ask`.
 pub type ApprovalCallback = Arc<dyn Fn(&ToolSpec, &Value, &str) -> bool + Send + Sync>;
 
+// V2 approval callbacks are synchronous and have no workspace argument. Carry only
+// the calling tool's root for the duration of that call. Parallel and nested tools
+// (including subagents) may run in different directories in the same conversation.
+thread_local! {
+    static APPROVAL_ROOT: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn approval_workspace() -> Option<std::path::PathBuf> {
+    APPROVAL_ROOT.with_borrow(Clone::clone)
+}
+
+fn request_approval(
+    callback: &ApprovalCallback, workspace: &std::path::Path,
+    spec: &ToolSpec, args: &Value, reason: &str,
+) -> bool {
+    struct Restore(Option<std::path::PathBuf>);
+    impl Drop for Restore {
+        fn drop(&mut self) { APPROVAL_ROOT.set(self.0.take()); }
+    }
+    let _previous = Restore(APPROVAL_ROOT.replace(Some(workspace.to_path_buf())));
+    callback(spec, args, reason)
+}
+
 #[derive(Debug, Clone)]
 pub struct MiddlewareOutcome {
     pub result: ToolExecutionResult,
@@ -290,7 +313,7 @@ impl ToolExecutionMiddleware {
                         let escalation_reason = format!(
                             "Command failed inside workspace sandbox ({hint}). Run outside sandbox?"
                         );
-                        approval_cb(&spec, &args, &escalation_reason)
+                        request_approval(approval_cb, &ctx.workspace_root, &spec, &args, &escalation_reason)
                     } else {
                         false
                     };
@@ -601,7 +624,7 @@ impl ToolExecutionMiddleware {
                 ))
             }
             PermissionAction::Ask => {
-                if self.approval.as_ref().is_some_and(|cb| cb(spec, args, &decision.reason)) {
+                if self.approval.as_ref().is_some_and(|cb| request_approval(cb, workspace_root, spec, args, &decision.reason)) {
                     *approved_decision = Some(decision);
                     return None;
                 }

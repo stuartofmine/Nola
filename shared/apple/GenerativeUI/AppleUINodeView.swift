@@ -658,7 +658,7 @@ private func appleUISlice(_ value: AttributedString, range: Range<Int>) -> Text 
 private func appleUIMarkdownText(_ attributed: AttributedString, reveals: [AppleInlineAppendRevealState.Segment]) -> Text {
     let totalCount = attributed.characters.count
     guard !reveals.isEmpty, totalCount > 0 else { return Text(attributed) }
-    var output = Text(""), cursor = 0
+    var output = Text(verbatim: ""), cursor = 0
     for reveal in reveals where reveal.range.overlaps(0..<totalCount) {
         let lower = max(cursor, reveal.range.lowerBound), upper = min(totalCount, reveal.range.upperBound)
         if cursor < lower { output = output + appleUISlice(attributed, range: cursor..<lower) }

@@ -8,7 +8,7 @@
     import { dismissibleDisclosure } from '../lib/dismissibleDisclosure';
     import { credentialPath, credentialRequest, credentialSnapshot, type EndpointCredential } from '../lib/endpointCredentials';
     import { locale, t } from '../lib/i18n';
-    import { protocolTitle } from '../lib/modelEndpoints';
+    import { protocolTitle, type EndpointDraft } from '../lib/modelEndpoints';
     import { importExecutionCapabilities, executionParameterValidationError, groupedProfiles, parameterChanges, reasoningDraft, reasoningChanges, metadataDraft, metadataChanges, reasoningOptions, reasoningValidationError, reasoningExecutionValidationError, type RemoteProfile } from '../lib/modelProfiles';
     import { ModelValidationError, modelValidationText, type ModelValidationIssue } from '../lib/modelValidation';
     import { catalogDraftDirty, catalogDraftValidationError, catalogReplacement, copyRemoteCatalog, discoveredModelsForEndpoint, endpointDiscoveryMatchesSaved, primaryChatModelId, stageCatalogDelete, stageCatalogMove, stageEndpoint, stageModel, type DiscoveredModelCatalog } from '../lib/remoteCatalogDraft';
@@ -18,6 +18,7 @@
     import EndpointCredentialEditor from '../components/EndpointCredentialEditor.svelte';
     import ModelEndpointEditor from '../components/ModelEndpointEditor.svelte';
 
+    type PendingCredential = { baseURL: string; wireProtocol: string; secret: string };
     const api = workspacePageApi(unscopedApi), ownDialog = workspaceDialog();
     const hostedInToolbar = getContext<boolean>('nola.modelCenterToolbar') === true;
     const capabilities = ['chat', 'retrieval', 'issue_repair', 'sensitive_data'];
@@ -43,7 +44,7 @@
     let metadata = $state<ReturnType<typeof metadataDraft>>({ displayName: '', enabled: true, priority: 50, capabilities: [], executionCapabilities: importExecutionCapabilities(), executionCapabilitiesConfirmed: false });
     let openedProfileId = '', error = $state(''), selectionError = $state<string | ModelValidationIssue>(''), selectionNotice = $state(''), catalogWarning = $state('');
     let busy = $state(false), discoveringEndpoint = $state(''), catalogWidth = $state(0), focusedEndpoint = $state(''), endpointQuery = $state(''), discoveryNotice = $state(''), discoveryError = $state('');
-    let discoveredModels = $state<Record<string, DiscoveredModelCatalog>>({}), credentialGenerations = $state<Record<string, number>>({}), pendingCredentials = $state<Record<string, string>>({}), expandedEndpoints = $state<Record<string, boolean>>({});
+    let discoveredModels = $state<Record<string, DiscoveredModelCatalog>>({}), credentialGenerations = $state<Record<string, number>>({}), pendingCredentials = $state<Record<string, PendingCredential>>({}), expandedEndpoints = $state<Record<string, boolean>>({});
     let savedCatalog = $state<RemoteProfile[]>(untrack(() => copyRemoteCatalog(profiles))), draftCatalog = $state<RemoteProfile[]>(untrack(() => copyRemoteCatalog(profiles)));
 
     $effect(() => {
@@ -51,7 +52,9 @@
         if (editor && name) { requestedEndpointName = ''; untrack(() => name === '__new__' ? editor.open() : editor.open(undefined, '', name)); }
     });
     const catalogDirty = $derived(catalogDraftDirty(savedCatalog, draftCatalog));
-    const catalogError = $derived(catalogDraftValidationError(draftCatalog));
+    const catalogError = $derived(catalogDirty ? catalogDraftValidationError(draftCatalog) : null);
+    const pendingReview = $derived(catalogError?.cause?.code === 'modelValidation.executionDeclaration'
+        ? draftCatalog.find(model => model.executionCapabilities == null) : undefined);
     $effect(() => { const incoming = profiles; if (!catalogDirty) { savedCatalog = copyRemoteCatalog(incoming); draftCatalog = copyRemoteCatalog(incoming); } });
 
     const splitCatalog = $derived(catalogWidth >= 800);
@@ -82,7 +85,14 @@
     }
     async function edit(model: RemoteProfile) {
         editing = model; metadata = metadataDraft(model); draft = { ...model.parameters }; thinking = reasoningDraft(model.reasoning); error = '';
-        await tick(); if (editing === model && dialog?.isConnected && !dialog.open) dialog.showModal();
+        await tick();
+        if (editing !== model || !dialog?.isConnected || dialog.open) return;
+        dialog.showModal();
+        if (declarationError) {
+            const target = dialog.querySelector<HTMLElement>('.execution-capabilities input');
+            target?.focus({ preventScroll: true });
+            target?.closest('.execution-capabilities')?.scrollIntoView({ block: 'center' });
+        }
     }
     $effect(() => {
         if (!openProfileId || openProfileId === openedProfileId || !dialog) return;
@@ -104,7 +114,20 @@
         } catch (cause) { if ((credentialGenerations[group.endpoint.id] ?? 0) === gen) discoveryError = errorMessage(cause); }
         finally { discoveringEndpoint = ''; }
     }
-    function editEndpoint(endpointId: string) { try { endpointEditor.open(draftCatalog, endpointId); } catch (cause) { selectionError = cause instanceof ModelValidationError ? cause.issue : errorMessage(cause); } }
+    function editEndpoint(endpointId: string) {
+        const saved = savedCatalog.find(p => p.endpoint.id === endpointId);
+        try { endpointEditor.open(draftCatalog, endpointId, saved?.endpoint.baseURL); }
+        catch (cause) { selectionError = cause instanceof ModelValidationError ? cause.issue : errorMessage(cause); }
+    }
+    function stageEndpointChanges(id: string, changes: EndpointDraft) {
+        selectionNotice = '';
+        draftCatalog = stageEndpoint(draftCatalog, id, changes);
+        const key = pendingCredentials[id];
+        if (key && (key.baseURL !== changes.baseURL || key.wireProtocol !== changes.wireProtocol)) {
+            delete pendingCredentials[id];
+            catalogWarning = 'remote.key_cleared';
+        }
+    }
     function setEndpointEnabled(endpointId: string, enabled: boolean) { selectionNotice = ''; draftCatalog = stageEndpoint(draftCatalog, endpointId, { enabled }); }
     function setModelEnabled(model: RemoteProfile, enabled: boolean) { selectionNotice = ''; draftCatalog = stageModel(draftCatalog, model.id, { enabled }); }
     function setModelAsDefault(target: RemoteProfile) {
@@ -122,6 +145,11 @@
         }
         selectionError = selectionNotice = catalogWarning = '';
         draftCatalog = action.startsWith('delete') ? stageCatalogDelete(draftCatalog, action === 'delete_endpoint' ? 'endpoint' : 'model', targetId) : stageCatalogMove(draftCatalog, action === 'move_endpoint' ? 'endpoint' : 'model', targetId, direction!);
+        if (action.startsWith('delete')) {
+            for (const id of Object.keys(pendingCredentials)) {
+                if (!draftCatalog.some(p => p.endpoint.id === id)) delete pendingCredentials[id];
+            }
+        }
     }
     async function close(event?: Event, refresh = false) {
         event?.preventDefault(); if (busy) return;
@@ -153,13 +181,23 @@
         try {
             const result = await api<{ profiles: RemoteProfile[]; credentialCleanupPending?: boolean }>('/api/model-profiles/catalog/replace', { method: 'POST', body: JSON.stringify(catalogReplacement(savedCatalog, candidate)) });
             savedCatalog = copyRemoteCatalog(result.profiles); draftCatalog = copyRemoteCatalog(result.profiles); pendingCredentials = {};
-            const savedEndpointIds = new Set(result.profiles.map(p => p.endpoint.id));
             let credSaveFailed = false;
-            for (const [epId, secret] of Object.entries(stagedKeys)) {
-                if (!secret || !savedEndpointIds.has(epId)) continue;
+            for (const [epId, key] of Object.entries(stagedKeys)) {
+                const saved = result.profiles.filter(p => p.endpoint.id === epId);
+                if (!saved.length) continue;
                 try {
-                    const currentCred = credentialSnapshot(await api<EndpointCredential>(credentialPath(epId)), epId);
-                    await api<EndpointCredential>(credentialPath(epId), { method: 'POST', body: JSON.stringify(credentialRequest(currentCred, 'replace', secret)) });
+                    const current = credentialSnapshot(await api<EndpointCredential>(credentialPath(epId), { cache: 'no-store' }), epId);
+                    // Catalog and secret writes have separate revisions. Do not adopt
+                    // an address, key, or model edited in between by another client.
+                    if (current.baseURL !== key.baseURL || current.wireProtocol !== key.wireProtocol ||
+                        current.hasCredential || Object.keys(current.expectedRevisions).length !== saved.length ||
+                        saved.some(p => current.expectedRevisions[p.id] !== p.revision)) {
+                        credSaveFailed = true;
+                        continue;
+                    }
+                    await api<EndpointCredential>(credentialPath(epId), {
+                        method: 'POST', body: JSON.stringify(credentialRequest(current, 'replace', key.secret)),
+                    });
                     credentialGenerations = { ...credentialGenerations, [epId]: (credentialGenerations[epId] ?? 0) + 1 };
                 } catch { credSaveFailed = true; }
             }
@@ -170,15 +208,20 @@
             else selectionNotice = t($locale, 'remote.saved');
             return null;
         } catch (cause) {
+            if (cause instanceof ApiError && cause.code === 'invalid_credential_binding') {
+                return t($locale, 'remote.endpoint_key_hint');
+            }
             return cause instanceof ApiError && cause.status === 409 ? t($locale, 'remote.catalog_conflict') : modelValidationText($locale, errorMessage(cause));
         } finally { busy = false; }
     }
     async function createModel(profile: RemoteProfile, apiKey?: string): Promise<string | null> {
         const next = [...draftCatalog, profile];
         focusedEndpoint = profile.endpoint.id; expandedEndpoints = { ...expandedEndpoints, [profile.endpoint.id]: true };
-        if (!catalogDirty) return saveCatalog(next, apiKey ? { [profile.endpoint.id]: apiKey } : {});
+        const { id, baseURL, wireProtocol } = profile.endpoint;
+        const key = apiKey ? { baseURL, wireProtocol, secret: apiKey } : undefined;
+        if (!catalogDirty) return saveCatalog(next, key ? { [id]: key } : {});
         selectionNotice = ''; draftCatalog = next;
-        if (apiKey) pendingCredentials = { ...pendingCredentials, [profile.endpoint.id]: apiKey };
+        if (key) pendingCredentials[id] = key;
         return null;
     }
     async function submitCatalog() { const failure = await saveCatalog(); if (failure) selectionError = failure; }
@@ -187,11 +230,11 @@
 
 <svelte:window onbeforeunload={beforeUnload} />
 <ConfirmationDialog bind:this={confirmation} />
-<ModelEndpointEditor bind:this={endpointEditor} onStage={(id, changes) => { selectionNotice = ''; draftCatalog = stageEndpoint(draftCatalog, id, changes); }} />
+<ModelEndpointEditor bind:this={endpointEditor} onStage={stageEndpointChanges} />
 <EndpointCredentialEditor bind:this={credentialEditor} onBusyChange={v => (busy = v)} onChanged={endpointID => { credentialGenerations = { ...credentialGenerations, [endpointID]: (credentialGenerations[endpointID] ?? 0) + 1 }; const next = { ...discoveredModels }; delete next[endpointID]; discoveredModels = next; }} />
 <CreateRemoteModel bind:this={creation} profiles={draftCatalog} stageOnly={catalogDirty} onCreate={createModel} />
 {#if selectionError}<div class="notice error" role="alert">{modelValidationText($locale, selectionError)} <button type="button" disabled={busy} onclick={reloadCatalog}>{t($locale, 'models.reload')}</button></div>{/if}
-{#if catalogDirty && catalogError}<div class="notice error" role="alert">{modelValidationText($locale, catalogError)}</div>{/if}
+{#if catalogError && !pendingReview}<div class="notice error" role="alert">{modelValidationText($locale, catalogError)}</div>{/if}
 {#if selectionNotice}<p role="status">{selectionNotice}</p>{/if}
 {#if catalogWarning}<p class="notice error" role="alert">{t($locale, catalogWarning)}</p>{/if}
 {#if discoveryError}<div class="notice error" role="alert">{t($locale, 'remote.refresh_failed')}<details><summary>{t($locale, 'a2ui.details')}</summary>{discoveryError}</details></div>{/if}
@@ -241,7 +284,7 @@
                 {#if hasEditable}<label class="inline-toggle"><input type="checkbox" role="switch" checked={group.endpoint.enabled} disabled={busy} aria-label={t($locale, 'remote.enable_endpoint')} onchange={e => setEndpointEnabled(group.endpoint.id, e.currentTarget.checked)} />{t($locale, 'remote.enable_endpoint')}</label>{/if}
                 <div class="actions wide-actions">
                     <button type="button" aria-label={t($locale, 'remote.credentials')} disabled={busy || credentialsBlocked} title={credentialsBlocked ? t($locale, 'remote.credentials_save_first') : undefined} onclick={() => credentialEditor.open(group.endpoint.id, group.endpoint.name || '')}>{t($locale, 'remote.credentials')}</button>
-                    <button type="button" aria-label={t($locale, 'remote.edit_endpoint')} disabled={busy || !group.endpoint.id} onclick={() => editEndpoint(group.endpoint.id)}>{t($locale, 'remote.edit_endpoint')}</button>
+                    <button type="button" data-testid="model-edit-address" aria-label={t($locale, 'remote.edit_endpoint')} disabled={busy || !group.endpoint.id} onclick={() => editEndpoint(group.endpoint.id)}>{t($locale, 'remote.edit_endpoint')}</button>
                 </div>
                 <details class="compact-actions" class:sortable={hasEditable} use:dismissibleDisclosure><summary>{t($locale, 'remote.more_actions')}</summary><div class="compact-menu" popover="manual" use:anchoredPopover>
                     <button class="compact-only" type="button" aria-label={t($locale, 'remote.edit_endpoint')} disabled={busy || !group.endpoint.id} onclick={e => { closeMenu(e.currentTarget); editEndpoint(group.endpoint.id); }}>{t($locale, 'remote.edit_endpoint')}</button>
@@ -309,62 +352,99 @@
 </div>
 {#if catalogDirty}
     <div class="sticky-save-bar" role="region" aria-label={t($locale, 'remote.unsaved_changes')}>
-        <span class="sticky-save-label" role="status">{t($locale, 'remote.unsaved_changes')}</span>
-        <div class="sticky-save-actions"><button type="button" class="danger" disabled={busy} onclick={confirmDiscardCatalog}>{t($locale, 'models.discard')}</button><button type="button" class="primary" disabled={busy || !!catalogError} onclick={submitCatalog}>{t($locale, busy ? 'models.saving' : 'models.save')}</button></div>
+        {#if pendingReview}
+            <span class="sticky-save-label" role="status">{pendingReview.displayName || pendingReview.modelName}</span>
+        {:else}
+            <span class="sticky-save-label" role="status">{t($locale, 'remote.unsaved_changes')}</span>
+        {/if}
+        <div class="sticky-save-actions">
+            <button type="button" class="danger" disabled={busy} onclick={confirmDiscardCatalog}>{t($locale, 'models.discard')}</button>
+            {#if pendingReview}
+                {@const target = pendingReview}
+                <button type="button" class="primary" data-testid="model-review-capabilities" disabled={busy}
+                    onclick={() => edit(target)}>{t($locale, 'remote.execution_confirm_required')}</button>
+            {:else}
+                <button type="button" class="primary" disabled={busy || !!catalogError} onclick={submitCatalog}>
+                    {t($locale, busy ? 'models.saving' : 'models.save')}
+                </button>
+            {/if}
+        </div>
     </div>
 {/if}
-<dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-label={t($locale, 'remote.configure_title', { name: editing?.displayName || editing?.modelName || '' })}>
+<dialog data-testid="model-preferences" use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-label={t($locale, 'remote.configure_title', { name: editing?.displayName || editing?.modelName || '' })}>
     {#if editing}<form onsubmit={save} aria-busy={busy}>
-        <div><h2>{editing.displayName || editing.modelName}</h2><p class="muted">{t($locale, 'remote.defaults_hint')}</p></div>
-        {#if error}<div role="alert" class="error"><p>{error}</p><button type="button" disabled={busy} onclick={() => close(undefined, true)}>{t($locale, 'remote.discard_refresh')}</button></div>{/if}
-        <fieldset disabled={busy}>
-            <legend>{t($locale, 'remote.model')}</legend>
-            <div class="fields"><label>{t($locale, 'remote.display_name')}<input bind:value={metadata.displayName} maxlength="512" required /></label></div>
-            <div class="efforts"><label><input type="checkbox" role="switch" bind:checked={metadata.enabled} />{t($locale, 'remote.enable_model')}</label></div>
-            <p class="muted">{t($locale, 'remote.capabilities_hint')}</p>
-            <div class="efforts">{#each capabilities as capability}<label><input type="checkbox" value={capability} bind:group={metadata.capabilities} />{capabilityTitle(capability)}</label>{/each}</div>
-            <p class="muted">{t($locale, 'remote.execution_capabilities_hint')}</p>
-            <div class="efforts execution-capabilities">
-                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.toolCalls} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.tool_calls')}</label>
-                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.imageInput} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.image_input')}</label>
-                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.imageGeneration} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.image_generation')}</label>
-                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.reasoning} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.reasoning) metadata.executionCapabilities.samplingRequiresNoReasoning = false; }} />{t($locale, 'remote.execution.reasoning')}</label>
-                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.samplingParameters} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.samplingParameters) { metadata.executionCapabilities.samplingRequiresNoReasoning = false; draft.temperature = draft.topP = draft.topK = null; } }} />{t($locale, 'remote.execution.sampling')}</label>
-                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.samplingRequiresNoReasoning} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} disabled={!metadata.executionCapabilities.samplingParameters || !metadata.executionCapabilities.reasoning} />{t($locale, 'remote.execution.sampling_none_only')}</label>
-            </div>
-            <p class="muted">{t($locale, 'remote.execution_unchecked_hint')}</p>
-            {#if declarationError}<p class="capability-notice" role="alert">{modelValidationText($locale, declarationError)}</p><button type="button" onclick={() => (metadata.executionCapabilitiesConfirmed = true)} disabled={busy}>{t($locale, 'remote.execution_confirm_settings')}</button>{/if}
-        </fieldset>
-        <div class="fields">{#each primaryFields as field}<label>{t($locale, field.label)}<input type="number" value={field.optional ? (draft[field.key] == null ? '' : Number(draft[field.key])) : Number(draft[field.key] ?? 0)} placeholder={field.placeholder ? t($locale, field.placeholder) : undefined} oninput={e => (draft[field.key] = field.optional && e.currentTarget.value === '' ? null : e.currentTarget.valueAsNumber)} min={field.min} max={field.max} step={field.step === 1 ? 1 : 'any'} disabled={busy} required={!field.optional} /></label>{/each}</div>
-        <details class="disclosure">
-            <summary>{t($locale, 'remote.advanced')}</summary>
-            <div class="fields advanced-fields">
-                {#each samplingFields as field}<label>{t($locale, field.label)}<input type="number" value={draft[field.key] == null ? '' : Number(draft[field.key])} placeholder={t($locale, 'models.samplingDefaultPlaceholder')} oninput={e => { const raw = e.currentTarget.value; draft[field.key] = raw === '' ? null : e.currentTarget.valueAsNumber; if (raw !== '' && !metadata.executionCapabilities.samplingParameters) metadata.executionCapabilities.samplingParameters = true; }} min={field.min} max={field.max} step={field.step === 1 ? 1 : 'any'} disabled={busy} /></label>{/each}
-                <label>{t($locale, 'remote.priority')}<input type="number" bind:value={metadata.priority} min="0" max="100" step="1" disabled={busy} required /></label>
-                {#if editing.endpoint.wireProtocol === 'chat_completions'}<label>{t($locale, 'remote.execution.output_field')}<select bind:value={metadata.executionCapabilities.chatOutputTokenField} disabled={busy}><option value="auto">{t($locale, 'remote.execution.output_auto')}</option><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option></select></label>{/if}
-                {#each penaltyFields as field}<label>{t($locale, field.label)}<input type="number" value={Number(draft[field.key] ?? 0)} oninput={e => (draft[field.key] = e.currentTarget.valueAsNumber)} min={field.min} max={field.max} step={field.step === 1 ? 1 : 'any'} disabled={busy} required /></label>{/each}
-                <label>{t($locale, 'remote.seed')}<input type="number" value={draft.seed == null ? '' : Number(draft.seed)} oninput={e => (draft.seed = e.currentTarget.value === '' ? null : e.currentTarget.valueAsNumber)} step="1" disabled={busy} /></label>
-                <label>{t($locale, 'remote.stop_sequences')}<textarea value={String(draft.stopSequences || '')} oninput={e => (draft.stopSequences = e.currentTarget.value)} disabled={busy}></textarea></label>
-            </div>
-        </details>
-        <fieldset disabled={busy}>
-            <legend>{t($locale, 'remote.thinking.title')}</legend>
-            <p class="muted">{t($locale, 'remote.thinking.hint')}</p>
-            <label>{t($locale, 'remote.thinking.control')}<select bind:value={thinking.control} onchange={() => { thinking.defaultPreference = null; }}><option value="automatic">{t($locale, 'remote.thinking.automatic')}</option><option value="effort">{t($locale, 'remote.thinking.effort')}</option>{#if editing.endpoint.wireProtocol === 'anthropic'}<option value="budget">{t($locale, 'remote.thinking.budget')}</option>{/if}</select></label>
-            {#if thinking.control === 'effort'}
-                <div class="efforts">{#each displayedEfforts as effort}<label><input type="checkbox" value={effort} bind:group={thinking.efforts} />{protocolEfforts.includes(effort) ? thinkingTitle(effort) : t($locale, 'remote.thinking.check', { value: effort })}</label>{/each}</div>
-                {#if !['responses', 'siwc_responses'].includes(editing.endpoint.wireProtocol)}<p class="muted">{t($locale, 'remote.thinking.tiers_hint')}</p>{/if}
-            {:else if thinking.control === 'budget'}
-                <div class="fields">{#each ['concise', 'balanced', 'detailed'] as title, index}<label>{thinkingTitle(title)}<input type="number" bind:value={thinking.budgets[index]} min="1024" max={Number(draft.maxOutputTokens ?? 16384) - 1} step="1" required /></label>{/each}</div>
-                <p class="muted">{t($locale, 'remote.thinking.budgets_hint')}</p>
+        <h2>{editing.displayName || editing.modelName}</h2>
+        <div class="preference-body">
+            <p class="muted">{t($locale, 'remote.defaults_hint')}</p>
+            {#if error}<div role="alert" class="error"><p>{error}</p><button type="button" disabled={busy} onclick={() => close(undefined, true)}>{t($locale, 'remote.discard_refresh')}</button></div>{/if}
+            <fieldset disabled={busy}>
+                <legend>{t($locale, 'remote.model')}</legend>
+                <div class="fields"><label>{t($locale, 'remote.display_name')}<input bind:value={metadata.displayName} maxlength="512" required /></label></div>
+                <div class="efforts"><label><input type="checkbox" role="switch" bind:checked={metadata.enabled} />{t($locale, 'remote.enable_model')}</label></div>
+                <p class="muted">{t($locale, 'remote.capabilities_hint')}</p>
+                <div class="efforts">{#each capabilities as capability}<label><input type="checkbox" value={capability} bind:group={metadata.capabilities} />{capabilityTitle(capability)}</label>{/each}</div>
+                <p class="muted">{t($locale, 'remote.execution_capabilities_hint')}</p>
+                <div class="efforts execution-capabilities">
+                    <label><input type="checkbox" bind:checked={metadata.executionCapabilities.toolCalls} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.tool_calls')}</label>
+                    <label><input type="checkbox" bind:checked={metadata.executionCapabilities.imageInput} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.image_input')}</label>
+                    <label><input type="checkbox" bind:checked={metadata.executionCapabilities.imageGeneration} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.image_generation')}</label>
+                    <label><input type="checkbox" bind:checked={metadata.executionCapabilities.reasoning} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.reasoning) metadata.executionCapabilities.samplingRequiresNoReasoning = false; }} />{t($locale, 'remote.execution.reasoning')}</label>
+                    <label><input type="checkbox" bind:checked={metadata.executionCapabilities.samplingParameters} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.samplingParameters) { metadata.executionCapabilities.samplingRequiresNoReasoning = false; draft.temperature = draft.topP = draft.topK = null; } }} />{t($locale, 'remote.execution.sampling')}</label>
+                    <label><input type="checkbox" bind:checked={metadata.executionCapabilities.samplingRequiresNoReasoning} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} disabled={!metadata.executionCapabilities.samplingParameters || !metadata.executionCapabilities.reasoning} />{t($locale, 'remote.execution.sampling_none_only')}</label>
+                </div>
+                {#if declarationError}
+                    <p class="capability-notice" role="status">{modelValidationText($locale, declarationError)}</p>
+                {:else}
+                    <p class="muted">{t($locale, 'remote.execution_unchecked_hint')}</p>
+                {/if}
+            </fieldset>
+            <div class="fields">{#each primaryFields as field}<label>{t($locale, field.label)}<input type="number" value={field.optional ? (draft[field.key] == null ? '' : Number(draft[field.key])) : Number(draft[field.key] ?? 0)} placeholder={field.placeholder ? t($locale, field.placeholder) : undefined} oninput={e => (draft[field.key] = field.optional && e.currentTarget.value === '' ? null : e.currentTarget.valueAsNumber)} min={field.min} max={field.max} step={field.step === 1 ? 1 : 'any'} disabled={busy} required={!field.optional} /></label>{/each}</div>
+            <details class="disclosure">
+                <summary>{t($locale, 'remote.advanced')}</summary>
+                <div class="fields advanced-fields">
+                    {#each samplingFields as field}<label>{t($locale, field.label)}<input type="number" value={draft[field.key] == null ? '' : Number(draft[field.key])} placeholder={t($locale, 'models.samplingDefaultPlaceholder')} oninput={e => { const raw = e.currentTarget.value; draft[field.key] = raw === '' ? null : e.currentTarget.valueAsNumber; if (raw !== '' && !metadata.executionCapabilities.samplingParameters) metadata.executionCapabilities.samplingParameters = true; }} min={field.min} max={field.max} step={field.step === 1 ? 1 : 'any'} disabled={busy} /></label>{/each}
+                    <label>{t($locale, 'remote.priority')}<input type="number" bind:value={metadata.priority} min="0" max="100" step="1" disabled={busy} required /></label>
+                    {#if editing.endpoint.wireProtocol === 'chat_completions'}<label>{t($locale, 'remote.execution.output_field')}<select bind:value={metadata.executionCapabilities.chatOutputTokenField} disabled={busy}><option value="auto">{t($locale, 'remote.execution.output_auto')}</option><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option></select></label>{/if}
+                    {#each penaltyFields as field}<label>{t($locale, field.label)}<input type="number" value={Number(draft[field.key] ?? 0)} oninput={e => (draft[field.key] = e.currentTarget.valueAsNumber)} min={field.min} max={field.max} step={field.step === 1 ? 1 : 'any'} disabled={busy} required /></label>{/each}
+                    <label>{t($locale, 'remote.seed')}<input type="number" value={draft.seed == null ? '' : Number(draft.seed)} oninput={e => (draft.seed = e.currentTarget.value === '' ? null : e.currentTarget.valueAsNumber)} step="1" disabled={busy} /></label>
+                    <label>{t($locale, 'remote.stop_sequences')}<textarea value={String(draft.stopSequences || '')} oninput={e => (draft.stopSequences = e.currentTarget.value)} disabled={busy}></textarea></label>
+                </div>
+            </details>
+            <fieldset disabled={busy}>
+                <legend>{t($locale, 'remote.thinking.title')}</legend>
+                <p class="muted">{t($locale, 'remote.thinking.hint')}</p>
+                <label>{t($locale, 'remote.thinking.control')}<select bind:value={thinking.control} onchange={() => { thinking.defaultPreference = null; }}><option value="automatic">{t($locale, 'remote.thinking.automatic')}</option><option value="effort">{t($locale, 'remote.thinking.effort')}</option>{#if editing.endpoint.wireProtocol === 'anthropic'}<option value="budget">{t($locale, 'remote.thinking.budget')}</option>{/if}</select></label>
+                {#if thinking.control === 'effort'}
+                    <div class="efforts">{#each displayedEfforts as effort}<label><input type="checkbox" value={effort} bind:group={thinking.efforts} />{protocolEfforts.includes(effort) ? thinkingTitle(effort) : t($locale, 'remote.thinking.check', { value: effort })}</label>{/each}</div>
+                    {#if !['responses', 'siwc_responses'].includes(editing.endpoint.wireProtocol)}<p class="muted">{t($locale, 'remote.thinking.tiers_hint')}</p>{/if}
+                {:else if thinking.control === 'budget'}
+                    <div class="fields">{#each ['concise', 'balanced', 'detailed'] as title, index}<label>{thinkingTitle(title)}<input type="number" bind:value={thinking.budgets[index]} min="1024" max={Number(draft.maxOutputTokens ?? 16384) - 1} step="1" required /></label>{/each}</div>
+                    <p class="muted">{t($locale, 'remote.thinking.budgets_hint')}</p>
+                {/if}
+                {#if thinkingOptions.length > 0 || invalidThinkingDefault}
+                    <label>{t($locale, 'remote.thinking.default')}<select value={thinking.defaultPreference ?? 'automatic'} onchange={e => { thinking.defaultPreference = e.currentTarget.value; }}><option value="automatic">{t($locale, 'remote.thinking.automatic')}</option>{#if legacyThinkingDefault}<option value={thinking.defaultPreference ?? ''}>{thinkingTitle(thinking.defaultPreference ?? '')}</option>{/if}{#if invalidThinkingDefault}<option value={thinking.defaultPreference ?? ''} disabled>{t($locale, 'remote.thinking.unsupported', { value: thinking.defaultPreference ?? '' })}</option>{/if}{#each thinkingOptions as option}<option value={option}>{thinkingTitle(option)}</option>{/each}</select></label>
+                {/if}
+                {#if thinkingError}<p role="alert" class="error">{modelValidationText($locale, thinkingError)}</p>{/if}
+            </fieldset>
+            {#if parameterError}<p role="alert" class="error">{modelValidationText($locale, parameterError)}</p>{/if}
+        </div>
+        <div class="actions">
+            <button type="button" onclick={() => close()} disabled={busy}>{t($locale, 'shell.cancel')}</button>
+            {#if declarationError}
+                <button class="primary" type="button" data-testid="model-confirm-capabilities"
+                    disabled={busy || !!thinkingError || !!parameterError}
+                    onclick={event => {
+                        const form = event.currentTarget.form;
+                        if (!form?.reportValidity()) return;
+                        metadata.executionCapabilitiesConfirmed = true;
+                        form.requestSubmit();
+                    }}>{t($locale, 'remote.execution_confirm_settings')}</button>
+            {:else}
+                <button class="primary" disabled={busy || !dirty || !!thinkingError || !!parameterError}>
+                    {t($locale, busy ? 'models.saving' : 'remote.apply_changes')}
+                </button>
             {/if}
-            {#if thinkingOptions.length > 0 || invalidThinkingDefault}
-                <label>{t($locale, 'remote.thinking.default')}<select value={thinking.defaultPreference ?? 'automatic'} onchange={e => { thinking.defaultPreference = e.currentTarget.value; }}><option value="automatic">{t($locale, 'remote.thinking.automatic')}</option>{#if legacyThinkingDefault}<option value={thinking.defaultPreference ?? ''}>{thinkingTitle(thinking.defaultPreference ?? '')}</option>{/if}{#if invalidThinkingDefault}<option value={thinking.defaultPreference ?? ''} disabled>{t($locale, 'remote.thinking.unsupported', { value: thinking.defaultPreference ?? '' })}</option>{/if}{#each thinkingOptions as option}<option value={option}>{thinkingTitle(option)}</option>{/each}</select></label>
-            {/if}
-            {#if thinkingError}<p role="alert" class="error">{modelValidationText($locale, thinkingError)}</p>{/if}
-        </fieldset>
-        {#if parameterError}<p role="alert" class="error">{modelValidationText($locale, parameterError)}</p>{/if}
-        <div class="actions"><button type="button" onclick={() => close()} disabled={busy}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={busy || !dirty || !!declarationError || !!thinkingError || !!parameterError}>{t($locale, busy ? 'models.saving' : 'remote.apply_changes')}</button></div>
+        </div>
     </form>{/if}
 </dialog>
 <style>
@@ -375,7 +455,7 @@
     .catalog-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin: 16px 0; }
     .catalog-actions button, .sticky-save-actions button, .model-toolbar .actions button, .model .wide-actions :is(button, a.button), .endpoint-head .wide-actions button { border-radius: 8px; }
     .sticky-save-bar { position: sticky; bottom: max(12px, env(safe-area-inset-bottom, 0px)); z-index: 20; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 20px; padding: 12px 18px; border-radius: 14px; border: 1px solid color-mix(in srgb, var(--warning) 42%, var(--glass-rim)); background: var(--dialog-bg, var(--surface)); box-shadow: var(--dialog-shadow); }
-    .sticky-save-label { font-size: 0.9rem; font-weight: 550; color: var(--content); } .sticky-save-actions { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; }
+    .sticky-save-label { overflow-wrap: anywhere; font-size: 0.9rem; font-weight: 550; color: var(--content); } .sticky-save-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-inline-start: auto; }
     .default-badge { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; background: color-mix(in srgb, var(--success) 14%, transparent); border: 1px solid color-mix(in srgb, var(--success) 32%, transparent); color: var(--success); font-size: 12px; font-weight: 600; white-space: nowrap; }
     .model .wide-actions .use-default-btn { border: 1px solid var(--border); border-radius: 8px; padding: 4px 12px; font-size: 12.5px; }
     .empty-catalog-card { display: flex; align-items: flex-start; gap: 16px; text-align: start; background: var(--surface); border: 1px solid var(--hairline); border-radius: 14px; padding: 20px 22px; }
@@ -410,7 +490,18 @@
     @container (width > 650px) { .compact-menu .compact-only { display: none; } }
     @container (max-width: 650px) { .wide-actions { display: none; } .compact-actions { display: block; } }
     textarea { font: inherit; color: inherit; background: var(--input-bg); border: 1px solid var(--input-border); border-radius: var(--radius-control); padding: 10px 12px; resize: vertical; }
-    dialog { max-width: 760px; padding: 32px; } dialog form > div:first-child h2 { font-size: 1.5rem; overflow-wrap: anywhere; } dialog form > .actions { border-top: 1px solid var(--border); padding-top: 20px; }
+    dialog { max-width: 760px; overflow: hidden; padding: 24px 28px 18px; }
+    dialog form { display: flex; flex-direction: column; gap: 12px; max-height: calc(100dvh - 80px); }
+    dialog form > h2 { flex: none; font-size: 1.25rem; overflow-wrap: anywhere; margin: 0; max-height: 16dvh; overflow: auto; }
+    .preference-body {
+        flex: 1 1 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px;
+        min-height: 0; padding: 4px 14px 4px 4px; margin: -4px -12px -4px -4px; overflow: auto; overscroll-behavior: contain;
+    }
+    .preference-body p { margin: 0; }
+    dialog form > .actions {
+        border-top: 1px solid var(--border); padding-top: 12px; flex-wrap: wrap; flex: none;
+    }
+    .sticky-save-actions button, dialog form > .actions button { white-space: normal; overflow-wrap: anywhere; }
     fieldset { border: 0; border-top: 1px solid var(--border); border-radius: 0; padding: 20px 0 0; display: grid; gap: 16px; min-width: 0; }
     legend { padding: 0 12px 0 0; font-weight: 600; font-size: 1rem; }
     .efforts { display: flex; flex-wrap: wrap; gap: 12px; } .efforts label { display: flex; align-items: center; gap: 6px; } .efforts input { width: auto; }

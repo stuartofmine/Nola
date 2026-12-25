@@ -1,6 +1,7 @@
 package com.nola.ui.screen.chat
 
 import androidx.activity.compose.BackHandler
+import com.nola.data.local.CorePresentationPolicy
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
@@ -38,13 +39,13 @@ private fun compactChatTokenCount(value: Int): String = when {
     else -> value.toString()
 }
 
-private fun permissionModeLabel(mode: AndroidAgentPermissionMode): Int = when (mode) {
+internal fun permissionModeLabel(mode: AndroidAgentPermissionMode): Int = when (mode) {
     AndroidAgentPermissionMode.WorkspaceAuto -> R.string.permission_mode_workspace_auto
     AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious
     AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all
 }
 
-private fun permissionModeDescription(mode: AndroidAgentPermissionMode): Int = when (mode) {
+internal fun permissionModeDescription(mode: AndroidAgentPermissionMode): Int = when (mode) {
     AndroidAgentPermissionMode.WorkspaceAuto -> R.string.permission_mode_workspace_auto_desc
     AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious_detail
     AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all_detail
@@ -104,7 +105,7 @@ fun ChatMoreSettingsScreen(
     onHybridDeviceToolsChange: (Boolean) -> Unit,
     onHybridDeviceCapabilityChange: (String, Boolean) -> Unit,
     onForgetHostPairing: () -> Unit,
-    onAutoCompactPercentChange: (Int) -> Unit,
+    onAutoCompactPercentChange: suspend (Int) -> Unit,
     onResponseStyleChange: suspend (String?) -> Unit,
     onSaveParameters: suspend (ModelParameters) -> Unit,
     onSaveGenerationOverride: suspend (ConversationGenerationOverride) -> Unit,
@@ -136,7 +137,8 @@ fun ChatMoreSettingsScreen(
     var permissionSaving by remember { mutableStateOf(false) }
     var localHybridDeviceTools by rememberSaveable(hybridDeviceToolsEnabled) { mutableStateOf(hybridDeviceToolsEnabled) }
     var localHybridCapabilities by remember(hybridDeviceCapabilities) { mutableStateOf(hybridDeviceCapabilities) }
-    var localAutoCompactPercent by rememberSaveable(autoCompactTriggerPercent) { mutableIntStateOf(autoCompactTriggerPercent) }
+    var compactSaving by remember { mutableStateOf(false) }
+    var localAutoCompactPercent by remember(autoCompactTriggerPercent) { mutableIntStateOf(autoCompactTriggerPercent) }
 
     var pendingDiscardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var statusMessage by rememberSaveable { mutableStateOf<String?>(null) }
@@ -144,7 +146,7 @@ fun ChatMoreSettingsScreen(
     var showForgetPairingConfirmation by rememberSaveable { mutableStateOf(false) }
     var showPersonalIntelligence by rememberSaveable { mutableStateOf(false) }
     val effectiveDirty = showModelParameters && parameterDirty
-    val anySaving = responseStyleSaving || parameterSaving || conversationLimitsSaving || permissionSaving
+    val anySaving = responseStyleSaving || parameterSaving || conversationLimitsSaving || permissionSaving || compactSaving
     val requestLeave: (() -> Unit) -> Unit = { action -> if (!anySaving) { if (effectiveDirty) pendingDiscardAction = action else action() } }
     val requestBack = { requestLeave(onBack) }
     LaunchedEffect(anySaving, effectiveDirty) { onDismissGuardStateChange(anySaving, effectiveDirty) }
@@ -393,11 +395,20 @@ fun ChatMoreSettingsScreen(
                                 hostNativeBrowserStatus?.let { Spacer(Modifier.height(NolaSpacing.sm)); HostNativeBrowserStatusBlock(it) }
                                 Spacer(Modifier.height(NolaSpacing.sm))
                             }
+                            val compactOptions = CorePresentationPolicy.autoCompactPresets
+                            val nextCompact = compactOptions.firstOrNull { it > localAutoCompactPercent }
+                            val previousCompact = compactOptions.lastOrNull { it < localAutoCompactPercent }
+                            fun selectCompact(next: Int?) {
+                                if (next == null) return
+                                launchRollbackSave(compactSaving, { compactSaving = it }, localAutoCompactPercent, next,
+                                    { localAutoCompactPercent = it }, onAutoCompactPercentChange)
+                            }
                             StepperRow(
                                 label = stringResource(R.string.chat_auto_compact_trigger), value = "${localAutoCompactPercent}%",
-                                incrementEnabled = localAutoCompactPercent < 95, decrementEnabled = localAutoCompactPercent > 50,
-                                onIncrement = { if (localAutoCompactPercent < 95) (localAutoCompactPercent + 5).coerceAtMost(95).let { localAutoCompactPercent = it; onAutoCompactPercentChange(it) } },
-                                onDecrement = { if (localAutoCompactPercent > 50) (localAutoCompactPercent - 5).coerceAtLeast(50).let { localAutoCompactPercent = it; onAutoCompactPercentChange(it) } },
+                                incrementEnabled = !compactSaving && nextCompact != null,
+                                decrementEnabled = !compactSaving && previousCompact != null,
+                                onIncrement = { selectCompact(nextCompact) },
+                                onDecrement = { selectCompact(previousCompact) },
                             )
                         }
 

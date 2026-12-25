@@ -30,13 +30,13 @@ extension AppleUnknownEffectRecoveryInspection {
 }
 
 extension AppleUnknownEffectRecoveryDecision {
-    func validate() throws {
+    nonisolated func validate() throws {
         guard isValid() else { throw IOSApplicationRuntimeError.invalidResponse }
     }
 }
 
 extension AppleUnknownEffectRecoveryReply {
-    func validate(for decision: IOSUnknownEffectRecoveryDecision) throws {
+    nonisolated func validate(for decision: IOSUnknownEffectRecoveryDecision) throws {
         guard isValid(for: decision) else { throw IOSApplicationRuntimeError.invalidResponse }
     }
 }

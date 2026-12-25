@@ -161,6 +161,10 @@ nonisolated struct MacManagedNolaServerInfo: Equatable, Sendable {
         self.accessToken = accessToken; self.credentialsURL = credentialsURL; self.tailcatIngressActive = tailcatIngressActive
     }
 
+    var localClient: AppleRemoteHostEndpoint {
+        AppleRemoteHostEndpoint(baseURL: origin, token: accessToken, clientName: "nola-macos", useMobilePrefix: true)
+    }
+
     var connectionSetupText: String? {
         let payload: [String: Any] = [
             "type": "nola.server.connection", "protocol_version": 1,
@@ -218,9 +222,9 @@ final class MacManagedNolaServer {
     static let shared = MacManagedNolaServer()
     static let enabledKey = "nola.mac.server.enabled"
     static let permissionProfileKey = "nola.mac.server.permissionProfile"
-    static let tailcatEnabledKey = "nola.mac.server.tailcat.enabled"
-    static let tailcatHelperPathKey = "nola.mac.server.tailcat.helperPath"
-    static let tailcatHelperSHA256Key = "nola.mac.server.tailcat.helperSHA256"
+    nonisolated static let tailcatEnabledKey = "nola.mac.server.tailcat.enabled"
+    nonisolated static let tailcatHelperPathKey = "nola.mac.server.tailcat.helperPath"
+    nonisolated static let tailcatHelperSHA256Key = "nola.mac.server.tailcat.helperSHA256"
 
     nonisolated static func launchArguments(
         bindAddress: String, port: Int, tailcat: MacManagedTailcatConfiguration?, bundle: Bundle = .main

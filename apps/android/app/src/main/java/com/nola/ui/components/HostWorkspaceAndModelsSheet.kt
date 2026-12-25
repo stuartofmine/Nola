@@ -5,6 +5,8 @@ import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -17,7 +19,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -27,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import com.nola.R
 import com.nola.data.remote.api.HostWorkspaceDirectoryListing
 import com.nola.data.remote.dto.HostModelProfileDto
+import kotlinx.coroutines.flow.collectLatest
 
 internal val HostOnlineGreen: Color @Composable get() = NolaColors.success
 internal val HostAccentBlue: Color @Composable get() = NolaColors.info
@@ -103,7 +108,7 @@ internal fun HostWorkspaceAndModelsSheet(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun HostDirectoryTab(
     currentWorkspaceRoot: String?, listing: HostWorkspaceDirectoryListing?, loading: Boolean, switching: Boolean,
@@ -111,13 +116,17 @@ private fun HostDirectoryTab(
 ) {
     var showCustomPath by rememberSaveable { mutableStateOf(false) }
     var customDraft by rememberSaveable { mutableStateOf(currentWorkspaceRoot.orEmpty()) }
-    val activePath = currentWorkspaceRoot?.takeIf { it.isNotBlank() } ?: listing?.defaultWorkspaceDir?.takeIf { it.isNotBlank() } ?: stringResource(R.string.host_workspace_sandbox_badge)
+    val activePath = currentWorkspaceRoot?.takeIf { it.isNotBlank() }
 
     Surface(shape = RoundedCornerShape(20.dp), color = blueTint, border = BorderStroke(1.dp, blueBorder), modifier = Modifier.fillMaxWidth().testTag("host.sheet.active_workspace")) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(painterResource(R.drawable.nola_folder), contentDescription = null, tint = HostAccentBlue, modifier = Modifier.size(18.dp))
-            Text(activePath, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Icon(Icons.Filled.Check, contentDescription = null, tint = HostAccentBlue, modifier = Modifier.size(18.dp))
+            Text(
+                activePath ?: stringResource(R.string.host_workspace_pill_default),
+                style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f),
+            )
+            if (activePath != null) Icon(Icons.Filled.Check, contentDescription = null, tint = HostAccentBlue, modifier = Modifier.size(18.dp))
         }
     }
 
@@ -130,16 +139,39 @@ private fun HostDirectoryTab(
                     Text(stringResource(R.string.host_workspace_custom_path), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                 }
                 AnimatedVisibility(visible = showCustomPath) {
-                    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(customDraft, { customDraft = it }, singleLine = true, enabled = !switching,
-                            placeholder = { Text(stringResource(R.string.host_workspace_custom_path_placeholder)) }, modifier = Modifier.fillMaxWidth().testTag("host.sheet.custom_path_input"))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            NolaActionButton({ customDraft.trim().takeIf { it.isNotEmpty() }?.let(onSelectWorkspace) }, enabled = !switching && customDraft.trim().isNotEmpty(), modifier = Modifier.testTag("host.sheet.custom_path_apply")) {
-                                if (switching) { CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = LocalContentColor.current); Spacer(Modifier.width(6.dp)) }
-                                Text(stringResource(R.string.host_workspace_apply_path))
+                    val pathField = remember { BringIntoViewRequester() }
+                    var focused by remember { mutableStateOf(false) }
+                    val ime = WindowInsets.ime
+                    val density = LocalDensity.current
+                    LaunchedEffect(focused, ime, density) {
+                        if (!focused) return@LaunchedEffect
+                        // Keep the entire field and its action visible as the IME resizes the sheet.
+                        snapshotFlow { ime.getBottom(density) }.collectLatest { bottom ->
+                            if (bottom > 0) {
+                                withFrameNanos { }
+                                pathField.bringIntoView()
                             }
                         }
                     }
+                    OutlinedTextField(
+                        value = customDraft, onValueChange = { customDraft = it },
+                        singleLine = true, enabled = !switching, shape = RoundedCornerShape(14.dp),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrectEnabled = false),
+                        placeholder = { Text(stringResource(R.string.host_workspace_custom_path_placeholder)) },
+                        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                            .bringIntoViewRequester(pathField).onFocusChanged { focused = it.isFocused }
+                            .testTag("host.sheet.custom_path_input"),
+                        trailingIcon = {
+                            FilledIconButton(
+                                onClick = { customDraft.trim().takeIf { it.isNotEmpty() }?.let(onSelectWorkspace) },
+                                modifier = Modifier.testTag("host.sheet.custom_path_apply"),
+                                enabled = !switching && customDraft.isNotBlank(),
+                            ) {
+                                if (switching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                else Icon(Icons.Filled.Check, contentDescription = stringResource(R.string.host_workspace_apply_path))
+                            }
+                        },
+                    )
                 }
             }
         }
@@ -207,7 +239,7 @@ private fun HostDirectoryTab(
             }
         }
     }
-    Text(stringResource(R.string.host_workspace_scope_note), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+    if (onSelectWorkspace != null) Text(stringResource(R.string.host_workspace_scope_note), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
 }
 
 @Composable

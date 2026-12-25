@@ -10096,7 +10096,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "사용자 정의"
+            "value" : "사용자 지정"
           }
         },
         "ru" : {
@@ -10114,7 +10114,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "自定義"
+            "value" : "自訂"
           }
         }
       }
@@ -21612,7 +21612,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Reasoning"
+            "value" : "Denkprozess"
           }
         },
         "es" : {
@@ -26952,7 +26952,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Basculer"
+            "value" : "Changer"
           }
         },
         "ja" : {

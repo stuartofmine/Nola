@@ -14,12 +14,10 @@ import Foundation
 import CryptoKit
 import Security
 
-typealias WebAgentSSELineFramer = AppleSSELineFramer
-
 private func decodeLossyArray<Element: Decodable, Key: CodingKey>(_ type: Element.Type, from container: KeyedDecodingContainer<Key>, forKey key: Key) -> [Element] { AppleLossyDecoding.array(type, from: container, forKey: key) }
 private func decodeLossyStringArray<Key: CodingKey>(_ container: KeyedDecodingContainer<Key>, _ key: Key) -> [String]? { AppleLossyDecoding.stringArray(container, key) }
-private func decodeString<Key: CodingKey>(_ container: KeyedDecodingContainer<Key>, _ key: Key) -> String? { AppleLossyDecoding.string(container, key) }
-private func decodeFirstNonBlankString<Key: CodingKey>(_ container: KeyedDecodingContainer<Key>, _ keys: Key...) -> String? {
+nonisolated private func decodeString<Key: CodingKey>(_ container: KeyedDecodingContainer<Key>, _ key: Key) -> String? { AppleLossyDecoding.string(container, key) }
+nonisolated private func decodeFirstNonBlankString<Key: CodingKey>(_ container: KeyedDecodingContainer<Key>, _ keys: Key...) -> String? {
     for key in keys { if let v = AppleLossyDecoding.string(container, key), !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return v } }
     return nil
 }
@@ -726,6 +724,9 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             }
             return (data, loaded.response)
         }
+        if let byteLimit {
+            return try await AppleBoundedHTTP.read(request, session: endpoint().session, limit: byteLimit)
+        }
         return try await endpoint().session.data(for: request)
     }
 
@@ -734,8 +735,17 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             let loaded = try await streamLoader(request)
             try await consumeEvents(bytes: loaded.bytes, response: loaded.response, continuation: continuation)
         } else {
-            let (bytes, response) = try await endpoint().session.bytes(for: request)
-            try await consumeEvents(bytes: bytes, response: response, continuation: continuation)
+            let (stream, response) = try await AppleHTTPBodyStream.open(request, session: endpoint().session)
+            defer { stream.cancel() }
+            if !(200...299).contains(response.statusCode) {
+                if response.statusCode == 409 { throw IOSRunObservationTransportError.http(409) }
+                let body = try await stream.prefix(upTo: Self.errorResponseByteLimit)
+                try Self.validateHTTP(response: response, data: body)
+            }
+            try await AppleSSEFrameParser.consumeFrames(stream: stream) { raw in
+                if let event = try Self.parseSSEPayload(raw, token: config.token) { continuation.yield(event) }
+                return false
+            }
         }
     }
 
@@ -803,7 +813,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
 
     public static func updateConversationWorkspace(baseURL: URL, token: String, conversationId: String, workspaceRoot: String, pinnedCertificateSHA256: String? = nil) async throws -> (workspaceRoot: String, isScratch: Bool) {
         try await withEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256) {
-            try await AppleRemoteHostAPI.updateConversationWorkspace(endpoint: $0, conversationID: conversationId, workspaceRoot: workspaceRoot, timeout: 30)
+            try await AppleRemoteHostAPI.updateConversationWorkspace(endpoint: $0, conversationID: conversationId, workspaceRoot: workspaceRoot, requireResolvedNonEmpty: true, timeout: 30)
         }
     }
 
@@ -1021,7 +1031,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         let control: AgentCoreJSONValue = .object(["expected_host_id": .string(host),
             "operation_id": .string(operation), "attempt_id": .string(attempt)])
 
-        @Sendable func integer(_ value: AgentCoreJSONValue?) -> Int64? {
+        @Sendable nonisolated func integer(_ value: AgentCoreJSONValue?) -> Int64? {
             switch value {
             case .signedInteger(let value)?: return value
             case .unsignedInteger(let value)?: return Int64(exactly: value)
@@ -1029,11 +1039,11 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             default: return nil
             }
         }
-        @Sendable func fields(_ value: AgentCoreJSONValue) throws -> [String: AgentCoreJSONValue] {
+        @Sendable nonisolated func fields(_ value: AgentCoreJSONValue) throws -> [String: AgentCoreJSONValue] {
             guard case .object(let fields) = value else { throw IOSApplicationRuntimeError.rejected("Invalid auxiliary receipt") }
             return fields
         }
-        @Sendable func source(_ raw: AgentCoreJSONValue) throws -> (AgentCoreJSONValue, [String: AgentCoreJSONValue]) {
+        @Sendable nonisolated func source(_ raw: AgentCoreJSONValue) throws -> (AgentCoreJSONValue, [String: AgentCoreJSONValue]) {
             let envelope = try fields(raw)
             guard envelope["source_host_id"] == .string(host), envelope["operation_id"] == .string(operation),
                   envelope["attempt_id"] == .string(attempt), let receipt = envelope["receipt"] else {
@@ -1057,13 +1067,13 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             }
             return (receipt, configuration)
         }
-        @Sendable func record(_ raw: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
+        @Sendable nonisolated func record(_ raw: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
             let (receipt, _) = try source(raw)
             try observe(.object(["source_host_id": .string(host), "operation_id": .string(operation),
                 "attempt_id": .string(attempt), "receipt": receipt]))
             return receipt
         }
-        @Sendable func result(_ receipt: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
+        @Sendable nonisolated func result(_ receipt: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
             let receipt = try fields(receipt)
             let op = try fields(receipt["operation"] ?? .null)
             if op["state"] == .string("cancelled") { throw CancellationError() }
@@ -1441,23 +1451,20 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
     }
 
-    public func taskProjectionEvents(conversationId: String, afterCursor: UInt64) -> AsyncThrowingStream<WebAgentTaskProjectionEvent, Error> {
+    public func taskProjectionEvents(conversationId: String, afterCursor: UInt64, expectedSourceStoreEpoch: String? = nil) -> AsyncThrowingStream<WebAgentTaskProjectionEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     try Self.requireAllowedTransport(config.baseURL)
                     let ep = endpoint()
-                    let baseEventsURL = ep.url(path: "chat/conversations/\(conversationId)/tasks/events")
-                    var components = URLComponents(url: baseEventsURL, resolvingAgainstBaseURL: false)
-                    components?.queryItems = [
-                        URLQueryItem(name: "conversationId", value: conversationId),
-                        URLQueryItem(name: "afterCursor", value: String(afterCursor)),
-                        URLQueryItem(name: "timeoutMs", value: "25000"),
-                    ]
-                    let request = try AppleRemoteHostHTTP.makeRequest(url: components?.url ?? baseEventsURL, method: "GET", token: config.token, clientName: "nola-ios", timeout: 35, accept: "text/event-stream", clearAuthorizationHeader: true)
-                    let (bytes, response) = try await ep.session.bytes(for: request)
-                    if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) { throw IOSRunObservationTransportError.http(http.statusCode) }
-                    try await AppleSSEFrameParser.consumeFrames(bytes: bytes) { raw in
+                    let url = try AppleRemoteHostURL.taskEventsURL(baseURL: ep.baseURL, useMobilePrefix: ep.useMobilePrefix,
+                        conversationID: conversationId, afterCursor: afterCursor, hostID: config.expectedHostId,
+                        storeEpoch: expectedSourceStoreEpoch)
+                    let request = try AppleRemoteHostHTTP.makeRequest(url: url, method: "GET", token: config.token, clientName: "nola-ios", timeout: 35, accept: "text/event-stream", clearAuthorizationHeader: true)
+                    let (stream, response) = try await AppleHTTPBodyStream.open(request, session: ep.session)
+                    defer { stream.cancel() }
+                    if !(200...299).contains(response.statusCode) { throw IOSRunObservationTransportError.http(response.statusCode) }
+                    try await AppleSSEFrameParser.consumeFrames(stream: stream) { raw in
                         guard let decoded = try AppleSSEFrameParser.decodeJSONFrame(raw, token: config.token) else { return false }
                         if decoded["type"] as? String == "conversation_removed", decoded["conversationId"] as? String == conversationId { throw IOSRunObservationTransportError.http(404) }
                         if decoded["type"] as? String == "task_projection" { continuation.yield(try WebAgentTaskProjectionEvent.decode(decoded, conversationID: conversationId, after: afterCursor)) }
@@ -1496,22 +1503,21 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
     var observationClientID: String { config.clientId }
 
-    func conversationProgress(conversationID: String) async throws -> IOSInspectorProgressSnapshot {
+    func conversationProgress(conversationID: String, expectedSourceStoreEpoch: String? = nil) async throws -> IOSInspectorProgressSnapshot {
         guard let source = config.expectedHostId, !source.isEmpty else {
             throw IOSApplicationRuntimeError.rejected("Progress requires a paired Host")
         }
         let result: AgentCoreJSONValue = try await pairedGetRequest(
-            queryItems: [
-                URLQueryItem(name: "expected_host_id", value: source),
-                URLQueryItem(name: "conversation_id", value: conversationID),
-            ],
+            queryItems: AppleRemoteHostURL.progressQuery(hostID: source, conversationID: conversationID,
+                storeEpoch: expectedSourceStoreEpoch),
             path: "chat/conversations/\(conversationID)/progress",
             envelope: .sourceProjection
         )
-        var snapshot = try IOSInspectorProgressSnapshot.remote(result, sourceHostID: source, conversationID: conversationID)
+        var snapshot = try IOSInspectorProgressSnapshot.decode(result, sourceHostID: source, conversationID: conversationID)
         do {
             _ = try await AppleGoalControlOutbox.shared.reconcile(hostID: source, conversationID: conversationID,
-                appliedOperations: snapshot.facts?.goal_projection?.applied_operations ?? [:])
+                appliedOperations: snapshot.facts?.goal_projection?.applied_operations ?? [:],
+                expectedSourceStoreEpoch: expectedSourceStoreEpoch)
         } catch { snapshot.goalControlNotice = error.localizedDescription }
         snapshot.supportsGoalControl = true
         snapshot.pendingGoalControl = try await AppleGoalControlOutbox.shared.pending(hostID: source, conversationID: conversationID)
@@ -1519,10 +1525,14 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return snapshot
     }
 
-    func controlConversationGoal(conversationID: String, control: AppleGoalControl?, outbox: AppleGoalControlOutbox = .shared) async throws -> Bool {
+    func controlConversationGoal(conversationID: String, control: AppleGoalControl?, expectedSourceStoreEpoch: String? = nil,
+        outbox: AppleGoalControlOutbox = .shared) async throws -> Bool {
         guard let source = config.expectedHostId, !source.isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
         let intent: AppleGoalControlIntent
-        if let control { intent = AppleGoalControlIntent(hostID: source, conversationID: conversationID, control: control) }
+        if let control {
+            intent = AppleGoalControlIntent(hostID: source, conversationID: conversationID, control: control,
+                expectedSourceStoreEpoch: expectedSourceStoreEpoch)
+        }
         else {
             guard let saved = try await outbox.pending(hostID: source, conversationID: conversationID) else {
                 throw AppleGoalControlOutbox.Failure.invalidIntent
@@ -1531,7 +1541,8 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
         return try await outbox.submit(intent) { [self] saved in
             guard saved.expected_host_id == source, saved.conversation_id == conversationID else { throw IOSApplicationRuntimeError.invalidResponse }
-            return try await pairedReadRequest(saved, path: "chat/conversations/\(conversationID)/goal", envelope: .goalControl,
+            return try await pairedReadRequest(saved.bound(to: expectedSourceStoreEpoch),
+                path: "chat/conversations/\(conversationID)/goal", envelope: .goalControl,
                 acceptedStatusCodes: [200, 202, 409])
         }
     }
@@ -1904,13 +1915,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         _ request: URLRequest, source: String, envelope responseEnvelope: PairedReadEnvelope,
         responseByteLimit: Int, acceptedStatusCodes: Set<Int>?
     ) async throws -> Result {
-        func collect<Bytes: AsyncSequence>(_ bytes: Bytes, response: URLResponse) async throws -> Result where Bytes.Element == UInt8, Bytes.AsyncIterator: SendableMetatype {
-            var data = Data()
-            var iterator = bytes.makeAsyncIterator()
-            while let byte = try await IOSHTTPByteIterator.next(&iterator) {
-                guard data.count < responseByteLimit else { throw IOSApplicationRuntimeError.rejected("Paired response exceeds budget") }
-                data.append(byte)
-            }
+        func decode(_ data: Data, response: URLResponse) throws -> Result {
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 200
             if let http = response as? HTTPURLResponse,
                !(acceptedStatusCodes?.contains(http.statusCode) ?? (200...299).contains(http.statusCode)) {
@@ -1931,10 +1936,11 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
         if let streamLoader {
             let loaded = try await streamLoader(request)
-            return try await collect(loaded.bytes, response: loaded.response)
+            let data = try await AppleRemoteHostHTTP.collectBoundedBytes(loaded.bytes, limit: responseByteLimit)
+            return try decode(data, response: loaded.response)
         }
-        let (bytes, response) = try await endpoint().session.bytes(for: request)
-        return try await collect(bytes, response: response)
+        let (data, response) = try await AppleBoundedHTTP.read(request, session: endpoint().session, limit: responseByteLimit)
+        return try decode(data, response: response)
     }
 
     func prepareStandaloneSubmission(_ original: [String: Any], previous: IOSRemoteSubmissionIdentity? = nil) async throws
@@ -2024,28 +2030,11 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             }
             try Self.validateHTTP(response: http, data: body)
         }
-        var dataLines: [String] = []
-        var lineFramer = AppleSSELineFramer()
-        func flushFrame() throws -> Bool {
-            defer { dataLines.removeAll(keepingCapacity: true) }
-            guard let raw = AppleSSEFrameParser.framePayload(from: dataLines) else { return false }
+        try await AppleSSEFrameParser.consumeFrames(bytes: bytes) { raw in
             if raw == "[DONE]" { return true }
             if let event = try Self.parseSSEPayload(raw, token: config.token) { continuation.yield(event) }
             return false
         }
-        func consumeLine(_ line: String) throws -> Bool {
-            try Task.checkCancellation()
-            if line.trimmingCharacters(in: .newlines).isEmpty { return try flushFrame() }
-            if let value = AppleSSEFrameParser.dataLineValue(line) { dataLines.append(value) }
-            return false
-        }
-        var reachedDone = false
-        var iterator = bytes.makeAsyncIterator()
-        while let byte = try await IOSHTTPByteIterator.next(&iterator) {
-            if let line = lineFramer.append(byte), try consumeLine(line) { reachedDone = true; break }
-        }
-        if !reachedDone, let line = lineFramer.finish() { reachedDone = try consumeLine(line) }
-        if !reachedDone, !dataLines.isEmpty { _ = try flushFrame() }
     }
 
     private static func isLoopbackHost(_ host: String) -> Bool {
@@ -2438,11 +2427,31 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         Config.normalizedFingerprint(pinnedCertificateSHA256).map(pinnedSessionCache.session(for:)) ?? NolaTailcatTransport.session
     }
 
+    private static let publicPreviewSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration)
+    }()
+
+    nonisolated static let maxPreviewBytes = 50 * 1024 * 1024
+
     public static func fetchHostResource(from url: URL, token: String? = nil, pinnedCertificateSHA256: String? = nil) async throws -> Data {
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"; request.timeoutInterval = 20; request.setValue("*/*", forHTTPHeaderField: "Accept")
-        if let trimmedToken = token?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedToken.isEmpty { applyMobileAuth(to: &request, token: trimmedToken) }
-        let (data, response) = try await makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256)).data(for: request)
+        guard url.host != nil, url.user == nil, url.password == nil else { throw URLError(.badURL) }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.setValue("*/*", forHTTPHeaderField: "Accept")
+        request.httpShouldHandleCookies = false
+        let session: URLSession
+        if let token = token?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+            try requireAllowedTransport(url)
+            applyMobileAuth(to: &request, token: token)
+            session = makeURLSession(pinnedCertificateSHA256: pinnedCertificateSHA256)
+        } else {
+            guard url.scheme?.lowercased() == "https" else { throw URLError(.unsupportedURL) }
+            session = publicPreviewSession
+        }
+        let (data, response) = try await AppleBoundedHTTP.read(request, session: session, limit: maxPreviewBytes, errorLimit: 64 * 1024)
         try validateHTTP(response: response, data: data)
         return data
     }

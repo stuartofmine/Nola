@@ -57,7 +57,7 @@ impl ToolHandler for DispatchExternalWorkTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "dispatch_external_work".into(),
-                description: "Dispatch one or more tasks across Nola built-in models, saved Experts (expert_id), or external CLI agents (codex, claude_code, antigravity, opencode, dsh) with DAG depends_on, owned_paths conflict protection, and automatic Git worktree isolation for write tasks.".into(),
+                description: "Dispatch one or more tasks across Nola built-in models, saved Experts (expert_id), or external CLI agents (codex, claude_code, antigravity, opencode, dsh) with DAG depends_on, owned_paths conflict protection, and automatic Git worktree isolation for write tasks. This returns an orch_ ID. For paired worker nodes or target_os constraints use verify_work instead.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {

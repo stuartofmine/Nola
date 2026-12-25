@@ -149,7 +149,15 @@ nonisolated protocol ConversationGenerationOverrideStore: AnyObject {
     func setGenerationOverride(conversationId: UUID, modelKey: String, override: IOSConversationGenerationOverride, expectedBaseline: IOSConversationGenerationOverride) throws
 }
 
-nonisolated protocol ConfiguredConversationCreationStore: AnyObject {
+nonisolated struct IOSHostBotBinding: Sendable {
+    let conversationID: UUID
+    let identity: AppleBotReplyIdentity
+    let permission: IOSPermissionMode
+    let modelOverride: String?
+}
+
+nonisolated protocol ConfiguredConversationCreationStore: AnyObject, Sendable {
+    func attachHostBot(_ binding: IOSHostBotBinding, model: ModelInfo, parameters: ModelParameters, recovering: Bool) throws
     func createConfiguredConversation(title: String?, language: String?, model: ModelInfo, parameters: ModelParameters) throws -> Conversation
     func selectConversationModel(conversationID: UUID, model: ModelInfo, initialParameters: ModelParameters) throws
 }
@@ -190,12 +198,48 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
     }
 
     func createConfiguredConversation(title: String?, language: String?, model: ModelInfo, parameters: ModelParameters) throws -> Conversation {
+        try createConfiguredConversation(title: title, language: language, model: model, parameters: parameters, hostBot: nil)
+    }
+
+    func attachHostBot(_ binding: IOSHostBotBinding, model: ModelInfo, parameters: ModelParameters, recovering: Bool = false) throws {
+        guard model.isWebBackend else { throw AppleRemoteHostClientError.invalidURL }
+        // A local insert may already have committed before a failed read-back.
+        // Only a retry with the same remote receipt may reuse it. Never rewrite
+        // the existing conversation or borrow a matching UUID from another host.
+        if recovering, try queue.sync(execute: {
+            guard let header = try applicationRuntime.loadConversationHeader(id: binding.conversationID.uuidString)
+            else { return false }
+            let fields = try IOSConversationSettingsObject.decode(header.settingsJSON)
+            let expected = try hostBinding(model)
+            guard (fields["botId"] as? String) == binding.identity.id,
+                  let stored = fields["executionHostBinding"] as? [String: Any],
+                  NSDictionary(dictionary: stored).isEqual(to: expected) else {
+                throw URLError(.badServerResponse)
+            }
+            return true
+        }) { return }
+        _ = try createConfiguredConversation(title: binding.identity.name, language: nil, model: model,
+                                             parameters: parameters, hostBot: binding)
+    }
+
+    private func createConfiguredConversation(title: String?, language: String?, model: ModelInfo,
+                                              parameters: ModelParameters, hostBot: IOSHostBotBinding?) throws -> Conversation {
         try queue.sync {
             let now = Date()
-            var conversation = Conversation(title: title, createdAt: now, lastActiveAt: now, language: language, persistenceEnabled: true)
+            var conversation = Conversation(id: hostBot?.conversationID ?? UUID(), title: title, createdAt: now,
+                                            lastActiveAt: now, language: language, persistenceEnabled: true,
+                                            permissionMode: hostBot?.permission ?? .workspaceAuto)
             conversation.selectedModelInfo = model.redactedForPersistence
             let key = IOSConversationGenerationOverride.modelKey(for: model)
             var fields = try IOSConversationSettingsObject.decode(ConversationParameterSnapshot.updating(settingsJSON(conversation), modelKey: key, parameters: parameters))
+            if let hostBot {
+                fields["botId"] = hostBot.identity.id
+                fields["botName"] = hostBot.identity.name
+                fields["botAvatarColor"] = hostBot.identity.avatarColor
+                fields["botAvatarImage"] = hostBot.identity.avatarImage
+                fields["botModelOverride"] = hostBot.modelOverride
+                fields["permissionProfile"] = hostBot.permission.rawValue
+            }
             if model.isWebBackend { fields["executionHostBinding"] = try hostBinding(model) }
             else { try validateModel(model); fields["modelSelectionID"] = key }
             let json = String(decoding: try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]), as: UTF8.self)
@@ -486,8 +530,10 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 
     private func settingsJSON(_ conversation: Conversation, existingJSON: String? = nil) throws -> String {
         var settings = conversation
-        let canonicalIDs = Set(try applicationRuntime.listDataSources().map(\.id))
-        settings.dataSourceOverrides = settings.dataSourceOverrides.filter { !canonicalIDs.contains($0.key) }
+        if !settings.dataSourceOverrides.isEmpty {
+            let canonicalIDs = Set(try applicationRuntime.listDataSources().map(\.id))
+            settings.dataSourceOverrides = settings.dataSourceOverrides.filter { !canonicalIDs.contains($0.key) }
+        }
         let encoded = try AppleJSONCodec.iso8601Encoder.encode(IOSConversationSettings(settings))
         var merged = try IOSConversationSettingsObject.decode(existingJSON)
         for key in IOSConversationSettings.ownedKeys { merged.removeValue(forKey: key) }

@@ -365,27 +365,54 @@ pub fn parse_applied_config_json(clean_json: &str) -> Result<AppliedConfig, Stri
     Ok(cfg)
 }
 
-pub(crate) fn save_applied_config_raw(store: &Store, cfg: &AppliedConfig) -> Result<(), String> {
-    let val = prepare_applied_config(store, cfg)?;
-    store.set_kv(KV_APPLIED_CONFIG, &val).map_err(|e| e.to_string())
-}
-
 pub fn save_applied_config(store: &Store, cfg: &AppliedConfig) -> Result<(), String> {
-    save_applied_config_raw(store, cfg)?;
-    sync_subagent_routing_setting(store, &cfg.llm);
-    sync_image_model_setting(store, &cfg.llm);
+    let vault = open_vault_for_store(store)?;
+    store.with_write_tx(|tx| {
+        sync_model_slot(tx, PRODUCT_SETTING_SUBAGENT_ROUTING, &cfg.llm)?;
+        sync_model_slot(tx, PRODUCT_SETTING_IMAGE_MODEL, &cfg.llm)?;
+        let saved = prepare_config_with_vault(&vault, cfg).map_err(nola_store::StoreError::Other)?;
+        tx.set_kv(KV_APPLIED_CONFIG, &saved)
+    }).map_err(|e| e.to_string())?;
+    crate::web_api::invalidate_read_caches(store.instance_id());
     Ok(())
 }
 
-pub(crate) fn prepare_applied_config(store: &Store, cfg: &AppliedConfig) -> Result<Value, String> {
-    let vault = open_vault_for_store(store)?;
-    prepare_config_with_vault(&vault, cfg)
+pub(crate) fn prepare_config_with_vault(vault: &Vault, cfg: &AppliedConfig) -> Result<Value, String> {
+    prepare_model_edit(vault, cfg, None, None)
 }
 
-pub(crate) fn prepare_config_with_vault(vault: &Vault, cfg: &AppliedConfig) -> Result<Value, String> {
+/// A hydrated config contains resolved secrets, including other accounts' keys.
+/// An edit of one endpoint may write its own credential only. On first import
+/// there is no persisted configuration yet, so materialize the file as usual.
+pub(crate) fn prepare_model_edit(
+    vault: &Vault, cfg: &AppliedConfig, before: Option<&Value>, changed_key: Option<&str>,
+) -> Result<Value, String> {
     validate_config(cfg)?;
     let mut persisted = cfg.clone();
+    let old = before.map(|raw| serde_json::from_value::<AppliedConfig>(raw.clone()))
+        .transpose().map_err(|_| "invalid stored model configuration".to_owned())?;
+    let prior: std::collections::HashMap<_, _> = old.iter().flat_map(|c| &c.llm.connections)
+        .map(|conn| (conn.id.as_str(), conn)).collect();
     for conn in &mut persisted.llm.connections {
+        if old.is_some() && changed_key != Some(conn.id.as_str()) {
+            let source = prior.get(conn.id.as_str());
+            if source.is_none_or(|existing| !existing.matches_endpoint(&conn.endpoint))
+                && vault.get_secret(&vault_secret_key(&conn.id)).map_err(|e| e.to_string())?.is_some()
+            {
+                return Err("invalid_credential_binding".to_owned());
+            }
+            // The stored value is either an env: reference or null. Never copy
+            // the resolved runtime credential back into the settings record.
+            conn.api_key = source.and_then(|old| old.api_key.clone()).filter(|v| v.starts_with("env:"));
+        }
+    }
+    if old.is_some() {
+        for fb in persisted.fallbacks.iter_mut().chain(persisted.connection_extras.values_mut().flat_map(|e| &mut e.fallbacks)) {
+            fb.api_key = fb.api_key.take().filter(|v| v.starts_with("env:"));
+        }
+    }
+    for conn in &mut persisted.llm.connections {
+        if old.is_some() && changed_key != Some(conn.id.as_str()) { continue; }
         let key_name = vault_secret_key(&conn.id);
         let has_cred_ref = persisted.connection_extras.get(&conn.id)
             .and_then(|e| e.credential_ref.as_deref()).is_some_and(|s| !s.trim().is_empty());
@@ -399,7 +426,7 @@ pub(crate) fn prepare_config_with_vault(vault: &Vault, cfg: &AppliedConfig) -> R
             }
             Some(raw) if raw.starts_with("env:") => {}
             _ => {
-                if !has_cred_ref { let _ = vault.delete_secret(&key_name); }
+                if !has_cred_ref { vault.delete_secret(&key_name).map_err(|e| e.to_string())?; }
                 conn.api_key = None;
             }
         }
@@ -578,42 +605,38 @@ fn extract_product_setting_value(raw: &Value) -> Option<Value> {
     }
 }
 
-fn write_product_setting_envelope(store: &Store, key: &str, existing: Option<&Value>, val: Value) {
-    let stored_rev = match existing {
-        Some(v) if v.bool_any(&["__nola_setting"]) == Some(true) => v.u64_any(&["revision"]).unwrap_or(0),
-        Some(_) => 1,
-        None => 0,
+pub(crate) fn product_setting_envelope(
+    key: &str, existing: Option<&Value>, val: Value,
+) -> Result<Value, nola_store::StoreError> {
+    let revision = nola_store::db::next_product_setting_revision(existing)?;
+    Ok(json!({
+        "__nola_setting": true, "key": key, "value": val, "value_json": val.to_string(),
+        "revision": revision, "updated_at_ms": nola_types::now_ms(),
+    }))
+}
+
+fn sync_model_slot(tx: &nola_store::StoreTx<'_>, key: &str, llm: &LlmSection) -> Result<(), nola_store::StoreError> {
+    let name = format!("product_setting:{key}");
+    let existing = tx.get_kv(&name)?;
+    let val = if key == PRODUCT_SETTING_SUBAGENT_ROUTING {
+        subagent_routing_setting_value(llm)
+    } else {
+        image_model_setting_value(llm)
     };
-    let val_json_str = serde_json::to_string(&val).unwrap_or_else(|_| "{}".into());
-    let _ = store.set_kv(&format!("product_setting:{key}"), &json!({
-        "__nola_setting": true, "key": key, "value": val, "value_json": val_json_str,
-        "revision": stored_rev.saturating_add(1), "updated_at_ms": nola_types::now_ms(),
-    }));
+    if existing.as_ref().is_some_and(|raw| extract_product_setting_value(raw).as_ref() == Some(&val))
+        || (existing.is_none() && val.as_object().is_some_and(|obj| obj.values().all(Value::is_null)))
+    {
+        return Ok(());
+    }
+    tx.set_kv(&name, &product_setting_envelope(key, existing.as_ref(), val)?)
 }
 
 pub fn sync_subagent_routing_setting(store: &Store, llm: &LlmSection) {
-    let existing = store.get_kv(&format!("product_setting:{PRODUCT_SETTING_SUBAGENT_ROUTING}")).ok().flatten();
-    let val = subagent_routing_setting_value(llm);
-    if existing.as_ref().is_some_and(|raw| extract_product_setting_value(raw).as_ref() == Some(&val))
-        || (existing.is_none() && llm.default_subagent_model.is_none() && llm.fast_model.is_none() && llm.strong_model.is_none())
-    {
-        return;
-    }
-    write_product_setting_envelope(store, PRODUCT_SETTING_SUBAGENT_ROUTING, existing.as_ref(), val);
+    let _ = store.with_write_tx(|tx| sync_model_slot(tx, PRODUCT_SETTING_SUBAGENT_ROUTING, llm));
 }
 
 pub fn sync_image_model_setting(store: &Store, llm: &LlmSection) {
-    let existing = store.get_kv(&format!("product_setting:{PRODUCT_SETTING_IMAGE_MODEL}")).ok().flatten();
-    if let Some(ref raw) = existing {
-        if let Some(cur_val) = extract_product_setting_value(raw) {
-            let mut probe = LlmSection::default();
-            apply_image_model_value(&cur_val, &mut probe);
-            if probe.default_image_model == llm.default_image_model { return; }
-        }
-    } else if llm.default_image_model.is_none() {
-        return;
-    }
-    write_product_setting_envelope(store, PRODUCT_SETTING_IMAGE_MODEL, existing.as_ref(), image_model_setting_value(llm));
+    let _ = store.with_write_tx(|tx| sync_model_slot(tx, PRODUCT_SETTING_IMAGE_MODEL, llm));
 }
 
 fn load_discovered_or_default_config(store: &Store) -> AppliedConfig {
@@ -640,11 +663,17 @@ pub fn load_applied_config(store: &Store) -> AppliedConfig {
     if let Ok(Some(raw)) = store.get_kv(&format!("product_setting:{PRODUCT_SETTING_SUBAGENT_ROUTING}")) {
         if let Some(Value::Object(obj)) = extract_product_setting_value(&raw) {
             apply_subagent_routing_object(&obj, &mut cfg.llm);
+        } else if raw["__nola_setting"] == true && raw["deleted"] == true {
+            cfg.llm.default_subagent_model = None;
+            cfg.llm.fast_model = None;
+            cfg.llm.strong_model = None;
         }
     }
     if let Ok(Some(raw)) = store.get_kv(&format!("product_setting:{PRODUCT_SETTING_IMAGE_MODEL}")) {
         if let Some(val) = extract_product_setting_value(&raw) {
             apply_image_model_value(&val, &mut cfg.llm);
+        } else if raw["__nola_setting"] == true && raw["deleted"] == true {
+            cfg.llm.default_image_model = None;
         }
     }
     cfg
@@ -679,21 +708,29 @@ pub fn connection_has_api_key(conn: &ConnectionConfig) -> bool {
     resolve_connection_api_key(conn).is_some()
 }
 
-impl LlmSection {
+impl AppliedConfig {
     pub(crate) fn edit_connection(
         &mut self, id: &str, endpoint: Option<String>, protocol: Option<String>,
         model: Option<&str>, key: Option<String>, clear_key: bool,
     ) -> Result<&mut ConnectionConfig, &'static str> {
-        let index = self.connections.iter().position(|c| c.id == id).unwrap_or(self.connections.len());
-        if index == self.connections.len() {
-            if endpoint.is_none() { return Err("--endpoint is required when creating a new connection"); }
-            self.connections.push(ConnectionConfig { id: id.to_owned(), ..Default::default() });
+        let key = key.filter(|v| !v.trim().is_empty());
+        let connections = &mut self.llm.connections;
+        let index = connections.iter().position(|c| c.id == id).unwrap_or(connections.len());
+        if index == connections.len() {
+            if endpoint.is_none() { return Err("missing_endpoint"); }
+            connections.push(ConnectionConfig { id: id.to_owned(), ..Default::default() });
         }
-        let conn = &mut self.connections[index];
-        if let Some(url) = endpoint { conn.endpoint = url; }
+        let conn = &mut connections[index];
+        if let Some(url) = endpoint {
+            conn.validate_endpoint_edit(&url, self.connection_extras.get(id), clear_key || key.is_some())?;
+            conn.endpoint = url;
+        }
         if protocol.is_some() { conn.protocol = protocol; }
-        if clear_key { conn.api_key = None; }
-        else if let Some(v) = key.filter(|s| !s.trim().is_empty()) { conn.api_key = Some(v); }
+        if clear_key || key.is_some() {
+            conn.api_key = if clear_key { None } else { key };
+            conn.api_key_env = None;
+            if let Some(extras) = self.connection_extras.get_mut(id) { extras.credential_ref = None; }
+        }
         if let Some(mid) = model.filter(|id| !conn.models.iter().any(|m| m.id == *id)) {
             conn.models.push(ModelEntry { id: mid.to_owned(), ..Default::default() });
         }
@@ -752,6 +789,25 @@ impl ConnectionConfig {
             prompt_cache_key: Some(format!("nola-v2-{}", self.id)),
             headers: self.headers.clone(),
         }
+    }
+
+    pub(crate) fn credential_is_bound(&self, extras: Option<&ConnectionExtras>) -> bool {
+        // A process that cannot resolve a vault reference or env var must still
+        // respect its binding. Another client may be able to use it later.
+        [self.api_key.as_deref(), self.api_key_env.as_deref(), extras.and_then(|e| e.credential_ref.as_deref())]
+            .into_iter().flatten().any(|s| !s.trim().is_empty())
+    }
+
+    pub(crate) fn validate_endpoint_edit(
+        &self, endpoint: &str, extras: Option<&ConnectionExtras>, replaces_key: bool,
+    ) -> Result<(), &'static str> {
+        if self.matches_endpoint(endpoint) { return Ok(()); }
+        // Custom headers can contain their own credentials. No editor that
+        // only replaces an API key can authorize forwarding those headers.
+        if !self.headers.is_empty() || (!replaces_key && self.credential_is_bound(extras)) {
+            return Err("invalid_credential_binding");
+        }
+        Ok(())
     }
 
     fn matches_endpoint(&self, endpoint: &str) -> bool {

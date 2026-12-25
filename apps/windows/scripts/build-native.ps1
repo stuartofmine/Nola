@@ -20,10 +20,12 @@ $RepoRoot = Split-Path -Parent (Split-Path -Parent $WindowsRoot)
 $RustTarget = if ($Architecture -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
 $CMakeArchitecture = if ($Architecture -eq "arm64") { "ARM64" } else { "x64" }
 
+# Keep native switches inside an array. Windows PowerShell 5.1 otherwise
+# binds tar's -C as an abbreviation of -Command before the process starts.
 function Invoke-Checked {
     param(
         [Parameter(Mandatory = $true)][string]$Command,
-        [Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments
+        [Parameter(Mandatory = $true)][string[]]$Arguments
     )
     & $Command @Arguments
     if ($LASTEXITCODE -ne 0) {
@@ -32,8 +34,11 @@ function Invoke-Checked {
 }
 
 Write-Host "Building Nola Rust runtime for $RustTarget..."
-Invoke-Checked rustup target add $RustTarget
-Invoke-Checked cargo build --manifest-path (Join-Path $RepoRoot "Cargo.toml") -p nola-app --bin nola --release --target $RustTarget
+Invoke-Checked -Command rustup -Arguments @("target", "add", $RustTarget)
+Invoke-Checked -Command cargo -Arguments @(
+    "build", "--manifest-path", (Join-Path $RepoRoot "Cargo.toml"),
+    "-p", "nola-app", "--bin", "nola", "--release", "--target", $RustTarget
+)
 $CargoMetadata = (& cargo metadata --manifest-path (Join-Path $RepoRoot "Cargo.toml") --no-deps --format-version 1 | ConvertFrom-Json)
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace([string]$CargoMetadata.target_directory)) {
     throw "Could not resolve the Cargo workspace target directory"
@@ -66,10 +71,16 @@ if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash -ne $NativeLock.
 $TempSource = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $TempSource | Out-Null
 try {
-    Invoke-Checked tar.exe -xzf $Archive -C $TempSource "sandbox-runtime-$Revision/vendor/srt-win-src" "sandbox-runtime-$Revision/LICENSE"
+    Invoke-Checked -Command tar.exe -Arguments @(
+        "-xzf", $Archive, "-C", $TempSource,
+        "sandbox-runtime-$Revision/vendor/srt-win-src", "sandbox-runtime-$Revision/LICENSE"
+    )
     $SourceRoot = Join-Path $TempSource "sandbox-runtime-$Revision"
     $Manifest = Join-Path $SourceRoot "vendor\srt-win-src\Cargo.toml"
-    Invoke-Checked cargo build --locked --manifest-path $Manifest --target-dir $SandboxCache --release --target $RustTarget --bin srt-win
+    Invoke-Checked -Command cargo -Arguments @(
+        "build", "--locked", "--manifest-path", $Manifest, "--target-dir", $SandboxCache,
+        "--release", "--target", $RustTarget, "--bin", "srt-win"
+    )
     $env:NOLA_SRT_WIN_PATH = Join-Path $SandboxCache "$RustTarget\release\srt-win.exe"
     $env:NOLA_SRT_LICENSE = Join-Path $SandboxCache "sandbox-runtime.txt"
     Copy-Item -LiteralPath (Join-Path $SourceRoot "LICENSE") -Destination $env:NOLA_SRT_LICENSE -Force
@@ -80,7 +91,7 @@ try {
 if (-not $BundleLlama) {
     Remove-Item Env:NOLA_LLAMA_SERVER, Env:NOLA_LLAMA_CPP_SOURCE, Env:NOLA_LLAMA_BACKEND, Env:NOLA_LLAMA_COMMIT -ErrorAction SilentlyContinue
     Write-Host "Skipping build-time llama.cpp bundling (on-demand runtime mode). Pass -BundleLlama to embed llama.cpp."
-    Invoke-Checked node (Join-Path $PSScriptRoot "stage-native.mjs") --arch $Architecture
+    Invoke-Checked -Command node -Arguments @((Join-Path $PSScriptRoot "stage-native.mjs"), "--arch", $Architecture)
     Write-Host "Native runtime staged for Tauri packaging (lean on-demand mode)."
     exit 0
 }
@@ -102,7 +113,7 @@ if (-not (Test-Path (Join-Path $LlamaSource "CMakeLists.txt"))) {
     }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $LlamaSource) | Out-Null
     Write-Host "Fetching the pinned llama.cpp release $LlamaVersion for the build cache..."
-    Invoke-Checked git clone --branch $LlamaVersion --depth 1 $LlamaRepository $LlamaSource
+    Invoke-Checked -Command git -Arguments @("clone", "--branch", $LlamaVersion, "--depth", "1", $LlamaRepository, $LlamaSource)
 }
 
 $ResolvedLlamaCommit = (& git -C $LlamaSource rev-parse HEAD).Trim()
@@ -142,7 +153,11 @@ if ($Backend -eq "cuda" -and [string]::IsNullOrWhiteSpace($ConfiguredLlamaSource
         if (!(Test-Path -LiteralPath $zip) -or
             (Get-Sha256Hex -Path $zip) -ne $expectedSha) {
             $partial = "$zip.part"
-            Invoke-Checked curl.exe --proto "=https" --fail --location --retry 3 --connect-timeout 20 --max-time 600 --output $partial "$base/releases/download/$LlamaVersion/$($archive.name)"
+            Invoke-Checked -Command curl.exe -Arguments @(
+                "--proto", "=https", "--fail", "--location", "--retry", "3",
+                "--connect-timeout", "20", "--max-time", "600", "--output", $partial,
+                "$base/releases/download/$LlamaVersion/$($archive.name)"
+            )
             $actualSha = Get-Sha256Hex -Path $partial
             if ($actualSha -ne $expectedSha) {
                 throw "Upstream CUDA archive SHA-256 mismatch: $($archive.name) (expected $expectedSha, got $actualSha)"
@@ -178,8 +193,10 @@ if ($Backend -eq "cuda" -and [string]::IsNullOrWhiteSpace($ConfiguredLlamaSource
     }
 
     Write-Host "Building llama.cpp $LlamaVersion ($Architecture/$Backend)..."
-    Invoke-Checked cmake @ConfigureArguments
-    Invoke-Checked cmake --build $LlamaBuild --config Release --target llama-server --parallel
+    Invoke-Checked -Command cmake -Arguments $ConfigureArguments
+    Invoke-Checked -Command cmake -Arguments @(
+        "--build", $LlamaBuild, "--config", "Release", "--target", "llama-server", "--parallel"
+    )
 
     $LlamaServer = Get-ChildItem -Path $LlamaBuild -Filter "llama-server.exe" -File -Recurse |
         Sort-Object LastWriteTimeUtc -Descending |
@@ -195,5 +212,5 @@ $env:NOLA_LLAMA_CPP_SOURCE = $LlamaSource
 $env:NOLA_LLAMA_BACKEND = $Backend
 $env:NOLA_LLAMA_COMMIT = $ResolvedLlamaCommit
 
-Invoke-Checked node (Join-Path $PSScriptRoot "stage-native.mjs") --arch $Architecture
+Invoke-Checked -Command node -Arguments @((Join-Path $PSScriptRoot "stage-native.mjs"), "--arch", $Architecture)
 Write-Host "Native runtime staged for Tauri packaging."

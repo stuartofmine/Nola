@@ -21,7 +21,16 @@ struct SettingsView: View {
     @AppStorage("enableStepReminders") private var enableStepReminders = true
     @AppStorage("aggregateCalendarNotifications") private var aggregateCalendarNotifications = true
     @AppStorage("notificationFrequency") private var notificationFrequency = "daily"
-    @AppStorage(IOSConversationOrganizationStore.autoArchiveDaysKey) private var conversationAutoArchiveDays = 7
+    @State private var archiveSaveFailed = false
+    private var archiveDays: ApplePreferenceControl<Int> { container.archiveDaysControl }
+    private var archiveSelection: Binding<Int> {
+        archiveDays.binding(in: container.applicationRuntime) { saved in
+            archiveSaveFailed = !saved
+            if saved {
+                UserDefaults.standard.set(archiveDays.value, forKey: IOSConversationOrganizationStore.autoArchiveDaysKey)
+            }
+        }
+    }
 
     var body: some View {
         Group {
@@ -36,19 +45,12 @@ struct SettingsView: View {
                 content
             }
         }
-        .task {
-            let runtime = container.applicationRuntime
-            let synced = await Task.detached { IOSConversationOrganizationStore.syncFromCore(runtime: runtime) }.value
-            if let coreDays = synced.autoArchiveDays, conversationAutoArchiveDays != coreDays { conversationAutoArchiveDays = coreDays }
-            await refreshNotificationAuthorization()
-        }
-        .onChange(of: conversationAutoArchiveDays) { _, days in
-            let runtime = container.applicationRuntime
-            Task.detached { IOSConversationOrganizationStore.persistAutoArchiveDays(days, runtime: runtime) }
-        }
+        .task { await archiveDays.refresh(from: container.applicationRuntime) }
+        .task { await refreshNotificationAuthorization() }
         .onChange(of: enableNotifications) { _, enabled in Task { await updateNotificationPreference(enabled: enabled) } }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
+            Task { await archiveDays.refresh(from: container.applicationRuntime) }
             Task { await refreshNotificationAuthorization(returningToApp: true) }
         }
     }
@@ -190,8 +192,8 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     VStack(spacing: 0) {
-                        aboutRow(icon: Image(systemName: "link"), title: Text("GitHub")) {
-                            Link("stuartofmine/Nola", destination: URL(string: "https://github.com/stuartofmine/Nola")!).font(.subheadline)
+                        aboutRow(icon: Image(systemName: "link"), title: Text(verbatim: "GitHub")) {
+                            Link(destination: URL(string: "https://github.com/stuartofmine/Nola")!) { Text(verbatim: "stuartofmine/Nola") }.font(.subheadline)
                         }
                         Divider().padding(.leading, 34)
                         aboutRow(icon: Image(systemName: "iphone"), title: Text(NSLocalizedString("settings.about.platform", value: "Platform", comment: "Platform label"))) {
@@ -275,16 +277,24 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(NSLocalizedString("settings.conversations.auto_archive", value: "Auto-archive inactive conversations", comment: "Auto-archive inactive conversations setting"))
                     .font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-                Picker(NSLocalizedString("settings.conversations.auto_archive", value: "Auto-archive inactive conversations", comment: "Auto-archive picker label"), selection: $conversationAutoArchiveDays) {
+                Picker(NSLocalizedString("settings.conversations.auto_archive", value: "Auto-archive inactive conversations", comment: "Auto-archive picker label"), selection: archiveSelection) {
                     Text(NSLocalizedString("settings.conversations.auto_archive_off", value: "Never", comment: "Disable auto-archive")).tag(0)
-                    ForEach([3, 7, 14, 30, 90], id: \.self) { days in
+                    ForEach(CorePresentationPolicy.archiveChoices(including: archiveDays.value).dropFirst(), id: \.self) { days in
                         Text(String(format: NSLocalizedString("settings.conversations.auto_archive_days", value: "After %d days without user input", comment: "Auto-archive threshold in days"), days)).tag(days)
                     }
                 }
+                .disabled(!archiveDays.canEdit)
+                .accessibilityIdentifier("settings.conversations.autoArchive")
                 .labelsHidden().pickerStyle(.menu).tint(DesignTokens.actionColor)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .padding(.horizontal, 12)
                 .background(DesignTokens.choiceFillColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                if archiveDays.readFailed {
+                    Text("settings.preference.read_failed").font(.footnote).foregroundStyle(.secondary)
+                    Button("common.retry") { Task { await archiveDays.refresh(from: container.applicationRuntime) } }
+                } else if archiveSaveFailed {
+                    Text("settings.preference.save_failed").font(.footnote).foregroundStyle(.secondary)
+                }
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
@@ -733,15 +743,26 @@ nonisolated private struct IOSBotDeleteCommand: Encodable, Sendable {
     let bot_id: String
 }
 
-nonisolated private struct IOSBotDocWriteCommand: Encodable, Sendable {
+nonisolated struct IOSBotDocWriteCommand: Encodable, Sendable {
     let type = "bot_doc_write"
     let bot_id: String
     let doc: String
     let content: String
+    let expected_content: String
 }
 
-nonisolated private struct IOSBotUpsertCommand: Encodable, Sendable {
+nonisolated struct IOSBotReadDocument: Encodable, Sendable {
+    let type = "bot_doc_read"
+    let bot_id, doc: String
+}
+
+nonisolated struct IOSBotDocumentContent: Decodable, Sendable {
+    let content: String
+}
+
+nonisolated private struct IOSBotUpsertCommand: Encodable, Sendable, Equatable {
     let type = "bot_upsert"
+    let expected_updated_at_ms: Int64?
     let id: String?
     let name: String
     let description: String
@@ -751,6 +772,7 @@ nonisolated private struct IOSBotUpsertCommand: Encodable, Sendable {
     let reasoning_effort: String?
     let permission_profile: String?
     let tags: [String]
+    let enabled: Bool
     let capabilities: AppleBotCapabilities
 }
 
@@ -771,22 +793,16 @@ extension AppleBotCapabilityCatalog {
     }
 }
 
-nonisolated private struct IOSBotWorkspaceDocs: Decodable, Equatable, Sendable {
-    var soul_md: String
-    var agents_md: String
-    var memory_md: String
-}
-
 nonisolated private struct IOSBotDetailEnvelope: Decodable, Sendable {
     let bot: IOSBotRecord
-    let docs: IOSBotWorkspaceDocs
+    let docs: AppleBotWorkspaceDocs
 }
 
 nonisolated private struct IOSBotUpsertResponse: Decodable, Sendable {
     let bot: IOSBotRecord
 }
 
-nonisolated private struct IOSBotAck: Decodable, Sendable {
+nonisolated struct IOSBotAck: Decodable, Sendable {
     let ok: Bool?
 }
 
@@ -796,7 +812,7 @@ nonisolated private struct IOSBotConversationCreateCommand: Encodable, Sendable 
     let conversation_id: String
 }
 
-nonisolated private struct IOSBotRecord: Decodable, Identifiable, Equatable, Sendable {
+nonisolated struct IOSBotRecord: Decodable, Identifiable, Equatable, Sendable {
     let id: String
     let name: String
     let description: String
@@ -806,6 +822,8 @@ nonisolated private struct IOSBotRecord: Decodable, Identifiable, Equatable, Sen
     let model_override: String?
     let reasoning_effort: String?
     let permission_profile: String?
+    let enabled: Bool?
+    let updated_at_ms: Int64?
     let mobile_accessible: Bool?
     let tags: [String]?
     let capabilities: AppleBotCapabilities?
@@ -817,6 +835,36 @@ nonisolated private struct IOSBotListEnvelope: Decodable, Sendable {
 
 nonisolated private struct IOSBotConversationCreated: Decodable, Sendable {
     let conversation_id: String
+    let bot: IOSBotRecord?
+}
+
+nonisolated enum IOSRemoteBotAPI {
+    static func list(_ client: AppleRemoteHostEndpoint) async throws -> [IOSBotRecord] {
+        let response = try await AppleRemoteHostHTTP.sendDecodable(
+            IOSBotListEnvelope.self, endpoint: client, url: client.url(path: "bots"), timeout: 10
+        )
+        return response.bots
+    }
+
+    static func create(_ client: AppleRemoteHostEndpoint, botID: String, id: UUID) async throws -> IOSHostBotBinding {
+        guard !botID.isEmpty, ![".", ".."].contains(botID), !botID.contains("/") else {
+            throw URLError(.badURL)
+        }
+        let url = client.url(path: "bots").appending(component: botID).appending(component: "conversations")
+        let receipt = try await AppleRemoteHostHTTP.sendDecodable(
+            IOSBotConversationCreated.self, endpoint: client, url: url, method: "POST", timeout: 15,
+            jsonBody: ["conversation_id": id.uuidString], encryptBody: true
+        )
+        guard UUID(uuidString: receipt.conversation_id) == id,
+              let bot = receipt.bot, bot.id == botID,
+              let permission = IOSPermissionMode(rawValue: bot.permission_profile ?? "workspace_auto")
+        else { throw URLError(.badServerResponse) }
+        return IOSHostBotBinding(
+            conversationID: id,
+            identity: AppleBotReplyIdentity(id: bot.id, name: bot.name, avatarColor: bot.avatar_color, avatarImage: bot.avatar_image),
+            permission: permission, modelOverride: bot.model_override
+        )
+    }
 }
 
 private struct IOSBotsSettingsView: View {
@@ -827,25 +875,28 @@ private struct IOSBotsSettingsView: View {
     @State private var localBots: [IOSBotRecord] = []
     @State private var hostBots: [IOSBotRecord] = []
     @State private var connectedHostName: String?
-    @State private var loading = false
-    @State private var startingBotID: String?
+    @State private var listedHostID: String?
+    @State private var loadRevision = 0
+    @State private var pendingHostBot: (host: String, binding: IOSHostBotBinding)?
+    @State private var loading = true
+    @State private var startingBot: (id: String, fromHost: Bool)?
     @State private var errorMessage: String?
     @State private var showsCreateSheet = false
     @State private var editingBotID: String?
     @State private var pendingDeleteBot: IOSBotRecord? = nil
 
-    private var isZh: Bool { Locale.current.identifier.lowercased().hasPrefix("zh") }
+    @Environment(\.locale) private var locale
+    private var botCopy: AppleBotText { AppleBotText(locale) }
 
-    private func activeHostCredentials() -> (baseURL: URL, token: String, name: String, pinnedSHA256: String?)? {
+    private func activeHostCredentials() -> (hostID: String, baseURL: URL, token: String, name: String, pinnedSHA256: String?)? {
         let profiles = IOSPairedHostRoster.loadProfiles()
         let activeID = IOSPairedHostRoster.activeHostID()
-        let chosen = profiles.first(where: { $0.hostID == activeID }) ?? profiles.first
-        guard let profile = chosen,
-              profile.isReachable == true,
+        let chosen = activeID == nil ? profiles.first : profiles.first(where: { $0.hostID == activeID })
+        guard let profile = chosen, !profile.hostID.isEmpty,
               let url = profile.baseURL,
               let token = IOSPairedHostRoster.token(for: profile),
               !token.isEmpty else { return nil }
-        return (url, token, profile.displayName, profile.tlsCertificateSHA256)
+        return (profile.hostID, url, token, profile.displayName, profile.tlsCertificateSHA256)
     }
 
     var body: some View {
@@ -860,7 +911,7 @@ private struct IOSBotsSettingsView: View {
                 if loading && localBots.isEmpty && hostBots.isEmpty {
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text(isZh ? "正在加载 Bot…" : "Loading Bots…")
+                        Text(botCopy("loading"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -872,19 +923,17 @@ private struct IOSBotsSettingsView: View {
                             Image(systemName: "cpu")
                                 .font(.title3)
                                 .foregroundStyle(.secondary)
-                            Text(isZh ? "暂无长期 Bot" : "No Bots Yet")
+                            Text(botCopy("empty"))
                                 .font(.headline)
                         }
-                        Text(isZh
-                             ? "创建拥有独立性格、工作区与长期记忆的专属 Bot，随时发起对话。"
-                             : "Create a long-lived Bot with its own identity, workspace, and memory.")
+                    Text(botCopy("emptyMobile"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Button {
                             showsCreateSheet = true
                         } label: {
-                            Label(isZh ? "新建 Bot" : "Create Bot", systemImage: "plus")
+                            Label(botCopy("newBot"), systemImage: "plus")
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity, minHeight: 42)
                         }
@@ -897,7 +946,7 @@ private struct IOSBotsSettingsView: View {
                     if !localBots.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             if !hostBots.isEmpty {
-                                Text(isZh ? "本机 Bot" : "On This Device")
+                                Text(botCopy("device"))
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 4)
@@ -914,8 +963,7 @@ private struct IOSBotsSettingsView: View {
                                 Image(systemName: "desktopcomputer")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.secondary)
-                                Text(connectedHostName.map { isZh ? "来自宿主机 · \($0)" : "From Host · \($0)" }
-                                     ?? (isZh ? "来自宿主机" : "From Host"))
+                                Text([botCopy("host"), connectedHostName].compactMap { $0 }.joined(separator: " · "))
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
                             }
@@ -931,7 +979,7 @@ private struct IOSBotsSettingsView: View {
             .padding(.vertical, 14)
         }
         .background(IOSHubPalette.canvas(colorScheme).ignoresSafeArea())
-        .navigationTitle("Bots")
+        .navigationTitle(botCopy("title"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -940,7 +988,7 @@ private struct IOSBotsSettingsView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
-                .accessibilityLabel(isZh ? "新建 Bot" : "Create Bot")
+                .accessibilityLabel(botCopy("newBot"))
             }
         }
         .sheet(isPresented: $showsCreateSheet) {
@@ -963,19 +1011,19 @@ private struct IOSBotsSettingsView: View {
         .task { await loadBots() }
         .refreshable { await loadBots() }
         .alert(
-            isZh ? "删除 Bot" : "Delete Bot",
+            botCopy("removeBot"),
             isPresented: Binding(
                 get: { pendingDeleteBot != nil },
                 set: { if !$0 { pendingDeleteBot = nil } }
             ),
             presenting: pendingDeleteBot
         ) { target in
-            Button(isZh ? "删除" : "Delete", role: .destructive) {
+            Button(botCopy("removeBot"), role: .destructive) {
                 Task { await deleteLocalBot(target) }
             }
-            Button(isZh ? "取消" : "Cancel", role: .cancel) {}
+            Button(botCopy("cancel"), role: .cancel) {}
         } message: { target in
-            Text(isZh ? "确定删除「\(target.name)」吗？该 Bot 的配置和独立工作区文档将被移除。" : "Delete \"\(target.name)\"? Its configuration and workspace docs will be removed.")
+            Text(botCopy("removeNamed", ["name": target.name]) + "\n\n" + botCopy("removeConfirmMessage"))
         }
     }
 
@@ -1021,7 +1069,7 @@ private struct IOSBotsSettingsView: View {
                                 .background(DesignTokens.rowFillColor, in: Circle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(isZh ? "Bot 设置" : "Bot Settings")
+                        .accessibilityLabel(botCopy("settings"))
 
                         Button {
                             pendingDeleteBot = bot
@@ -1033,7 +1081,7 @@ private struct IOSBotsSettingsView: View {
                                 .background(DesignTokens.rowFillColor, in: Circle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(isZh ? "删除 Bot" : "Delete Bot")
+                        .accessibilityLabel(botCopy("removeBot"))
                     }
                 }
             }
@@ -1057,19 +1105,19 @@ private struct IOSBotsSettingsView: View {
                 Task { await startConversation(with: bot, isHostBot: isHostBot) }
             } label: {
                 HStack(spacing: 6) {
-                    if startingBotID == bot.id {
+                    if startingBot?.id == bot.id && startingBot?.fromHost == isHostBot {
                         ProgressView().controlSize(.small)
                     } else {
-                        Image(systemName: "bubble.left.and.bubble.right.fill")
+                        Image(systemName: bot.enabled == false ? "pause.circle.fill" : "bubble.left.and.bubble.right.fill")
                             .font(.caption.weight(.semibold))
                     }
-                    Text(isZh ? "开始对话" : "Start Chat")
+                    Text(verbatim: bot.enabled == false ? botCopy("paused") : botCopy("startChat"))
                         .font(.subheadline.weight(.semibold))
                 }
                 .frame(maxWidth: .infinity, minHeight: 40)
             }
             .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
-            .disabled(startingBotID != nil)
+            .disabled(startingBot != nil || bot.enabled == false)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1077,103 +1125,118 @@ private struct IOSBotsSettingsView: View {
     }
 
     private func loadBots() async {
+        loadRevision &+= 1
+        let revision = loadRevision
         loading = true
         errorMessage = nil
-        defer { loading = false }
+        defer { if loadRevision == revision { loading = false } }
 
-        // 1. Always load on-device Bots first (completely decoupled from any Host).
         do {
             let envelope: IOSBotListEnvelope = try await container.applicationRuntime.executeQueryAsync(IOSBotListCommand())
+            guard !Task.isCancelled, revision == loadRevision else { return }
             localBots = envelope.bots
         } catch {
+            guard !Task.isCancelled, revision == loadRevision else { return }
             errorMessage = error.localizedDescription
         }
 
-        // 2. Optionally fetch mobile-accessible Host Bots if a paired Host is reachable.
-        //    Missing or unreachable Host is silently ignored with zero warning.
         guard let host = activeHostCredentials() else {
-            hostBots = []
-            connectedHostName = nil
+            clearHostBots()
             return
         }
+        if listedHostID != host.hostID { clearHostBots() }
         do {
-            let url = WebAgentProvider.mobileURL(baseURL: host.baseURL, path: "/api/bots")
-            var request = try AppleRemoteHostHTTP.makeRequest(
-                url: url, method: "GET", token: host.token, clientName: "nola-ios",
-                timeout: 3.0, clearAuthorizationHeader: true
+            let client = try WebAgentProvider.makeEndpoint(
+                baseURL: host.baseURL, token: host.token, pinnedCertificateSHA256: host.pinnedSHA256
             )
-            request.setValue("ios", forHTTPHeaderField: "X-Nola-Client-Platform")
-            request.setValue("1", forHTTPHeaderField: "X-Nola-Mobile-Client")
-            let session = WebAgentProvider.makeURLSession(pinnedCertificateSHA256: host.pinnedSHA256)
-            let (data, response) = try await session.data(for: request)
-            if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-               let decoded = try? JSONDecoder().decode(IOSBotListEnvelope.self, from: data) {
-                hostBots = decoded.bots
-                connectedHostName = host.name
-            } else {
-                hostBots = []
-                connectedHostName = nil
+            let bots = try await IOSRemoteBotAPI.list(client)
+            guard !Task.isCancelled, revision == loadRevision else { return }
+            guard activeHostCredentials()?.hostID == host.hostID else {
+                clearHostBots()
+                return
             }
+            hostBots = bots
+            listedHostID = host.hostID
+            connectedHostName = host.name
         } catch {
-            hostBots = []
-            connectedHostName = nil
+            guard !Task.isCancelled, revision == loadRevision else { return }
+            clearHostBots()
+            if errorMessage == nil { errorMessage = String(localized: "model.web_host.error.unreachable") }
         }
     }
 
+    private func clearHostBots() {
+        hostBots = []
+        listedHostID = nil
+        connectedHostName = nil
+    }
+
+    private func startHostConversation(with bot: IOSBotRecord) async throws -> String {
+        guard let host = activeHostCredentials(), host.hostID == listedHostID,
+              let store = container.conversationStore as? any ConfiguredConversationCreationStore else {
+            throw URLError(.notConnectedToInternet)
+        }
+        let settings = try await WebAgentProvider.fetchHostAgentSettings(
+            baseURL: host.baseURL, token: host.token, pinnedCertificateSHA256: host.pinnedSHA256,
+            modelsOnly: true, expectedHostID: host.hostID
+        )
+        guard settings.host_identity?.id == host.hostID,
+              settings.host_identity?.permission_protocol_version == WebAgentProvider.hostPermissionProtocolVersion,
+              activeHostCredentials()?.hostID == host.hostID else {
+            throw URLError(.badServerResponse)
+        }
+        let binding: IOSHostBotBinding
+        let recovering: Bool
+        if let pending = pendingHostBot, pending.host == host.hostID, pending.binding.identity.id == bot.id {
+            binding = pending.binding
+            recovering = true
+        } else {
+            recovering = false
+            let client = try WebAgentProvider.makeEndpoint(
+                baseURL: host.baseURL, token: host.token, pinnedCertificateSHA256: host.pinnedSHA256
+            )
+            binding = try await IOSRemoteBotAPI.create(client, botID: bot.id, id: UUID())
+            pendingHostBot = (host.hostID, binding)
+        }
+        guard let current = activeHostCredentials(), current.hostID == host.hostID,
+              current.baseURL == host.baseURL, current.pinnedSHA256 == host.pinnedSHA256 else {
+            throw URLError(.notConnectedToInternet)
+        }
+        let model = ModelSelectionManager.webBackendModel(
+            baseURL: host.baseURL.absoluteString, pinnedCertificateSHA256: host.pinnedSHA256
+        )
+        let parameters = ModelParametersStore.shared.loadParameters(for: model.id, isLocal: false)
+        try await Task.detached(priority: .userInitiated) {
+            try store.attachHostBot(binding, model: model, parameters: parameters, recovering: recovering)
+        }.value
+        pendingHostBot = nil
+        return binding.conversationID.uuidString
+    }
+
     private func startConversation(with bot: IOSBotRecord, isHostBot: Bool) async {
-        startingBotID = bot.id
+        guard startingBot == nil, bot.enabled != false else { return }
+        startingBot = (bot.id, isHostBot)
         errorMessage = nil
-        defer { startingBotID = nil }
+        defer { startingBot = nil }
         do {
             let convID: String
-            if isHostBot, let host = activeHostCredentials() {
-                let encodedID = bot.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? bot.id
-                let url = WebAgentProvider.mobileURL(baseURL: host.baseURL, path: "/api/bots/\(encodedID)/conversations")
-                var request = try AppleRemoteHostHTTP.makeRequest(
-                    url: url, method: "POST", token: host.token, clientName: "nola-ios",
-                    timeout: 8.0, jsonBody: [:], encryptBody: true, clearAuthorizationHeader: true
-                )
-                request.setValue("ios", forHTTPHeaderField: "X-Nola-Client-Platform")
-                request.setValue("1", forHTTPHeaderField: "X-Nola-Mobile-Client")
-                let session = WebAgentProvider.makeURLSession(pinnedCertificateSHA256: host.pinnedSHA256)
-                let (data, response) = try await session.data(for: request)
-                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                    throw NSError(domain: "NolaBots", code: 2, userInfo: [NSLocalizedDescriptionKey: isZh ? "无法创建宿主机 Bot 会话" : "Unable to start Host Bot chat"])
-                }
-                convID = try JSONDecoder().decode(IOSBotConversationCreated.self, from: data).conversation_id
+            if isHostBot {
+                convID = try await startHostConversation(with: bot)
             } else {
                 let clientConvID = UUID().uuidString
                 let created: IOSBotConversationCreated = try await container.applicationRuntime.executeMutationAsync(
                     IOSBotConversationCreateCommand(bot_id: bot.id, conversation_id: clientConvID)
                 )
                 convID = created.conversation_id
-                if let convUUID = UUID(uuidString: convID),
-                   let configured = container.conversationStore as? any ConfiguredConversationCreationStore {
-                    let models = ModelSelectionManager.getAvailableModels()
-                    let override = bot.model_override?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let targetModel: ModelInfo?
-                    if !override.isEmpty {
-                        targetModel = models.first { model in
-                            model.id == override
-                                || model.name == override
-                                || "configured:\(model.id)" == override
-                                || "local:\(model.id)" == override
-                        } ?? ModelSelectionManager.preferredOnDeviceModel(from: models)
-                    } else {
-                        targetModel = ModelSelectionManager.preferredOnDeviceModel(from: models)
-                    }
-                    if let targetModel {
-                        let params = ModelParametersStore.shared.loadParameters(for: targetModel.id, isLocal: targetModel.isLocal)
-                        do {
-                            try configured.selectConversationModel(conversationID: convUUID, model: targetModel, initialParameters: params)
-                        } catch {
-                            Logger.shared.log(.warn, "IOSBotsSettings", "Failed to bind initial Bot model", metadata: ["botId": bot.id, "modelId": targetModel.id, "error": error.localizedDescription])
-                        }
-                    }
-                }
+                // The same Core header resolver initializes the model when
+                // opening any unconfigured Bot conversation, including this one.
             }
             dismiss()
             onOpenConversation?(convID)
+        } catch IOSApplicationRuntimeError.rejected("bot_paused") {
+            errorMessage = botCopy("paused")
+        } catch IOSApplicationRuntimeError.rejected("bot_settings_changed") {
+            errorMessage = botCopy("createFailed")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1202,12 +1265,7 @@ struct IOSBotSettingsEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
-    private enum DocTab: String, CaseIterable, Identifiable {
-        case soul = "soul.md"
-        case agents = "agents.md"
-        case memory = "memory.md"
-        var id: String { rawValue }
-    }
+    private typealias DocTab = AppleBotWorkspaceDocs.Document
 
     @State private var name = ""
     @State private var description = ""
@@ -1218,214 +1276,171 @@ struct IOSBotSettingsEditorSheet: View {
     @State private var loadingPhoto = false
     @State private var capabilities = AppleBotCapabilities()
     @State private var tagsText = ""
+    @State private var enabled = true
     @State private var modelOverride = ""
     @State private var reasoningEffort = ""
-    @State private var permissionProfile = "workspace_auto"
-    @State private var docs = IOSBotWorkspaceDocs(soul_md: "", agents_md: "", memory_md: "")
+    @State private var permissionProfile = ""
+    @State private var docs = AppleBotWorkspaceDocs()
+    @State private var originalDocs = AppleBotWorkspaceDocs()
+    @State private var settingsRevision: Int64?
+    @State private var originalSettings: IOSBotUpsertCommand?
+    @State private var conflict: (doc: DocTab, latest: String)?
+    @State private var discardConflict = false
+    @State private var discardChanges = false
+    @State private var availableModels: [ModelInfo] = []
+    @State private var loadFailed = false
+    @State private var loaded = false
     @State private var activeDocTab: DocTab = .soul
     @State private var loading = false
     @State private var saving = false
     @State private var confirmsDelete = false
     @State private var error: String?
 
-    private var isZh: Bool { Locale.current.identifier.lowercased().hasPrefix("zh") }
-    private var availableModels: [ModelInfo] { ModelSelectionManager.getAvailableModels() }
-
+    @Environment(\.locale) private var locale
+    private var botCopy: AppleBotText { AppleBotText(locale) }
     private var activeDocBinding: Binding<String> {
-        Binding(
-            get: {
-                switch activeDocTab {
-                case .soul: docs.soul_md
-                case .agents: docs.agents_md
-                case .memory: docs.memory_md
-                }
-            },
-            set: { value in
-                switch activeDocTab {
-                case .soul: docs.soul_md = value
-                case .agents: docs.agents_md = value
-                case .memory: docs.memory_md = value
-                }
-            }
+        Binding(get: { docs[activeDocTab] }, set: { docs[activeDocTab] = $0 })
+    }
+
+    private var settings: IOSBotUpsertCommand {
+        let tags = tagsText.split(whereSeparator: { $0 == "," || $0 == "，" })
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return IOSBotUpsertCommand(
+            expected_updated_at_ms: settingsRevision,
+            id: botID, name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            description: description.trimmingCharacters(in: .whitespacesAndNewlines),
+            avatar_color: color.rawValue, avatar_image: avatarImage ?? "", model_override: modelOverride,
+            reasoning_effort: reasoningEffort, permission_profile: permissionProfile,
+            tags: tags, enabled: enabled, capabilities: capabilities
         )
+    }
+
+    private var hasChanges: Bool {
+        guard loaded else { return false }
+        return settings != originalSettings || docs != originalDocs
     }
 
     var body: some View {
         ZStack {
         NavigationStack {
             Form {
-                Section(isZh ? "头像与身份" : "Identity & Avatar") {
-                    HStack(spacing: 14) {
-                        AppleBotAvatarBadge(
-                            bot: AppleBotReplyIdentity(
-                                id: botID ?? "new",
-                                name: name.isEmpty ? "Bot" : name,
-                                avatarColor: color.rawValue,
-                                avatarImage: avatarImage
-                            ),
-                            size: 56
-                        )
-                        VStack(alignment: .leading, spacing: 6) {
-                            PhotosPicker(selection: $selectedPhoto, matching: .images, photoLibrary: .shared()) {
-                                Label(
-                                    avatarImage == nil
-                                        ? (isZh ? "选择并裁剪头像" : "Choose & Crop Avatar")
-                                        : (isZh ? "更换头像" : "Change Avatar"),
-                                    systemImage: "photo.badge.plus"
-                                )
-                                .font(.subheadline.weight(.medium))
-                            }
-                            if avatarImage != nil {
-                                Button(isZh ? "移除头像" : "Remove", role: .destructive) {
-                                    avatarImage = nil
-                                }
-                                .font(.caption)
-                            }
-                        }
+                if loaded { editorFields }
+            }
+            .disabled(!loaded || saving || loadingPhoto)
+            .overlay {
+                if loadFailed {
+                    ContentUnavailableView {
+                        Label(botCopy("settings"), systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(error ?? "")
+                    } actions: {
+                        Button(String(localized: "Retry")) { Task { await loadEditor() } }
                     }
-                    .padding(.vertical, 4)
-
-                    TextField(isZh ? "Bot 名称（如：研发搭档）" : "Bot Name", text: $name)
-                    TextField(isZh ? "长期职责与定位（可选）" : "Role & Purpose (optional)", text: $description)
-                    TextField(isZh ? "标签，用逗号分隔（可选）" : "Tags, comma-separated (optional)", text: $tagsText)
-                }
-
-                Section(isZh ? "主题色" : "Accent Color") {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ForEach(AppleExpertBubbleColor.allCases) { swatch in
-                                let selected = color == swatch
-                                Button { color = swatch } label: {
-                                    Circle()
-                                        .fill(swatch.accent(colorScheme))
-                                        .frame(width: 28, height: 28)
-                                        .overlay {
-                                            if selected {
-                                                Image(systemName: "checkmark")
-                                                    .font(.caption.bold())
-                                                    .foregroundStyle(.white)
-                                            }
-                                        }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                }
-
-                Section(isZh ? "模型与推理" : "Model & Reasoning") {
-                    Picker(isZh ? "专属模型" : "Model", selection: $modelOverride) {
-                        Text(isZh ? "跟随全局默认模型" : "Follow Default Model").tag("")
-                        if !modelOverride.isEmpty && !availableModels.contains(where: { $0.id == modelOverride || $0.name == modelOverride }) {
-                            Text(modelOverride).tag(modelOverride)
-                        }
-                        ForEach(availableModels) { m in
-                            Text(m.name).tag(m.id)
-                        }
-                    }
-                    Picker(isZh ? "推理档位" : "Reasoning Effort", selection: $reasoningEffort) {
-                        Text(isZh ? "自动" : "Automatic").tag("")
-                        Text("low").tag("low")
-                        Text("medium").tag("medium")
-                        Text("high").tag("high")
-                    }
-                }
-
-                Section(isZh ? "工具与权限" : "Tools & Permissions") {
-                    Picker(isZh ? "工具权限策略" : "Permission Profile", selection: $permissionProfile) {
-                        Text(isZh ? "工作区自动允许（推荐）" : "Workspace Auto").tag("workspace_auto")
-                        Text(isZh ? "谨慎模式（高危需确认）" : "Cautious").tag("cautious")
-                        Text(isZh ? "全部允许" : "Allow All").tag("allow_all")
-                    }
-                }
-
-                Section {
-                    AppleBotCapabilitiesEditor(value: $capabilities) {
-                        try await AppleBotCapabilityCatalog.deviceCatalog(runtime: container.applicationRuntime, botID: botID)
-                    }
-                }
-
-                if botID != nil {
-                    Section(isZh ? "人设与长期记忆文档" : "Persona & Memory Docs") {
-                        Picker("", selection: $activeDocTab) {
-                            ForEach(DocTab.allCases) { tab in
-                                Text(tab.rawValue).tag(tab)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        TextEditor(text: activeDocBinding)
-                            .font(.system(size: 13, design: .monospaced))
-                            .frame(minHeight: 140)
-                    }
-
-                    Section {
-                        Button(isZh ? "删除此 Bot" : "Delete Bot", role: .destructive) {
-                            confirmsDelete = true
-                        }
-                        .disabled(saving)
-                    }
-                }
-
-                if let error {
-                    Section {
-                        Text(error).foregroundStyle(.red).font(.caption)
-                    }
+                    .background(NolaPageBackground())
+                } else if !loaded {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(NolaPageBackground())
                 }
             }
-            .disabled(loading)
-            .navigationTitle(botID == nil ? (isZh ? "新建 Bot" : "New Bot") : (isZh ? "Bot 设置" : "Bot Settings"))
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !loadFailed, let error {
+                    NolaSettingsStatusBanner(message: error, isError: true) { self.error = nil }
+                        .padding(.horizontal).padding(.top, 6)
+                }
+            }
+            .navigationTitle(botCopy(botID == nil ? "newBot" : "settings"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(isZh ? "取消" : "Cancel") { dismiss() }
-                        .disabled(saving)
+                    Button(String(localized: "Cancel")) {
+                        if hasChanges { discardChanges = true } else { dismiss() }
+                    }
+                    .disabled(saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(botID == nil ? (isZh ? "创建" : "Create") : (isZh ? "保存" : "Save")) {
+                    Button {
                         Task { await submit() }
+                    } label: {
+                        if saving { ProgressView() }
+                        else { Text(botID == nil ? botCopy("create") : String(localized: "Save")) }
                     }
-                    .disabled(saving || loading || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(saving || !loaded || loadingPhoto || !hasChanges || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            .confirmationDialog(
-                isZh ? "确定删除此 Bot 吗？" : "Delete this Bot?",
-                isPresented: $confirmsDelete,
-                titleVisibility: .visible
-            ) {
-                Button(isZh ? "删除" : "Delete", role: .destructive) {
-                    Task { await deleteBot() }
-                }
-                Button(isZh ? "取消" : "Cancel", role: .cancel) {}
+            .confirmationDialog(botCopy("removeNamed", ["name": name]), isPresented: $confirmsDelete, titleVisibility: .visible) {
+                Button(botCopy("removeBot"), role: .destructive) { Task { await deleteBot() } }
+                Button(String(localized: "Cancel"), role: .cancel) {}
+            } message: {
+                Text(botCopy("removeConfirmMessage"))
             }
-            .onChange(of: selectedPhoto) { _, item in
-                guard let item else { return }
+            .confirmationDialog(botCopy("discardTitle"), isPresented: $discardChanges, titleVisibility: .visible) {
+                Button(botCopy("discard"), role: .destructive) { dismiss() }
+                Button(String(localized: "Cancel"), role: .cancel) {}
+            }
+            .task(id: selectedPhoto) {
+                guard let item = selectedPhoto else { return }
                 loadingPhoto = true
                 error = nil
-                Task {
-                    defer {
+                defer {
+                    if item == selectedPhoto {
                         selectedPhoto = nil
                         loadingPhoto = false
                     }
-                    do {
-                        if let data = try await item.loadTransferable(type: Data.self) {
-                            let normalized: UIImage? = await Task.detached(priority: .userInitiated) {
-                                UIImage(data: data)?.normalizedUp()
-                            }.value
-                            if let normalized {
-                                pendingCropImage = normalized
-                            } else {
-                                self.error = isZh ? "无法解析所选图片" : "Unable to decode selected image"
+                }
+                do {
+                    guard let data = try await item.loadTransferable(type: Data.self), !Task.isCancelled else {
+                        if !Task.isCancelled { error = botCopy("photoFailed") }
+                        return
+                    }
+                    let image = await Task.detached(priority: .userInitiated) {
+                        AppleInlineImage.thumbnail(data: data, maxPixels: 1600).map { UIImage(cgImage: $0) }
+                    }.value
+                    guard !Task.isCancelled, item == selectedPhoto else { return }
+                    if let image { pendingCropImage = image }
+                    else { error = botCopy("photoFailed") }
+                } catch {
+                    if !Task.isCancelled { self.error = error.localizedDescription }
+                }
+            }
+            .task { if !loaded { await loadEditor() } }
+            .sheet(isPresented: Binding(
+                get: { conflict != nil }, set: { if !$0 { conflict = nil } }
+            )) {
+                if let conflict {
+                    NavigationStack {
+                        Form {
+                            Section {
+                                Text(botCopy("reviewConflict", ["doc": conflict.doc.rawValue]))
                             }
-                        } else {
-                            self.error = isZh ? "无法读取所选图片" : "Unable to read selected image"
+                            Section(botCopy("latest")) {
+                                Text(verbatim: conflict.latest)
+                                    .font(.system(.callout, design: .monospaced))
+                                    .textSelection(.enabled)
+                            }
+                            Section(botCopy("unsaved")) {
+                                TextEditor(text: activeDocBinding)
+                                    .font(.system(.callout, design: .monospaced))
+                                    .frame(minHeight: 150)
+                            }
+                            Button(botCopy("continueEditing")) { resolveConflict(keepDraft: true) }
+                            Button(botCopy("useLatest"), role: .destructive) { discardConflict = true }
                         }
-                    } catch {
-                        self.error = error.localizedDescription
+                        .navigationTitle(conflict.doc.rawValue)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(String(localized: "Cancel")) { self.conflict = nil }
+                            }
+                        }
+                        .confirmationDialog(botCopy("discardDocs"), isPresented: $discardConflict, titleVisibility: .visible) {
+                            Button(botCopy("discard"), role: .destructive) { resolveConflict(keepDraft: false) }
+                            Button(String(localized: "Cancel"), role: .cancel) {}
+                        }
                     }
                 }
             }
-            .task { await loadExistingIfNeeded() }
         }
         if loadingPhoto {
             ZStack {
@@ -1438,7 +1453,7 @@ struct IOSBotSettingsEditorSheet: View {
             }
         }
         if let img = pendingCropImage {
-            IOSAvatarCropperSheet(image: img, isZh: isZh) { croppedDataURL in
+            IOSAvatarCropperSheet(image: img) { croppedDataURL in
                 avatarImage = croppedDataURL
                 pendingCropImage = nil
             } onCancel: {
@@ -1448,63 +1463,227 @@ struct IOSBotSettingsEditorSheet: View {
             .zIndex(10)
         }
         }
+        .interactiveDismissDisabled(saving || loadingPhoto || pendingCropImage != nil || hasChanges)
         .animation(.easeInOut(duration: 0.18), value: pendingCropImage != nil)
     }
 
-    private func loadExistingIfNeeded() async {
-        guard let botID else { return }
-        loading = true
-        defer { loading = false }
-        do {
-            let detail: IOSBotDetailEnvelope = try await container.applicationRuntime.executeQueryAsync(
-                IOSBotGetCommand(bot_id: botID)
-            )
-            name = detail.bot.name
-            description = detail.bot.description
-            color = detail.bot.avatar_color.flatMap { AppleExpertBubbleColor(rawValue: $0.lowercased()) } ?? .teal
-            avatarImage = detail.bot.avatar_image
-            modelOverride = detail.bot.model_override ?? ""
-            reasoningEffort = detail.bot.reasoning_effort ?? ""
-            permissionProfile = detail.bot.permission_profile ?? "workspace_auto"
-            capabilities = detail.bot.capabilities ?? AppleBotCapabilities()
-            tagsText = (detail.bot.tags ?? []).joined(separator: ", ")
-            docs = detail.docs
-        } catch {
-            self.error = error.localizedDescription
+    private var colorButtons: some View {
+        ForEach(AppleExpertBubbleColor.allCases) { swatch in
+            let selected = color == swatch
+            Button { color = swatch } label: {
+                Circle()
+                    .fill(swatch.accent(colorScheme))
+                    .frame(width: 28, height: 28)
+                    .overlay {
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .font(.caption.bold())
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(NSLocalizedString(swatch.localizationKey, comment: "Bot color"))
+            .accessibilityAddTraits(selected ? .isSelected : [])
         }
     }
 
+    @ViewBuilder
+    private var editorFields: some View {
+        Section(botCopy("identity")) {
+            HStack(spacing: 14) {
+                AppleBotAvatarBadge(
+                    bot: AppleBotReplyIdentity(
+                        id: botID ?? "new",
+                        name: name.isEmpty ? "Bot" : name,
+                        avatarColor: color.rawValue,
+                        avatarImage: avatarImage
+                    ),
+                    size: 56
+                )
+                VStack(alignment: .leading, spacing: 6) {
+                    PhotosPicker(selection: $selectedPhoto, matching: .images, photoLibrary: .shared()) {
+                        Label(
+                            avatarImage == nil
+                                ? (botCopy("chooseAvatar"))
+                                : (botCopy("changeAvatar")),
+                            systemImage: "photo.badge.plus"
+                        )
+                        .font(.subheadline.weight(.medium))
+                    }
+                    .buttonStyle(.borderless)
+                    if avatarImage != nil {
+                        Button(botCopy("clearAvatar"), role: .destructive) {
+                            avatarImage = nil
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.subheadline)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+
+            TextField(botCopy("botName"), text: $name)
+            VStack(alignment: .leading, spacing: 6) {
+                TextField(botCopy("botRole"), text: $description, axis: .vertical)
+                    .lineLimit(1...5)
+                Text(botCopy("roleHint")).font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 2)
+            TextField(botCopy("tags"), text: $tagsText)
+            Toggle(botCopy("enabled"), isOn: $enabled)
+        }
+
+        Section(botCopy("accentColor")) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) { colorButtons }.fixedSize(horizontal: true, vertical: false)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4), spacing: 0) {
+                    colorButtons
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6))
+        }
+
+        Section(botCopy("modelReasoning")) {
+            Picker(botCopy("model"), selection: $modelOverride) {
+                Text(botCopy("followDefault")).tag("")
+                if !modelOverride.isEmpty && !availableModels.contains(where: { $0.id == modelOverride }) {
+                    Text(verbatim: modelOverride).tag(modelOverride)
+                }
+                ForEach(availableModels) { model in
+                    Text(model.name).tag(model.id)
+                }
+            }
+            Picker(botCopy("reasoningEffort"), selection: $reasoningEffort) {
+                let efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+                Text(botCopy("automatic")).tag("")
+                if !reasoningEffort.isEmpty && !efforts.contains(reasoningEffort) {
+                    Text(ReasoningEffortPresentation.label(reasoningEffort)).tag(reasoningEffort)
+                }
+                ForEach(efforts, id: \.self) { effort in
+                    Text(ReasoningEffortPresentation.label(effort)).tag(effort)
+                }
+            }
+        }
+        Section {
+            Picker(botCopy("permissionProfile"), selection: $permissionProfile) {
+                Text(botCopy("inherit")).tag("")
+                ForEach(IOSPermissionMode.allCases) { mode in
+                    Text(mode.title).tag(mode.rawValue)
+                }
+            }
+        } footer: {
+            if let mode = IOSPermissionMode(rawValue: permissionProfile) {
+                Text(mode.detail)
+            }
+        }
+        Section {
+            AppleBotCapabilitiesEditor(value: $capabilities) {
+                try await AppleBotCapabilityCatalog.deviceCatalog(runtime: container.applicationRuntime, botID: botID)
+            }
+        }
+        if botID != nil {
+            Section(botCopy("docs")) {
+                Picker(botCopy("docs"), selection: $activeDocTab) {
+                    ForEach(DocTab.allCases) { tab in
+                        Text(verbatim: tab.rawValue + (docs.changed(tab, since: originalDocs) ? " •" : "")).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                TextEditor(text: activeDocBinding)
+                    .font(.system(.callout, design: .monospaced))
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .frame(minHeight: 170)
+                    .accessibilityLabel(activeDocTab.rawValue)
+            }
+            Section {
+                Button(botCopy("removeBot"), role: .destructive) { confirmsDelete = true }
+            }
+        }
+    }
+
+    private func loadEditor() async {
+        guard !loading else { return }
+        loading = true
+        loadFailed = false
+        error = nil
+        defer { loading = false }
+        let runtime = container.applicationRuntime
+        do {
+            if let botID {
+                let detail: IOSBotDetailEnvelope = try await runtime.executeQueryAsync(IOSBotGetCommand(bot_id: botID))
+                guard !Task.isCancelled else { return }
+                settingsRevision = detail.bot.updated_at_ms
+                enabled = detail.bot.enabled ?? true
+                name = detail.bot.name
+                description = detail.bot.description
+                color = detail.bot.avatar_color.flatMap { AppleExpertBubbleColor(rawValue: $0.lowercased()) } ?? .teal
+                avatarImage = detail.bot.avatar_image
+                modelOverride = detail.bot.model_override ?? ""
+                reasoningEffort = detail.bot.reasoning_effort ?? ""
+                permissionProfile = detail.bot.permission_profile ?? ""
+                capabilities = detail.bot.capabilities ?? AppleBotCapabilities()
+                tagsText = (detail.bot.tags ?? []).joined(separator: ", ")
+                docs = detail.docs
+                originalDocs = detail.docs
+            }
+            originalSettings = settings
+            loaded = true
+            // Keep identity and documents available when the model catalog is slow or unavailable.
+            let models = try await runtime.listModelProfilesAsync()
+                .compactMap(ModelSelectionManager.modelInfo(from:)).filter { !$0.isWebBackend }
+            guard !Task.isCancelled else { return }
+            availableModels = models
+        } catch {
+            if Task.isCancelled { return }
+            self.error = error.localizedDescription
+            loadFailed = !loaded
+        }
+    }
+
+    private func resolveConflict(keepDraft: Bool) {
+        guard let conflict else { return }
+        originalDocs[conflict.doc] = conflict.latest
+        if !keepDraft { docs[conflict.doc] = conflict.latest }
+        self.conflict = nil
+    }
+
     private func submit() async {
+        guard !saving, loaded, !loadingPhoto, conflict == nil else { return }
         saving = true
         error = nil
         defer { saving = false }
-        let tags = tagsText
-            .split(whereSeparator: { $0 == "," || $0 == "，" })
-            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
         do {
-            let saved: IOSBotUpsertResponse = try await container.applicationRuntime.executeMutationAsync(
-                IOSBotUpsertCommand(
-                    id: botID,
-                    name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                    description: description.trimmingCharacters(in: .whitespacesAndNewlines),
-                    avatar_color: color.rawValue,
-                    avatar_image: avatarImage ?? "",
-                    model_override: modelOverride,
-                    reasoning_effort: reasoningEffort,
-                    permission_profile: permissionProfile.isEmpty ? nil : permissionProfile,
-                    tags: tags, capabilities: capabilities
-                )
-            )
-            if botID != nil {
-                for (docName, content) in [("soul.md", docs.soul_md), ("agents.md", docs.agents_md), ("memory.md", docs.memory_md)] {
-                    let _: IOSBotAck = try await container.applicationRuntime.executeMutationAsync(
-                        IOSBotDocWriteCommand(bot_id: saved.bot.id, doc: docName, content: content)
-                    )
+            let runtime = container.applicationRuntime
+            if let botID {
+                for doc in DocTab.allCases where docs.changed(doc, since: originalDocs) {
+                    let draft = docs[doc]
+                    do {
+                        let _: IOSBotAck = try await runtime.executeMutationAsync(
+                            IOSBotDocWriteCommand(bot_id: botID, doc: doc.rawValue, content: draft, expected_content: originalDocs[doc])
+                        )
+                        originalDocs[doc] = draft
+                    } catch IOSApplicationRuntimeError.rejected("bot_document_changed") {
+                        let latest: IOSBotDocumentContent = try await runtime.executeQueryAsync(
+                            IOSBotReadDocument(bot_id: botID, doc: doc.rawValue)
+                        )
+                        activeDocTab = doc
+                        conflict = (doc, latest.content)
+                        return
+                    }
                 }
+            }
+            if settings != originalSettings {
+                let _: IOSBotUpsertResponse = try await runtime.executeMutationAsync(settings)
             }
             onSaved?()
             dismiss()
+        } catch IOSApplicationRuntimeError.rejected("bot_settings_changed") {
+            self.error = botCopy("settingsChanged")
         } catch {
             self.error = error.localizedDescription
         }
@@ -1528,9 +1707,10 @@ struct IOSBotSettingsEditorSheet: View {
 }
 
 /// Interactive circular avatar cropper with pinch-to-zoom, pan, circular mask cutout, and live thumbnail preview.
-private struct IOSAvatarCropperSheet: View {
+struct IOSAvatarCropperSheet: View {
     let image: UIImage
-    let isZh: Bool
+    @Environment(\.locale) private var locale
+    private var botCopy: AppleBotText { AppleBotText(locale) }
     let onConfirm: (String) -> Void
     let onCancel: () -> Void
 
@@ -1593,7 +1773,7 @@ private struct IOSAvatarCropperSheet: View {
 
                 // Top instruction & bottom live preview + actions
                 VStack {
-                    Text(isZh ? "移动和缩放以选择头像区域" : "Move and Scale")
+                    Text(botCopy("cropHint"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Color.white.opacity(0.9))
                         .padding(.top, 18)
@@ -1621,7 +1801,7 @@ private struct IOSAvatarCropperSheet: View {
                         Image(systemName: "plus.magnifyingglass")
                             .font(.caption)
                             .foregroundStyle(Color.white.opacity(0.75))
-                        Button(isZh ? "重置" : "Reset") {
+                        Button(botCopy("reset")) {
                             withAnimation(.easeOut(duration: 0.16)) {
                                 scale = 1.0
                                 lastScale = 1.0
@@ -1636,7 +1816,7 @@ private struct IOSAvatarCropperSheet: View {
                     .padding(.bottom, 10)
 
                     HStack(spacing: 16) {
-                        Button(isZh ? "取消" : "Cancel") {
+                        Button(botCopy("cancel")) {
                             onCancel()
                         }
                         .font(.body)
@@ -1661,14 +1841,14 @@ private struct IOSAvatarCropperSheet: View {
                                 .frame(width: 44, height: 44)
                                 .clipShape(Circle())
                                 .overlay(Circle().strokeBorder(Color.white.opacity(0.5), lineWidth: 1))
-                            Text(isZh ? "预览" : "Preview")
+                            Text(botCopy("preview"))
                                 .font(.caption2)
                                 .foregroundStyle(Color.white.opacity(0.75))
                         }
 
                         Spacer()
 
-                        Button(isZh ? "使用头像" : "Choose") {
+                        Button(botCopy("useAvatar")) {
                             if let dataURL = renderCroppedJPEG(baseSize: baseSize, cropDiameter: cropDiameter) {
                                 onConfirm(dataURL)
                             }
@@ -1711,8 +1891,13 @@ private struct IOSAvatarCropperSheet: View {
         let drawH = baseSize.height * scale * ratio
         let drawX = (outSide - drawW) / 2 + offset.width * ratio
         let drawY = (outSide - drawH) / 2 + offset.height * ratio
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: outSide, height: outSide))
-        let rendered = renderer.image { _ in
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: outSide, height: outSide), format: format)
+        let rendered = renderer.image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: outSide, height: outSide))
             image.draw(in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
         }
         guard let jpeg = rendered.jpegData(compressionQuality: 0.86) else { return nil }
@@ -1733,16 +1918,6 @@ private struct CircularCutoutMask: Shape {
         )
         path.addEllipse(in: circleRect)
         return path
-    }
-}
-
-private extension UIImage {
-    func normalizedUp() -> UIImage {
-        if imageOrientation == .up { return self }
-        let renderer = UIGraphicsImageRenderer(size: size)
-        return renderer.image { _ in
-            draw(in: CGRect(origin: .zero, size: size))
-        }
     }
 }
 

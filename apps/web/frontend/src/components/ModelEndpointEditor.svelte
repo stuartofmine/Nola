@@ -1,7 +1,8 @@
 <script lang="ts">
-    import { workspaceBeforeUnload, workspaceDialog } from '../lib/workspacePageLocation';
+    import { api as unscopedApi } from '../lib/api';
+    import { credentialPath, credentialSnapshot, type EndpointCredential } from '../lib/endpointCredentials';
+    import { workspaceBeforeUnload, workspaceDialog, workspacePageApi } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
-    const ownDialog = workspaceDialog();
     import { tick } from 'svelte';
     import { modelValidationText } from '../lib/modelValidation';
     import { endpointSnapshot, endpointDirty, endpointValidationError } from '../lib/modelEndpoints';
@@ -10,6 +11,8 @@
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { locale, t } from '../lib/i18n';
+    const api = workspacePageApi(unscopedApi);
+    const ownDialog = workspaceDialog();
     let { onStage }: { onStage: (id: string, draft: EndpointDraft) => void } = $props();
     let confirmation: ConfirmationHandle;
     let dialog: HTMLDialogElement;
@@ -18,7 +21,34 @@
     const dirty = $derived(!!snapshot && !!draft && endpointDirty(snapshot, draft));
     const validation = $derived(snapshot && draft ? endpointValidationError(snapshot, draft) : null);
 
-    export function open(profiles: RemoteProfile[], id: string) {
+    let savedURL = $state<string>();
+    let binding = $state<'loading' | 'bound' | 'free' | 'failed'>('free');
+    let retry = $state(0);
+    const changeAddress = $derived(savedURL !== undefined && draft !== undefined &&
+        draft.baseURL.trim().replace(/\/+$/, '') !== savedURL.replace(/\/+$/, ''));
+    const checkingAddress = $derived(changeAddress && !validation);
+    const addressBlocked = $derived(checkingAddress && binding !== 'free');
+
+    // Only request metadata when the original address is about to change.
+    // A stale response for a different dialog cannot unblock this edit.
+    $effect(() => {
+        if (!checkingAddress || !snapshot) return;
+        const id = snapshot.id;
+        void retry;
+        const request = new AbortController();
+        binding = 'loading';
+        void api<EndpointCredential>(credentialPath(id), { signal: request.signal, cache: 'no-store' })
+            .then(response => {
+                if (request.signal.aborted) return;
+                binding = credentialSnapshot(response, id).hasCredential ? 'bound' : 'free';
+            })
+            .catch(() => { if (!request.signal.aborted) binding = 'failed'; });
+        return () => request.abort();
+    });
+
+    export function open(profiles: RemoteProfile[], id: string, savedAddress?: string) {
+        savedURL = savedAddress;
+        binding = savedAddress === undefined ? 'free' : 'loading';
         snapshot = endpointSnapshot(profiles, id);
         draft = { ...snapshot.draft };
         const owner = snapshot;
@@ -38,7 +68,7 @@
     }
     function save(event: SubmitEvent) {
         event.preventDefault();
-        if (!snapshot || !draft || validation || !dirty) return;
+        if (!snapshot || !draft || validation || addressBlocked || !dirty) return;
         onStage(snapshot.id, { ...draft, name: draft.name.trim(), baseURL: draft.baseURL.trim() });
         dialog.close(); snapshot = undefined; draft = undefined;
     }
@@ -47,7 +77,7 @@
 
 <svelte:window onbeforeunload={beforeUnload} />
 <ConfirmationDialog bind:this={confirmation} />
-<dialog use:ownDialog use:dialogBackdropDismiss={() => { void close(); }} bind:this={dialog} oncancel={close} onkeydown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.stopPropagation(); void close(event); } }} aria-labelledby="endpoint-editor-title">
+<dialog data-testid="model-endpoint-edit" use:ownDialog use:dialogBackdropDismiss={() => { void close(); }} bind:this={dialog} oncancel={close} onkeydown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.stopPropagation(); void close(event); } }} aria-labelledby="endpoint-editor-title">
     {#if snapshot && draft}<form onsubmit={save}>
         <header><h2 id="endpoint-editor-title">{t($locale, 'remote.edit_endpoint')}</h2><p class="muted">{t($locale, 'remote.endpoint_scope', { count: snapshot.profiles.length })}</p></header>
         <fieldset>
@@ -58,9 +88,18 @@
             </select></label>
             <label class="toggle"><input type="checkbox" role="switch" bind:checked={draft.enabled} />{t($locale, 'remote.enable_endpoint')}</label>
         </fieldset>
-        <p class="muted">{t($locale, 'remote.endpoint_key_hint')}</p>
+        {#if checkingAddress && binding === 'bound'}
+            <p class="notice" data-testid="endpoint-key-bound" role="status">{t($locale, 'remote.endpoint_key_hint')}</p>
+        {:else if checkingAddress && binding === 'loading'}
+            <p class="muted" role="status">{t($locale, 'credential.loading')}</p>
+        {:else if checkingAddress && binding === 'failed'}
+            <div class="notice error" role="alert">
+                {t($locale, 'credential.loadFailed')}
+                <button type="button" onclick={() => retry++}>{t($locale, 'credential.reload')}</button>
+            </div>
+        {/if}
         {#if validation}<p class="error" role="alert">{modelValidationText($locale, validation)}</p>{/if}
-        <div class="actions"><button type="button" onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={!dirty || !!validation}>{t($locale, 'remote.save_endpoint')}</button></div>
+        <div class="actions"><button type="button" onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={!dirty || !!validation || addressBlocked}>{t($locale, 'remote.save_endpoint')}</button></div>
     </form>{/if}
 </dialog>
 <style>fieldset { display: grid; gap: 16px; border: 0; padding: 0; min-width: 0; } .toggle { display: flex; align-items: center; gap: 8px; } .toggle input { width: auto; }</style>
