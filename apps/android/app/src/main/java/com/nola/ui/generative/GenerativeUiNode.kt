@@ -154,10 +154,6 @@ internal fun GenerativeUiNode(
                     is JsonPrimitive -> if (current.contentOrNull.isNullOrEmpty()) emptyList() else listOf(current)
                     else -> emptyList()
                 }
-                val isDark = NolaColors.isDark
-                val accent = if (isDark) Color(0xFF7C9BFF) else Color(0xFF4F6BED)
-                val accentSoft = accent.copy(alpha = if (isDark) 0.18f else 0.12f)
-                val hairline = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.72f else 0.85f)
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     (node.props["options"] as? JsonArray).orEmpty().forEachIndexed { index, option ->
                         val fields = option as? JsonObject
@@ -166,7 +162,7 @@ internal fun GenerativeUiNode(
                         key(index) {
                             val optionText = (optionValue as? JsonPrimitive)?.contentOrNull
                             val isSelected = selected.any { matchesOption(it, optionValue, optionText) }
-                            FilterChip(
+                            com.nola.ui.components.NolaChoiceFilterChip(
                                 selected = isSelected, enabled = editable,
                                 onClick = {
                                     if (isMultiple) {
@@ -177,15 +173,6 @@ internal fun GenerativeUiNode(
                                     } else edit(id, "value", if (isScalarBound) optionValue else JsonArray(listOf(optionValue)))
                                 },
                                 label = { Text(optionLabel, style = MaterialTheme.typography.bodySmall, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal) },
-                                shape = CircleShape,
-                                colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = MaterialTheme.colorScheme.surface, labelColor = MaterialTheme.colorScheme.onSurface,
-                                    selectedContainerColor = accentSoft, selectedLabelColor = accent,
-                                    disabledContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
-                                    disabledLabelColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
-                                    disabledSelectedContainerColor = accentSoft.copy(alpha = 0.5f),
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(editable, isSelected, hairline, accent, borderWidth = 1.dp, selectedBorderWidth = 1.dp),
                             )
                         }
                     }

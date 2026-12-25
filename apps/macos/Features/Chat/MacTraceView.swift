@@ -86,8 +86,14 @@ struct MacTraceRow: View {
         let arguments = trace.tool != nil || fileReadOperation == nil
             ? MacToolTraceDisplayPolicy.parameters(for: trace) : nil
         let output = displayedResult ?? (trace.state == .failed ? trace.detail : "")
-        return AppleToolPayload(outputTitle: String(localized: "Result"), inputTitle: String(localized: "Parameters"),
-                                hasOutput: !output.isEmpty, hasInput: arguments?.isEmpty == false) {
+        return AppleToolPayload(
+            outputTitle: String(localized: "Result"),
+            inputTitle: String(localized: "Parameters"),
+            hasOutput: !output.isEmpty,
+            hasInput: arguments?.isEmpty == false,
+            outputCopyText: output.isEmpty ? nil : output,
+            inputCopyText: arguments
+        ) {
             payloadText(output, failed: trace.state == .failed)
             if resultIsTruncated {
                 Button(showsFullResult ? String(localized: "Show Less") : String(localized: "Show All")) {

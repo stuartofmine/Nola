@@ -2210,7 +2210,10 @@ struct MacJournalProcessView<Content: View>: View {
                         ProgressView().controlSize(.mini).scaleEffect(0.82).tint(MacDesignColor.info).frame(width: 14, height: 14).accessibilityHidden(true)
                             .transition(.opacity.combined(with: .scale(scale: 0.85)))
                     } else if !reasoningOnly {
-                        Image(systemName: "checkmark.circle").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).accessibilityHidden(true)
+                        Image(systemName: "checkmark.circle").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).frame(width: 14, height: 14).accessibilityHidden(true)
+                            .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                    } else {
+                        Image(systemName: "sparkles").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary).frame(width: 14, height: 14).accessibilityHidden(true)
                             .transition(.opacity.combined(with: .scale(scale: 0.85)))
                     }
                     Text(verbatim: heading)

@@ -46,11 +46,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.WrapText
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
@@ -481,28 +483,30 @@ private fun MermaidToolbar(
     modal: Boolean,
 ) {
     val contentColor = if (modal) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-    val iconStyle = if (modal) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelMedium
-    val labelStyle = if (modal) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall
-    val hPad = if (modal) 10.dp else 8.dp
+    val labelStyle = (if (modal) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall).tabular
     val vPad = if (modal) 6.dp else 4.dp
-    val btnSize = if (modal) 44.dp else 40.dp
+    val btnSize = 48.dp
     val iconSize = if (modal) 18.dp else 16.dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (modal) 0.6f else 0.45f))
-            .padding(horizontal = if (modal) 14.dp else 10.dp, vertical = if (modal) 6.dp else 2.dp),
+            .padding(horizontal = if (modal) 14.dp else 10.dp, vertical = if (modal) 4.dp else 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text("Mermaid", style = if (modal) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelSmall, color = contentColor)
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (modal) 4.dp else 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(0.dp),
         ) {
-            DiagramToolbarChip("−", { onZoomChange((zoom - 0.2f).coerceAtLeast(0.6f)) }, iconStyle, contentColor, hPad, vPad)
+            IconButton(onClick = { onZoomChange((zoom - 0.2f).coerceAtLeast(0.6f)) }, modifier = Modifier.size(btnSize)) {
+                Icon(Icons.Filled.Remove, contentDescription = "−", modifier = Modifier.size(iconSize), tint = contentColor)
+            }
             DiagramToolbarChip("${(zoom * 100).toInt()}%", { onZoomChange(1.0f) }, labelStyle, contentColor, if (modal) 8.dp else 6.dp, vPad)
-            DiagramToolbarChip("+", { onZoomChange((zoom + 0.2f).coerceAtMost(maxZoom)) }, iconStyle, contentColor, hPad, vPad)
+            IconButton(onClick = { onZoomChange((zoom + 0.2f).coerceAtMost(maxZoom)) }, modifier = Modifier.size(btnSize)) {
+                Icon(Icons.Filled.Add, contentDescription = "+", modifier = Modifier.size(iconSize), tint = contentColor)
+            }
             IconButton(onClick = onCopy, modifier = Modifier.size(btnSize)) {
                 if (copied) {
                     Icon(Icons.Filled.Check, contentDescription = copiedLabel, modifier = Modifier.size(iconSize), tint = MaterialTheme.colorScheme.primary)
@@ -944,23 +948,23 @@ private fun SafeSvgDiagramView(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                IconButton(onClick = { backdropOverride = !dark }, modifier = Modifier.size(40.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                IconButton(onClick = { backdropOverride = !dark }, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = if (dark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
-                        contentDescription = null,
+                        contentDescription = stringResource(if (dark) R.string.appearance_light else R.string.appearance_dark),
                         modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton(onClick = copySource, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = copySource, modifier = Modifier.size(48.dp)) {
                     if (copied) {
                         Icon(Icons.Filled.Check, contentDescription = copiedLabel, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                     } else {
                         Icon(painterResource(R.drawable.nola_copy), contentDescription = copyLabel, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                IconButton(onClick = { isExpanded = true }, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = { isExpanded = true }, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.OpenInFull, contentDescription = stringResource(R.string.common_expand), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

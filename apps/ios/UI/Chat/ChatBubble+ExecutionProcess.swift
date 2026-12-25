@@ -586,6 +586,8 @@ struct ChatCanonicalExecutionProcess: View {
                 ProgressView().scaleEffect(0.72).tint(DesignTokens.infoColor).frame(width: 16, height: 16).accessibilityHidden(true)
             } else if containsTools {
                 Image(systemName: "list.bullet").font(.footnote.weight(.medium)).foregroundStyle(.secondary).frame(width: 16, height: 16).accessibilityHidden(true)
+            } else {
+                Image(systemName: "sparkles").font(.footnote.weight(.medium)).foregroundStyle(.secondary).frame(width: 16, height: 16).accessibilityHidden(true)
             }
             TimelineView(.periodic(from: .now, by: isActivelyThinking ? 1.0 : 60.0)) { context in
                 let stageTitle = stageHeadingText
@@ -604,7 +606,7 @@ struct ChatCanonicalExecutionProcess: View {
                                     LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: Color.primary.opacity(0.65), location: 0.5), .init(color: .clear, location: 1)],
                                                    startPoint: .leading, endPoint: .trailing)
                                         .frame(width: geo.size.width * 0.7).offset(x: shimmerPhase * geo.size.width)
-                                }.mask(Text(stageTitle).font(.callout.weight(.medium).monospacedDigit()))
+                                }.mask(Text(stageTitle).font(.footnote.weight(.medium).monospacedDigit()))
                             }
                         }
                     if let secs = liveElapsed, secs >= 1 {

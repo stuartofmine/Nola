@@ -48,12 +48,13 @@ private struct MacPressFeedbackButtonBody<Label: View>: View {
 
     var body: some View {
         label
+            .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
             .padding(contentInsets)
             .frame(minWidth: MacDesignTokens.Control.iconButton, minHeight: MacDesignTokens.Control.iconButton)
             .contentShape(Rectangle())
             .background(isEnabled && isPressed ? MacDesignColor.pressed : isEnabled && isHovering ? MacDesignColor.hover : Color.clear,
                 in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous))
-            .opacity(isEnabled && isPressed ? 0.82 : 1)
+            .opacity(isEnabled ? (isPressed ? 0.82 : 1) : 0.45)
             .onHover { isHovering = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovering = false } }
             .animation(

@@ -1243,7 +1243,7 @@
     {#if activePreview}
         <header class="inspector-header">
             <div class="preview-header-title">
-                <button type="button" class="inspector-icon-btn" title={t($locale, 'chatPage.closeReader')} aria-label={t($locale, 'chatPage.closeReader')} onclick={closeInlinePreview}>←</button>
+                <button type="button" class="inspector-icon-btn" title={t($locale, 'chatPage.closeReader')} aria-label={t($locale, 'chatPage.closeReader')} onclick={closeInlinePreview}><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6" /></svg></button>
                 <div class="preview-title-stack">
                     <h2 class="inspector-title" title={activePreview.path || activePreview.title}>{activePreview.title}</h2>
                     {#if activePreview.subtitle}<span class="preview-subtitle">{activePreview.subtitle}</span>{/if}
@@ -1251,7 +1251,9 @@
             </div>
             <div class="inspector-header-actions">
                 {#if activePreview.text || activePreview.path}
-                    <button type="button" class="compact-btn" onclick={() => void copyPreviewContent(activePreview)}>{previewCopied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}</button>
+                    <button type="button" class="inspector-icon-btn" class:copied={previewCopied} aria-label={previewCopied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')} title={previewCopied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')} onclick={() => void copyPreviewContent(activePreview)}>
+                        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={previewCopied ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if previewCopied}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                    </button>
                 {/if}
                 <button type="button" class="inspector-icon-btn" title={t($locale, 'chatInspector.close')} aria-label={t($locale, 'chatInspector.close')} onclick={onclose}><PrototypeIcon name="close" size={16} /></button>
             </div>
@@ -1821,6 +1823,7 @@
         border-left: 1px solid var(--hairline); background: var(--panel); color: var(--content); position: relative;
     }
     .inspector-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--hairline); gap: 8px; }
+    .inspector-header:has(+ .inspector-tabs-wrap) { border-bottom: 0; padding-bottom: 4px; }
     .inspector-docked-actions { justify-content: flex-end; padding-bottom: 4px; }
     .inspector-docked-refresh,
     .inspector-docked-refresh:not(:disabled) { width: 26px; height: 26px; min-width: 26px; min-height: 26px; }
@@ -1834,6 +1837,7 @@
         cursor: pointer; transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
     }
     .inspector-icon-btn:not(:disabled):hover { color: var(--content); border-color: transparent; background: var(--composer-pill-hover-bg); }
+    .inspector-icon-btn.copied { color: var(--success); }
     .inspector-refresh-icon,
     .meta-inline-icon { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
     .inspector-refresh-icon { width: 16px; height: 16px; stroke-width: 1.6; }

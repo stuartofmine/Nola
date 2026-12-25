@@ -95,17 +95,25 @@ struct MacThinkingProcessRow: View {
     private var isActivelyThinking: Bool { activeThinkingTrace != nil }
     private var isLiveProcessActive: Bool { isStreaming && (isActivelyThinking || runningToolTrace != nil || !hasStartedText) }
 
+    private static let headingRegex = try! NSRegularExpression(pattern: #"(?m)^\s*#{1,6}\s+"#)
+    private static let boldRegex = try! NSRegularExpression(pattern: #"\*\*(.+?)\*\*"#)
+    private static let codeRegex = try! NSRegularExpression(pattern: #"`([^`]+)`"#)
+    private static let blankLinesRegex = try! NSRegularExpression(pattern: #"\n{3,}"#)
+
     private static func cleanLivePreview(_ raw: String) -> String {
-        raw.replacingOccurrences(of: #"(?m)^\s*#{1,6}\s+"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"\*\*(.+?)\*\*"#, with: "$1", options: .regularExpression)
-            .replacingOccurrences(of: #"`([^`]+)`"#, with: "$1", options: .regularExpression)
-            .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let tail = raw.count > 1600 ? String(raw.suffix(1600)) : raw
+        var s = tail
+        s = headingRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+        s = boldRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
+        s = codeRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
+        s = blankLinesRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "\n\n")
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var activeThinkingHeading: String? {
         guard let detail = activeThinkingTrace?.detail else { return nil }
-        for rawLine in detail.components(separatedBy: .newlines).reversed() {
+        let tail = detail.count > 1600 ? String(detail.suffix(1600)) : detail
+        for rawLine in tail.components(separatedBy: .newlines).reversed() {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
             if line.hasPrefix("**") {
@@ -157,12 +165,11 @@ struct MacThinkingProcessRow: View {
                 hasExplicitDisclosureChoice = true; isExpanded = nextValue
             } label: {
                 HStack(alignment: .center, spacing: 8) {
-                    if isLiveProcessActive || toolTraceCount > 0 {
-                        Group {
-                            if isLiveProcessActive { MacBreathingStatusLight(diameter: 16) }
-                            else { Image(systemName: "list.bullet").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary) }
-                        }.frame(width: 16, height: 16)
-                    }
+                    Group {
+                        if isLiveProcessActive { MacBreathingStatusLight(diameter: 16) }
+                        else if toolTraceCount > 0 { Image(systemName: "list.bullet").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary) }
+                        else { Image(systemName: "sparkles").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary) }
+                    }.frame(width: 16, height: 16)
                     if isLiveProcessActive {
                         TimelineView(.periodic(from: .now, by: 1.0)) { context in
                             let labelText = headerDisplayTitle(at: context.date)

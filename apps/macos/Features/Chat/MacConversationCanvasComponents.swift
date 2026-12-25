@@ -921,6 +921,7 @@ struct MacExternalTerminalPanel: View {
                         } label: {
                             Text(verbatim: label)
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.primary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -931,6 +932,7 @@ struct MacExternalTerminalPanel: View {
                         }
                         .buttonStyle(.plain)
                         .help(tip)
+                        .accessibilityLabel(tip)
                         .disabled(isBusy)
                     }
 

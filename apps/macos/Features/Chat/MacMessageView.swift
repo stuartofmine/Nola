@@ -918,7 +918,7 @@ private struct MacAssistantTaskCard: View {
                     }
                     Spacer(minLength: 8)
                     if let progress = model.progress, model.isActive {
-                        Text(progress.formatted(.percent.precision(.fractionLength(0)))).font(.system(size: 12, weight: .medium, design: .rounded)).foregroundStyle(.secondary)
+                        Text(progress.formatted(.percent.precision(.fractionLength(0)))).font(.system(size: 12, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.secondary)
                     }
                     Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary).rotationEffect(.degrees(isExpanded ? 180 : 0))
                 }.contentShape(Rectangle()).padding(12)

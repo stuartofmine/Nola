@@ -534,6 +534,7 @@ struct MacInspectorRow: View {
 
                 Text(title)
                     .font(.system(size: MacDesignTokens.Typography.inspectorBody, weight: .medium))
+                    .foregroundStyle(.primary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .help(title)
@@ -542,6 +543,7 @@ struct MacInspectorRow: View {
 
                 Text(value)
                     .font(.system(size: MacDesignTokens.Typography.inspectorBody))
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)

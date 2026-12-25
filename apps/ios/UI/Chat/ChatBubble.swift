@@ -527,18 +527,18 @@ struct ChatBubble: View {
                     .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true)).font(.caption2)
                 } else {
                     Text(attempt.presentation.title()).font(.caption.weight(.semibold))
-                    Text(attempt.presentation.modelName).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(attempt.presentation.modelName).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 if attempt.presentation.kind != .cancelled && !attempt.failure.isEmpty {
                     if attempt.presentation.hasSuccessor {
                         DisclosureGroup("chat.request.diagnostic_details") { Text(verbatim: attempt.failure).textSelection(.enabled) }
-                            .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true)).font(.caption2).foregroundStyle(.secondary)
+                            .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true)).font(.caption).foregroundStyle(.secondary)
                     } else {
-                        Text(verbatim: attempt.failure).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+                        Text(verbatim: attempt.failure).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                 }
                 if let nextModel = attempt.presentation.successorModelName {
-                    Text(verbatim: nextModel).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                    Text(verbatim: nextModel).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 }
             }
         }

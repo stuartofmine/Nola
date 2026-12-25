@@ -584,7 +584,9 @@
     .page-actions button { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: 13px; }
     .data-panel { display: grid; gap: 16px; min-width: 0; } .data-panel[hidden] { display: none; }
     .data-panel.card { border-radius: 14px; border-color: var(--hairline); padding: 20px 22px; box-shadow: var(--dark-card-rim); }
-    .source { border-top: 1px solid var(--border); padding-top: 16px; display: grid; gap: 8px; overflow-wrap: anywhere; }
+    .source { border-top: 1px solid var(--hairline); padding-top: 16px; display: grid; gap: 8px; overflow-wrap: anywhere; }
+    .source:first-of-type { border-top: 0; padding-top: 6px; }
+    .source .muted { font-variant-numeric: tabular-nums; }
     .location, dd { overflow-wrap: anywhere; } form, fieldset { display: grid; gap: 16px; } fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
     dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; } dt { color: var(--muted); } dd { margin: 0; }
     dialog { max-width: 720px; padding: 0; overflow: hidden; }
@@ -600,7 +602,7 @@
     .data-panel.card > .row.between h2 { font-size: 14.5px; font-weight: 600; letter-spacing: -0.01em; }
     .data-panel.card > .row.between :global(button) { min-height: 30px; padding: 4px 12px; font-size: 12.5px; font-weight: 500; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--muted); transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
     @media (hover: hover) { .data-panel.card > .row.between :global(button:hover:not(:disabled)) { background: var(--btn-ghost-hover-fill); border-color: transparent; color: var(--content); } }
-    .data-toolbar { padding-bottom: 12px; border-bottom: 1px solid var(--hairline); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
+    .data-toolbar { padding-bottom: 4px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
     .imap-presets { display: grid; gap: 8px; } .imap-presets-label { font-size: 12.5px; color: var(--muted); font-weight: 500; }
     .imap-preset-pills { display: flex; flex-wrap: wrap; gap: 8px; }
     .imap-preset-pill { min-height: 32px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface); color: var(--content); font-size: 13px; font-weight: 500; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }

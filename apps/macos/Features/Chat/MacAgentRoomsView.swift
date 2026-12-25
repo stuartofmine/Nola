@@ -263,6 +263,7 @@ struct MacUnifiedExpertTranscript: View {
             }
             .buttonStyle(.plain)
             .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
             .disabled(model.isLoadingHistoryPage)
             .frame(maxWidth: .infinity)
             .accessibilityIdentifier("chat.history.returnToLatest")
@@ -897,6 +898,7 @@ struct MacExpertDirectoryManagementView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
+                        let promptCopyLabel = copiedPromptRoleID == role.id ? String(localized: "Copied") : String(localized: "Copy")
                         Button {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(role.prompt, forType: .string)
@@ -905,14 +907,15 @@ struct MacExpertDirectoryManagementView: View {
                                 if copiedPromptRoleID == role.id { copiedPromptRoleID = nil }
                             }
                         } label: {
-                            Label(
-                                copiedPromptRoleID == role.id ? String(localized: "Copied") : String(localized: "Copy"),
-                                systemImage: copiedPromptRoleID == role.id ? "checkmark" : "doc.on.doc"
-                            )
-                            .font(.caption.weight(.medium))
+                            Image(systemName: copiedPromptRoleID == role.id ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(copiedPromptRoleID == role.id ? MacDesignColor.success : .secondary)
+                                .frame(width: 24, height: 24)
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(copiedPromptRoleID == role.id ? Color.green : .secondary)
+                        .help(promptCopyLabel)
+                        .accessibilityLabel(promptCopyLabel)
                     }
                     Text(role.prompt)
                         .font(.system(size: 13))
@@ -1740,8 +1743,10 @@ struct MacBotsCenterView: View {
                                                             } label: {
                                                                 Image(systemName: "xmark")
                                                                     .font(.system(size: 9, weight: .bold))
+                                                                    .foregroundStyle(.secondary)
                                                             }
                                                             .buttonStyle(.plain)
+                                                            .accessibilityLabel(String(localized: "Remove"))
                                                         }
                                                         .padding(.horizontal, 8)
                                                         .padding(.vertical, 3)

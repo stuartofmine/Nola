@@ -46,6 +46,22 @@ if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace([string]$CargoMetadata.
 $CargoTargetDirectory = [string]$CargoMetadata.target_directory
 $env:NOLA_WINDOWS_CLI_PATH = Join-Path $CargoTargetDirectory "$RustTarget\release\nola.exe"
 
+function Get-Sha256Hex {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        try {
+            $hashBytes = $sha256.ComputeHash($stream)
+            return ([System.BitConverter]::ToString($hashBytes) -replace '-', '').ToUpperInvariant()
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $sha256.Dispose()
+    }
+}
+
 # Build the unmodified sandbox helper from a pinned archive. No elevation or machine
 # provisioning during packaging. Use only the helper crate, outside the Nola workspace.
 $NativeLock = Get-Content (Join-Path $WindowsRoot "native-lock.json") -Raw | ConvertFrom-Json
@@ -57,7 +73,7 @@ if (-not (Test-Path -LiteralPath $Archive)) {
     $TempDownload = Join-Path $SandboxCache ([guid]::NewGuid().ToString())
     try {
         Invoke-WebRequest -UseBasicParsing -Uri "https://codeload.github.com/anthropics/sandbox-runtime/tar.gz/$Revision" -OutFile $TempDownload
-        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $TempDownload).Hash -ne $NativeLock.sandboxRuntime.archiveSha256) {
+        if ((Get-Sha256Hex -Path $TempDownload) -ne $NativeLock.sandboxRuntime.archiveSha256.ToUpperInvariant()) {
             throw "Sandbox runtime archive hash mismatch"
         }
         Move-Item -LiteralPath $TempDownload -Destination $Archive
@@ -65,7 +81,7 @@ if (-not (Test-Path -LiteralPath $Archive)) {
         Remove-Item -LiteralPath $TempDownload -ErrorAction SilentlyContinue
     }
 }
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash -ne $NativeLock.sandboxRuntime.archiveSha256) {
+if ((Get-Sha256Hex -Path $Archive) -ne $NativeLock.sandboxRuntime.archiveSha256.ToUpperInvariant()) {
     throw "Sandbox runtime cache hash mismatch"
 }
 $TempSource = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
@@ -126,22 +142,6 @@ if (-not $ResolvedLlamaCommit.StartsWith($LlamaCommitPrefix, [System.StringCompa
 Write-Host "Verified llama.cpp $LlamaVersion at $ResolvedLlamaCommit"
 
 if ($Backend -eq "cuda" -and [string]::IsNullOrWhiteSpace($ConfiguredLlamaSource)) {
-    function Get-Sha256Hex {
-        param([Parameter(Mandatory = $true)][string]$Path)
-        $sha256 = [System.Security.Cryptography.SHA256]::Create()
-        try {
-            $stream = [System.IO.File]::OpenRead($Path)
-            try {
-                $hashBytes = $sha256.ComputeHash($stream)
-                return ([System.BitConverter]::ToString($hashBytes) -replace '-', '').ToUpperInvariant()
-            } finally {
-                $stream.Dispose()
-            }
-        } finally {
-            $sha256.Dispose()
-        }
-    }
-
     # Ship both the pinned upstream server and matching CUDA redistributables.
     $cache = Join-Path $WindowsRoot ".cache\llama-$LlamaVersion-windows-x64-cuda"
     $runtime = Join-Path $cache "runtime"

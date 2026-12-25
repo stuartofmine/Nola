@@ -798,9 +798,13 @@
                                     {/if}
                                 </div>
                                 <div class="diff-header-actions">
-                                    <button type="button" class="diff-tool-btn" class:active={wrapLines} aria-pressed={wrapLines} onclick={() => (wrapLines = !wrapLines)}>{t($locale, 'chatInspector.reviewWrapLines')}</button>
+                                    <button type="button" class="diff-tool-btn" class:active={wrapLines} aria-pressed={wrapLines} aria-label={t($locale, 'chatInspector.reviewWrapLines')} title={t($locale, 'chatInspector.reviewWrapLines')} onclick={() => (wrapLines = !wrapLines)}>
+                                        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18M3 11h14a3.5 3.5 0 0 1 0 7h-5m3-3-3 3 3 3M3 18h4" /></svg>
+                                    </button>
                                     {#if activeFile.diff?.rawText}
-                                        <button type="button" class="diff-tool-btn" onclick={() => void handleCopyActiveDiff()}>{t($locale, copiedDiff ? 'chatInspector.copied' : 'chatInspector.reviewCopyDiff')}</button>
+                                        <button type="button" class="diff-tool-btn" class:copied={copiedDiff} aria-label={t($locale, copiedDiff ? 'chatInspector.copied' : 'chatInspector.reviewCopyDiff')} title={t($locale, copiedDiff ? 'chatInspector.copied' : 'chatInspector.reviewCopyDiff')} onclick={() => void handleCopyActiveDiff()}>
+                                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedDiff ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copiedDiff}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                                        </button>
                                     {/if}
                                 </div>
                             </div>
@@ -1019,8 +1023,11 @@
     .diff-header-identity { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 200px; }
     .diff-header-path { font-size: 12.5px; font-weight: 550; color: var(--content); min-width: 0; }
     .diff-header-stats { display: inline-flex; align-items: center; gap: 5px; flex: none; }
-    .diff-header-actions { display: flex; align-items: center; gap: 6px; flex: none; }
-    .diff-tool-btn { min-height: 28px; min-width: 0; padding: 3px 10px; border-radius: 8px; font-size: 11.5px; font-weight: 500; }
+    .diff-header-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+    .diff-tool-btn { display: inline-grid; place-items: center; width: 30px; min-width: 30px; min-height: max(30px, var(--control-hit-size, 30px)); padding: 0; border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
+    .diff-tool-btn:hover, .diff-tool-btn:focus-visible, .diff-tool-btn[aria-pressed='true'] { color: var(--content); background: var(--composer-pill-hover-bg); }
+    .diff-tool-btn.copied { color: var(--success); }
+    @media (pointer: coarse) { .diff-tool-btn { width: 44px; min-width: 44px; min-height: 44px; } }
     .diff-scroll-body { flex: 1 1 auto; min-height: 0; overflow: auto; background: var(--canvas); }
     .diff-empty-state { padding: 40px 20px; text-align: center; font-size: 13px; }
     /* Orchestration */

@@ -156,6 +156,7 @@ struct MacTranscriptView: View {
                         }
                         .buttonStyle(.plain)
                         .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
                         .disabled(isLoadingHistoryPage)
                         .accessibilityIdentifier("chat.history.returnToLatest")
                     }

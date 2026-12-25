@@ -308,7 +308,9 @@
     @media (prefers-reduced-motion: no-preference) { .reply-waiting:not(.is-hidden) .dots i { will-change: transform, opacity; animation: waiting 1.26s ease-in-out infinite; } .reply-waiting:not(.is-hidden) .dots i:nth-child(2) { animation-delay: .16s; } .reply-waiting:not(.is-hidden) .dots i:nth-child(3) { animation-delay: .32s; } }
     @keyframes waiting { 0%, 60%, 100% { opacity: .5; transform: translate3d(0, 0, 0); } 30% { opacity: 1; transform: translate3d(0, -2px, 0); } }
     .message { position: relative; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-    .message.settled { contain: layout style paint; content-visibility: auto; contain-intrinsic-size: auto 160px; }
+    .message.settled { contain: layout style paint; content-visibility: auto; contain-intrinsic-size: auto 280px; }
+    .message.user.settled { contain-intrinsic-size: auto 72px; }
+    .reply-references { animation: statusLabelEnter 180ms cubic-bezier(0.22, 1, 0.36, 1) both; }
     .message.user { align-self: flex-end; max-width: min(76%, 760px); width: fit-content; align-items: flex-end; gap: 4px; }
     .message.user .message-body { max-width: 100%; min-width: 0; padding: 12px 16px; border-radius: 20px 20px 6px 20px; border: 1px solid var(--user-bubble-border); background: var(--user-bubble); color: var(--user-bubble-ink, var(--content)); box-shadow: var(--user-bubble-shadow); }
     :global(:root[data-reading-font='serif']) .message.user .message-body { font-family: var(--font-reading); }

@@ -93,6 +93,7 @@ struct MacInspectorBrowserView: View {
                         .buttonStyle(.plain)
                         .padding(10)
                         .help(String(localized: "Expand"))
+                        .accessibilityLabel(String(localized: "Expand"))
                     }
                     .clipShape(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
                     .overlay {
@@ -363,6 +364,7 @@ private struct MacExpandedManagedBrowserView: View {
                 .buttonStyle(.plain)
                 .keyboardShortcut(.cancelAction)
                 .help(String(localized: "Close"))
+                .accessibilityLabel(String(localized: "Close"))
             }
             .padding(.horizontal, 16)
             .frame(height: 50)

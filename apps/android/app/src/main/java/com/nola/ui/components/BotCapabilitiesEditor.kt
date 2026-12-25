@@ -97,9 +97,8 @@ private fun BotCapabilityRow(
     if (!expanded) return
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         AccessMode.entries.forEach { next ->
-            FilterChip(
+            NolaChoiceFilterChip(
                 selected = mode == next, label = { Text(stringResource(next.title)) },
-                shape = CircleShape, colors = nolaChoiceChipColors(), border = nolaChoiceChipBorder(selected = mode == next),
                 onClick = {
                     if (mode == AccessMode.Custom) remembered = ids.orEmpty()
                     custom = next == AccessMode.Custom
@@ -141,7 +140,7 @@ private fun BotCapabilityRow(
                         custom = true
                         update((if (checked) selected - item.id else selected + item.id).toList())
                     }, verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked, null, enabled = checked || item.available)
+                        Checkbox(checked, null, enabled = checked || item.available, colors = nolaCheckboxColors())
                         Text(item.name, Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (!item.available) Text(stringResource(R.string.bot_caps_unavailable), style = MaterialTheme.typography.labelSmall)
                     }
