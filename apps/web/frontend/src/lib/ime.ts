@@ -29,3 +29,26 @@ export function isImeComposingKeyEvent(
     }
     return false;
 }
+
+/** Native single-line form controls can implicitly click the submit button
+ * before a component's submit handler gets any composition information. */
+export function installFormImeGuard(owner: Document): () => void {
+    const committed = new WeakMap<HTMLInputElement, number>();
+    const recordCommit = (event: CompositionEvent) => {
+        if (event.target instanceof HTMLInputElement && event.target.form) {
+            committed.set(event.target, Date.now());
+        }
+    };
+    const guardEnter = (event: KeyboardEvent) => {
+        const input = event.target;
+        if (!(input instanceof HTMLInputElement) || !input.form) return;
+        if (event.key !== 'Enter' && event.code !== 'Enter' && event.code !== 'NumpadEnter') return;
+        if (isImeComposingKeyEvent(event, committed.get(input))) event.preventDefault();
+    };
+    owner.addEventListener('compositionend', recordCommit, true);
+    owner.addEventListener('keydown', guardEnter, true);
+    return () => {
+        owner.removeEventListener('compositionend', recordCommit, true);
+        owner.removeEventListener('keydown', guardEnter, true);
+    };
+}

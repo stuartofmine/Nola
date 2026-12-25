@@ -40,7 +40,7 @@
     import { conversationErrorKey } from '../lib/conversationErrors';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { readWebPreferences } from '../lib/webPreferences';
-    import { SLASH_COMMANDS, detectSlashCommandQuery, executeCoreSlashCommand, fetchCoreSlashCommands, filterSlashCommands, type SlashCommandItem } from '../lib/slashCommands';
+    import { bundledSlashCommands, splitComposerCommand, commandFeedback, detectSlashCommandQuery, executeCoreSlashCommand, fetchCoreSlashCommands, filterSlashCommands, type SlashCommandItem } from '../lib/slashCommands';
     import { dequeueByRequestId, enqueueByRequestId } from '../lib/interactionQueue';
     import { formatDisplayError, isEmptyAssistantMessage, markRunningToolCallsFailed, mergeCanonicalWithPartialAssistant, nextPastedTextFilename, processAttachmentFiles, shouldConvertPastedTextToFile } from '../lib/chatHelpers';
     import { pushToast } from '../lib/toast';
@@ -55,14 +55,14 @@
     import { conversationTitleRequest, conversationUrl, displayConversationTitle, parseChatConversation, type ChatConversation } from '../lib/chatConversations';
     import { uiIdentityKey, type UiInteraction, type UiSnapshot, type UiSubmissionOutcome } from '../lib/generativeUi';
     import {
-        cancelV2Turn, compactV2Conversation, createV2Conversation, deduplicateSeededDelta, emptyV2TokenUsage,
+        cancelV2Turn, createV2Conversation, deduplicateSeededDelta, emptyV2TokenUsage,
         mergeV2ToolCall, extractPendingInteractionsFromSnapshot, fetchV2AgentRoomsDirectory, formatPermissionSummary,
         getV2Conversation, parseReplyAttribution, getV2ConversationConfiguration, getV2ConversationPlan,
         getV2ConversationRuntimeSnapshot, getV2ExecutionBackendsUsage, isActiveConversationPhase, isActiveBackgroundTask,
         enqueueV2ConversationMessage, steerV2QueuedMessageNow, removeV2QueuedMessage,
         listV2Conversations, listV2ModelChoices, listV2WorkspaceDirectories, loadV2MessagesWithUsage, messageRenderKey,
         normalizeV2PermissionProfile, normalizeV2ReasoningEffort, observeV2ConversationProgress, parseV2ExpertReplies,
-        patchV2ConversationConfiguration, patchV2ConversationRuntimeState, reconcileCanonicalMessages, respondV2Permission,
+        patchV2ConversationConfiguration, patchV2ConversationRuntimeState, saveV2ConversationDraft, reconcileCanonicalMessages, respondV2Permission,
         updateV2ConversationWorkspace, respondV2UserInput, streamV2ChatMessage, streamV2ConversationObserve,
         submitV2UiInteraction, updateV2ConversationPlan,
         type V2AgentRoom, type V2Attachment, type V2ConversationPlan, type V2ConversationRuntimeSnapshot,
@@ -155,6 +155,7 @@
     );
 
     function openTranscriptSearch() {
+        externalTerminalOpen = false;
         transcriptSearchOpen = true;
         void tick().then(() => { transcriptSearchInputEl?.focus(); transcriptSearchInputEl?.select(); });
     }
@@ -291,17 +292,24 @@
         finally { if (expectedGen === generation) queueMutation = false; }
     }
 
-    const enqueueActiveDraft = (mode: 'queue' | 'steer' = 'queue') => {
-        const text = draft.trim();
+    const enqueueActiveDraft = (mode: 'queue' | 'steer' = 'queue', content?: string) => {
+        const original = draft;
+        const text = content ?? (original.startsWith('//') ? original.slice(1) : original).trim();
         if (!text) return;
         const submitted = conversationDrafts.get(currentDraftKey());
         return runQueueMutation(async (convId, serial) => {
             const res = await enqueueV2ConversationMessage(convId, text, mode);
             if (isCurrentConversation(convId, serial)) {
                 queuedMessages = res.queued_messages ?? [];
-                if (conversationDrafts.get(convId) !== submitted || draft.trim() !== text) return;
-                draft = '';
-                saveDraftForKey(currentDraftKey(), '', attachments, selectedExperts, true);
+                if (conversationDrafts.get(convId) === submitted && draft === original) {
+                    draft = '';
+                    saveDraftForKey(currentDraftKey(), '', attachments, selectedExperts, true);
+                }
+                if (res.cancelled_active && streaming) cancellationNotice = 'chatPage.cancelPending';
+                if (!streaming && !sending) {
+                    queueMutation = false;
+                    void drainNextQueuedMessage(convId, serial);
+                }
             }
         });
     };
@@ -637,29 +645,34 @@
         requiresActiveConversation: false,
         category: 'session',
     };
-    let slashCatalog = $state<readonly SlashCommandItem[]>([webCommandPaletteItem, ...SLASH_COMMANDS]);
+    let hostCatalog = $state.raw<{locale: string; items: readonly SlashCommandItem[]} | null>(null);
+    const knownCommands = $derived([webCommandPaletteItem, ...(
+        hostCatalog?.locale === $locale ? hostCatalog.items : bundledSlashCommands($locale)
+    )]);
+    const slashCatalog = $derived(knownCommands.filter(item =>
+        (!(streaming || cancelling || sending) || item.allowMidRun) && (active || !item.requiresActiveConversation)));
     let slashCommandResult = $state<{ title: string; output: string } | null>(null);
+    let slashExecuting = $state(false);
+    let goalInput = $state.raw<{ owner: string; text: string; consume: () => void } | null>(null);
     let slashPickerOpen = $state(false);
     let slashQuery = $state('');
     let slashHighlightIdx = $state(0);
     let slashPopupEl = $state<HTMLDivElement>();
     const filteredSlashCommands = $derived(slashPickerOpen ? filterSlashCommands(slashQuery, slashCatalog) : []);
+    const commandDraft = $derived(splitComposerCommand(draft));
 
     $effect(() => {
         const currentLocale = $locale;
-        let cancelled = false;
-        void fetchCoreSlashCommands(currentLocale)
-            .then(items => {
-                if (!cancelled && items.length > 0) {
-                    slashCatalog = items.some(item => item.command === '/command')
-                        ? items
-                        : [webCommandPaletteItem, ...items];
-                }
-            })
-            .catch(() => {});
-        return () => {
-            cancelled = true;
-        };
+        // Local shells use the catalog bundled with this Core. A paired host
+        // may be a different release. Only its own locale's response may win.
+        if (!isRemoteHost) { hostCatalog = null; return; }
+        const controller = new AbortController();
+        void fetchCoreSlashCommands(currentLocale, false, controller.signal).then(items => {
+            if (!controller.signal.aborted) {
+                hostCatalog = { locale: currentLocale, items: items.filter(item => item.command !== '/command') };
+            }
+        }).catch(() => { if (!controller.signal.aborted) hostCatalog = null; });
+        return () => controller.abort();
     });
     const composerPlaceholder = $derived(
         isRemoteHost && hostDisplayName
@@ -781,6 +794,7 @@
     const tabViewports = new Map<string, { top: number }>();
     const selectedContentTab = $derived(contentTabs.items.find(item => item.key === contentTabs.selected));
     const managementContentSelected = $derived(selectedContentTab?.kind === 'page');
+    const externalTerminalVisible = $derived(externalTerminalOpen && !!active && selectedExecutionBackend !== 'nola' && !managementContentSelected);
     const isConversationTabActive = $derived(contentTabs.selected === conversationTabKey);
     const activeTabTitle = $derived(displayConversationTitle(active?.title, t($locale, 'shell.conversations.new')));
     const ownerKey = $derived(active?.conversationId ?? 'workspace');
@@ -884,14 +898,11 @@
                     const patch: { draft_text: string; draft_attachments?: V2Attachment[]; draft_experts?: V2Expert[] } = { draft_text: text };
                     if (!prevMeta || prevMeta.attSig !== attSig) patch.draft_attachments = draft_attachments;
                     if (!prevMeta || prevMeta.expSig !== expSig) patch.draft_experts = draft_experts;
-                    const snap = await patchV2ConversationRuntimeState(key, patch, signal, keepalive);
+                    await saveV2ConversationDraft(key, patch, signal, keepalive);
                     if (signal.aborted) return;
                     draftSyncedMetaSigs.set(key, { attSig, expSig });
                     const entry = conversationDrafts.get(key);
-                    if (entry === staged) {
-                        dirtyDrafts.delete(key);
-                        if (entry && snap.control?.updated_at_ms) entry.updatedAtMs = snap.control.updated_at_ms;
-                    }
+                    if (entry === staged) dirtyDrafts.delete(key);
                 } catch (cause) {
                     if (!signal.aborted && !isAbortError(cause) && currentDraftKey() === key) error = errorMessage(cause);
                 }
@@ -1785,15 +1796,12 @@
     async function selectSlashCommand(item: SlashCommandItem) {
         if (item.requiresActiveConversation && !active) return;
         closeSlashPicker();
-        if (item.acceptsArgument && item.command !== '/clear' && item.command !== '/new') {
+        if (item.acceptsArgument) {
             draft = `${item.command} `; await focusComposerEnd(); return;
         }
-        if (item.command === '/clear' || item.command === '/new') {
-            const hasExtraDraft = attachments.length > 0 || selectedExperts.length > 0 || (draft.trim().length > 0 && !draft.trim().startsWith('/'));
-            if (!(await confirmDiscardDraftIfNeeded(hasExtraDraft))) return;
-        }
         draft = item.command;
-        void sendPrompt(item.command, []);
+        saveDraftForKey(currentDraftKey());
+        await send();
     }
 
     function detectExpertMentionTrigger() {
@@ -2101,6 +2109,10 @@
         }
         leaveConversation();
         active = conv;
+        slashExecuting = false;
+        goalInput = null;
+        slashCommandResult = null;
+        closeSlashPicker();
         if (conv === null) {
             transcriptRevealed = true;
             messages = [];
@@ -2146,7 +2158,7 @@
         }
     }
 
-    async function createAndOpenFreshConversation(serial: number, preserveDraft: boolean) {
+    async function createAndOpenFreshConversation(serial: number, current: () => boolean) {
         const fresh = await createV2Conversation({
             ...executionSelection(),
             permissionProfile: defaultPermissionProfile,
@@ -2155,12 +2167,13 @@
         if (serial !== generation) return;
         isPinnedToBottom = true;
         pendingForceScroll = true;
-        if (!preserveDraft) {
+        if (current()) {
             draft = '';
             attachments = [];
             selectedExperts = [];
             saveDraftForKey(currentDraftKey(), '', [], [], true);
         }
+        else { void conversationManager?.refresh(); return; }
         slashCommandResult = null;
         await openConversation(fresh);
         void conversationManager?.refresh();
@@ -2573,95 +2586,6 @@
             expertTriggerRange = null;
             closeSlashPicker();
 
-            // Core-converged CLI-style slash commands
-            let resolvedPromptText = text;
-            if (!options.queueItemId && !options.replacement && text.startsWith('/')) {
-                const lowerCommand = text.trim().toLowerCase();
-                if (lowerCommand === '/command' || lowerCommand === '/commands') {
-                    draft = '/'; slashQuery = ''; slashHighlightIdx = 0; slashPickerOpen = true;
-                    await focusComposerEnd();
-                    return;
-                }
-                try {
-                    const res = await executeCoreSlashCommand({ conversationId: active?.conversationId ?? null, input: text, locale: $locale });
-                    if (serial !== generation) return;
-                    if (res.kind === 'error' || !res.ok) { error = res.output || t($locale, 'chatPage.errorGeneric'); return; }
-                    if (res.kind === 'prompt' && res.prompt) {
-                        resolvedPromptText = res.prompt;
-                    } else if (res.kind === 'message' || res.kind === 'action') {
-                        if (!preserveDraft && (res.kind === 'message' || res.action !== 'steer_now')) {
-                            draft = '';
-                            saveDraftForKey(currentDraftKey(), '', attachments, selectedExperts, true);
-                        }
-                        if (res.kind === 'message' || res.output) {
-                            slashCommandResult = { title: res.title || res.command || text, output: res.output || '' };
-                        }
-                        if (res.state_changed && active && res.action !== 'new_conversation') {
-                            await reloadActiveConversation(active.conversationId, serial).catch(() => {});
-                        }
-                        if (res.kind === 'message') return;
-                        const inspectorTabForAction: Partial<Record<string, InspectorRegion>> = {
-                            open_resources: 'artifacts', open_permissions: 'context', open_goal: 'tasks',
-                        };
-                        const targetInspectorTab = res.action ? inspectorTabForAction[res.action] : undefined;
-                        if (targetInspectorTab) { inspectorTab = targetInspectorTab; inspectorOpen = true; return; }
-                        if (res.action === 'new_conversation') { await createAndOpenFreshConversation(serial, preserveDraft); return; }
-                        if (res.action === 'stop') { streamController?.abort(); return; }
-                        if (res.action === 'steer_now') {
-                            streamController?.abort();
-                            if (res.prompt) resolvedPromptText = res.prompt; else return;
-                        } else if (res.action === 'open_search') {
-                            if (res.argument) transcriptSearchQuery = res.argument;
-                            openTranscriptSearch(); return;
-                        } else if (res.action === 'open_model_picker') {
-                            const trigger = document.querySelector<HTMLButtonElement>('.runtime-picker-wrap > button');
-                            if (trigger) trigger.click(); else openManagementTab('/models');
-                            return;
-                        } else if (res.action === 'open_experts') {
-                            if (!expertPickerOpen) toggleExpertPicker(); return;
-                        } else if (res.action === 'toggle_plan') {
-                            if (active) {
-                                try {
-                                    const updated = await updateV2ConversationPlan(active.conversationId, { enabled: !conversationPlan.enabled });
-                                    if (serial === generation) conversationPlan = updated;
-                                } catch (cause) { if (serial === generation) error = errorMessage(cause); }
-                            }
-                            inspectorTab = 'tasks'; inspectorOpen = true; return;
-                        } else return;
-                    }
-                } catch (cause) {
-                    if (serial === generation) error = errorMessage(cause);
-                    return;
-                }
-            }
-            text = resolvedPromptText;
-            if (!options.queueItemId && !options.replacement && text === '/compact' && active) {
-                const convId = active.conversationId;
-                try {
-                    const res = await compactV2Conversation(convId);
-                    if (serial !== generation || active?.conversationId !== convId) return;
-                    setStatusNotice(t($locale, res.compacted ? 'chatInspector.compacted' : 'chatInspector.noCompactionNeeded'));
-                    if (!preserveDraft) {
-                        draft = '';
-                        conversationDrafts.set(convId, { text: '', attachments: [], experts: [] });
-                        persistDraftToRuntime(convId, '', true);
-                    }
-                    if (!res.compacted) return;
-                    isPinnedToBottom = true; pendingForceScroll = true;
-                    await reloadActiveConversation(convId, serial).catch(() => {});
-                } catch (cause) {
-                    if (serial === generation && active?.conversationId === convId) error = errorMessage(cause);
-                }
-                return;
-            }
-            if (!options.queueItemId && !options.replacement && text === '/clear') {
-                const hasUnsaved = attachments.length > 0 || selectedExperts.length > 0 || (draft.trim().length > 0 && draft.trim() !== '/clear');
-                if (!(await confirmDiscardDraftIfNeeded(hasUnsaved)) || serial !== generation) return;
-                try { await createAndOpenFreshConversation(serial, preserveDraft); }
-                catch (cause) { if (serial === generation) error = errorMessage(cause); }
-                return;
-            }
-
             // The host resolves environment and external routes even when the picker is empty.
             let conv: ChatConversation | null;
             try {
@@ -2954,13 +2878,163 @@
         }
     }
 
+    async function applyCommandState(id: string, serial: number, name: string) {
+        const snap = await getV2ConversationRuntimeSnapshot(id);
+        if (!isCurrentConversation(id, serial) || (runtimeSnapshot && snap.revision < runtimeSnapshot.revision)) return;
+        applyRuntimeSnapshot(snap);
+        const { control } = snap;
+        if (name === '/allow') permissionProfile = control.permission_profile;
+        if (name === '/thinking' || name === '/model') {
+            reasoningEffort = normalizeV2ReasoningEffort(control.reasoning_effort);
+            hasPerConversationReasoningOverride = reasoningEffort !== 'automatic';
+        }
+        if (name === '/model' && active) {
+            selectedModelId = control.model_override || fallbackModelId(modelChoices);
+            active = {...active, selectedModelId, selectedModelSource: resolveModelSource(selectedModelId)};
+        }
+        if (name === '/plan') conversationPlan = { ...conversationPlan, enabled: control.plan_mode };
+        if (name === '/agent') selectedExperts = [...(control.draft_experts ?? [])];
+        if (name === '/compact') await reloadActiveConversation(id, serial);
+    }
+
+    // Interpret commands only when the user submits the editor. Replayed,
+    // queued and edited turns already contain their final, literal text.
+    async function submitCommand(command: { name: string; argument: string }) {
+        if (slashExecuting || loading || importingFiles) return;
+        const { name, argument } = command;
+        const item = knownCommands.find(entry => entry.command === name);
+        const running = streaming || cancelling || sending;
+        if (!item || (!item.acceptsArgument && argument)) {
+            pushToast(commandFeedback($locale, 'invalid'), 'error');
+            return;
+        }
+        if (running && !item.allowMidRun) {
+            pushToast(commandFeedback($locale, 'busy'), 'error');
+            return;
+        }
+        if (!active && item.requiresActiveConversation) {
+            pushToast(commandFeedback($locale, 'selectConversation'), 'error');
+            return;
+        }
+        closeSlashPicker();
+        if (name === '/command') {
+            draft = '/';
+            saveDraftForKey(currentDraftKey());
+            slashQuery = '';
+            slashHighlightIdx = 0;
+            slashPickerOpen = true;
+            await focusComposerEnd();
+            return;
+        }
+        const serial = generation;
+        const original = draft, key = currentDraftKey(), revision = conversationDrafts.get(key);
+        const current = () => serial === generation && draft === original && conversationDrafts.get(key) === revision;
+        const consume = () => {
+            if (!current()) return;
+            draft = '';
+            if (key !== currentDraftKey()) {
+                conversationDrafts.delete(key);
+                cancelNewDraftTimer();
+                writeNewDraft(null);
+            }
+            saveDraftForKey(currentDraftKey(), '', attachments, selectedExperts, true);
+        };
+        slashExecuting = true;
+        try {
+            if (name === '/now' && argument && active && running) {
+                await enqueueActiveDraft('steer', argument);
+                return;
+            }
+            if (name === '/new' || name === '/clear') {
+                if (!await confirmDiscardDraftIfNeeded(!!(attachments.length || selectedExperts.length)) || !current()) return;
+            }
+            if (!active && (name === '/goal' || name === '/plan' || (argument && (name === '/agent' || name === '/model')))) {
+                if (!await ensureActiveConversation(serial) || !current()) return;
+            }
+            const id = active?.conversationId;
+            const res = await executeCoreSlashCommand({ conversationId: id, input: original, locale: $locale });
+            if (serial !== generation || id !== active?.conversationId) return;
+            if (!res.ok || res.kind === 'error') {
+                pushToast(res.output || commandFeedback($locale, 'invalid'), 'error');
+                return;
+            }
+            if (running && name === '/guide' && res.kind !== 'message') {
+                pushToast(commandFeedback($locale, 'guideClosed'), 'error');
+                return;
+            }
+            if (res.state_changed && id) {
+                await applyCommandState(id, serial, name);
+                if (!isCurrentConversation(id, serial)) return;
+            }
+            if (res.kind === 'message') {
+                slashCommandResult = { title: res.title || name, output: res.output || '' };
+                consume();
+                return;
+            }
+            if (!current()) return;
+            if (res.kind === 'prompt' || res.action === 'steer_now') {
+                if (!res.prompt) { consume(); return; }
+                if (streaming || sending || cancelling) {
+                    pushToast(commandFeedback($locale, 'busy'), 'error');
+                    return;
+                }
+                await sendPrompt(res.prompt, attachments);
+                return;
+            }
+            switch (res.action) {
+                case 'new_conversation':
+                    await createAndOpenFreshConversation(serial, current);
+                    return;
+                case 'stop':
+                    if (res.output) slashCommandResult = { title: res.title || name, output: res.output };
+                    break;
+                case 'open_search':
+                    transcriptSearchQuery = res.argument || '';
+                    transcriptSearchIndex = 0;
+                    openTranscriptSearch();
+                    break;
+                case 'open_model_picker': {
+                    const trigger = document.querySelector<HTMLButtonElement>('.runtime-picker-wrap > button');
+                    if (trigger) trigger.click(); else openManagementTab('/models');
+                    break;
+                }
+                case 'open_experts':
+                    if (!expertPickerOpen) toggleExpertPicker();
+                    break;
+                case 'open_permissions':
+                case 'open_resources':
+                case 'open_goal':
+                case 'toggle_plan':
+                    inspectorTab = res.action === 'open_permissions' ? 'context' : res.action === 'open_resources' ? 'artifacts' : 'tasks';
+                    inspectorOpen = true;
+                    if (res.action === 'open_goal' && id && res.argument) {
+                        goalInput = { owner: id, text: res.argument, consume };
+                        return;
+                    }
+                    break;
+                default:
+                    pushToast(commandFeedback($locale, 'invalid'), 'error');
+                    return;
+            }
+            consume();
+        } catch (cause) {
+            if (serial === generation) pushToast(errorMessage(cause), 'error');
+        } finally {
+            if (serial === generation) slashExecuting = false;
+        }
+    }
+
     async function send() {
-        if (hydratingControls || modelSaving) return;
+        if (hydratingControls || modelSaving || slashExecuting) return;
+        if (commandDraft) {
+            await submitCommand(commandDraft);
+            return;
+        }
         if ((streaming || cancelling) && active) {
             await enqueueActiveDraft('queue');
             return;
         }
-        let promptText = draft;
+        let promptText = draft.startsWith('//') ? draft.slice(1) : draft;
         if (quotedMessage && quotedMessage.content.trim()) {
             const excerpt = quotedMessage.content
                 .trim()
@@ -3113,12 +3187,16 @@
 
     function onComposerKeydown(event: KeyboardEvent) {
         const composing = isImeComposingKeyEvent(event, lastCompositionEndMs);
+        if (composing) return;
         if (slashPickerOpen && filteredSlashCommands.length > 0) {
             const isDisabled = (cmd: SlashCommandItem) => Boolean(cmd.requiresActiveConversation && !active);
             const step = (delta: 1 | -1) => {
                 for (let i = 1, n = filteredSlashCommands.length; i <= n; i++) {
                     const nextIdx = (slashHighlightIdx + delta * i + n) % n;
-                    if (!isDisabled(filteredSlashCommands[nextIdx])) { slashHighlightIdx = nextIdx; return; }
+                    if (isDisabled(filteredSlashCommands[nextIdx])) continue;
+                    slashHighlightIdx = nextIdx;
+                    void tick().then(() => slashPopupEl?.querySelector('.highlighted')?.scrollIntoView({block: 'nearest'}));
+                    return;
                 }
             };
             if (event.key === 'Escape') { event.preventDefault(); closeSlashPicker(); return; }
@@ -3329,7 +3407,7 @@
                 <button type="button" class="icon-btn new-conversation" title={t($locale, 'shell.conversations.new')} aria-label={t($locale, 'shell.conversations.new')} onclick={() => (conversationManager ? void conversationManager.createConversation() : startNewChat())}>
                     <PrototypeIcon name="edit" size={16} />
                 </button>
-                <button type="button" class="icon-btn" title={t($locale, 'shell.toggleAppearance')} aria-label={t($locale, 'shell.toggleAppearance')} onclick={toggleAppearance}>
+                <button type="button" class="icon-btn appearance-toggle" title={t($locale, 'shell.toggleAppearance')} aria-label={t($locale, 'shell.toggleAppearance')} onclick={toggleAppearance}>
                     <PrototypeIcon name={$darkAppearance ? 'sun' : 'moon'} size={16} />
                 </button>
             </div>
@@ -3459,7 +3537,7 @@
                             type="button"
                             class="topbar-pill topbar-icon-pill"
                             data-testid="active-bot-pill"
-                            title={$locale.startsWith('zh') ? `长期 Bot：${topBotName}（点击编辑 Bot 设置、模型与工作区文档）` : `Long-lived Bot: ${topBotName} (click to edit Bot settings)`}
+                            title={t($locale, 'chatPage.editTopBot', { name: topBotName })}
                             onclick={() => openManagementTab('/bots')}
                         >
                             <span
@@ -3505,10 +3583,13 @@
                             class="topbar-icon-btn"
                             class:active={externalTerminalOpen}
                             data-testid="external-terminal-toggle"
-                            title="CLI Terminal · PTY"
-                            aria-label="CLI Terminal · PTY"
+                            title={t($locale,'verifyRuntime.terminal')}
+                            aria-label={t($locale,'verifyRuntime.terminal')}
                             aria-pressed={externalTerminalOpen}
-                            onclick={() => { externalTerminalOpen = !externalTerminalOpen; }}
+                            onclick={() => {
+                                if (!externalTerminalOpen) closeTranscriptSearch();
+                                externalTerminalOpen = !externalTerminalOpen;
+                            }}
                         >
                             <svg class="topbar-svg-icon" viewBox="0 0 24 24" aria-hidden="true">
                                 <rect x="3" y="4" width="18" height="16" rx="2.5" />
@@ -3635,7 +3716,7 @@
             hidden={managementContentSelected}
         >
             <div class="chat-stage-columns">
-                <div class="chat-conversation-column" class:welcome={!loading && messages.length === 0}>
+                <div class="chat-conversation-column" class:welcome={!loading && messages.length === 0} class:terminal-visible={externalTerminalVisible}>
                     {#if transcriptSearchOpen}
                         <div class="transcript-search-bar" role="search" data-testid="transcript-search-bar">
                             <input bind:this={transcriptSearchInputEl} type="search" class="transcript-search-input"
@@ -3655,7 +3736,7 @@
                             <button type="button" class="transcript-search-btn" title={t($locale, 'chatInspector.close')} aria-label={t($locale, 'chatInspector.close')} onclick={closeTranscriptSearch}>×</button>
                         </div>
                     {/if}
-                    <div class="transcript-stage">
+                    <div class="transcript-stage" inert={externalTerminalVisible}>
                     <div
                         class="transcript"
                         role="region"
@@ -3671,7 +3752,7 @@
                         {:else if !loading && messages.length === 0}
                             <ChatEmptyState
                                 hasActiveConversation={Boolean(active)}
-                                showConfigureModel={(hostNeedsModel && modelChoices.length === 0) || needsModelConfig}
+                                showConfigureModel={selectedExecutionBackend === 'nola' && ((hostNeedsModel && modelChoices.length === 0) || needsModelConfig)}
                                 onconfigureModel={() => openManagementTab('/models')}
                                 onselectPrompt={handleSelectWelcomePrompt}
                             />
@@ -3709,19 +3790,21 @@
                     {/if}
                     </div>
 
-                    {#if externalTerminalOpen && active && selectedExecutionBackend !== 'nola'}
+                    {#if externalTerminalVisible && active}
                         <div class="external-terminal-slot">
+                            {#key [active.conversationId, selectedExecutionBackend].join(":")}
                             <ExternalTerminalDrawer
                                 conversationId={active.conversationId}
                                 backend={selectedExecutionBackend}
                                 workspace={active.workspaceRoot ?? ''}
                                 onclose={() => { externalTerminalOpen = false; }}
                             />
+                            {/key}
                         </div>
                     {/if}
 
-                    <footer class="composer-wrap">
-                        {#if needsModelConfig && messages.length > 0}
+                    <footer class="composer-wrap" inert={externalTerminalVisible}>
+                        {#if selectedExecutionBackend === 'nola' && needsModelConfig && messages.length > 0}
                             <div class="notice" role="status"><a href="/models" onclick={e => { e.preventDefault(); openManagementTab('/models'); }}>{t($locale, 'chatSession.configureModel')}</a></div>
                         {/if}
                         {#if showPlanBanner}
@@ -3830,7 +3913,11 @@
                                     {/if}
                                     <div class="composer-actions">
                                         {#if streaming || cancelling}
-                                            {#if draft.trim() && active}
+                                            {#if commandDraft}
+                                                <button type="submit" class="primary composer-send-btn" title={t($locale, 'chatPage.send')} aria-label={t($locale, 'chatPage.send')} disabled={slashExecuting || queueBusy || hydratingControls}>
+                                                    <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+                                                </button>
+                                            {:else if draft.trim() && active}
                                                 <button type="button" class="primary composer-send-btn composer-queue-btn" title={t($locale, 'chatPage.queueSend')} aria-label={t($locale, 'chatPage.queueSend')} disabled={queueBusy} onclick={() => void enqueueActiveDraft('queue')}>
                                                     <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
                                                 </button>
@@ -3840,7 +3927,7 @@
                                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" /></svg>
                                             </button>
                                         {:else}
-                                            <button type="submit" class="primary composer-send-btn" title={t($locale, 'chatPage.send')} aria-label={t($locale, 'chatPage.send')} disabled={importingFiles || (!draft.trim() && !attachments.length) || loading || hydratingControls || modelSaving || sending}>
+                                            <button type="submit" class="primary composer-send-btn" title={t($locale, 'chatPage.send')} aria-label={t($locale, 'chatPage.send')} disabled={importingFiles || (!draft.trim() && !attachments.length) || loading || hydratingControls || modelSaving || sending || slashExecuting}>
                                                 <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
                                             </button>
                                         {/if}
@@ -3857,7 +3944,7 @@
                             <PanelResizeHandle label={t($locale, 'shell.resizeInspector')} controls="conversation-inspector-panel" value={panelLayout.inspector} min={320} max={panelLayout.inspectorMax} defaultValue={layoutDefaults.inspector} reverse={true} onchange={next => setWorkspaceWidth('inspector', next)} />
                         {/if}
                         {#if ConversationInspectorView}
-                            <ConversationInspectorView hasBot={!!active?.botId} {historySequence} conversationId={active?.conversationId ?? null} messages={inspectorPrefix.length ? [...inspectorPrefix, ...messages] : messages} usage={sessionUsage} contextBreakdown={sessionContextBreakdown} {streaming} width={inspectorOverlay ? undefined : panelLayout.inspector} overlay={inspectorOverlay} initialTab={inspectorTab} executionEngineLabel={activeExecutionEngineLabel} plan={conversationPlan} previewItem={inspectorPreview} onclearpreview={() => (inspectorPreview = null)} onclose={closeInspector} ontabchange={next => (inspectorTab = next)} onopenPage={openManagementTab} onplanchange={next => (conversationPlan = next)} oncompacted={() => { if (active) void reloadActiveConversation(active.conversationId, generation).catch(() => {}); }} />
+                            <ConversationInspectorView {hostId} {goalInput} ongoalinput={used => { if (used === goalInput) goalInput = null; }} hasBot={!!active?.botId} {historySequence} conversationId={active?.conversationId ?? null} messages={inspectorPrefix.length ? [...inspectorPrefix, ...messages] : messages} usage={sessionUsage} contextBreakdown={sessionContextBreakdown} {streaming} width={inspectorOverlay ? undefined : panelLayout.inspector} overlay={inspectorOverlay} initialTab={inspectorTab} executionEngineLabel={activeExecutionEngineLabel} plan={conversationPlan} previewItem={inspectorPreview} onclearpreview={() => (inspectorPreview = null)} onclose={closeInspector} ontabchange={next => (inspectorTab = next)} onopenPage={openManagementTab} onplanchange={next => (conversationPlan = next)} oncompacted={() => { if (active) void reloadActiveConversation(active.conversationId, generation).catch(() => {}); }} />
                         {/if}
                     </div>
                 {/if}
@@ -4305,11 +4392,7 @@
         .topbar-more .topbar-btn-label,
         .topbar-more .host-status-text { display: block; position: static; width: auto; height: auto; clip-path: none; white-space: normal; text-align: start; }
     }
-    .external-terminal-slot {
-        width: 100%;
-        max-width: min(var(--chat-column-max, 820px), 100%);
-        margin: 0 auto 8px;
-        padding-inline: 16px;
-        box-sizing: border-box;
-    }
+    /* Keep chat geometry and scroll position intact while the CLI owns input. */
+    .terminal-visible > .transcript-stage, .terminal-visible > .composer-wrap { visibility: hidden; }
+    .external-terminal-slot { position: absolute; inset: 12px; display: flex; min-width: 0; min-height: 0; }
 </style>

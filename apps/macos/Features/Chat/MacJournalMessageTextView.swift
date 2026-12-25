@@ -479,7 +479,7 @@ nonisolated struct MacJournalMarkdownProjection: Sendable {
         let bytes = source.utf8.count
         guard bytes <= 128 * 1_024 else { return nil }
         let key = "\(identitySeed):\(source.hashValue):\(bytes)" as NSString
-        guard let entry = finalCache.object(forKey: key), entry.source == source else { return nil }
+        guard let entry = finalCache.object(forKey: key), entry.source.utf8.elementsEqual(source.utf8) else { return nil }
         return entry.projection
     }
 
@@ -497,7 +497,9 @@ nonisolated struct MacJournalMarkdownProjection: Sendable {
     private let identitySeed: String
 
     var renderedSource: String {
-        presentation.isComplete ? text : String(text.dropLast(assembler.unconfirmedTableSuffixCount))
+        guard !presentation.isComplete else { return text }
+        let suffix = assembler.unconfirmedTableSuffixCount
+        return suffix == 0 ? text : String(text.dropLast(suffix))
     }
 
     init(identitySeed: String) {
@@ -507,13 +509,19 @@ nonisolated struct MacJournalMarkdownProjection: Sendable {
 
     mutating func update(_ value: String, isFinal: Bool) {
         hasStreamed = hasStreamed || !isFinal
-        if !value.hasPrefix(text) || (presentation.isComplete && value != text) {
+        let change = AuthoritativeTextReconciliation.reconcile(authoritative: value, accepted: text)
+        switch change {
+        case .unchanged where isFinal == presentation.isComplete:
+            return
+        case .unchanged where !presentation.isComplete:
+            break
+        case .append(let delta) where !presentation.isComplete:
+            presentation.append(assembler.append(delta))
+        default:
             assembler = MacSemanticStreamAssembler(identitySeed: identitySeed)
             presentation = MacAssistantPresentation()
-            text = ""
+            presentation.append(assembler.append(value))
         }
-        let delta = String(value.dropFirst(text.count))
-        presentation.append(assembler.append(delta))
         text = value
         if isFinal {
             presentation.append(assembler.finish())

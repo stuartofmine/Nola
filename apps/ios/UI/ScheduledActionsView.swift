@@ -475,7 +475,7 @@ private struct ScheduledActionSimpleRow: View {
                         }
                         if let nextRun {
                             metadataBadge(nextRun.formatted(date: .numeric, time: .shortened), systemImage: "calendar.badge.clock", tint: iconTint)
-                                .accessibilityLabel(Text(NSLocalizedString("scheduled.timeline.next", value: "Next automation", comment: "Next automation label")) + Text(" ") + Text(nextRun.formatted()))
+                                .accessibilityLabel(Text(NSLocalizedString("scheduled.timeline.next", value: "Next automation", comment: "Next automation label")) + Text(verbatim: " ") + Text(nextRun.formatted()))
                         }
                     }
 

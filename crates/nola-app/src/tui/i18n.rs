@@ -191,7 +191,7 @@ impl TuiLocale {
         })
     }
 
-    pub(super) fn task_status_label(self, status: &TaskStatus) -> &'static str {
+    pub(crate) fn task_status_label(self, status: &TaskStatus) -> &'static str {
         const RUNNING: [&str; 9] = ["Running", "运行中", "執行中", "実行中", "실행 중", "Läuft", "En curso", "En cours", "Выполняется"];
         const COMPLETED: [&str; 9] = ["Completed", "已完成", "已完成", "完了", "완료", "Fertig", "Completado", "Terminé", "Завершено"];
         const FAILED: [&str; 9] = ["Failed", "失败", "失敗", "失敗", "실패", "Fehlgeschlagen", "Fallido", "Échec", "Ошибка"];

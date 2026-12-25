@@ -7,6 +7,8 @@ import com.nola.core.obj
 import com.nola.core.str
 import com.nola.data.local.*
 import com.nola.data.remote.api.*
+import com.nola.data.remote.dto.BotConversationReceipt
+import com.nola.data.remote.dto.BotSummaryDto
 import com.nola.domain.model.*
 import com.nola.domain.projection.*
 import com.nola.llm.local.DeviceModelStore
@@ -20,7 +22,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 
+internal fun hostSessionKey(localId: String) = "web_host_chat_session/$localId"
+
 interface ConversationRepository {
+    suspend fun attachHostBot(
+        hostId: String, binding: ExecutionHostBinding, receipt: BotConversationReceipt, parameters: ModelParameters,
+    ): Conversation
     suspend fun createConversation(
         title: String? = null, language: String? = null, modelInfo: ModelInfo? = null,
         promptResponseStyle: String? = null, permissionMode: String? = null,
@@ -73,10 +80,49 @@ class ConversationRepositoryImpl @Inject constructor(
     private suspend fun <T> io(block: suspend () -> T): T = withContext(Dispatchers.IO) { block() }
     private fun requireHeader(id: String): CanonicalConversation = applicationRuntime.loadConversationHeader(id) ?: error("Conversation is missing: $id")
 
+    override suspend fun attachHostBot(
+        hostId: String, binding: ExecutionHostBinding, receipt: BotConversationReceipt, parameters: ModelParameters,
+    ): Conversation = io {
+        val id = receipt.conversationId
+        val bot = receipt.bot
+        require(hostId.isNotBlank() && UUID.fromString(id).toString() == id)
+        validateExecutionHostBinding(binding)
+        val permission = requireValidConversationPermissionMode(bot.permissionProfile ?: "workspace_auto")
+        val key = hostSessionKey(id)
+        val previous = applicationRuntime.productSetting(key)?.let { json.parseToJsonElement(it.valueJson).jsonObject }
+        if (previous != null) {
+            check(previous.str("host") == hostId && previous.str("session") == id)
+        }
+        // A retry can arrive after the write committed but before the header was hydrated.
+        if (applicationRuntime.loadConversationHeader(id) != null) {
+            check(previous != null)
+            return@io checkNotNull(getConversation(id)).also {
+                check(it.botId == bot.id && it.executionHostBinding == binding)
+            }
+        }
+        // Publish the session mapping before the header becomes visible to chat and history.
+        if (previous == null) {
+            val reference = buildJsonObject { put("host", hostId); put("session", id) }
+            applicationRuntime.putProductSetting(key, reference.toString(), System.currentTimeMillis())
+        }
+        createConfiguredConversation(
+            bot.name, null, ModelInfo("web-host", "Nola Web Host", ModelInfo.ModelSource.WebHost),
+            null, permission, parameters, binding, id, bot,
+        )
+    }
+
     override suspend fun createConversation(
         title: String?, language: String?, modelInfo: ModelInfo?, promptResponseStyle: String?,
         permissionMode: String?, parameters: ModelParameters?, hostBinding: ExecutionHostBinding?, id: String,
     ): Conversation = io {
+        createConfiguredConversation(title, language, modelInfo, promptResponseStyle, permissionMode, parameters, hostBinding, id)
+    }
+
+    private suspend fun createConfiguredConversation(
+        title: String?, language: String?, modelInfo: ModelInfo?, promptResponseStyle: String?,
+        permissionMode: String?, parameters: ModelParameters?, hostBinding: ExecutionHostBinding?, id: String,
+        hostBot: BotSummaryDto? = null,
+    ): Conversation {
         requireValidPromptResponseStyle(promptResponseStyle)
         permissionMode?.let(::requireValidConversationPermissionMode)
         val now = System.currentTimeMillis()
@@ -88,6 +134,8 @@ class ConversationRepositoryImpl @Inject constructor(
         val settings = AndroidConversationSettings(
             language = language, modelSelectionID = identity, executionHostBinding = hostBinding,
             promptResponseStyle = promptResponseStyle, permissionModeRawValue = permissionMode,
+            botId = hostBot?.id, botName = hostBot?.name, botAvatarColor = hostBot?.avatarColor,
+            botAvatarImage = hostBot?.avatarImage, botModelOverride = hostBot?.modelOverride,
         )
         val encoded = if (isHost) {
             JsonObject(json.parseToJsonElement(json.encodeToString(settings)).jsonObject + initialHostSettings(requireNotNull(hostBinding), requireNotNull(parameters))).toString()
@@ -99,7 +147,7 @@ class ConversationRepositoryImpl @Inject constructor(
         initial["titleSource"] = JsonPrimitive(if (title.isNullOrBlank()) "automatic" else "user")
         initial["knowledge"] = buildJsonObject { put("keyPointsMarkdown", settings.knowledgePoints); put("wikiMarkdown", settings.wiki); put("updatedAt", JsonNull) }
         applicationRuntime.createConversation(id, title.orEmpty(), now, now, JsonObject(initial).toString())
-        requireNotNull(getConversation(id))
+        return requireNotNull(getConversation(id))
     }
 
     override suspend fun getConversation(id: String): Conversation? = io { applicationRuntime.loadConversationHeader(id)?.let { resolveHeader(it) } }

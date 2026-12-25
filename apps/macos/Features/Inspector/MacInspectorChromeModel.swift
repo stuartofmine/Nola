@@ -5,7 +5,7 @@
 import Foundation
 import Observation
 
-protocol MacInspectorChromeMessaging: Sendable {
+nonisolated protocol MacInspectorChromeMessaging: Sendable {
     func snapshot(now: Date) -> MacChromeBridgeSnapshot
     func reinstall() throws
     @discardableResult func openChromeExtensions() -> Bool
@@ -102,14 +102,14 @@ final class MacInspectorChromeModel {
         actionError = nil
         isCheckingConnection = true
         let service = self.service
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let result = service.checkConnection(timeout: 5)
-            await MainActor.run {
-                guard let self else { return }
-                self.isCheckingConnection = false
-                self.actionError = result.succeeded ? nil : result.message
-                self.refresh()
-            }
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                service.checkConnection(timeout: 5)
+            }.value
+            guard let self else { return }
+            isCheckingConnection = false
+            actionError = result.succeeded ? nil : result.message
+            refresh()
         }
     }
 }

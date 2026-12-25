@@ -5,6 +5,24 @@
 # NOLA_RUST_BUILD_CACHE: auto (default), off, mbx/required, sccache (strict).
 # NOLA_MBX_BIN optionally selects one executable, never a shell expression.
 
+# Indexing consumes the checked-in ABI header, never the linked Rust products.
+# Limit this to Xcode's separate index arena. Normal builds, tests and archives
+# must always run Cargo's own dependency verification.
+nola_xcode_indexing_only() {
+    case "${DERIVED_FILE_DIR:-}" in
+        */Index.noindex/Build/Intermediates.noindex/*)
+            if [ -n "${NOLA_DEPENDENCY_FILE:-}" ] && [ -n "${SCRIPT_OUTPUT_FILE_0:-}" ]; then
+                mkdir -p "$(dirname "$NOLA_DEPENDENCY_FILE")" || return 1
+                printf '%s: %s\n' "$(printf '%s' "$SCRIPT_OUTPUT_FILE_0" | sed 's/[\\ #]/\\&/g')" \
+                    "$(printf '%s' "$0" | sed 's/[\\ #]/\\&/g')" > "$NOLA_DEPENDENCY_FILE" || return 1
+            fi
+            printf '%s\n' "Nola: using the checked-in Core header for Xcode indexing."
+            return 0
+            ;;
+        *) return 1 ;;
+    esac
+}
+
 nola_rust_command_path() (
     nola_command=$(command -v "$1" 2>/dev/null) || exit 127
     [ -f "$nola_command" ] && [ -x "$nola_command" ] || exit 127

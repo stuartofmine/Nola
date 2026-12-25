@@ -36,7 +36,7 @@
     $effect(() => { if (pageLocation.active()) untrack(resize); });
     import { onMount, untrack, tick } from 'svelte';
     import { settingsCategories as categories, resolveSettingsCategory, type SettingsCategory as Category } from '../lib/settingsCategories';
-    import { api as unscopedApi, errorMessage } from '../lib/api';
+    import { api as unscopedApi } from '../lib/api';
     import { locale, t } from '../lib/i18n';
     import { latestRequest } from '../lib/latestRequest';
     import { settingsSession, logoutConfirmed } from '../lib/settingsSession';
@@ -49,19 +49,19 @@
     import NotificationSettings from '../components/NotificationSettings.svelte';
     import { readWebPreferences, writeWebPreferences, type FontScale, type SendShortcutMode } from '../lib/webPreferences';
     import type { V2ReasoningEffort } from '../lib/v2Chat';
-    const BASE_AUTO_COMPACT_OPTIONS = [50, 60, 70, 75, 80, 85, 90, 92] as const;
-    const BASE_AUTO_ARCHIVE_OPTIONS = [0, 3, 7, 14, 30, 90] as const;
+    import { autoCompactPresets as BASE_AUTO_COMPACT_OPTIONS, autoArchivePresets as BASE_AUTO_ARCHIVE_OPTIONS } from '../lib/corePresentationPolicy';
+    import { refreshCorePreferences, saveCorePreference } from '../lib/corePreferences';
     let webPrefs = $state(readWebPreferences());
     let generalPrefError = $state('');
     let agentPrefError = $state('');
     let hooksError = $state('');
     const autoCompactOptions = $derived(
-        (BASE_AUTO_COMPACT_OPTIONS as readonly number[]).includes(webPrefs.autoCompactTriggerPercent)
+        BASE_AUTO_COMPACT_OPTIONS.includes(webPrefs.autoCompactTriggerPercent)
             ? [...BASE_AUTO_COMPACT_OPTIONS]
             : [...BASE_AUTO_COMPACT_OPTIONS, webPrefs.autoCompactTriggerPercent].sort((a, b) => a - b)
     );
     const autoArchiveOptions = $derived(
-        (BASE_AUTO_ARCHIVE_OPTIONS as readonly number[]).includes(webPrefs.conversationAutoArchiveDays)
+        BASE_AUTO_ARCHIVE_OPTIONS.includes(webPrefs.conversationAutoArchiveDays)
             ? [...BASE_AUTO_ARCHIVE_OPTIONS]
             : [...BASE_AUTO_ARCHIVE_OPTIONS, webPrefs.conversationAutoArchiveDays].sort((a, b) => a - b)
     );
@@ -79,24 +79,37 @@
     let newHookFailClosed = $state(false);
     let hooksFileInput = $state<HTMLInputElement | null>(null);
 
+    let hooksReady = $state(false);
+    let hooksLoading = $state(false);
+    let hookSettingsChanged = false;
+    let hookListChanged = false;
+    let bridgeChanged = false;
     async function loadUserHooks() {
+        if (hooksLoading || hooksBusy || disposed) return;
+        hooksLoading = true;
+        hooksError = '';
         try {
             const res = await api<{ user_hooks?: CommandHookItem[] }>('/api/settings/hooks');
-            if (!disposed && Array.isArray(res?.user_hooks)) {
-                userHooks = res.user_hooks;
-                cachedUserHooks = userHooks;
-            }
+            if (disposed) return;
+            if (!Array.isArray(res?.user_hooks)) throw new Error('invalid_settings_response');
+            userHooks = res.user_hooks;
+            cachedUserHooks = userHooks;
+            hooksReady = true;
         } catch {
-            // Keep existing list on transient read error
+            if (!disposed) hooksError = t($locale, 'settings.readFailed');
+        } finally {
+            if (!disposed) hooksLoading = false;
         }
     }
 
     async function mutateUserHooks(body: Record<string, unknown>) {
-        if (hooksBusy || disposed) return;
+        if (!hooksReady || hooksBusy || disposed) return;
+        hookListChanged = true;
         hooksBusy = true; hooksError = '';
         try {
             const res = await api<{ user_hooks?: CommandHookItem[] }>('/api/settings/hooks', { method: 'POST', body: JSON.stringify(body) });
-            if (!disposed && Array.isArray(res?.user_hooks)) {
+            if (!Array.isArray(res?.user_hooks)) throw new Error('invalid_settings_response');
+            if (!disposed) {
                 userHooks = res.user_hooks; cachedUserHooks = userHooks;
                 const agentRes = await api<{ hooks_count?: number }>('/api/agent/settings').catch(() => null);
                 if (!disposed) {
@@ -104,13 +117,13 @@
                     cachedHooksCount = hooksCount;
                 }
             }
-        } catch (cause) { if (!disposed) hooksError = errorMessage(cause); }
+        } catch { if (!disposed) hooksError = t($locale, 'settings.writeFailed'); }
         finally { if (!disposed) hooksBusy = false; }
     }
 
     async function addCustomHook() {
         const cmd = newHookCommand.trim();
-        if (!cmd) return;
+        if (!cmd || hooksBusy || !hooksReady) return;
         await mutateUserHooks({ action: 'save', hooks: [...userHooks, { event: newHookEvent, matcher: newHookMatcher.trim() || '*', command: cmd, timeout_ms: 10000, fail_closed: newHookFailClosed }] });
         if (!hooksError) { newHookCommand = ''; newHookMatcher = '*'; newHookFailClosed = false; }
     }
@@ -121,8 +134,13 @@
         const input = event.currentTarget as HTMLInputElement;
         const file = input.files?.[0];
         input.value = '';
-        if (!file || hooksBusy || disposed) return;
-        await mutateUserHooks({ action: 'import', raw: await file.text() });
+        if (!file || !hooksReady || hooksBusy || disposed) return;
+        try {
+            const raw = await file.text();
+            if (!disposed) await mutateUserHooks({ action: 'import', raw });
+        } catch {
+            if (!disposed) hooksError = t($locale, 'settings.readFailed');
+        }
     }
 
     function exportHooksJson() {
@@ -137,8 +155,9 @@
 
     async function updateHookSetting(patch: { hooks_enabled?: boolean; plugin_hooks_enabled?: boolean }) {
         if (hooksBusy || disposed) return;
+        hookSettingsChanged = true;
         hooksBusy = true;
-        agentPrefError = '';
+        hooksError = '';
         const prevHooks = hooksEnabled;
         const prevPluginHooks = pluginHooksEnabled;
         if (typeof patch.hooks_enabled === 'boolean') hooksEnabled = patch.hooks_enabled;
@@ -157,7 +176,7 @@
             if (!disposed) {
                 hooksEnabled = prevHooks;
                 pluginHooksEnabled = prevPluginHooks;
-                hooksError = errorMessage(cause);
+                hooksError = t($locale, 'settings.writeFailed');
             }
         } finally {
             if (!disposed) hooksBusy = false;
@@ -166,6 +185,7 @@
 
     async function updateExternalMcpBridgeSetting(enabled: boolean) {
         if (externalAgentMcpBridgeBusy || disposed) return;
+        bridgeChanged = true;
         externalAgentMcpBridgeBusy = true;
         agentPrefError = '';
         const prev = externalAgentMcpBridgeEnabled;
@@ -182,29 +202,31 @@
         } catch (cause) {
             if (!disposed) {
                 externalAgentMcpBridgeEnabled = prev;
-                agentPrefError = errorMessage(cause);
+                agentPrefError = t($locale, 'settings.writeFailed');
             }
         } finally {
             if (!disposed) externalAgentMcpBridgeBusy = false;
         }
     }
     function updateWebPref<K extends keyof typeof webPrefs>(key: K, value: (typeof webPrefs)[K]) {
-        const previous = webPrefs[key];
-        webPrefs = writeWebPreferences({ [key]: value });
-        const remote = key === 'autoCompactTriggerPercent' && typeof value === 'number'
-            ? { url: '/api/settings/compaction', body: { autoCompactTriggerPercent: value }, setErr: (m: string) => { agentPrefError = m; } }
-            : key === 'conversationAutoArchiveDays' && typeof value === 'number'
-              ? { url: '/api/settings/conversations', body: { autoArchiveDays: value }, setErr: (m: string) => { generalPrefError = m; } }
-              : key === 'groupConversationsByWorkspace' && typeof value === 'boolean'
-                ? { url: '/api/settings/conversations', body: { groupByWorkspace: value }, setErr: (m: string) => { generalPrefError = m; } }
-                : null;
-        if (!remote) return;
-        remote.setErr('');
-        void api(remote.url, { method: 'PATCH', body: JSON.stringify(remote.body) }).catch(cause => {
-            if (disposed) return;
-            webPrefs = writeWebPreferences({ [key]: previous } as Partial<typeof webPrefs>);
-            remote.setErr(errorMessage(cause) || t($locale, 'models.reloadFailed'));
-        });
+        if (key === 'autoCompactTriggerPercent' && typeof value === 'number') {
+            agentPrefError = '';
+            void saveCorePreference('autoCompactTriggerPercent', value).catch(() => {
+                if (!disposed) agentPrefError = t($locale, 'settings.writeFailed');
+            });
+        } else if (key === 'conversationAutoArchiveDays' && typeof value === 'number') {
+            generalPrefError = '';
+            void saveCorePreference('conversationAutoArchiveDays', value).catch(() => {
+                if (!disposed) generalPrefError = t($locale, 'settings.writeFailed');
+            });
+        } else if (key === 'groupConversationsByWorkspace' && typeof value === 'boolean') {
+            generalPrefError = '';
+            void saveCorePreference('groupConversationsByWorkspace', value).catch(() => {
+                if (!disposed) generalPrefError = t($locale, 'settings.writeFailed');
+            });
+        } else {
+            webPrefs = writeWebPreferences({ [key]: value });
+        }
     }
     let confirmation: ConfirmationDialog;
     let session = $state<SettingsSession | undefined>(cachedSession);
@@ -308,15 +330,11 @@
             if (!disposed && pageLocation.active()) pageElements.element(section === 'updates' ? 'settings-updates' : 'settings-notifications')?.scrollIntoView({block: 'start'});
         });
         void load();
-        void api<{ autoCompactTriggerPercent?: number }>('/api/settings/compaction')
-            .then(res => {
-                if (disposed) return;
-                const pct = res?.autoCompactTriggerPercent;
-                if (typeof pct === 'number' && Number.isFinite(pct) && pct >= 50 && pct <= 92) {
-                    webPrefs = writeWebPreferences({ autoCompactTriggerPercent: Math.round(pct) });
-                }
-            })
-            .catch(() => {});
+        const onPrefsChanged = () => { webPrefs = readWebPreferences(); };
+        window.addEventListener('nola:preferences-changed', onPrefsChanged);
+        void refreshCorePreferences('compaction').catch(() => {
+            if (!disposed && !agentPrefError) agentPrefError = t($locale, 'settings.readFailed');
+        });
         void loadUserHooks();
         void api<{ version?: string }>('/api/health')
             .then(res => {
@@ -329,28 +347,25 @@
         void api<{ hooks_enabled?: boolean; plugin_hooks_enabled?: boolean; external_agent_mcp_bridge_enabled?: boolean; hooks_count?: number }>('/api/agent/settings')
             .then(res => {
                 if (disposed || !res) return;
-                if (typeof res.hooks_enabled === 'boolean') { hooksEnabled = res.hooks_enabled; cachedHooksEnabled = hooksEnabled; }
-                if (typeof res.plugin_hooks_enabled === 'boolean') { pluginHooksEnabled = res.plugin_hooks_enabled; cachedPluginHooksEnabled = pluginHooksEnabled; }
-                if (typeof res.external_agent_mcp_bridge_enabled === 'boolean') { externalAgentMcpBridgeEnabled = res.external_agent_mcp_bridge_enabled; cachedExternalAgentMcpBridgeEnabled = externalAgentMcpBridgeEnabled; }
-                if (typeof res.hooks_count === 'number') { hooksCount = res.hooks_count; cachedHooksCount = hooksCount; }
+                if (!hookSettingsChanged) {
+                    if (typeof res.hooks_enabled === 'boolean') { hooksEnabled = res.hooks_enabled; cachedHooksEnabled = hooksEnabled; }
+                    if (typeof res.plugin_hooks_enabled === 'boolean') { pluginHooksEnabled = res.plugin_hooks_enabled; cachedPluginHooksEnabled = pluginHooksEnabled; }
+                }
+                if (!bridgeChanged && typeof res.external_agent_mcp_bridge_enabled === 'boolean') {
+                    externalAgentMcpBridgeEnabled = res.external_agent_mcp_bridge_enabled;
+                    cachedExternalAgentMcpBridgeEnabled = externalAgentMcpBridgeEnabled;
+                }
+                if (!hookListChanged && typeof res.hooks_count === 'number') { hooksCount = res.hooks_count; cachedHooksCount = hooksCount; }
             })
-            .catch(() => {});
-        void api<{ autoArchiveDays?: number; groupByWorkspace?: boolean }>('/api/settings/conversations')
-            .then(res => {
-                if (disposed || !res) return;
-                const patch: Partial<typeof webPrefs> = {};
-                if (typeof res.autoArchiveDays === 'number' && Number.isFinite(res.autoArchiveDays) && res.autoArchiveDays >= 0 && res.autoArchiveDays <= 365) {
-                    patch.conversationAutoArchiveDays = Math.round(res.autoArchiveDays);
-                }
-                if (typeof res.groupByWorkspace === 'boolean') {
-                    patch.groupConversationsByWorkspace = res.groupByWorkspace;
-                }
-                if (Object.keys(patch).length > 0) {
-                    webPrefs = writeWebPreferences(patch);
-                }
-            })
-            .catch(() => {});
-        return () => { disposed = true; reads.cancel(); };
+            .catch(() => { if (!disposed && !agentPrefError) agentPrefError = t($locale, 'settings.readFailed'); });
+        void refreshCorePreferences('conversations').catch(() => {
+            if (!disposed && !generalPrefError) generalPrefError = t($locale, 'settings.readFailed');
+        });
+        return () => {
+            disposed = true;
+            reads.cancel();
+            window.removeEventListener('nola:preferences-changed', onPrefsChanged);
+        };
     });
     async function logout() {
         if (busy || !session?.sessionAuthenticated) return;
@@ -437,9 +452,9 @@
     </select></label>
     <label class="preference-switch-row">
         <span>{t($locale, 'settings.conversations.groupByWorkspace')}</span>
-        <input type="checkbox" role="switch" checked={webPrefs.groupConversationsByWorkspace} onchange={e => updateWebPref('groupConversationsByWorkspace', e.currentTarget.checked)} />
+        <input type="checkbox" role="switch" data-testid="settings-group-workspace" checked={webPrefs.groupConversationsByWorkspace} onchange={e => updateWebPref('groupConversationsByWorkspace', e.currentTarget.checked)} />
     </label>
-    <label>{t($locale, 'settings.conversations.autoArchive')}<select value={String(webPrefs.conversationAutoArchiveDays)} onchange={e => updateWebPref('conversationAutoArchiveDays', Number(e.currentTarget.value))}>
+    <label>{t($locale, 'settings.conversations.autoArchive')}<select data-testid="settings-archive-days" value={String(webPrefs.conversationAutoArchiveDays)} onchange={e => updateWebPref('conversationAutoArchiveDays', Number(e.currentTarget.value))}>
         {#each autoArchiveOptions as days (days)}
             <option value={String(days)}>{days === 0 ? t($locale, 'settings.conversations.autoArchiveOff') : t($locale, 'settings.conversations.autoArchiveDays', { days })}</option>
         {/each}
@@ -447,7 +462,7 @@
     {#if generalPrefError}<p role="alert" class="error">{generalPrefError}</p>{/if}</section>
     <div id="settings-notifications"><NotificationSettings /></div>
     <div id="settings-updates"><SoftwareUpdateSettings /></div>
-    <DesktopSettings />
+    <DesktopSettings active={selected === 'general' && !showMobileOverview && pageLocation.active()} />
 
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-agent" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-agent"} hidden={selected !== 'agent'}>
@@ -509,9 +524,12 @@
                 {/if}
                 <p class="muted">{t($locale, 'settings.hooks.count', { count: hooksCount })}</p>
                 <div class="hooks-toolbar">
+                    {#if !hooksReady && !hooksLoading}
+                        <button type="button" disabled={hooksBusy} onclick={() => void loadUserHooks()}>{t($locale, 'settings.retryRead')}</button>
+                    {/if}
                     <input bind:this={hooksFileInput} type="file" accept=".json,application/json" hidden onchange={e => void importHooksFile(e)} />
-                    <button type="button" disabled={hooksBusy} onclick={() => hooksFileInput?.click()}>{t($locale, 'settings.hooks.import')}</button>
-                    <button type="button" disabled={hooksBusy || !userHooks.length} onclick={exportHooksJson}>{t($locale, 'settings.hooks.export')}</button>
+                    <button type="button" disabled={!hooksReady || hooksBusy} onclick={() => hooksFileInput?.click()}>{t($locale, 'settings.hooks.import')}</button>
+                    <button type="button" disabled={!hooksReady || hooksBusy || !userHooks.length} onclick={exportHooksJson}>{t($locale, 'settings.hooks.export')}</button>
                 </div>
                 {#if userHooks.length}
                     <ul class="hooks-list">
@@ -522,7 +540,7 @@
                                     <code class="hook-matcher">{hook.matcher}</code>
                                     <code class="hook-cmd">{hook.command}</code>
                                 </div>
-                                <button type="button" class="danger-link" disabled={hooksBusy} onclick={() => void removeUserHook(idx)}>{t($locale, 'settings.hooks.delete')}</button>
+                                <button type="button" class="danger-link" disabled={!hooksReady || hooksBusy} onclick={() => void removeUserHook(idx)}>{t($locale, 'settings.hooks.delete')}</button>
                             </li>
                         {/each}
                     </ul>
@@ -548,7 +566,7 @@
                         <input type="checkbox" role="switch" bind:checked={newHookFailClosed} disabled={hooksBusy} />
                     </label>
                     <div class="actions">
-                        <button type="button" class="primary" disabled={hooksBusy || !newHookCommand.trim()} onclick={() => void addCustomHook()}>
+                        <button type="button" class="primary" disabled={!hooksReady || hooksBusy || !newHookCommand.trim()} onclick={() => void addCustomHook()}>
                             {t($locale, 'settings.hooks.add')}
                         </button>
                     </div>

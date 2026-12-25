@@ -676,6 +676,8 @@ enum MacNotificationAuthorizationPolicy {
 }
 
 struct MacSettingsView: View {
+    @Environment(\.locale) private var locale
+    private var workerLabel: AppleWorkerText { AppleWorkerText(locale) }
     static let minimumWidth: CGFloat = 760
     @StateObject private var defaultChatModel = MacDefaultChatModelPresentation()
     @Environment(\.openURL) private var openURL
@@ -684,12 +686,14 @@ struct MacSettingsView: View {
     @State private var launchAtLogin = MacLaunchAtLoginService.isEnabled
     @State private var sendShortcut = MacAssistantPreferences.sendShortcut
     @State private var initialSection = MacAssistantPreferences.initialSection
-    @State private var groupConversationsByWorkspace = MacAssistantPreferences.groupConversationsByWorkspace
-    @State private var conversationAutoArchiveDays = MacAssistantPreferences.conversationAutoArchiveDays
+    private var conversationAutoArchiveDays: Int { MacConversationPreferences.shared.days.value }
+    private func directoryPreferenceSaved(_ saved: Bool) {
+        if !saved { settingsError = String(localized: "settings.preference.save_failed") }
+    }
     @State private var defaultExecutionBackend = MacAssistantPreferences.defaultExecutionBackend
     @State private var defaultReasoningEffort = MacAssistantPreferences.defaultReasoningEffort
     @State private var defaultResponseStyle = MacAssistantPreferences.defaultResponseStyle
-    @State private var autoCompactTriggerPercent = MacAssistantPreferences.autoCompactTriggerPercent
+    private var autoCompactTriggerPercent: Int { MacConversationPreferences.shared.compaction.value }
     @State private var hooksEnabled = MacAssistantPreferences.hooksEnabled
     @State private var pluginHooksEnabled = MacAssistantPreferences.pluginHooksEnabled
     @State private var externalAgentMcpBridgeEnabled = MacAssistantPreferences.externalAgentMcpBridgeEnabled
@@ -727,11 +731,6 @@ struct MacSettingsView: View {
     @StateObject private var lanHostBrowser = AppleLanHostBrowser()
     @State private var showsLanDiscovery = false
     @State private var hostProbeResults: [String: MacSavedHostProbeResult] = [:]
-    @State private var localHostWorkspaceSettings: MacHostWorkspaceSettings?
-    @State private var isLoadingLocalWorkspaceSettings = false
-    @State private var isSavingLocalWorkspaceSettings = false
-    @State private var localWorkspaceSettingsError: String?
-    @State private var localWorkspaceSettingsFeedback: String?
     @State private var managedServer: MacManagedNolaServer
     private let connectionPasteboard: NSPasteboard
     private let hostConfigurationStore: MacRemoteHostConfigurationStore
@@ -802,7 +801,7 @@ struct MacSettingsView: View {
                     settingsCard {
                         VStack(spacing: 12) {
                             LabeledContent(macL9(["GitHub 仓库", "GitHub 儲存庫", "GitHub Repository", "GitHub リポジトリ", "GitHub 저장소", "GitHub-Repository", "Repositorio de GitHub", "Dépôt GitHub", "Репозиторий GitHub"])) {
-                                Link("https://github.com/stuartofmine/Nola", destination: URL(string: "https://github.com/stuartofmine/Nola")!).textSelection(.enabled)
+                                Link(destination: URL(string: "https://github.com/stuartofmine/Nola")!) { Text(verbatim: "https://github.com/stuartofmine/Nola") }.textSelection(.enabled)
                             }
                             Divider()
                             LabeledContent(macL9(["当前平台", "目前平台", "Platform", "プラットフォーム", "플랫폼", "Plattform", "Plataforma", "Plateforme", "Платформа"])) {
@@ -849,6 +848,13 @@ struct MacSettingsView: View {
                     MacInlineNotice(title: macSettingsText("mac.settings.error.title", "Could not update settings"), message: settingsError, kind: .failure, dismiss: { self.settingsError = nil })
                         .padding(.horizontal, MacDesignTokens.Layout.pageGutter).padding(.top, MacDesignTokens.Spacing.md).transition(.opacity.combined(with: .move(edge: .top)))
                 }
+                if MacConversationPreferences.shared.readFailed || MacConversationPreferences.shared.compaction.readFailed {
+                    HStack {
+                        Text(String(localized: "settings.preference.read_failed"))
+                        Button(String(localized: "Retry")) { Task { await MacConversationPreferences.shared.refresh(includeCompaction: true) } }
+                    }
+                    .padding(.horizontal, MacDesignTokens.Layout.pageGutter).padding(.top, MacDesignTokens.Spacing.md)
+                }
                 Group {
                     if selectedCategory.navigationCategory == .permissions {
                         MacPermissionsAndDataSettingsView().id(selectedCategory.navigationCategory)
@@ -869,6 +875,13 @@ struct MacSettingsView: View {
         .frame(minWidth: Self.minimumWidth, idealWidth: 820, minHeight: 540, idealHeight: 620)
         .animation(.easeOut(duration: 0.18), value: settingsError)
         .onAppear { selectedCategory = selectedCategory.navigationCategory }
+        .task { await MacConversationPreferences.shared.refresh(includeCompaction: true) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await MacConversationPreferences.shared.refresh(includeCompaction: true) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .nolaMacPersistentDataDidChange)) { _ in
+            Task { await MacConversationPreferences.shared.refresh(includeCompaction: true) }
+        }
         .onChange(of: initialCategory, initial: true) { _, category in
             if let category, let destination = MacSettingsCategory(rawValue: category) { selectedCategory = destination.navigationCategory }
         }
@@ -1151,23 +1164,36 @@ struct MacSettingsView: View {
                                     .accessibilityIdentifier("mac.server.tailcatActiveBadge")
                             }
                         }
+                        Label(workerLabel("connectClient"), systemImage: "iphone")
+                            .font(.callout.weight(.medium)).padding(.top, 7)
                         HStack(spacing: 8) {
                             if let setup = info.connectionSetupText {
                                 Button { copyServerValue(setup, feedback: macSettingsText("mac.settings.server.setup_copied", "Connection setup copied")) } label: {
                                     Label(macSettingsText("mac.settings.server.copy_setup", "Copy Connection Setup"), systemImage: "doc.on.doc")
-                                }.buttonStyle(.nolaProminent).accessibilityIdentifier("mac.server.copySetup")
+                                }.buttonStyle(MacActionButtonStyle()).accessibilityIdentifier("mac.server.copySetup")
                             }
                             Menu(macSettingsText("mac.settings.server.manual_copy", "Copy separately")) {
                                 Button(macSettingsText("mac.settings.server.copy_address", "Copy Address")) { copyServerValue(info.origin.absoluteString, feedback: macSettingsText("mac.settings.server.address_copied", "Address copied")) }
                                 Button(macSettingsText("mac.settings.server.copy_token", "Copy Access Token")) { copyServerValue(info.accessToken, feedback: macSettingsText("mac.settings.server.token_copied", "Access token copied")) }
                             }.fixedSize()
+                            if let serverCopyFeedback {
+                                Text(serverCopyFeedback).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
-                        Text(serverCopyFeedback ?? " ").font(.caption).foregroundStyle(.secondary).accessibilityHidden(serverCopyFeedback == nil)
-                            .task(id: serverCopyRevision) {
-                                guard serverCopyFeedback != nil else { return }
-                                do { try await Task.sleep(for: .seconds(1.8)) } catch { return }
-                                withAnimation(MacDesignTokens.Motion.reveal) { serverCopyFeedback = nil }
-                            }.onDisappear { serverCopyFeedback = nil }
+                        .task(id: serverCopyRevision) {
+                            guard serverCopyFeedback != nil else { return }
+                            do { try await Task.sleep(for: .seconds(1.8)) } catch { return }
+                            withAnimation(MacDesignTokens.Motion.reveal) { serverCopyFeedback = nil }
+                        }.onDisappear { serverCopyFeedback = nil }
+                        Label(workerLabel("shareTasks"), systemImage: "desktopcomputer")
+                            .font(.callout.weight(.medium)).padding(.top, 9)
+                        HStack(spacing: 12) {
+                            AppleWorkerPairingButton(client: info.localClient).id(info.hostID).buttonStyle(.nolaProminent)
+                            Link(destination: info.origin.appendingPathComponent("workspace-review")
+                                .appending(queryItems: [URLQueryItem(name: "verify", value: "1")])) {
+                                Label(workerLabel("manageTasks"), systemImage: "arrow.up.right.square")
+                            }
+                        }
                     case .failed(let message):
                         Text(message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         Button(macSettingsText("mac.settings.server.retry", "Try Again")) {
@@ -1176,6 +1202,8 @@ struct MacSettingsView: View {
                     default:
                         Text(macSettingsText("mac.settings.server.detail", "Other Nola clients can use the models, tools, Skills, MCP servers, and data sources configured for this Nola Server."))
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(workerLabel("shareFirst")).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 8)
@@ -1193,13 +1221,12 @@ struct MacSettingsView: View {
             Label(macSettingsText("mac.settings.server.security", "Use only on a trusted private network or behind HTTPS. Keep the access token private."), systemImage: "lock.shield")
                 .font(.caption).foregroundStyle(.secondary)
             managedServerTailcatSection
-            if case .ready(let info) = managedServer.state { Divider(); managedServerWorkspaceSettingsCard(info: info) }
+            if case .ready(let info) = managedServer.state {
+                Divider()
+                MacServerWorkspaceSettings(info: info).id(info.hostID)
+            }
         }
         .padding(.vertical, 4)
-        .task(id: managedServer.state) {
-            if case .ready(let info) = managedServer.state { await loadLocalHostWorkspaceSettings(info: info) }
-            else { localHostWorkspaceSettings = nil; localWorkspaceSettingsError = nil; localWorkspaceSettingsFeedback = nil }
-        }
     }
 
     private var managedServerTailcatSection: some View {
@@ -1258,119 +1285,6 @@ struct MacSettingsView: View {
                 }.font(.caption).foregroundStyle(.secondary)
             }
         }.disclosureGroupStyle(MacRowDisclosureStyle()).font(.callout)
-    }
-
-    @ViewBuilder
-    private func managedServerWorkspaceSettingsCard(info: MacManagedNolaServerInfo) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "folder.badge.gearshape").font(.system(size: 13, weight: .semibold)).foregroundStyle(MacDesignColor.brand)
-                Text(String(localized: "Host Workspace Settings")).font(.callout.weight(.semibold))
-                Spacer()
-                if isLoadingLocalWorkspaceSettings || isSavingLocalWorkspaceSettings { ProgressView().controlSize(.small) }
-            }
-            if let error = localWorkspaceSettingsError {
-                Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("mac.server.workspaceError")
-            }
-            if let feedback = localWorkspaceSettingsFeedback {
-                Label(feedback, systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
-            }
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text(String(localized: "Default Workspace Directory")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    Text(localHostWorkspaceSettings?.defaultWorkspaceDir ?? String(localized: "Sandbox Default"))
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(localHostWorkspaceSettings?.defaultWorkspaceDir == nil ? .secondary : .primary)
-                        .lineLimit(1).truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 8).padding(.vertical, 5)
-                        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 6))
-                    Button(String(localized: "Choose Folder…")) { chooseLocalHostDefaultWorkspace(info: info) }
-                        .buttonStyle(MacActionButtonStyle()).controlSize(.small).disabled(isSavingLocalWorkspaceSettings)
-                    if localHostWorkspaceSettings?.defaultWorkspaceDir != nil {
-                        Button(String(localized: "Use Sandbox Default")) {
-                            Task { await saveLocalHostWorkspaceSettings(info: info, defaultWorkspaceDir: nil, sharedRootDirs: localHostWorkspaceSettings?.sharedRootDirs ?? []) }
-                        }
-                        .buttonStyle(MacActionButtonStyle()).controlSize(.small).disabled(isSavingLocalWorkspaceSettings)
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(String(localized: "Shared Root Directories")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    Spacer()
-                    Button { addLocalHostSharedRootDir(info: info) } label: { Label(String(localized: "Add Folder…"), systemImage: "plus") }
-                        .buttonStyle(MacActionButtonStyle()).controlSize(.small).disabled(isSavingLocalWorkspaceSettings)
-                        .accessibilityIdentifier("mac.server.addSharedRoot")
-                }
-                let roots = localHostWorkspaceSettings?.sharedRootDirs ?? []
-                if roots.isEmpty {
-                    Text(String(localized: "No shared folders configured. Remote clients can only use the default workspace."))
-                        .font(.caption2).foregroundStyle(.secondary)
-                } else {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(roots, id: \.self) { root in
-                            HStack(spacing: 6) {
-                                Image(systemName: "folder").font(.caption2).foregroundStyle(.secondary)
-                                Text(root).font(.system(.caption2, design: .monospaced)).lineLimit(1).truncationMode(.middle)
-                                Spacer(minLength: 4)
-                                Button {
-                                    let updated = roots.filter { $0 != root }
-                                    Task { await saveLocalHostWorkspaceSettings(info: info, defaultWorkspaceDir: localHostWorkspaceSettings?.defaultWorkspaceDir, sharedRootDirs: updated) }
-                                } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
-                                .buttonStyle(.borderless).foregroundStyle(.secondary).disabled(isSavingLocalWorkspaceSettings)
-                                .help(String(localized: "Remove"))
-                            }
-                            .padding(.horizontal, 8).padding(.vertical, 4)
-                            .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 6))
-                        }
-                    }
-                }
-            }
-        }
-        .padding(.top, 4)
-    }
-
-    private func loadLocalHostWorkspaceSettings(info: MacManagedNolaServerInfo) async {
-        isLoadingLocalWorkspaceSettings = true
-        defer { isLoadingLocalWorkspaceSettings = false }
-        do {
-            localHostWorkspaceSettings = try await MacRemoteHostService.shared.fetchLocalHostWorkspaceSettings(baseURL: info.origin, token: info.accessToken)
-            localWorkspaceSettingsError = nil
-        } catch { localWorkspaceSettingsError = macRemoteHostUserFacingError(error) }
-    }
-
-    private func pickDirectory(title: String) -> URL? {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.allowsMultipleSelection = false
-        panel.title = title
-        return panel.runModal() == .OK ? panel.url : nil
-    }
-
-    private func chooseLocalHostDefaultWorkspace(info: MacManagedNolaServerInfo) {
-        guard let url = pickDirectory(title: String(localized: "Choose Default Host Workspace Directory")) else { return }
-        Task { await saveLocalHostWorkspaceSettings(info: info, defaultWorkspaceDir: url.path, sharedRootDirs: localHostWorkspaceSettings?.sharedRootDirs ?? []) }
-    }
-
-    private func addLocalHostSharedRootDir(info: MacManagedNolaServerInfo) {
-        guard let url = pickDirectory(title: String(localized: "Add Shared Root Directory")) else { return }
-        var roots = localHostWorkspaceSettings?.sharedRootDirs ?? []
-        if !roots.contains(url.path) { roots.append(url.path) }
-        Task { await saveLocalHostWorkspaceSettings(info: info, defaultWorkspaceDir: localHostWorkspaceSettings?.defaultWorkspaceDir, sharedRootDirs: roots) }
-    }
-
-    private func saveLocalHostWorkspaceSettings(info: MacManagedNolaServerInfo, defaultWorkspaceDir: String?, sharedRootDirs: [String]) async {
-        isSavingLocalWorkspaceSettings = true; localWorkspaceSettingsError = nil; localWorkspaceSettingsFeedback = nil
-        defer { isSavingLocalWorkspaceSettings = false }
-        do {
-            localHostWorkspaceSettings = try await MacRemoteHostService.shared.updateLocalHostWorkspaceSettings(
-                baseURL: info.origin, token: info.accessToken, defaultWorkspaceDir: defaultWorkspaceDir, sharedRootDirs: sharedRootDirs
-            )
-            localWorkspaceSettingsFeedback = String(localized: "Host workspace settings saved.")
-        } catch { localWorkspaceSettingsError = macRemoteHostUserFacingError(error) }
     }
 
     private func chooseTailcatHelperBinary() {
@@ -2538,18 +2452,21 @@ struct MacSettingsView: View {
                 }
                 Toggle(
                     macSettingsText("mac.settings.conversations.group_by_workspace", "Group conversations by workspace"),
-                    isOn: persistedBinding($groupConversationsByWorkspace) { MacAssistantPreferences.setGroupConversationsByWorkspace($0) }
+                    isOn: MacConversationPreferences.shared.grouped.binding(in: MacApplicationPort.shared, completion: directoryPreferenceSaved)
                 )
+                .disabled(!MacConversationPreferences.shared.grouped.canEdit)
                 .toggleStyle(.macSwitch)
                 Picker(
                     macSettingsText("mac.settings.conversations.auto_archive", "Auto-archive inactive conversations"),
-                    selection: persistedBinding($conversationAutoArchiveDays) { MacAssistantPreferences.setConversationAutoArchiveDays($0) }
+                    selection: MacConversationPreferences.shared.days.binding(in: MacApplicationPort.shared, completion: directoryPreferenceSaved)
                 ) {
                     Text(macSettingsText("mac.settings.conversations.auto_archive_off", "Never")).tag(0)
-                    ForEach([3, 7, 14, 30, 90], id: \.self) { days in
+                    ForEach(CorePresentationPolicy.archiveChoices(including: conversationAutoArchiveDays).dropFirst(), id: \.self) { days in
                         Text(String(format: macSettingsText("mac.settings.conversations.auto_archive_days", "After %d days without user input"), days)).tag(days)
                     }
                 }
+                .disabled(!MacConversationPreferences.shared.days.canEdit)
+                .accessibilityIdentifier("settings.conversations.autoArchive")
                 LabeledContent(macSettingsText("mac.settings.language", "Language")) {
                     Button(macSettingsText("mac.settings.open_language_settings", "System Language Settings…")) {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.Localization-Settings.extension") {
@@ -2656,9 +2573,13 @@ struct MacSettingsView: View {
                     Text(String(localized: "Detailed")).tag("detailed")
                 }
                 Picker(macSettingsText("mac.settings.agent.auto_compact", "Auto-compact context at"),
-                       selection: persistedBinding($autoCompactTriggerPercent) { MacAssistantPreferences.setAutoCompactTriggerPercent($0) }) {
-                    ForEach([70, 75, 80, 85, 90], id: \.self) { pct in Text(verbatim: "\(pct)%").tag(pct) }
+                       selection: MacConversationPreferences.shared.compaction.binding(in: MacApplicationPort.shared, completion: directoryPreferenceSaved)) {
+                    ForEach(CorePresentationPolicy.compactionChoices(including: autoCompactTriggerPercent), id: \.self) { pct in
+                        Text(verbatim: "\(pct)%").tag(pct)
+                    }
                 }
+                .disabled(!MacConversationPreferences.shared.compaction.canEdit)
+                .accessibilityIdentifier("settings.agent.compaction")
             }
             Section(macSettingsText("mac.settings.section.long_term_memory", "Long-term Memory")) {
                 VStack(alignment: .leading, spacing: 7) {
@@ -2869,10 +2790,10 @@ struct MacSettingsView: View {
                     ForEach(MacHooksStore.validEvents, id: \.self) { Text(verbatim: $0).tag($0) }
                 }
                 LabeledContent(macL9(["工具匹配", "工具比對", "Tool matcher", "ツール一致パターン", "도구 매처", "Tool-Muster", "Filtro de herramientas", "Filtre d’outils", "Фильтр инструментов"])) {
-                    TextField("", text: $newHookMatcher, prompt: Text("*  /  bash|write_file")).labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced()).frame(maxWidth: 320)
+                    TextField("", text: $newHookMatcher, prompt: Text(verbatim: "*  /  bash|write_file")).labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced()).frame(maxWidth: 320)
                 }
                 LabeledContent(macL9(["执行命令", "執行命令", "Command", "コマンド", "명령어", "Befehl", "Comando", "Commande", "Команда"])) {
-                    TextField("", text: $newHookCommand, prompt: Text("echo ok")).labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced()).frame(maxWidth: 320)
+                    TextField("", text: $newHookCommand, prompt: Text(verbatim: "echo ok")).labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced()).frame(maxWidth: 320)
                 }
                 Toggle(macL9(["失败时阻断", "失敗時阻斷", "Block on failure", "失敗時にブロック", "실패 시 차단", "Bei Fehler blockieren", "Bloquear si falla", "Bloquer en cas d’échec", "Блокировать при ошибке"]), isOn: $newHookFailClosed).toggleStyle(.macSwitch)
                 HStack {
@@ -4694,155 +4615,6 @@ private struct MacMessagingChannelWizardSheet: View {
                 onExpired: { qrStatusText = macSettingsText("mac.im.weixin.qr.expired", "QR code expired. Generate a new one."); qrRemainingSeconds = 0 },
                 onTimeout: { qrStatusText = macSettingsText("mac.im.weixin.qr.timeout", "QR code timed out."); qrRemainingSeconds = 0 },
                 onError: { errorMessage = $0 })
-        }
-    }
-}
-
-private func workerLabel(_ key: String) -> String {
-    Bundle.main.localizedString(forKey: "worker." + key, value: key, table: "ServerCenter")
-}
-
-private nonisolated struct MacWorkerInfo: Decodable, Sendable {
-    let installed, enabled, running, connected: Bool
-    let host, fingerprint, source, tasks: String?
-    let slots, busy: Int?
-    let desktop: Bool?
-
-    static func invoke(_ action: String, data: Data?) throws -> MacWorkerInfo {
-        guard let binary = MacAgentHostExecutableLocator.resolve() else { throw CocoaError(.fileNoSuchFile) }
-        let environment = MacAppEnvironment.shared
-        try environment.prepare()
-        let process = Process(), input = Pipe(), output = Pipe()
-        process.executableURL = binary
-        process.environment = environment.launchAgentEnvironment(projectURL: environment.scratchWorkspaceURL)
-        process.arguments = ["worker", action, "--desktop"] + (data == nil ? [] : ["--stdin"])
-        process.currentDirectoryURL = environment.scratchWorkspaceURL
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        if let data { try input.fileHandleForWriting.write(contentsOf: data) }
-        try input.fileHandleForWriting.close()
-        let reply = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw CocoaError(.executableRuntimeMismatch) }
-        return try JSONDecoder().decode(Self.self, from: reply)
-    }
-}
-
-private struct MacWorkerSettings: View {
-    @State private var status: MacWorkerInfo?
-    @State private var preview: MacWorkerInfo?
-    @State private var address = ""
-    @State private var code = ""
-    @State private var slots = 1
-    @State private var scope = "models"
-    @State private var busy = false
-    @State private var workerRevision = 0
-    @State private var error = ""
-    @State private var removing = false
-    private var current: MacWorkerInfo? { preview ?? status }
-
-    var body: some View {
-        Section {
-            if let status, status.installed {
-                Toggle(isOn: Binding(get: { status.enabled }, set: { value in
-                    Task { await perform(value ? "start" : "stop") }
-                })) {
-                    Label(workerLabel("workerTitle"), systemImage: "network")
-                    Text(workerLabel(status.desktop == false ? "workerManaged" : status.connected ? "workerOnline" : status.enabled ? "workerWaiting" : "workerStopped"))
-                        .foregroundStyle(.secondary)
-                }.disabled(busy || status.desktop == false)
-            } else if preview == nil {
-                Text(workerLabel("workerIntro")).foregroundStyle(.secondary)
-                TextField(workerLabel("workerHost"), text: $address, prompt: Text("192.168.1.2:42351"))
-                    .disabled(busy)
-                HStack {
-                    SecureField(workerLabel("codeLabel"), text: $code, prompt: Text("00000000"))
-                        .monospacedDigit()
-                        .onChange(of: code) { _, value in
-                            code = String(value.filter { $0.isASCII && $0.isNumber }.prefix(8))
-                        }
-                    Button(workerLabel("reviewPair")) { Task { await perform("preview") } }
-                        .disabled(address.isEmpty || code.count != 8)
-                }.disabled(busy)
-            }
-            if let config = current, let source = config.source {
-                LabeledContent(workerLabel("workerHost"), value: config.host ?? "")
-                LabeledContent(workerLabel("workerPin")) {
-                    Text(config.fingerprint ?? "").font(.caption.monospaced()).textSelection(.enabled).lineLimit(3).frame(maxWidth: 295, alignment: .trailing)
-                }
-                LabeledContent(workerLabel("modelSource"), value: workerLabel(source + "Model"))
-                if preview != nil {
-                    Picker(workerLabel("taskScope"), selection: $scope) {
-                        Text(workerLabel("modelsOnly")).tag("models")
-                        Text(workerLabel("commandsOnly")).tag("commands")
-                        Text(workerLabel("bothTasks")).tag("all")
-                    }
-                    Stepper(value: $slots, in: 1...32) {
-                        LabeledContent(workerLabel("workerSlots"), value: String(slots))
-                    }
-                    if source == "delegated" || source == "worker" {
-                        Text(workerLabel(source + "Note")).font(.callout).foregroundStyle(.secondary)
-                    }
-                    Text(workerLabel("workerAuto")).font(.caption).foregroundStyle(.secondary)
-                    HStack {
-                        Button(workerLabel("workerCancel")) { preview = nil; code = "" }
-                        Button(workerLabel("workerEnable")) { Task { await perform("install") } }.buttonStyle(.borderedProminent)
-                    }.disabled(busy)
-                } else {
-                    LabeledContent(workerLabel("taskScope"), value: workerLabel(config.tasks == "models" ? "modelsOnly" : config.tasks == "commands" ? "commandsOnly" : "bothTasks"))
-                    LabeledContent(workerLabel("workerSlots"), value: String(config.slots ?? 1))
-                    if config.desktop == true {
-                        Button(workerLabel("workerRemove"), role: .destructive) { removing = true }.disabled(busy)
-                    }
-                }
-            }
-            if !error.isEmpty { Text(workerLabel(error)).foregroundStyle(.red) }
-        } header: {
-            Text(workerLabel("workerTitle"))
-        }
-        .confirmationDialog(workerLabel("workerRemove"), isPresented: $removing) {
-            Button(workerLabel("workerRemove"), role: .destructive) { Task { await perform("uninstall") } }
-            Button(workerLabel("workerCancel"), role: .cancel) {}
-        }
-        .task {
-            while !Task.isCancelled {
-                if !busy && preview == nil { await perform("status") }
-                try? await Task.sleep(for: .seconds(status?.enabled == true ? 3 : 10))
-            }
-        }
-    }
-
-    private func perform(_ action: String) async {
-        guard !busy else { return }
-        workerRevision += 1
-        let revision = workerRevision
-        let changing = action != "status"
-        if changing { busy = true; error = "" }
-        defer { if changing { busy = false } }
-        do {
-            let payload: Data? = ["preview", "install"].contains(action) ? try JSONSerialization.data(withJSONObject: [
-                "address": address, "code": code, "fingerprint": preview?.fingerprint ?? "", "source": preview?.source ?? "", "tasks": scope, "slots": slots
-            ]) : nil
-            let result = try await Task.detached { try MacWorkerInfo.invoke(action, data: payload) }.value
-            guard workerRevision == revision else { return }
-            if action == "preview" {
-                preview = result
-                slots = result.slots ?? 1
-                scope = "models"
-            } else {
-                status = result
-                if action == "install" {
-                    preview = nil
-                    code = ""
-                    status = try await Task.detached { try MacWorkerInfo.invoke("start", data: nil) }.value
-                }
-            }
-        } catch {
-            guard workerRevision == revision else { return }
-            if action == "preview" { preview = nil; code = "" }
-            self.error = "workerError"
         }
     }
 }

@@ -8,6 +8,53 @@ nonisolated enum AppleRemoteHostURL {
     static func mobileBridgeURL(baseURL: URL, path: String) -> URL { build(baseURL: baseURL, prefixComponents: ["api", "mobile"], path: path) }
     static func endpointURL(baseURL: URL, path: String, useMobilePrefix: Bool) -> URL { useMobilePrefix ? mobileBridgeURL(baseURL: baseURL, path: path) : apiURL(baseURL: baseURL, path: path) }
 
+    static func progressQuery(hostID: String, conversationID: String, storeEpoch: String?) throws -> [URLQueryItem] {
+        guard !hostID.isEmpty, !conversationID.isEmpty, storeEpoch?.isEmpty != true else {
+            throw AppleRemoteHostClientError.invalidEnvelope
+        }
+        var items = [
+            URLQueryItem(name: "expected_host_id", value: hostID),
+            URLQueryItem(name: "conversation_id", value: conversationID),
+            URLQueryItem(name: "include_tasks", value: "1")
+        ]
+        if let storeEpoch {
+            items.append(URLQueryItem(name: "expected_source_store_epoch", value: storeEpoch))
+        }
+        return items
+    }
+
+    /// A long-lived stream must keep its original host even if the active
+    /// settings change between observations or during a reconnect.
+    static func taskEventsURL(baseURL: URL, useMobilePrefix: Bool, conversationID: String, afterCursor: UInt64,
+                              hostID: String?, storeEpoch: String?) throws -> URL {
+        let root = endpointURL(baseURL: baseURL, path: "chat/conversations", useMobilePrefix: useMobilePrefix)
+        guard !conversationID.isEmpty, conversationID != ".", conversationID != "..",
+              var components = URLComponents(url: root, resolvingAgainstBaseURL: false),
+              let owner = conversationID.addingPercentEncoding(withAllowedCharacters:
+                CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~")) else {
+            throw AppleRemoteHostClientError.invalidURL
+        }
+        components.percentEncodedPath += "/\(owner)/tasks/events"
+        var query = [
+            URLQueryItem(name: "conversationId", value: conversationID),
+            URLQueryItem(name: "afterCursor", value: String(afterCursor)),
+            URLQueryItem(name: "timeoutMs", value: "25000"),
+        ]
+        if let hostID {
+            guard !hostID.isEmpty else { throw AppleRemoteHostClientError.invalidEnvelope }
+            query.append(URLQueryItem(name: "expected_host_id", value: hostID))
+        }
+        if let storeEpoch {
+            guard !storeEpoch.isEmpty, hostID != nil else { throw AppleRemoteHostClientError.invalidEnvelope }
+            query.append(URLQueryItem(name: "expected_source_store_epoch", value: storeEpoch))
+        }
+        components.queryItems = query
+        let encoded = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        components.percentEncodedQuery = encoded
+        guard let url = components.url else { throw AppleRemoteHostClientError.invalidURL }
+        return url
+    }
+
     private static func build(baseURL: URL, prefixComponents: [String], path: String) -> URL {
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
         var parts = (components?.path ?? baseURL.path).split(separator: "/").map(String.init)
@@ -45,6 +92,11 @@ nonisolated enum AppleRemoteHostURL {
     static func isPrivateLANIPv4(_ host: String) -> Bool { ipv4Octets(host).map { $0[0] == 10 || ($0[0] == 172 && (16...31).contains($0[1])) || ($0[0] == 192 && $0[1] == 168) } ?? false }
 }
 
+nonisolated struct AppleRemoteHostServiceError: Error, Sendable {
+    let status: Int
+    let code: String
+}
+
 nonisolated enum AppleRemoteHostClientError: Error, Sendable {
     case invalidURL, invalidEnvelope, invalidResponse(String), http(status: Int, message: String), budgetExceeded(String)
 }
@@ -61,6 +113,7 @@ nonisolated enum ApplePairedReadEnvelope: Equatable, Sendable { case result, sou
 
 /// A queue operation must use the same execution host as the conversation.
 nonisolated protocol AppleLocalQueue: Sendable {
+    func executeSlashCommand(conversationID: String?, input: String) throws -> CoreSlashCommandResult
     func conversationRuntimeSnapshot(conversationID: String) throws -> AppleConversationRuntimeSnapshot
     func enqueueConversationMessage(conversationID: String, content: String, mode: String) throws -> AppleConversationQueueResponse
     func steerQueuedMessageNow(conversationID: String, itemID: String) throws -> AppleConversationQueueResponse
@@ -73,7 +126,23 @@ nonisolated enum AppleConversationQueue: Sendable {
     case unavailable
 
     enum Action: Sendable {
-        case enqueue(String), steer(String), remove(String)
+        case enqueue(String), enqueueNow(String), steer(String), remove(String)
+    }
+
+    func executeCommand(_ input: String, conversationID: String?) async throws -> CoreSlashCommandResult {
+        switch self {
+        case .local(let runtime):
+            return try await Task.detached(priority: .userInitiated) {
+                try runtime.executeSlashCommand(conversationID: conversationID, input: input)
+            }.value
+        case .remote(let endpoint):
+            var body = ["input": input, "locale": ComposerCommand.locale]
+            body["conversation_id"] = conversationID
+            return try await AppleRemoteHostHTTP.sendDecodable(CoreSlashCommandResult.self, endpoint: endpoint,
+                url: endpoint.url(path: "chat/slash-commands/execute", useMobilePrefix: false),
+                method: "POST", jsonBody: body, encryptBody: true)
+        case .unavailable: throw AppleRemoteHostClientError.invalidURL
+        }
     }
 
     func load(_ id: String) async throws -> [AppleQueuedMessageItem] {
@@ -93,6 +162,7 @@ nonisolated enum AppleConversationQueue: Sendable {
         case .local(let runtime):
             return try await Task.detached(priority: .userInitiated) {
                 switch action {
+                case .enqueueNow(let text): return try runtime.enqueueConversationMessage(conversationID: id, content: text, mode: "steer")
                 case .enqueue(let text): return try runtime.enqueueConversationMessage(conversationID: id, content: text, mode: "queue")
                 case .steer(let item): return try runtime.steerQueuedMessageNow(conversationID: id, itemID: item)
                 case .remove(let item): return try runtime.removeQueuedMessage(conversationID: id, itemID: item)
@@ -105,6 +175,7 @@ nonisolated enum AppleConversationQueue: Sendable {
             ) else { throw AppleRemoteHostClientError.invalidURL }
             var body: [String: String]? = [:]
             switch action {
+            case .enqueueNow(let text): body = ["content": text, "mode": "steer"]
             case .enqueue(let text): body = ["content": text, "mode": "queue"]
             case .steer(let item), .remove(let item):
                 guard !item.isEmpty, item != ".", item != "..", !item.contains("/") else { throw AppleRemoteHostClientError.invalidURL }
@@ -115,6 +186,195 @@ nonisolated enum AppleConversationQueue: Sendable {
                 url: url, method: body == nil ? "DELETE" : "POST", jsonBody: body, encryptBody: true)
         case .unavailable: throw AppleRemoteHostClientError.invalidURL
         }
+    }
+}
+
+/// The Apple deployment targets’ iterator entry point requires a nonisolated conformance. Bind that
+/// contract directly to the iterator, rather than an AsyncSequence associated
+/// conformance. This does not require a mutable iterator instance to be Sendable.
+nonisolated enum AppleHTTPByteIterator {
+    static func next<Iterator: AsyncIteratorProtocol & SendableMetatype>(
+        _ iterator: inout Iterator
+    ) async throws -> UInt8? where Iterator.Element == UInt8 {
+        try await iterator.next()
+    }
+}
+
+/// Single-consumer bridge. Use the caller's session (including certificate
+/// pins and Tailcat URL protocols), and only install a per-task delegate.
+/// At most one waiter is active. Both normal EOF and cancellation wake it.
+nonisolated final class AppleHTTPBodyStream: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private enum Packet: Sendable {
+        case headers(HTTPURLResponse)
+        case bytes(Data)
+    }
+
+    private let lock = NSLock()
+    private static let pauseAt = 512 * 1024
+    private static let pendingLimit = 32 * 1024 * 1024
+    private var task: URLSessionDataTask?
+    private var waiter: CheckedContinuation<Packet?, Error>?
+    private var headers: HTTPURLResponse?
+    private var pending = Data()
+    private var paused = false
+    private var terminal: Result<Packet?, Error>?
+
+    /// Cancel the body on all exits, including when the consumer accepts a
+    /// terminal event before the peer closes its HTTP connection.
+    static func open(_ request: URLRequest, session: URLSession) async throws -> (AppleHTTPBodyStream, HTTPURLResponse) {
+        try Task.checkCancellation()
+        let stream = AppleHTTPBodyStream()
+        let task = session.dataTask(with: request)
+        stream.task = task
+        task.delegate = stream
+        task.resume()
+        do {
+            guard case .headers(let response) = try await stream.next() else { throw URLError(.badServerResponse) }
+            return (stream, response)
+        } catch {
+            stream.cancel()
+            throw error
+        }
+    }
+
+    func read() async throws -> Data? {
+        guard let packet = try await next() else { return nil }
+        guard case .bytes(let data) = packet else { throw URLError(.badServerResponse) }
+        return data
+    }
+
+    func prefix(upTo limit: Int) async throws -> Data {
+        var body = Data()
+        while body.count < limit, let packet = try await read() {
+            body.append(packet.prefix(limit - body.count))
+        }
+        return body
+    }
+
+    private func next() async throws -> Packet? {
+        try Task.checkCancellation()
+        let packet = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Packet?, Error>) in
+                receive(continuation)
+            }
+        } onCancel: { self.cancel() }
+        try Task.checkCancellation()
+        return packet
+    }
+
+    private func receive(_ continuation: CheckedContinuation<Packet?, Error>) {
+        var resume: URLSessionDataTask?
+        let result: Result<Packet?, Error>
+        lock.lock()
+        if let headers {
+            result = .success(.headers(headers))
+            self.headers = nil
+        } else if !pending.isEmpty {
+            result = .success(.bytes(pending))
+            pending = Data()
+            if paused { paused = false; resume = task }
+        } else if let terminal {
+            result = terminal
+        } else if waiter != nil {
+            result = .failure(URLError(.cannotDecodeContentData))
+        } else {
+            waiter = continuation
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        resume?.resume()
+        continuation.resume(with: result)
+    }
+
+    func cancel() {
+        finish(.failure(CancellationError()), cancelTask: true)
+    }
+
+    private func finish(_ result: Result<Packet?, Error>, cancelTask: Bool = false) {
+        lock.lock()
+        guard terminal == nil else { lock.unlock(); return }
+        terminal = result
+        let (completion, current) = (waiter, task)
+        waiter = nil
+        task = nil
+        if cancelTask { headers = nil; pending = Data() }
+        lock.unlock()
+        if cancelTask { current?.cancel() }
+        completion?.resume(with: result)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let http = response as? HTTPURLResponse else {
+            finish(.failure(URLError(.badServerResponse)), cancelTask: true)
+            completionHandler(.cancel)
+            return
+        }
+        lock.lock()
+        guard terminal == nil else { lock.unlock(); completionHandler(.cancel); return }
+        let completion = waiter
+        waiter = nil
+        if completion == nil { headers = http }
+        lock.unlock()
+        completionHandler(.allow)
+        completion?.resume(returning: .headers(http))
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !data.isEmpty else { return }
+        lock.lock()
+        guard terminal == nil else { lock.unlock(); return }
+        guard data.count <= Self.pendingLimit - pending.count else {
+            lock.unlock()
+            finish(.failure(URLError(.dataLengthExceedsMaximum)), cancelTask: true)
+            return
+        }
+        if let completion = waiter {
+            waiter = nil
+            lock.unlock()
+            completion.resume(returning: .bytes(data))
+            return
+        }
+        if pending.isEmpty { pending = data } else { pending.append(data) }
+        let pause = pending.count >= Self.pauseAt && !paused
+        lock.unlock()
+        guard pause else { return }
+        // Delegate deliveries are serial. The reader may already have
+        // drained the buffer while Foundation was suspending the task.
+        dataTask.suspend()
+        let drained = lock.withLock {
+            guard terminal == nil, pending.count >= Self.pauseAt else { return true }
+            paused = true
+            return false
+        }
+        if drained { dataTask.resume() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        // Drain already delivered bytes even if the network then failed.
+        if let error { finish(.failure(error)) } else { finish(.success(nil)) }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+nonisolated enum AppleBoundedHTTP {
+    static func read(_ request: URLRequest, session: URLSession, limit: Int, errorLimit: Int? = nil) async throws -> (Data, HTTPURLResponse) {
+        guard limit >= 0, (errorLimit ?? 0) >= 0 else { throw URLError(.dataLengthExceedsMaximum) }
+        let (stream, response) = try await AppleHTTPBodyStream.open(request, session: session)
+        defer { stream.cancel() }
+        let budget = (200..<300).contains(response.statusCode) ? limit : min(limit, errorLimit ?? limit)
+        guard response.expectedContentLength <= Int64(budget) else { throw URLError(.dataLengthExceedsMaximum) }
+        var body = Data()
+        while let packet = try await stream.read() {
+            guard packet.count <= budget - body.count else { throw URLError(.dataLengthExceedsMaximum) }
+            if body.isEmpty { body = packet } else { body.append(packet) }
+        }
+        return (body, response)
     }
 }
 
@@ -156,24 +416,30 @@ nonisolated enum AppleRemoteHostHTTP {
         AppleMobileBridgeCrypto.applyAuthentication(to: &req, token: token, clientName: clientName); return req
     }
 
-    static func send(_ request: URLRequest, session: URLSession, token: String? = nil, acceptedStatusCodes: Set<Int>? = nil) async throws -> (Data, HTTPURLResponse) {
+    static func send(_ request: URLRequest, session: URLSession, token: String? = nil, acceptedStatusCodes: Set<Int>? = nil,
+                     preserveErrorCode: Bool = false) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw AppleRemoteHostClientError.invalidResponse("Non-HTTP response") }
         guard acceptedStatusCodes?.contains(http.statusCode) ?? (200...299).contains(http.statusCode) else {
             let msg: String
-            if let token, !token.isEmpty, let dec = try? decodeMobileResponseObject(data, token: token),
-               let err = (dec["message"] as? String) ?? (dec["error"] as? String), !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { msg = err }
-            else { msg = extractErrorMessage(from: data) }
+            if let token, !token.isEmpty, let dec = try? decodeMobileResponseObject(data, token: token) {
+                if preserveErrorCode, let code = dec["error"] as? String {
+                    throw AppleRemoteHostServiceError(status: http.statusCode, code: code)
+                }
+                let text = (dec["message"] as? String) ?? (dec["error"] as? String) ?? ""
+                msg = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? extractErrorMessage(from: data) : text
+            } else { msg = extractErrorMessage(from: data) }
             throw AppleRemoteHostClientError.http(status: http.statusCode, message: msg)
         }
         return (data, http)
     }
 
     private static func sendForEndpoint(_ ep: AppleRemoteHostEndpoint, url: URL, method: String, timeout: TimeInterval,
-                                        jsonBody: [String: Any]?, rawBodyData: Data?, encryptBody: Bool, mobileCryptoHeader: Bool) async throws -> Data {
+                                        jsonBody: [String: Any]?, rawBodyData: Data?, encryptBody: Bool, mobileCryptoHeader: Bool,
+                                        preserveErrorCode: Bool = false) async throws -> Data {
         let req = try makeRequest(url: url, method: method, token: ep.token, clientName: ep.clientName, timeout: timeout, jsonBody: jsonBody,
                                   rawBodyData: rawBodyData, encryptBody: encryptBody, mobileCryptoHeader: mobileCryptoHeader, clearAuthorizationHeader: ep.clientName == "nola-ios")
-        return try await send(req, session: ep.session, token: ep.token).0
+        return try await send(req, session: ep.session, token: ep.token, preserveErrorCode: preserveErrorCode).0
     }
 
     static func sendJSONObject(endpoint: AppleRemoteHostEndpoint, url: URL, method: String = "GET", timeout: TimeInterval = AppleRemoteHostTimeoutPreference.currentSeconds,
@@ -182,8 +448,9 @@ nonisolated enum AppleRemoteHostHTTP {
     }
 
     static func sendDecodable<T: Decodable>(_ type: T.Type, endpoint: AppleRemoteHostEndpoint, url: URL, method: String = "GET", timeout: TimeInterval = 30,
-                                            jsonBody: [String: Any]? = nil, rawBodyData: Data? = nil, encryptBody: Bool = false, mobileCryptoHeader: Bool = true) async throws -> T {
-        let data = try await sendForEndpoint(endpoint, url: url, method: method, timeout: timeout, jsonBody: jsonBody, rawBodyData: rawBodyData, encryptBody: encryptBody, mobileCryptoHeader: mobileCryptoHeader)
+                                            jsonBody: [String: Any]? = nil, rawBodyData: Data? = nil, encryptBody: Bool = false, mobileCryptoHeader: Bool = true,
+                                            preserveErrorCode: Bool = false) async throws -> T {
+        let data = try await sendForEndpoint(endpoint, url: url, method: method, timeout: timeout, jsonBody: jsonBody, rawBodyData: rawBodyData, encryptBody: encryptBody, mobileCryptoHeader: mobileCryptoHeader, preserveErrorCode: preserveErrorCode)
         let unwrapped: Data
         do { unwrapped = try AppleMobileBridgeCrypto.unwrapResponseData(data, token: endpoint.token) } catch { throw AppleRemoteHostClientError.invalidResponse("Invalid encrypted response") }
         return try AppleJSONCodec.decoder.decode(T.self, from: unwrapped)
@@ -213,9 +480,14 @@ nonisolated enum AppleRemoteHostHTTP {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func collectBoundedBytes<Bytes: AsyncSequence>(_ bytes: Bytes, limit: Int) async throws -> Data where Bytes.Element == UInt8 {
+    static func collectBoundedBytes<Bytes: AsyncSequence>(_ bytes: Bytes, limit: Int) async throws -> Data where Bytes.Element == UInt8, Bytes.AsyncIterator: SendableMetatype {
         var data = Data()
-        for try await byte in bytes { guard data.count < limit else { throw AppleRemoteHostClientError.budgetExceeded("Paired response exceeds budget") }; data.append(byte) }
+        var iterator = bytes.makeAsyncIterator()
+        while let byte = try await AppleHTTPByteIterator.next(&iterator) {
+            if data.count & 0xfff == 0 { try Task.checkCancellation() }
+            guard data.count < limit else { throw AppleRemoteHostClientError.budgetExceeded("Paired response exceeds budget") }
+            data.append(byte)
+        }
         return data
     }
 }
@@ -293,6 +565,35 @@ nonisolated enum AppleRemoteHostAPI {
         return try await AppleRemoteHostHTTP.sendDecodable(AppleConversationRuntimeSnapshot.self, endpoint: endpoint, url: url, method: "PATCH", timeout: timeout, rawBodyData: try AppleJSONCodec.encoder.encode(patch), encryptBody: true)
     }
 
+    static func sameOwner(_ id: String, _ owner: String) -> Bool {
+        if let uuid = UUID(uuidString: owner) { return UUID(uuidString: id) == uuid }
+        return !owner.isEmpty && id == owner
+    }
+
+    private struct ConversationHeader: Decodable {
+        let conversationId: String
+        let workspace_root: String?
+    }
+
+    /// Resolve the bound folder on the selected Host, including for paired chats.
+    /// The Host's default workspace and the phone's local paths are unrelated.
+    static func conversationWorkspace(_ client: AppleRemoteHostEndpoint, owner: String) async throws -> String {
+        guard !owner.isEmpty, let url = AppleRemoteHostRuntimeURL.conversationEndpoint(
+            base: client.url(path: "chat/conversations", useMobilePrefix: false),
+            conversationID: owner, endpoint: "configuration"
+        ) else { return "" }
+        do {
+            let header = try await AppleRemoteHostHTTP.sendDecodable(
+                ConversationHeader.self, endpoint: client,
+                url: url.appending(queryItems: [URLQueryItem(name: "header_only", value: "true")]), timeout: 12
+            )
+            guard sameOwner(header.conversationId, owner) else { throw AppleRemoteHostClientError.invalidEnvelope }
+            return header.workspace_root ?? ""
+        } catch AppleRemoteHostClientError.http(404, _) {
+            return ""
+        }
+    }
+
     static func fetchWorkspaceDirectories(endpoint: AppleRemoteHostEndpoint, path: String? = nil, timeout: TimeInterval = 30) async throws -> AppleRemoteWorkspaceDirectoryListing {
         var c = URLComponents(url: endpoint.url(path: "workspace/directories"), resolvingAgainstBaseURL: false)
         if let t = path?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { c?.queryItems = [URLQueryItem(name: "path", value: t)] }
@@ -302,8 +603,14 @@ nonisolated enum AppleRemoteHostAPI {
 
     static func updateConversationWorkspace(endpoint: AppleRemoteHostEndpoint, conversationID: String, workspaceRoot: String, requireResolvedNonEmpty: Bool = false, timeout: TimeInterval = 30) async throws -> (workspaceRoot: String, isScratch: Bool) {
         let id = conversationID.trimmingCharacters(in: .whitespacesAndNewlines); guard !id.isEmpty else { throw AppleRemoteHostClientError.invalidURL }
-        let obj = try await AppleRemoteHostHTTP.sendJSONObject(endpoint: endpoint, url: endpoint.url(path: "chat/conversations/\(id)/workspace"), method: "PATCH", timeout: timeout,
+        guard let url = AppleRemoteHostRuntimeURL.conversationEndpoint(
+            base: endpoint.url(path: "chat/conversations"), conversationID: id, endpoint: "workspace"
+        ) else { throw AppleRemoteHostClientError.invalidURL }
+        let obj = try await AppleRemoteHostHTTP.sendJSONObject(endpoint: endpoint, url: url, method: "PATCH", timeout: timeout,
                                                                jsonBody: ["workspace_root": requireResolvedNonEmpty ? workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines) : workspaceRoot], encryptBody: true)
+        if let returned = obj["conversation_id"] as? String, !sameOwner(returned, id) {
+            throw AppleRemoteHostClientError.invalidEnvelope
+        }
         let resolved = (obj["workspace_root"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         if requireResolvedNonEmpty {
             guard let resolved, !resolved.isEmpty else { throw AppleRemoteHostClientError.invalidResponse("Missing workspace_root in response") }
@@ -362,13 +669,76 @@ nonisolated enum AppleRemoteHostAPI {
     }
 }
 
-nonisolated struct AppleSSELineFramer: Sendable {
-    private var bytes = Data()
-    mutating func append(_ byte: UInt8) -> String? { guard byte == 0x0A else { bytes.append(byte); return nil }; defer { bytes.removeAll(keepingCapacity: true) }; return String(decoding: bytes, as: UTF8.self) }
-    mutating func finish() -> String? { guard !bytes.isEmpty else { return nil }; defer { bytes.removeAll(keepingCapacity: true) }; return String(decoding: bytes, as: UTF8.self) }
+/// Scan bytes inside the network packet. Decode only whole UTF-8 lines;
+/// either half of a CRLF or a multi-byte character can cross a packet.
+nonisolated private struct AppleSSELineFramer {
+    private static let limit = 16 * 1024 * 1024
+    private var line = Data()
+    private var frame = Data()
+    private var hasData = false
+    private var firstLine = true
+    private var skipLF = false
+
+    mutating func append(_ packet: Data, into frames: inout [String]) throws {
+        try packet.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var start = 0
+            while start < bytes.count {
+                if skipLF {
+                    skipLF = false
+                    if bytes[start] == 10 { start += 1; continue }
+                }
+                let end = bytes[start...].firstIndex { $0 == 10 || $0 == 13 } ?? bytes.count
+                guard end - start <= Self.limit - line.count else { throw URLError(.dataLengthExceedsMaximum) }
+                line.append(contentsOf: bytes[start..<end])
+                if end == bytes.count { break }
+                skipLF = bytes[end] == 13
+                try finishLine(into: &frames)
+                start = end + 1
+            }
+        }
+    }
+
+    mutating func finish(into frames: inout [String]) throws {
+        if !line.isEmpty { try finishLine(into: &frames) }
+        try flush(into: &frames)
+    }
+
+    private mutating func finishLine(into frames: inout [String]) throws {
+        defer { line.removeAll(keepingCapacity: line.count < 64 * 1024) }
+        if firstLine {
+            firstLine = false
+            if line.starts(with: [0xef, 0xbb, 0xbf]) { line.removeFirst(3) }
+        }
+        if line.isEmpty { try flush(into: &frames); return }
+        guard line.starts(with: "data:".utf8) else { return }
+        var value = line.dropFirst(5)
+        if value.first == 32 { value = value.dropFirst() }
+        guard value.count + (hasData ? 1 : 0) <= Self.limit - frame.count else {
+            throw URLError(.dataLengthExceedsMaximum)
+        }
+        if hasData { frame.append(10) }
+        frame.append(value)
+        hasData = true
+    }
+
+    private mutating func flush(into frames: inout [String]) throws {
+        guard hasData else { return }
+        guard let payload = String(data: frame, encoding: .utf8) else { throw URLError(.cannotDecodeContentData) }
+        frame.removeAll(keepingCapacity: frame.count < 64 * 1024)
+        hasData = false
+        let trimmed = AppleSSEFrameParser.trimPayload(payload)
+        if !trimmed.isEmpty { frames.append(trimmed) }
+    }
 }
 
 nonisolated enum AppleSSEFrameParser {
+    fileprivate static func trimPayload(_ text: String) -> String {
+        if text.first?.isWhitespace == true || text.last?.isWhitespace == true {
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text
+    }
     static func dataLineValue(_ line: String) -> String? {
         let norm = line.hasSuffix("\r") ? String(line.dropLast()) : line
         guard norm.hasPrefix("data:") else { return nil }
@@ -380,29 +750,58 @@ nonisolated enum AppleSSEFrameParser {
         return raw.isEmpty ? nil : raw
     }
     static func decodeJSONFrame(_ raw: String, token: String) throws -> [String: Any]? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = trimPayload(raw)
         guard !trimmed.isEmpty, trimmed != "[DONE]" else { return nil }
         guard let data = trimmed.data(using: .utf8), let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw AppleRemoteHostClientError.invalidResponse("Invalid SSE JSON frame") }
         guard parsed["type"] as? String == "encrypted" else { return parsed }
         do { return try AppleMobileBridgeCrypto.decryptJSON(parsed, token: token) } catch { throw AppleRemoteHostClientError.invalidEnvelope }
     }
-    static func consumeFrames<Bytes: AsyncSequence>(bytes: Bytes, onFrame: (String) async throws -> Bool) async throws where Bytes.Element == UInt8 {
-        var framer = AppleSSELineFramer(); var dataLines: [String] = []
-        func flush() async throws -> Bool {
-            guard !dataLines.isEmpty else { return false }
-            let payload = framePayload(from: dataLines); dataLines.removeAll(keepingCapacity: true)
-            guard let payload else { return false }; return try await onFrame(payload)
+    static func consumeFrames(
+        stream: AppleHTTPBodyStream, onFrame: (String) async throws -> Bool
+    ) async throws {
+        try await consumeFrames(next: { try await stream.read() }, onFrame: onFrame)
+    }
+
+    /// Keep the byte-sequence entry point for clients with a custom loader.
+    static func consumeFrames<Bytes: AsyncSequence>(
+        bytes: Bytes, onFrame: (String) async throws -> Bool
+    ) async throws where Bytes.Element == UInt8, Bytes.AsyncIterator: SendableMetatype {
+        var iterator = bytes.makeAsyncIterator()
+        try await consumeFrames(next: {
+            var chunk = Data()
+            while let byte = try await AppleHTTPByteIterator.next(&iterator) {
+                chunk.append(byte)
+                if byte == 10 || byte == 13 || chunk.count >= 32 * 1024 { break }
+            }
+            return chunk.isEmpty ? nil : chunk
+        }, onFrame: onFrame)
+    }
+
+    private static func consumeFrames(
+        next: () async throws -> Data?, onFrame: (String) async throws -> Bool
+    ) async throws {
+        var framer = AppleSSELineFramer()
+        while true {
+            let packet = try await next()
+            try Task.checkCancellation()
+            var payloads = [String]()
+            var framingError: Error?
+            do {
+                if let packet { try framer.append(packet, into: &payloads) }
+                else { try framer.finish(into: &payloads) }
+            } catch {
+                // Deliver earlier complete events even when a later frame
+                // in this packet exceeds the limit or has invalid UTF-8.
+                framingError = error
+            }
+            for payload in payloads {
+                try Task.checkCancellation()
+                if payload == "[DONE]" { return }
+                if try await onFrame(payload) { return }
+            }
+            if let framingError { throw framingError }
+            if packet == nil { return }
         }
-        func handleLine(_ line: String) async throws -> Bool {
-            let t = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if t.isEmpty { return try await flush() }
-            if t.hasPrefix(":") { return false }
-            if let v = dataLineValue(line) { dataLines.append(v) }
-            return false
-        }
-        for try await byte in bytes { try Task.checkCancellation(); if let line = framer.append(byte), try await handleLine(line) { return } }
-        if let trailing = framer.finish(), try await handleLine(trailing) { return }
-        _ = try await flush()
     }
 }
 

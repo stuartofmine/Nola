@@ -4,6 +4,7 @@ import com.nola.core.NolaJson
 import com.nola.data.local.datastore.ModelParametersStore
 import com.nola.domain.model.RemoteModelEndpointURL
 import com.nola.domain.model.ModelExecutionCapabilities
+import com.nola.domain.model.ModelWireProtocol
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.encodeToJsonElement
@@ -13,6 +14,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import java.net.URI
 import java.util.UUID
+
+data class ModelProfileTarget(val id: String, val revision: Long)
+class ModelEditConflict : IllegalStateException()
+class DuplicateModelRoute : IllegalArgumentException()
 
 /** API configuration is a projection of Application-owned model profiles. */
 class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) {
@@ -54,85 +59,40 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         return Snapshot(activeSource.baseURL, group.joinToString(", ") { it.modelName }, activeSource.wireProtocol)
     }
 
-    fun add(endpoint: String, models: String, wireProtocol: String? = null, credentialReference: String? = null) {
+    fun save(
+        endpoint: String,
+        models: String,
+        wireProtocol: String,
+        credentialReference: String?,
+        target: ModelProfileTarget?,
+    ): CanonicalModelProfile {
         val normalizedEndpoint = endpoint.trim()
         val names = parseModelNames(models)
-        require(normalizedEndpoint.isNotEmpty() && names.isNotEmpty()) {
-            "Endpoint and model names must be configured together"
-        }
         validateInput(normalizedEndpoint, names)
-        require(wireProtocol == null || wireProtocol in setOf("chat_completions", "responses", "siwc_responses", "anthropic", "gemini")) {
-            "Unsupported model wire protocol"
-        }
-        val catalog = runtime.listModelProfiles().filter {
-            it.provider == "openai-compatible" && it.runtime == "remote" && it.deletedAtMs == null
-        }
-        val expectedRevisions = catalog.associate { it.id to it.revision }
+        require(names.isNotEmpty() && ModelWireProtocol.fromWireValue(wireProtocol) != null) { "Invalid API model configuration" }
+        val catalog = remoteCatalog()
+        val edited = target?.let { requireCurrent(catalog, it) }
         val now = System.currentTimeMillis()
-        val merged = mergeAddedModelProfiles(
-            catalog = catalog,
-            normalizedEndpoint = normalizedEndpoint,
-            names = names,
-            wireProtocol = wireProtocol,
-            credentialReference = credentialReference,
-            now = now,
+        val merged = mergeRemoteModelProfiles(
+            catalog, normalizedEndpoint, names, wireProtocol, credentialReference, now, edited,
         )
-        runtime.replaceModelProfiles("openai-compatible", "remote", merged, expectedRevisions, now)
+        val selected = merged.single { it.selected }
+        return runtime.replaceModelProfiles(
+            "openai-compatible", "remote", merged, catalog.associate { it.id to it.revision }, now,
+        ).single { it.selected && it.id == selected.id }
     }
 
-    fun save(endpoint: String, models: String, wireProtocol: String? = null, credentialReference: String? = null) {
-        val normalizedEndpoint = endpoint.trim()
-        val names = parseModelNames(models)
-        validateInput(normalizedEndpoint, names)
-        require(wireProtocol == null || wireProtocol in setOf("chat_completions", "responses", "siwc_responses", "anthropic", "gemini")) {
-            "Unsupported model wire protocol"
-        }
-        val catalog = runtime.listModelProfiles().filter {
-            it.provider == "openai-compatible" && it.runtime == "remote" && it.deletedAtMs == null
-        }
-        val active = catalog.filter { it.enabled }.firstOrNull { it.selected }
-            ?: catalog.firstOrNull { it.enabled }
-        val activeSource = active?.let(::source)
-        val selectedProtocol = wireProtocol ?: activeSource?.wireProtocol ?: "chat_completions"
-        val group = catalog.filter { activeSource != null && groupKey(source(it)) == groupKey(activeSource) }
-        // The compact Android editor only lists enabled models. Disabled models
-        // in the same endpoint remain part of the canonical catalog until the
-        // user explicitly re-adds their name; editing visible models must not
-        // silently delete them.
-        val untouched = catalog.filter { profile ->
-            group.none { it.id == profile.id } || (!profile.enabled && profile.modelName !in names)
-        }
-        val expectedRevisions = catalog.associate { it.id to it.revision }
-        val selected = group.firstOrNull { it.selected && it.modelName in names }?.modelName ?: names.firstOrNull()
-        val now = System.currentTimeMillis()
-        val endpointId = activeSource?.endpointID?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
-        val defaults = json.encodeToString(ModelParametersStore.defaultParameters)
-        val replacement = names.mapIndexed { order, name ->
-            val matches = group.filter { it.modelName == name }
-            require(matches.size <= 1) { "Ambiguous configured profile identity for model: $name" }
-            val previous = matches.singleOrNull()
-            val id = previous?.id ?: if (catalog.none { it.id == name }) name else UUID.randomUUID().toString()
-            CanonicalModelProfile(
-                id = id,
-                displayName = previous?.displayName ?: name,
-                provider = "openai-compatible", modelName = name, runtime = "remote",
-                sourceJson = JsonObject(json.parseToJsonElement(sourceJson(previous ?: active, endpointId, normalizedEndpoint, order, previous == null, selectedProtocol)).jsonObject + mapOf("credentialRef" to (credentialReference?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull), "credentialRequired" to JsonPrimitive(credentialReference != null))).toString(),
-                parametersJson = previous?.parametersJson ?: defaults,
-                selected = name == selected, enabled = true, revision = previous?.revision ?: 0,
-                createdAtMs = previous?.createdAtMs ?: now, updatedAtMs = now, deletedAtMs = null,
-            )
-        }
-        val retained = if (replacement.isEmpty() && untouched.none { it.selected }) {
-            val fallback = untouched.firstOrNull { it.enabled }
-            untouched.map { if (it.id == fallback?.id) it.copy(selected = true) else it }
-        } else untouched
-        runtime.replaceModelProfiles("openai-compatible", "remote", retained + replacement, expectedRevisions, now)
+    private fun remoteCatalog() = runtime.listModelProfiles().filter {
+        it.provider == "openai-compatible" && it.runtime == "remote" && it.deletedAtMs == null
     }
 
-    fun delete(profileId: String) {
-        val catalog = runtime.listModelProfiles().filter {
-            it.provider == "openai-compatible" && it.runtime == "remote" && it.deletedAtMs == null
-        }
+    private fun requireCurrent(catalog: List<CanonicalModelProfile>, target: ModelProfileTarget): CanonicalModelProfile =
+        catalog.singleOrNull { it.id == target.id && it.enabled && it.revision == target.revision }
+            ?: throw ModelEditConflict()
+
+    fun delete(target: ModelProfileTarget) {
+        val catalog = remoteCatalog()
+        val profileId = requireCurrent(catalog, target).id
         val remainingRaw = catalog.filterNot { it.id == profileId }
         val remaining = if (remainingRaw.none { it.selected }) {
             val fallback = remainingRaw.firstOrNull { it.enabled }
@@ -166,41 +126,16 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         require(endpoint.isEmpty() || RemoteModelEndpointURL.isValid(endpoint)) { "Invalid remote model endpoint URL" }
     }
 
-    internal fun mergeAddedModelProfiles(
-        catalog: List<CanonicalModelProfile>,
-        normalizedEndpoint: String,
-        names: List<String>,
-        wireProtocol: String?,
-        credentialReference: String?,
-        now: Long,
-    ): List<CanonicalModelProfile> = mergeAddedRemoteModelProfiles(
-        catalog = catalog,
-        normalizedEndpoint = normalizedEndpoint,
-        names = names,
-        wireProtocol = wireProtocol,
-        credentialReference = credentialReference,
-        now = now,
-    )
-
     private fun source(profile: CanonicalModelProfile): Source = parseRemoteModelSource(profile)
 
-    private fun groupKey(source: Source): String = source.endpointID?.takeIf { it.isNotBlank() } ?: source.baseURL
-
-    private fun sourceJson(
-        template: CanonicalModelProfile?,
-        endpointId: String,
-        endpoint: String,
-        order: Int,
-        isNewModel: Boolean,
-        wireProtocol: String,
-        defaultEndpointOrder: Int = 0,
-    ): String = buildRemoteModelSourceJson(template, endpointId, endpoint, order, isNewModel, wireProtocol, defaultEndpointOrder)
+    private fun groupKey(source: Source) = (source.endpointID?.takeIf { it.isNotBlank() } ?: source.baseURL) to source.wireProtocol
 
     @Serializable
     internal data class Source(
         val schemaVersion: Int = 1,
         val baseURL: String,
         val endpointID: String? = null,
+        val connectionID: String? = null,
         val endpointOrder: Int = 0,
         val modelOrder: Int = 0,
         val wireProtocol: String = "chat_completions",
@@ -246,41 +181,45 @@ private fun buildRemoteModelSourceJson(
     return JsonObject(fields).toString()
 }
 
-internal fun mergeAddedRemoteModelProfiles(
+private fun mergeRemoteModelProfiles(
     catalog: List<CanonicalModelProfile>,
     normalizedEndpoint: String,
     names: List<String>,
-    wireProtocol: String?,
+    wireProtocol: String,
     credentialReference: String?,
     now: Long,
+    edited: CanonicalModelProfile?,
 ): List<CanonicalModelProfile> {
-    val matchingGroup = catalog.filter { parseRemoteModelSource(it).baseURL == normalizedEndpoint }
-    val template = matchingGroup.firstOrNull { it.enabled } ?: matchingGroup.firstOrNull()
-    val templateSource = template?.let(::parseRemoteModelSource)
-    val selectedProtocol = wireProtocol ?: templateSource?.wireProtocol ?: "chat_completions"
-    val endpointId = templateSource?.endpointID?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
-    val endpointOrder = templateSource?.endpointOrder
-        ?: ((catalog.maxOfOrNull { parseRemoteModelSource(it).endpointOrder } ?: -1) + 1)
-    var nextModelOrder = (matchingGroup.maxOfOrNull { parseRemoteModelSource(it).modelOrder } ?: -1) + 1
+    // A managed connection owns its account, catalog and routing. A manual model
+    // must never inherit any of those fields from a matching URL.
+    val sources = catalog.associate { it.id to parseRemoteModelSource(it) }
+    if (edited != null && !sources.getValue(edited.id).connectionID.isNullOrBlank()) throw ModelEditConflict()
+    val group = catalog.filter { profile ->
+        val source = sources.getValue(profile.id)
+        source.connectionID.isNullOrBlank() && source.baseURL == normalizedEndpoint && source.wireProtocol == wireProtocol
+    }
+    val anchor = edited?.takeIf { it in group } ?: group.firstOrNull { it.enabled } ?: group.firstOrNull()
+    val template = anchor?.let { sources.getValue(it.id) }
+    val endpointId = template?.endpointID?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+    val endpointOrder = template?.endpointOrder ?: ((sources.values.maxOfOrNull { it.endpointOrder } ?: -1) + 1)
+    var nextOrder = (group.maxOfOrNull { sources.getValue(it.id).modelOrder } ?: -1) + 1
     val defaults = remoteModelConfigJson.encodeToString(ModelParametersStore.defaultParameters)
-    val updatedIds = mutableSetOf<String>()
-    val allocatedIds = mutableSetOf<String>()
-    val selectedName = names.firstOrNull()
-    val upserted = names.map { name ->
-        val matches = matchingGroup.filter { it.modelName == name }
-        require(matches.size <= 1) { "Ambiguous configured profile identity for model: $name" }
-        val previous = matches.singleOrNull()
-        if (previous != null) updatedIds += previous.id
-        val id = previous?.id ?: if (catalog.none { it.id == name } && name !in allocatedIds) name else UUID.randomUUID().toString()
-        allocatedIds += id
-        val order = previous?.let { parseRemoteModelSource(it).modelOrder } ?: nextModelOrder++
+    val usedIds = catalog.mapTo(mutableSetOf()) { it.id }
+    val retained = catalog.filterNot { it.id == edited?.id }.map { if (it.selected) it.copy(selected = false) else it }
+    val additions = names.mapIndexed { index, name ->
+        val previous = edited?.takeIf { index == 0 }
+        if (group.any { it.modelName == name && it.id != previous?.id }) throw DuplicateModelRoute()
+        val id = previous?.id ?: if (usedIds.add(name)) name else UUID.randomUUID().toString()
+        val sameGroup = previous != null && previous in group
+        val sameModel = sameGroup && previous?.modelName == name
+        val order = if (sameGroup) sources.getValue(id).modelOrder else nextOrder++
         val baseSource = buildRemoteModelSourceJson(
-            template = previous ?: template,
+            template = previous?.takeIf { sameModel },
             endpointId = endpointId,
             endpoint = normalizedEndpoint,
             order = order,
-            isNewModel = previous == null,
-            wireProtocol = selectedProtocol,
+            isNewModel = !sameModel,
+            wireProtocol = wireProtocol,
             defaultEndpointOrder = endpointOrder,
         )
         val sourceWithCredential = JsonObject(
@@ -291,13 +230,13 @@ internal fun mergeAddedRemoteModelProfiles(
         ).toString()
         CanonicalModelProfile(
             id = id,
-            displayName = previous?.displayName ?: name,
+            displayName = previous?.takeUnless { it.displayName == it.modelName }?.displayName ?: name,
             provider = "openai-compatible",
             modelName = name,
             runtime = "remote",
             sourceJson = sourceWithCredential,
             parametersJson = previous?.parametersJson ?: defaults,
-            selected = name == selectedName,
+            selected = index == 0,
             enabled = true,
             revision = previous?.revision ?: 0,
             createdAtMs = previous?.createdAtMs ?: now,
@@ -305,8 +244,7 @@ internal fun mergeAddedRemoteModelProfiles(
             deletedAtMs = null,
         )
     }
-    val retained = catalog.filter { it.id !in updatedIds }.map { it.copy(selected = false) }
-    return retained + upserted
+    return retained + additions
 }
 
 internal fun parseModelNames(models: String): List<String> =

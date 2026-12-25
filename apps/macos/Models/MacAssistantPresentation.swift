@@ -1363,7 +1363,6 @@ nonisolated struct MacToolFileOperation: Hashable, Sendable {
 }
 
 nonisolated struct MacSemanticStreamAssembler: Sendable {
-    private(set) var rawText: String
     private(set) var mutableTail: MacAssistantTextNode?
     private var pending = ""
     private let identitySeed: String?
@@ -1385,7 +1384,6 @@ nonisolated struct MacSemanticStreamAssembler: Sendable {
     }
 
     init(existingText: String = "", identitySeed: String? = nil) {
-        rawText = ""
         self.identitySeed = identitySeed
         currentBlockID = Self.identity(
             seed: identitySeed,
@@ -1403,7 +1401,6 @@ nonisolated struct MacSemanticStreamAssembler: Sendable {
 
     mutating func append(_ delta: String) -> [MacAssistantTextNode] {
         guard !delta.isEmpty else { return [] }
-        rawText += delta
         pending += delta
         pendingMayContainTable = pendingMayContainTable || delta.utf8.contains(124)
         scanTail(delta.utf8)

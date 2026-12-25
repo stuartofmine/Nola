@@ -219,7 +219,13 @@ def main(root, processes):
     auth["signature"] = device.sign(f"nola-worker-v3/delegated/{token_hash}/{fingerprint}/{challenge}".encode()).hex()
     bearer = pair["token"] + "." + post("session", auth, pair["token"])["session"]
     post("session", auth, pair["token"], 403)
+    post("heartbeat", {"capabilities": ["outside-the-pairing"], "max_slots": 1}, bearer, 403)
     post("heartbeat", {"capabilities": ["default"], "max_slots": 1}, bearer)
+    # A stale invitation with the same node name does not own this registration.
+    unused = request("verify/tokens", {"node_id": "wire", "os": system, "runner_protocol": 3,
+                                       "model_source": "delegated"})
+    request("verify/tokens/" + unused["record"]["token_id"] + "/revoke", {})
+    assert any(n["node_id"] == "wire" and n["online"] for n in request("verify/nodes")["nodes"])
     pull = {"slot_id": 0, "runner_protocol": 3, "lease_protocol": 2, "model_source": "delegated"}
     post("jobs/pull", dict(pull, model_source="host"), bearer, 403)
     post("jobs/pull", dict(pull, runner_protocol=2), bearer, 403)
@@ -256,8 +262,18 @@ def main(root, processes):
             request("verify/runs/" + run["run_id"] + "/cancel", {})
     pair_id = pair["record"]["token_id"]
     assert any(row["token_id"] == pair_id and row["bound"] for row in request("verify/tokens")["pairings"])
+    retiring = request("verify/runs", {"repo_root": str(repo), "specs": [{
+        "mode": "agent_loop", "access": "read_only", "target_os": system,
+        "subtask_id": "retire", "goal": "Return OK."}]})["run"]
+    acquired = post("jobs/pull", pull, bearer)["job"]
+    assert acquired["run_id"] == retiring["run_id"]
     request("verify/tokens/" + pair_id + "/revoke", {})
     post("jobs/pull", pull, bearer, 401)
+    post("heartbeat", {"max_slots": 1}, bearer, 401)
+    assert not any(n["node_id"] == "wire" for n in request("verify/nodes")["nodes"])
+    retired = request("verify/runs/" + retiring["run_id"])
+    assert retired["run"]["phase"] == "FAILED" and retired["jobs"][0]["status"] == "cancelled"
+    request("verify/tokens/" + pair_id + "/revoke", {})
     print("TLS identity, runner binding, cancellation, replay and revocation OK", flush=True)
 
     # A fresh lease gets only a non-secret model selection. Reject changed selections and replay.

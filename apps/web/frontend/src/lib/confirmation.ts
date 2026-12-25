@@ -1,6 +1,7 @@
 export type ConfirmationRequest = {
     title: string;
     description: string;
+    details?: ReadonlyArray<{label: string; value: string}>;
     confirmLabel: string;
     cancelLabel?: string;
     destructive?: boolean;

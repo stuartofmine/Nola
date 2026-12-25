@@ -1357,9 +1357,126 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         }
     }
 
+    func testWorktreeReviewSidebar() async throws {
+        let root = try makeTempDirectory("worktree-review")
+        let repo = root.appendingPathComponent("repo")
+        let git = Process()
+        git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        git.arguments = ["init", "-q", "-b", "main", repo.path]
+        try git.run()
+        git.waitUntilExit()
+        XCTAssertEqual(git.terminationStatus, 0)
+        try "Review".write(to: repo.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("sidebar.db"))
+        let model = try makeIsolatedWorkspaceModel(root: root, port: port)
+        defer { model.presentationDidDetach() }
+        model.workspaceURL = repo
+        for scheme in [ColorScheme.light, .dark] {
+            var opened: URL?
+            let review = MacInspectorReviewView(model: model, openWorktrees: { opened = $0 }, openReview: { _ in })
+            try await renderHostedView(review.padding(12).frame(maxHeight: .infinity, alignment: .top)
+                .background(Color(nsColor: .windowBackgroundColor)), label: "WorktreeReview",
+                size: NSSize(width: 300, height: 240), colorScheme: scheme) { view in
+                for _ in 0..<25 {
+                    try await Task.sleep(for: .milliseconds(120))
+                    try await self.click(x: 148, y: 86, in: view)
+                    if opened != nil { break }
+                }
+                XCTAssertEqual(opened?.resolvingSymlinksInPath().path, repo.resolvingSymlinksInPath().path)
+            }
+        }
+    }
+
+    func testOpenCodeTerminalPanel() async throws {
+        let root = try makeTempDirectory("terminal-view")
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("terminal.db"))
+        for scheme in [ColorScheme.light, .dark] {
+            let id = UUID().uuidString
+            let now = Int64(Date().timeIntervalSince1970 * 1000)
+            XCTAssertTrue(try port.createConversation(.init(id: id, title: "OpenCode", settingsJSON: nil,
+                createdAtMs: now, updatedAtMs: now, workspaceRoot: root.path)).created)
+            let panel = MacExternalTerminalPanel(conversationID: id, backendID: "opencode",
+                workspacePath: root.path, onClose: {}, port: port)
+            let branches = MacWorktreeFanoutSheet(parentConversationID: id, repoRoot: root.path,
+                onOpenConversation: { _ in }, onClose: {}, port: port)
+            try await renderHostedView(branches, label: "LocalBranches", size: NSSize(width: 620, height: 540), colorScheme: scheme)
+            try await renderHostedView(panel, label: "TerminalIdle", colorScheme: scheme)
+            defer { _ = try? port.externalTerminalStop(conversationID: id) }
+            try await renderHostedView(panel, label: "TerminalLive", colorScheme: scheme) { view in
+                try await self.click(x: 560, y: 453, in: view)
+                for _ in 0..<35 {
+                    let snapshot = try port.externalTerminalSnapshot(conversationID: id)
+                    if snapshot.mode == "pty" && snapshot.running && snapshot.screen?.isEmpty == false { break }
+                    try await Task.sleep(for: .milliseconds(200))
+                }
+                let ready = try port.externalTerminalSnapshot(conversationID: id)
+                XCTAssertEqual(ready.mode, "pty")
+                XCTAssertTrue(ready.running)
+                try await Task.sleep(for: .milliseconds(700))
+            }
+        }
+    }
+
+    func testDeviceGoalInspectorAndScopedControls() async throws {
+        let root = try makeTempDirectory("device-goal")
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("goals.db"))
+        let repo = MacCanonicalConversationRepository(store: port)
+        let owner = UUID().uuidString, other = UUID().uuidString
+        try repo.restoreBackupSnapshot([owner, other].map { id in
+            MacStoredConversation(conversation: MacConversation(id: id, title: "Release",
+                preview: "", updatedAt: Date(), isPinned: false, isPersisted: true), messages: [])
+        })
+        let model = try makeIsolatedWorkspaceModel(root: root, port: port)
+        model.selectedConversationID = owner
+        nonisolated struct Command: Encodable {
+            let type = "step_goal"
+            let conversation_id: String
+            let control: AppleGoalControl
+            let host_available = false
+        }
+        nonisolated struct Receipt: Decodable { let operation_id: String }
+        let start = AppleGoalControl(action: .start,
+            objective: "Release checklist · 核对变更并整理多平台发布说明",
+            constraints: ["仅查看本机资料", "保留所有未完成的草稿"])
+        let receipt: Receipt = try port.executeCommand(Command(conversation_id: owner, control: start))
+        XCTAssertEqual(receipt.operation_id, start.operationId)
+        let goal = try XCTUnwrap(port.goalControlObservation(conversationID: owner))
+        let pause = AppleGoalControl(action: .pause, expectedGoalId: goal.goalID, expectedControlToken: goal.controlToken)
+        XCTAssertThrowsError(try port.controlIdleGoal(conversationID: other, control: pause))
+        let paused = try await model.controlGoal(conversationID: owner, control: pause)
+        XCTAssertTrue(paused)
+        let snapshot = try await model.inspectorGoalSnapshot(conversationID: owner)
+        XCTAssertEqual(snapshot?.active?.status, "paused")
+        XCTAssertEqual(snapshot?.active?.constraints, start.constraints)
+        XCTAssertNil(try port.goalControlObservation(conversationID: other))
+        for scheme in [ColorScheme.light, .dark] {
+            try await renderHostedView(
+                ScrollView { MacInspectorProgressView(model: model, mode: .combined).padding(16) }
+                    .background(Color(nsColor: .windowBackgroundColor)),
+                label: "GoalInspector", size: NSSize(width: 360, height: 520),
+                colorScheme: scheme, expectedText: "Release")
+        }
+        let wake = Int64(Date().addingTimeInterval(3600).timeIntervalSince1970 * 1000)
+        let schedule = AppleGoalControl(action: .schedule, expectedGoalId: goal.goalID,
+            expectedControlToken: try XCTUnwrap(snapshot?.control_token), wakeAtEpochMs: wake)
+        let scheduled = try await model.controlGoal(conversationID: owner, control: schedule)
+        XCTAssertTrue(scheduled)
+        let current = try await model.inspectorGoalSnapshot(conversationID: owner)
+        XCTAssertEqual(current?.active?.next_wake_at_epoch_ms, wake)
+        let cancelled = try await model.controlGoal(conversationID: owner, control: AppleGoalControl(
+            action: .cancel, expectedGoalId: goal.goalID, expectedControlToken: try XCTUnwrap(current?.control_token)))
+        XCTAssertTrue(cancelled)
+        XCTAssertEqual(try port.goalControlObservation(conversationID: owner)?.status, "cancelled")
+    }
+
     func testNewConversationSingleClick() async throws {
         let root = try makeTempDirectory("new-chat-click")
         let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("click.db"))
+        // First terminal takeover stops a session that doesn't exist yet. That
+        // operation must return an idle snapshot and release the daemon write lock.
+        let idle = try port.externalTerminalStop(conversationID: UUID().uuidString)
+        XCTAssertEqual(idle.mode, "idle")
+        XCTAssertFalse(idle.running)
         let repo = MacCanonicalConversationRepository(store: port)
         let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("registry.json"), applicationPort: port)
         let deps = MacInspectorDependencies(dataRegistry: registry,
@@ -1389,6 +1506,56 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                     XCTAssertEqual(try port.listConversations().count, count + 1)
                     XCTAssertNotNil(try port.loadConversation(selected))
                 }
+                let owner = try XCTUnwrap(model.selectedConversationID)
+                let first = root.appendingPathComponent("first", isDirectory: true)
+                let second = root.appendingPathComponent("second", isDirectory: true)
+                for folder in [first, second] {
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    model.syncConversationWorkspaceRoot(folder.path, conversationID: owner, persistToCore: true)
+                }
+                try await model.waitForModelConfigurationCommit(conversationID: owner)
+                let saved = try XCTUnwrap(port.listConversations().first { $0.id == owner })
+                XCTAssertEqual(saved.workspaceRoot, second.path)
+                XCTAssertFalse(model.selectedWorkspaceSaveFailed)
+                // Confirmed workspace assignment must be projected in this window
+                // without a second click. Capture the settled directory as well.
+                XCTAssertEqual(model.conversations.first { $0.id == owner }?.workspaceRoot, second.path)
+                try await Task.sleep(for: .milliseconds(330))
+            }
+            try await renderHostedView(workspace, label: "ComposerCommand", colorScheme: scheme) { view in
+                @MainActor func findEditor(_ node: NSView) -> MacAttachmentPasteTextView? {
+                    if let editor = node as? MacAttachmentPasteTextView, editor.isEditable { return editor }
+                    for child in node.subviews {
+                        if let editor = findEditor(child) { return editor }
+                    }
+                    return nil
+                }
+                let editor = try XCTUnwrap(findEditor(view))
+                let window = try XCTUnwrap(editor.window)
+                XCTAssertTrue(window.makeFirstResponder(editor))
+                let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+                @MainActor func enter(_ text: String) async throws {
+                    editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+                    try await Task.sleep(for: .milliseconds(100))
+                    XCTAssertEqual(model.draft, text)
+                    editor.keyDown(with: key)
+                }
+                try await enter("/stop later")
+                XCTAssertEqual(model.draft, "/stop later")
+                try await enter("/help")
+                // A fresh edit must win even if it arrives before the RPC receipt.
+                editor.insertText("下一条草稿", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+                try await Task.sleep(for: .milliseconds(360))
+                XCTAssertEqual(model.draft, "下一条草稿")
+                try await enter("/help")
+                for _ in 0..<60 {
+                    if model.draft.isEmpty { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                XCTAssertTrue(model.draft.isEmpty)
+                try await Task.sleep(for: .milliseconds(200))
             }
         }
     }
@@ -1665,12 +1832,169 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         }
     }
 
+    func testConnectionAndAccountEditsCommitTogether() throws {
+        try XCTSkipUnless(MacProcessRuntimePolicy.usesEphemeralCredentials)
+        let db = try makeTempDirectory("model-key-edit").appendingPathComponent("catalog.db")
+        let first = MacModelConnectionService(application: try MacApplicationPort(databaseURL: db))
+        let other = MacModelConnectionService(application: try MacApplicationPort(databaseURL: db))
+        let initialAddress = "http://127.0.0.1:19971/v1"
+        let movedAddress = "http://127.0.0.1:19972/v1"
+        let wire = "chat_completions"
+        let created = try first.create(name: "工作站", endpoint: initialAddress, wireProtocol: wire, secret: "first-local-fixture")
+        let accountID = try XCTUnwrap(created.document.connection.account_id)
+        let stale = try XCTUnwrap(other.connections().first { $0.id == created.id })
+        XCTAssertEqual(try first.credential(connectionID: created.id, endpoint: initialAddress, wireProtocol: wire).secret,
+                       "first-local-fixture")
+        XCTAssertThrowsError(try first.update(created, name: "未确认", endpoint: movedAddress, wireProtocol: wire))
+        let moved = try first.update(created, name: "当前主机", endpoint: movedAddress, wireProtocol: wire, secret: "second-local-fixture")
+        XCTAssertEqual(moved.document.connection.account_id, accountID)
+        XCTAssertEqual(moved.revision, stale.revision + 1)
+        let active = try XCTUnwrap(first.accounts().first { $0.id == accountID })
+        XCTAssertEqual(active.account.display_name, "当前主机")
+        XCTAssertThrowsError(try other.update(stale, name: "过期编辑", endpoint: initialAddress, wireProtocol: wire,
+                                              secret: "stale-local-fixture"))
+        XCTAssertThrowsError(try other.update(stale, name: "过期清除", endpoint: initialAddress, wireProtocol: wire,
+                                              clearSecret: true))
+        XCTAssertThrowsError(try other.credential(connectionID: created.id, endpoint: initialAddress, wireProtocol: wire))
+        let reopened = MacModelConnectionService(application: try MacApplicationPort(databaseURL: db))
+        XCTAssertEqual(try reopened.accounts().first { $0.id == accountID }, active)
+        XCTAssertEqual(try reopened.connections().first { $0.id == created.id }?.document.connection.base_url, movedAddress)
+        XCTAssertEqual(try reopened.credential(connectionID: moved.id, endpoint: movedAddress, wireProtocol: wire).secret,
+                       "second-local-fixture")
+        let anonymous = try reopened.update(moved, name: "本地", endpoint: initialAddress, wireProtocol: wire, clearSecret: true)
+        XCTAssertNil(anonymous.document.connection.account_id)
+        XCTAssertEqual(anonymous.document.connection.credential_configured, false)
+        XCTAssertNil(try first.accounts().first { $0.id == accountID }?.account.credential_ref)
+        XCTAssertTrue(try first.credential(connectionID: anonymous.id, endpoint: initialAddress, wireProtocol: wire).secret.isEmpty)
+    }
+
+    func testNewConnectionDiscoversCatalogAndRetriesWithoutDuplicating() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let portText = environment["NOLA_CATALOG_E2E_PORT"] ?? environment["NOLA_SCROLL_PORT"],
+              let port = UInt16(portText), port > 0 else {
+            throw XCTSkip("Run with a local model server on NOLA_CATALOG_E2E_PORT")
+        }
+        let endpoint = "http://127.0.0.1:\(port)/v1"
+        let failedEndpoint = "http://127.0.0.1:0/v1"
+        let root = try makeTempDirectory("model-discovery")
+        let storage = try MacApplicationPort(databaseURL: root.appendingPathComponent("catalog.db"))
+        let service = MacModelConnectionService(application: storage)
+        func endpointField(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.stringValue == "https://api.openai.com/v1" {
+                return field
+            }
+            for child in view.subviews {
+                if let field = endpointField(in: child) { return field }
+            }
+            return nil
+        }
+        for (index, url) in [endpoint, failedEndpoint].enumerated() {
+            let appearance: ColorScheme = index == 0 ? .light : .dark
+            try await renderHostedView(
+                MacModelConnectionsView(service: service, pendingAction: .api, pendingActionRevision: index + 1),
+                label: "ModelConnectionSetup", colorScheme: appearance
+            ) { hosting in
+                let parent = try XCTUnwrap(hosting.window)
+                let until = ContinuousClock.now + .seconds(3)
+                while parent.attachedSheet == nil && ContinuousClock.now < until {
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                let sheet = try XCTUnwrap(parent.attachedSheet)
+                try await Task.sleep(for: .milliseconds(400))
+                let content = try XCTUnwrap(sheet.contentView)
+                content.layoutSubtreeIfNeeded()
+                if let outDir = environment["NOLA_MAC_VISUAL_AUDIT_DIR"], let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
+                    content.cacheDisplay(in: content.bounds, to: rep)
+                    try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: outDir).appendingPathComponent("CatalogWizard_\(index == 0 ? "light" : "dark").png"))
+                }
+                let field = try XCTUnwrap(endpointField(in: content))
+                let frame = field.convert(field.bounds, to: content)
+                try await self.click(x: frame.midX, y: content.isFlipped ? frame.midY : content.bounds.height - frame.midY, in: content)
+                let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+                editor.selectAll(nil)
+                editor.insertText(url, replacementRange: editor.selectedRange())
+                XCTAssertTrue(sheet.makeFirstResponder(nil))
+                try await Task.sleep(for: .milliseconds(100))
+                guard field.stringValue == url else {
+                    return XCTFail("Could not edit the local provider endpoint")
+                }
+                try await self.click(x: content.bounds.width - 60, y: content.bounds.height - 30, in: content)
+                let deadline = ContinuousClock.now + .seconds(8)
+                var result: MacModelConnectionSnapshot?
+                repeat {
+                    try await Task.sleep(for: .milliseconds(100))
+                    result = try service.connections().first { $0.document.connection.base_url == url }
+                    if index == 0 && result?.document.catalog?.models.isEmpty == false { break }
+                    if index == 1 && result != nil && parent.attachedSheet == nil { break }
+                } while ContinuousClock.now < deadline
+                let created = try XCTUnwrap(result)
+                XCTAssertEqual(try service.connections().count, index + 1)
+                if index == 0 {
+                    XCTAssertFalse(try XCTUnwrap(created.document.catalog).models.isEmpty)
+                } else {
+                    XCTAssertNil(created.document.catalog)
+                }
+                try await Task.sleep(for: .milliseconds(300))
+            }
+        }
+        let failed = try XCTUnwrap(service.connections().first { $0.document.connection.base_url == failedEndpoint })
+        let updated = try service.update(failed, name: "Local retry", endpoint: endpoint, wireProtocol: "responses")
+        XCTAssertEqual(updated.revision, failed.revision + 1)
+        let loaded = try await service.discover(updated)
+        XCTAssertEqual(loaded.id, failed.id)
+        let first = try XCTUnwrap(loaded.document.catalog?.models.first)
+        try service.enable(loaded, modelIDs: [first.id])
+        XCTAssertEqual(try service.enabledModels(connectionID: loaded.id), [first.id])
+        let enabled = try XCTUnwrap(service.connections().first { $0.id == loaded.id })
+        let moved = try service.update(enabled, name: "Moved", endpoint: failedEndpoint, wireProtocol: "responses")
+        XCTAssertEqual(moved.revision, enabled.revision + 1)
+        XCTAssertNil(moved.document.catalog)
+        XCTAssertTrue(try service.enabledModels(connectionID: moved.id).isEmpty)
+        XCTAssertEqual(try service.connections().first(where: { $0.id == moved.id })?.revision, moved.revision)
+        XCTAssertThrowsError(try service.enable(enabled, modelIDs: [first.id]))
+        XCTAssertEqual(try service.connections().count, 2)
+    }
+
     func testSettingsLocalModelsBackupRestoreAndOnboardingUI() async throws {
         let root = try makeTempDirectory("settings-models-backup")
         let sourceDB = root.appendingPathComponent("source.db")
         let sourcePort = try MacApplicationPort(databaseURL: sourceDB)
         let sourceRepo = MacCanonicalConversationRepository(store: sourcePort)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
+
+        let mobile = try sourcePort.putProductSetting(
+            key: "chat.preferences", valueJSON: #"{"schemaVersion":1,"autoCompactTriggerPercent":73}"#, updatedAtMs: nowMs
+        )
+        let compactKey = MacProductSettingKeys.autoCompactTriggerPercent
+        let compaction = try XCTUnwrap(try sourcePort.productSetting(key: compactKey))
+        XCTAssertEqual(compaction.valueJSON, "73")
+        XCTAssertEqual(compaction.revision, mobile.revision)
+        XCTAssertTrue(CorePresentationPolicy.compactionChoices(including: 73).contains(73))
+        _ = try sourcePort.putProductSettingChecked(
+            key: compactKey, valueJSON: #"{"schemaVersion":1,"value":92}"#,
+            expectedRevision: compaction.revision, updatedAtMs: nowMs + 1
+        )
+        XCTAssertThrowsError(try sourcePort.putProductSettingChecked(
+            key: "chat.preferences", valueJSON: #"{"schemaVersion":1,"autoCompactTriggerPercent":80}"#,
+            expectedRevision: mobile.revision, updatedAtMs: nowMs + 2
+        ))
+
+        let orderKey = AppleDirectoryPreferences.order
+        let old = ApplePreferenceControl(orderKey)
+        await old.refresh(from: sourcePort)
+        guard old.canEdit else { return XCTFail("Expected a directory snapshot") }
+        let paths = ["/tmp/目录", "", "/tmp/project"]
+        let current = try orderKey.save(paths, replacing: orderKey.read(from: sourcePort), in: sourcePort)
+        let accepted = await withCheckedContinuation { resume in
+            old.save(["/tmp/project", ""], in: sourcePort) { resume.resume(returning: $0) }
+        }
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(old.value, paths)
+        XCTAssertTrue(old.canEdit)
+        XCTAssertEqual(try orderKey.read(from: sourcePort).revision, current.revision)
+        let archive = AppleDirectoryPreferences.days
+        let days = try archive.save(11, replacing: archive.read(from: sourcePort), in: sourcePort)
+        XCTAssertTrue(CorePresentationPolicy.archiveChoices(including: days.value).contains(11))
 
         // 6a. Populate full source state: conversations, automations, activity, settings, productSettings, webSources, notifications
         let convA = "backup-conv-a-\(UUID().uuidString.lowercased())"
@@ -1830,6 +2154,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(decoded.settings.count, 1)
         XCTAssertEqual(decoded.notifications.count, 1)
         XCTAssertEqual(decoded.productSettings.count, backedUpProductSettings.count)
+        let savedOrder = try XCTUnwrap(decoded.productSettings.first { $0.key == orderKey.key })
+        XCTAssertEqual(try JSONDecoder().decode([String].self, from: Data(savedOrder.valueJSON.utf8)), paths)
 
         let badFormatBackup = MacDataBackup(
             format: "com.invalid.other",
@@ -1864,6 +2190,15 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         try FileManager.default.createDirectory(at: restoredRoot, withIntermediateDirectories: true)
         let restoredDB = restoredRoot.appendingPathComponent("restored.db")
         let restoredPort = try MacApplicationPort(databaseURL: restoredDB)
+        let sourcePrefs = sourceRepo.makeConversationPreferences()
+        let restorePrefs = MacCanonicalConversationRepository(store: restoredPort).makeConversationPreferences()
+        await sourcePrefs.refresh(includeCompaction: true)
+        await restorePrefs.refresh(includeCompaction: true)
+        XCTAssertEqual(sourcePrefs.order.value, paths)
+        XCTAssertEqual(sourcePrefs.days.value, 11)
+        XCTAssertEqual(sourcePrefs.compaction.value, 92)
+        XCTAssertEqual(restorePrefs.order.value, [])
+        XCTAssertEqual(restorePrefs.days.value, CorePresentationPolicy.autoArchiveDefault)
 
         try MacArchiveRestoreWriter.restore(decoded.conversations, port: restoredPort)
         for setting in decoded.productSettings {
@@ -2117,6 +2452,14 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                     .frame(width: size.width, height: size.height)
                     .environment(\.colorScheme, scheme))
                 try await Task.sleep(for: .milliseconds(85))
+                var next = prefix + "正在渐渐浮现"
+                for chunk in ["\nCafe", "\u{301} ", "👩", "🏽", "\u{200D}", "💻", " 流式输出完成"] {
+                    next += chunk
+                    host.rootView = AnyView(answer(next).frame(width: size.width, height: size.height)
+                        .environment(\.colorScheme, scheme))
+                    try await Task.sleep(for: .milliseconds(45))
+                }
+                try await Task.sleep(for: .milliseconds(260))
             }
         }
     }
@@ -2327,6 +2670,260 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
     // MARK: - 12. Real MacManagedNolaServer Start / Health / Stop / Restart Lifecycle
 
     @MainActor
+    func testLocalServerWorkspaceControlsAndReceipts() async throws {
+        let root = try makeTempDirectory("managed-workspace")
+        let suite = "NolaServerFolders." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let environment = MacAppEnvironment(applicationSupportRoot: root, cachesRoot: root)
+        let server = MacManagedNolaServer(environment: environment, bindAddress: "127.0.0.1", port: 0, defaults: defaults)
+        defer { server.stop() }
+        await server.start()
+        guard case .ready(let info) = server.state else { return XCTFail("Managed server unavailable") }
+        func canonicalPath(_ url: URL) throws -> String {
+            let resolved = try XCTUnwrap(realpath(url.path, nil))
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }
+        let shared = try canonicalPath(makeTempDirectory("Nola 共享文件"))
+        let project = try canonicalPath(makeTempDirectory("Default Project"))
+        let service = MacRemoteHostService.shared
+        let original = try await service.localHostWorkspaceSettings(info)
+        XCTAssertTrue(original.sharedRootDirs.isEmpty)
+        let added = try await service.localHostWorkspaceSettings(info, change: .sharedDirectories([shared]))
+        XCTAssertEqual(added.defaultWorkspaceDir, original.defaultWorkspaceDir)
+        XCTAssertEqual(added.sharedRootDirs, [shared])
+        let changed = try await service.localHostWorkspaceSettings(info, change: .defaultDirectory(project))
+        XCTAssertEqual(changed.defaultWorkspaceDir, project)
+        XCTAssertEqual(changed.sharedRootDirs, [shared])
+        do {
+            _ = try await service.localHostWorkspaceSettings(info, change: .sharedDirectories([shared + "/missing"]))
+            XCTFail("Missing folder accepted")
+        } catch MacRemoteHostError.http { }
+        let different = MacManagedNolaServerInfo(
+            origin: info.origin, clientAPI: info.clientAPI, hostID: info.hostID + "-changed",
+            accessToken: info.accessToken, credentialsURL: info.credentialsURL
+        )
+        do {
+            _ = try await service.localHostWorkspaceSettings(different, change: .sharedDirectories([]))
+            XCTFail("A stale panel may not change a new host")
+        } catch MacRemoteHostError.http(let status, _) { XCTAssertEqual(status, 403) }
+        let retained = try await service.localHostWorkspaceSettings(info)
+        XCTAssertEqual(retained, changed)
+        for scheme in [ColorScheme.light, .dark] {
+            try await renderHostedView(
+                MacServerWorkspaceSettings(info: info).padding(20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(MacDesignColor.panel),
+                label: "HostFolders", size: NSSize(width: 620, height: 235), colorScheme: scheme
+            ) { view in
+                try await self.click(x: 160, y: 34, in: view)
+                try await Task.sleep(for: .milliseconds(550))
+            }
+        }
+        let restored = try await service.localHostWorkspaceSettings(info, change: .defaultDirectory(nil))
+        XCTAssertEqual(restored.defaultWorkspaceDir, original.defaultWorkspaceDir)
+        XCTAssertEqual(restored.sharedRootDirs, [shared])
+        let empty = try await service.localHostWorkspaceSettings(info, change: .sharedDirectories([]))
+        XCTAssertEqual(empty, original)
+    }
+
+    func testNativeVerificationReviewDispatchAndWorkerReceipt() async throws {
+        let root = try makeTempDirectory("native-review").resolvingSymlinksInPath()
+        let suite = "NolaReviewTest." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let environment = MacAppEnvironment(applicationSupportRoot: root, cachesRoot: root)
+        let server = MacManagedNolaServer(environment: environment, bindAddress: "127.0.0.1", port: 0, defaults: defaults)
+        defer { server.stop() }
+        await server.start()
+        guard case .ready(let info) = server.state else { return XCTFail("Managed server unavailable") }
+        XCTAssertEqual(info.origin.host, "127.0.0.1")
+        let repo = root.appendingPathComponent("Workshop", isDirectory: true)
+        let worker = try XCTUnwrap(MacAgentHostExecutableLocator.resolve())
+        func execute(_ executable: URL, _ args: [String], token: String? = nil) throws {
+            let process = Process()
+            process.currentDirectoryURL = root
+            process.executableURL = executable
+            process.arguments = args
+            process.environment = [
+                "HOME": root.path, "TMPDIR": root.path, "XDG_CONFIG_HOME": root.path, "XDG_CACHE_HOME": root.path,
+                "XDG_STATE_HOME": root.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "NOLA_WORKER_TOKEN": token ?? ""
+            ]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0, executable.lastPathComponent)
+        }
+        let git = URL(fileURLWithPath: "/usr/bin/git")
+        try execute(git, ["init", "-q", "-b", "main", repo.path])
+        let file = repo.appendingPathComponent("Release notes.md")
+        let marker = "NOLA-WORKER-" + UUID().uuidString
+        try marker.write(to: file, atomically: true, encoding: .utf8)
+        try execute(git, ["-C", repo.path, "add", "--", file.lastPathComponent])
+        try execute(git, ["-C", repo.path, "-c", "user.name=E2E", "-c", "user.email=local@localhost", "commit", "-qm", "Initial snapshot"])
+
+        let client = info.localClient
+        let session = AppleVerifySession(client: client, owner: UUID().uuidString, repository: repo.macRepositoryPath)
+        func capture(_ label: String) async throws {
+            for scheme in [ColorScheme.light, .dark] {
+                try await renderHostedView(
+                    MacVerifyWorkspace(session: session).environment(\.locale, Locale(identifier: "zh-Hans")),
+                    label: label, size: NSSize(width: 608, height: 630), colorScheme: scheme
+                )
+            }
+        }
+        await session.refresh()
+        XCTAssertTrue(session.nodes?.nodes.isEmpty == true && session.runs?.isEmpty == true)
+        try await capture("VerifyConnect")
+
+        struct Access: Decodable { let token: String }
+        let access = try await AppleRemoteHostHTTP.sendDecodable(
+            Access.self, endpoint: client, url: client.url(path: "verify/tokens"), method: "POST",
+            jsonBody: ["node_id": "Mac-Studio", "os": "macos", "allowed_caps": ["default"]], encryptBody: true
+        )
+        func workerOnce(_ scope: String) throws {
+            try execute(worker, ["worker", "--once", "--host", info.origin.absoluteString,
+                                 "--tasks", scope, "--work-dir", root.appendingPathComponent("worker").path],
+                        token: access.token)
+        }
+        try workerOnce("all")
+        await session.refresh(manual: true)
+        XCTAssertEqual(session.target?.members.first?.name, "Mac-Studio")
+        session.goal = "检查发布说明中的版本号和日期。"
+        session.fileText = "../outside"
+        session.review()
+        XCTAssertNil(session.confirmation)
+        session.fileText = file.lastPathComponent
+        try await capture("VerifyTask")
+        session.review()
+        XCTAssertNotNil(session.confirmation)
+        try await capture("VerifyConfirm")
+
+        // The worker changed its scope while the confirmation was open.
+        // No model call or repository transfer should be made.
+        try workerOnce("commands")
+        await session.send()
+        XCTAssertEqual(session.issue, "targetsChanged")
+        XCTAssertTrue(session.runs?.isEmpty == true)
+        XCTAssertNil(session.confirmation)
+        XCTAssertEqual(session.fileText, file.lastPathComponent)
+        session.forModel = false
+        session.command = "cat 'Release notes.md'"
+        let pending = repo.appendingPathComponent("未提交.txt")
+        try "draft".write(to: pending, atomically: true, encoding: .utf8)
+        session.review()
+        await session.send()
+        XCTAssertEqual(session.issue, "error.dirty_workspace")
+        XCTAssertEqual(session.command, "cat 'Release notes.md'")
+        XCTAssertTrue(session.runs?.isEmpty == true && session.confirmation == nil)
+        try await capture("VerifyDirty")
+        try FileManager.default.removeItem(at: pending)
+        session.review()
+        await session.send()
+        let queued = try XCTUnwrap(session.runs?.first, session.issue ?? "Missing queued run")
+        XCTAssertEqual(queued.run.repo_root, repo.macRepositoryPath)
+        XCTAssertNil(session.issue)
+        XCTAssertEqual(session.selectedRun, queued.id)
+        XCTAssertEqual(queued.statusKey, "awaitingClaim")
+        XCTAssertTrue(session.showingHistory)
+        await session.cancel(queued.run)
+        XCTAssertEqual(session.runs?.first?.run.phase, "CANCELLED")
+        XCTAssertEqual(session.runs?.first?.currentJobs.first?.status, "cancelled")
+
+        session.showingHistory = false
+        session.command = "cat 'Release notes.md'"
+        session.review()
+        await session.send()
+        let sent = try XCTUnwrap(session.selectedRun)
+        XCTAssertNotEqual(sent, queued.id)
+        try workerOnce("commands")
+        await session.refresh(manual: true)
+        let returned = try XCTUnwrap(session.runs?.first { $0.id == sent })
+        XCTAssertEqual(returned.run.phase, "AWAITING_APPROVAL")
+        XCTAssertEqual(returned.currentJobs.first?.claimed_by_node_id, "Mac-Studio")
+        XCTAssertTrue(returned.currentJobs.first?.summary?.contains(marker) == true)
+        try await capture("VerifyResult")
+        let other = try await AppleVerifyHostAPI.fetchRuns(client, owner: UUID().uuidString)
+        XCTAssertTrue(other.isEmpty)
+        await session.decide(returned.run, .approve)
+        XCTAssertNotNil(session.runs?.first(where: { $0.id == sent })?.verifiedBranch)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), marker)
+    }
+
+    func testNativeWorkerPairingAndRevocationAgainstManagedServer() async throws {
+        let root = try makeTempDirectory("worker-pairing")
+        let suite = "NolaWorkerTest." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let environment = MacAppEnvironment(applicationSupportRoot: root, cachesRoot: root)
+        let server = MacManagedNolaServer(environment: environment, bindAddress: "127.0.0.1", port: 0, defaults: defaults)
+        defer { server.stop() }
+        await server.start()
+        guard case .ready(let info) = server.state else { return XCTFail("Managed server unavailable") }
+        let client = AppleRemoteHostEndpoint(
+            baseURL: info.origin, token: info.accessToken, clientName: "Nola Mac", useMobilePrefix: true
+        )
+        let model = AppleWorkerPairing(client: client)
+        await model.refresh()
+        XCTAssertTrue(model.loaded && model.entries.isEmpty)
+        for scheme in [ColorScheme.light, .dark] {
+            try await renderHostedView(
+                AppleWorkerPairingSheet(model: model)
+                    .environment(\.locale, Locale(identifier: "zh-Hans"))
+                    .background(MacDesignColor.panel),
+                label: "WorkerPairing", size: NSSize(width: 540, height: 532), colorScheme: scheme
+            )
+        }
+        let other = AppleWorkerPairing(client: client)
+        other.draft.os = "macos"
+        await other.refresh()
+        await other.issue()
+        let original = try XCTUnwrap(other.invitation)
+        model.draft.os = "macos"
+        await model.refresh()
+        XCTAssertEqual(model.entries.map(\.id), [original.id])
+        await model.issue()
+        let replacement = try XCTUnwrap(model.invitation)
+        XCTAssertNotEqual(replacement.id, original.id)
+        await other.refresh()
+        XCTAssertTrue(other.expired && other.invitation == nil)
+        XCTAssertEqual(model.entries.map(\.id), [replacement.id])
+        let payload = try JSONSerialization.data(withJSONObject: ["address": replacement.address, "code": replacement.code])
+        let preview = try await Task.detached {
+            try MacWorkerInfo.invoke("preview", data: payload, environment: environment)
+        }.value
+        XCTAssertFalse(preview.installed)
+        XCTAssertEqual(preview.fingerprint, replacement.fingerprint)
+        XCTAssertEqual(preview.source, replacement.target.modelSource)
+        try await renderHostedView(
+            AppleWorkerPairingSheet(model: model)
+                .environment(\.locale, Locale(identifier: "zh-Hans"))
+                .redacted(reason: .privacy)
+                .background(MacDesignColor.panel),
+            label: "WorkerInvitation", size: NSSize(width: 540, height: 532), colorScheme: .dark
+        )
+        let record = try XCTUnwrap(model.entries.first(where: { $0.id == replacement.id }))
+        await model.revoke(record)
+        XCTAssertTrue(model.entries.isEmpty && model.invitation == nil && !model.actionFailed)
+        let rejected = await Task.detached {
+            (try? MacWorkerInfo.invoke("preview", data: payload, environment: environment)) == nil
+        }.value
+        XCTAssertTrue(rejected, "Revoked code must not work")
+
+        await model.issue()
+        XCTAssertNotNil(model.invitation)
+        server.stop()
+        await server.start()
+        guard case .ready(let restarted) = server.state else { return XCTFail("Could not restart") }
+        let afterRestart = try await AppleWorkerPairingAPI.list(AppleRemoteHostEndpoint(
+            baseURL: restarted.origin, token: restarted.accessToken, clientName: "Nola Mac", useMobilePrefix: true
+        ))
+        XCTAssertTrue(afterRestart.isEmpty, "A discarded invitation must not survive a restart")
+    }
+
     func testManagedNolaServerStartStopRestartOnRealRuntime() async throws {
         guard let executable = MacAgentHostExecutableLocator.resolve() else {
             XCTFail("Bundled nola-runtime executable must be resolvable for real server E2E")
@@ -2393,6 +2990,108 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
     }
 
     // MARK: - 13. Real-Core Contract Lockstep Across All Production Decoders
+
+    func testPairedTaskObservationStaysWithAdmittedHostAcrossSwitches() async throws {
+        let executable = try XCTUnwrap(MacAgentHostExecutableLocator.resolve())
+        let root = try makeTempDirectory("paired-task-observation")
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("client.db"))
+        let suite = "com.nola.tests.task-observation.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func localHost(_ name: String) throws -> MacManagedNolaServer {
+            let path = root.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+            return MacManagedNolaServer(
+                environment: MacAppEnvironment(applicationSupportRoot: path, cachesRoot: path),
+                executable: executable, bindAddress: "127.0.0.1", port: 0, startupTimeout: .seconds(15), defaults: defaults)
+        }
+        let host = try localHost("source")
+        let other = try localHost("second")
+        defer { other.stop(); host.stop() }
+        await host.start()
+        guard case .ready(let info) = host.state else { return XCTFail("Source Host did not start") }
+        let configs = MacRemoteHostConfigurationStore(applicationPort: port, userDefaults: defaults, usesEphemeralCredentials: true)
+        let config = MacRemoteHostConfiguration(baseURL: info.origin, token: info.accessToken, expectedHostID: info.hostID)
+        try configs.upsertHost(config, displayName: "Source", makeActive: true)
+        let service = MacRemoteHostService(configurationStore: configs)
+        let clientID = try configs.clientID()
+        let conversation = UUID().uuidString
+        let run = UUID().uuidString
+        let prepared = try port.prepareRemoteSubmission(.init(conversationID: conversation, conversationTitle: "验收",
+            submissionID: run, sourceHostID: info.hostID, clientID: clientID, userMessageID: "\(run):user",
+            userPartID: "\(run):user:text", userText: "核验", userContentJSON: nil, assistantMessageID: "\(run):assistant",
+            assistantPartID: "\(run):assistant:text", contextCheckpointID: nil, createdAtMs: Int64(Date().timeIntervalSince1970 * 1000)))
+        XCTAssertEqual(prepared.identity.source_host_id, info.hostID)
+        XCTAssertEqual(try port.conversationSourceOwner(conversationID: conversation), .local)
+        func post(_ path: String, _ body: [String: String], sse: Bool = false) async throws -> Data {
+            var request = URLRequest(url: info.origin.appendingPathComponent(path))
+            request.httpMethod = "POST"
+            request.timeoutInterval = 20
+            request.setValue("Bearer \(info.accessToken)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(sse ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
+            request.httpBody = try JSONEncoder().encode(body)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, path)
+            return data
+        }
+        // The actual unavailable loopback endpoint exercises a failed turn after
+        // successful host admission without using any stored provider credentials.
+        _ = try await post("api/models/config", ["connection_id":"offline", "endpoint":"http://127.0.0.1:1/v1",
+            "protocol":"chat_completions", "model":"local", "api_key":"offline"])
+        var body = ["expected_host_id":info.hostID, "client_id":clientID, "conversation_id":conversation,
+            "submission_id":run, "user_message_id":prepared.identity.user_message_id,
+            "assistant_message_id":prepared.identity.assistant_message_id, "content":"核验", "permission_profile":"cautious"]
+        let frozen = try MacCanonicalJSONValue(foundationValue: body)
+        let intent = try port.bindRemoteSubmissionRequest(identity: prepared.identity, request: frozen)
+        let digest = try XCTUnwrap(intent.request_digest)
+        XCTAssertEqual(try port.remoteSubmissionRequest(identity: intent.identity, digest: digest), frozen)
+        body["request_digest"] = digest
+        let bytes = try await post("api/chat/conversations/\(conversation)/messages", body, sse: true)
+        struct Frame: Decodable { let type: String; let receipt: MacSourceSubmissionReceipt? }
+        let line = try XCTUnwrap(String(decoding: bytes, as: UTF8.self).split(separator: "\n").first {
+            $0.hasPrefix("data:") && $0.contains("submission_receipt")
+        })
+        let frame = try JSONDecoder().decode(Frame.self, from: Data(line.dropFirst(5).utf8))
+        XCTAssertEqual(frame.type, "submission_receipt")
+        let receipt = try XCTUnwrap(frame.receipt)
+        let epoch = try XCTUnwrap(receipt.admission?.identity.source_store_epoch)
+        XCTAssertEqual(try port.acceptRemoteSubmissionReceipt(receipt).phase, .admitted)
+        XCTAssertEqual(try port.conversationSourceOwner(conversationID: conversation), .remote(hostID: info.hostID, storeEpoch: epoch))
+
+        await other.start()
+        guard case .ready(let second) = other.state else { return XCTFail("Second Host did not start") }
+        XCTAssertNotEqual(info.hostID, second.hostID)
+        try configs.upsertHost(.init(baseURL: second.origin, token: second.accessToken, expectedHostID: second.hostID),
+            displayName: "Second", makeActive: true)
+        XCTAssertEqual(configs.load()?.expectedHostID, second.hostID)
+        let remoteProgress = try await service.conversationProgress(conversationID: conversation, target:
+            MacRemoteSubmissionTarget(configuration: config, clientID: clientID, expectedSourceStoreEpoch: epoch))
+        XCTAssertEqual(remoteProgress.source_host_id, info.hostID)
+        XCTAssertEqual(remoteProgress.plan?.conversation_id, conversation)
+        XCTAssertEqual(remoteProgress.plan?.revision, 0)
+        XCTAssertEqual(remoteProgress.plan?.updatedAtMs, 0)
+        var cursor: Int64 = 0
+        for _ in 1...2 {
+            let stream = await service.taskEvents(conversationID: conversation, afterCursor: cursor)
+            var iterator = stream.makeAsyncIterator()
+            let next = try await iterator.next()
+            let event = try XCTUnwrap(next)
+            XCTAssertEqual(event.conversationID, conversation)
+            XCTAssertNotNil(event.items)
+            XCTAssertGreaterThan(event.cursor, 0)
+            XCTAssertGreaterThanOrEqual(event.cursor, cursor)
+            cursor = event.cursor
+        }
+        XCTAssertEqual(configs.load()?.expectedHostID, second.hostID)
+        for _ in 1...2 {
+            _ = try await service.synchronizeRunAssistantJournals(conversationID: conversation, runID: run, configuration: config)
+            let terminal = try XCTUnwrap(try port.canonicalRunTerminal(conversationID: conversation, runID: run))
+            XCTAssertEqual(terminal.result.value.kind, .failed)
+            XCTAssertEqual(terminal.assistantMessageID, intent.identity.assistant_message_id)
+            XCTAssertNil(try port.activeRunIdentity(conversationID: conversation))
+        }
+    }
 
     @MainActor
     func testRealCoreContractLockstepAllProductionDecoders() async throws {
@@ -2497,6 +3196,13 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
         // 4. Real Core conversation_queue_enqueue & conversation_queue_steer_now -> AppleConversationQueueResponse
         let queueConvID = "contract-queue-\(UUID().uuidString.lowercased())"
+        let rejected = try port.executeSlashCommand(conversationID: queueConvID, input: "/stop other")
+        XCTAssertFalse(rejected.ok)
+        XCTAssertEqual(rejected.kind, "error")
+        let note = "第一行\n    保留代码缩进"
+        let guide = try port.executeSlashCommand(conversationID: queueConvID, input: "/guide " + note)
+        XCTAssertEqual(guide.kind, "prompt")
+        XCTAssertEqual(guide.prompt, note)
         let enqueued = try port.enqueueConversationMessage(
             conversationID: queueConvID,
             content: "Contract lockstep queued prompt",
@@ -3094,7 +3800,11 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let botWorkspace = root.appendingPathComponent("my-bot-workspace")
         let port = try MacApplicationPort(databaseURL: dbURL)
 
-        let sampleAvatar = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let artwork = repo.appendingPathComponent("apps/macos/Assets.xcassets/AppIcon.appiconset/icon_1024.png")
+        let sampleAvatar = try XCTUnwrap(AppleInlineImage.avatarDataURL(file: artwork))
+        XCTAssertTrue(sampleAvatar.hasPrefix("data:image/jpeg;base64,"))
         let created = try port.botUpsert(
             name: "研发搭档",
             description: "长期负责架构与代码评审",
@@ -3111,8 +3821,33 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         )
         XCTAssertEqual(created.bot.name, "研发搭档")
         XCTAssertEqual(created.bot.avatar_image, sampleAvatar)
+        let thumbnail = await AppleInlineImage(kind: .avatar, id: created.bot.id, encoded: sampleAvatar).load()
+        XCTAssertEqual(thumbnail?.image?.width, 200)
+        XCTAssertEqual(thumbnail?.image?.height, 200)
         XCTAssertTrue(created.bot.isMobileAccessible)
         XCTAssertEqual(created.bot.resolvedTags, ["研发", "长期"])
+        let newMemory = "Review the release checklist."
+        try port.botDocWrite(botID: created.bot.id, doc: "memory.md", content: newMemory, expected: created.docs.memory_md)
+        do {
+            try port.botDocWrite(botID: created.bot.id, doc: "memory.md", content: "stale", expected: created.docs.memory_md)
+            XCTFail("A stale editor must not replace the current memory")
+        } catch MacApplicationServiceError.rejected(let reason) {
+            XCTAssertEqual(reason, "bot_document_changed")
+        }
+        XCTAssertEqual(try port.botGet(botID: created.bot.id).docs.memory_md, newMemory)
+        XCTAssertEqual(try port.botDocRead(botID: created.bot.id, doc: "memory.md"), newMemory)
+        for scheme in [ColorScheme.light, .dark] {
+            try await renderHostedView(
+                MacBotDocumentReview(doc: .memory, latest: newMemory, draft: .constant("补充验收记录。")) { _ in }
+                    .environment(\.locale, Locale(identifier: "zh-Hans")),
+                label: "bot-conflict", size: NSSize(width: 680, height: 550), colorScheme: scheme
+            )
+            try await renderHostedView(
+                MacBotsCenterView(port: port).environment(\.locale, Locale(identifier: "zh-Hans")),
+                label: "Bots", size: NSSize(width: 1000, height: 730), colorScheme: scheme,
+                interact: { _ in try await Task.sleep(for: .milliseconds(450)) }
+            )
+        }
         let catalog = try port.botCapabilityCatalog(botID: created.bot.id)
         var limits = AppleBotCapabilities()
         limits[.skills] = [try XCTUnwrap(catalog.skills.first(where: { $0.available })).id]
@@ -3150,7 +3885,18 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(model.draft, "二次输入确认")
         let edited = try port.botUpsert(id: created.bot.id, name: "架构师", description: "评审架构",
             avatarColor: "purple", avatarImage: nil, workspacePath: botWorkspace.path,
-            executionBackend: nil, modelOverride: nil, capabilities: limits)
+            executionBackend: nil, modelOverride: nil, capabilities: limits,
+            expectedUpdatedAtMs: created.bot.updated_at_ms)
+        do {
+            _ = try port.botUpsert(
+                id: created.bot.id, name: "过期改动", description: "", avatarColor: "red",
+                workspacePath: nil, executionBackend: nil, modelOverride: nil,
+                expectedUpdatedAtMs: created.bot.updated_at_ms
+            )
+            XCTFail("A stale Bot settings page must not overwrite the saved capabilities")
+        } catch MacApplicationServiceError.rejected(let reason) {
+            XCTAssertEqual(reason, "bot_settings_changed")
+        }
         XCTAssertEqual(try port.botGet(botID: created.bot.id).bot.capabilities, limits)
         model.applySavedBot(edited.bot)
         XCTAssertEqual(model.selectedConversation?.botReplyIdentity?.name, "架构师")

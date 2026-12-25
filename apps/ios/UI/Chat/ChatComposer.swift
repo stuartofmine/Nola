@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import ImageIO
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
@@ -20,13 +19,13 @@ struct ChatAttachmentImportResult: Sendable {
 enum ChatComposerAccessibility {
     static func configure(
         _ view: UITextView,
-        readingFont: AppleReadingFontPreference = .current,
+        readingFont: AppleReadingFontPreference? = nil,
         fontScale: CGFloat = AppleFontScalePreference.current.multiplier
     ) {
         view.adjustsFontForContentSizeCategory = true
         view.accessibilityLabel = L10n.chatInputPlaceholder
         let base = UIFont.preferredFont(forTextStyle: .body, compatibleWith: view.traitCollection)
-        let font = readingFont.uiFont(size: base.pointSize * fontScale)
+        let font = (readingFont ?? .current).uiFont(size: base.pointSize * fontScale)
         if view.font != font {
             view.font = font
             view.typingAttributes[.font] = font
@@ -679,7 +678,7 @@ struct ChatComposer<AccessControl: View>: View {
                 ForEach(attachments) { attachment in
                     HStack(spacing: 6) {
                         Button {
-                            if let url = attachment.localURL { openAttachmentInInspector?(url) }
+                            if let url = attachment.localURL { openAttachmentInInspector?.wrappedValue = url }
                         } label: {
                             HStack(spacing: 7) {
                                 if attachment.isImage, let base64 = attachment.imageBase64Data {
@@ -715,60 +714,20 @@ struct ChatComposer<AccessControl: View>: View {
     }
 }
 
-enum ChatAttachmentThumbnailCache {
-    nonisolated(unsafe) private static let cache: NSCache<NSString, UIImage> = {
-        let storage = NSCache<NSString, UIImage>()
-        storage.countLimit = 48
-        return storage
-    }()
-
-    nonisolated static let maxPixelSize: CGFloat = 96
-    nonisolated private static func key(id: String, base64: String) -> NSString { "\(id):\(base64.count)" as NSString }
-    nonisolated static func cachedImage(id: String, base64: String) -> UIImage? { cache.object(forKey: key(id: id, base64: base64)) }
-
-    nonisolated static func loadImage(id: String, base64: String) async -> UIImage? {
-        if let cached = cachedImage(id: id, base64: base64) { return cached }
-        let thumb: UIImage? = await Task.detached(priority: .utility) {
-            guard let data = Data(base64Encoded: base64) else { return nil }
-            return downsample(data: data, maxPixelSize: maxPixelSize)
-        }.value
-        if let thumb { cache.setObject(thumb, forKey: key(id: id, base64: base64)) }
-        return thumb
-    }
-
-    nonisolated static func downsample(data: Data, maxPixelSize: CGFloat) -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
-        let options = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
-        ] as CFDictionary
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
-        return UIImage(cgImage: cg)
-    }
-}
-
 private struct ChatAttachmentThumbnailView: View {
     let id: String
     let base64: String
     let fallbackIcon: String
-    @State private var thumb: UIImage?
 
     var body: some View {
-        Group {
-            if let thumb = thumb ?? ChatAttachmentThumbnailCache.cachedImage(id: id, base64: base64) {
-                Image(uiImage: thumb).resizable().scaledToFill()
-                    .frame(width: 26, height: 26)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5) }
-            } else {
-                Image(systemName: fallbackIcon).font(.caption.weight(.semibold)).foregroundColor(DesignTokens.primaryColor)
-                    .frame(width: 24, height: 24).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-        }
-        .task(id: "\(id):\(base64.count)") {
-            thumb = await ChatAttachmentThumbnailCache.loadImage(id: id, base64: base64)
+        AppleInlineThumbnail(source: .init(kind: .attachment, id: id, encoded: base64)) { image in
+            image.resizable().scaledToFill()
+                .frame(width: 26, height: 26)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5) }
+        } placeholder: {
+            Image(systemName: fallbackIcon).font(.caption.weight(.semibold)).foregroundColor(DesignTokens.primaryColor)
+                .frame(width: 26, height: 26).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
     }
 }

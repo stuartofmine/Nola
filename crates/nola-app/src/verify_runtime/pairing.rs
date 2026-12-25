@@ -37,6 +37,10 @@ pub(crate) fn session(
     body: &Value,
     fingerprint: &str,
 ) -> Option<Value> {
+    let _guard = verify_mutation_guard();
+    if !store.with_read_snapshot(|view| authorization_active(view, worker)).ok()? {
+        return None;
+    }
     let source = worker.secure_source.as_deref()?;
     let id = &worker.token_id;
     let key = body["key"].as_str()?;
@@ -108,37 +112,66 @@ pub(crate) fn authenticated(
             .is_some_and(|p| ct_eq(&p.session_hash, &sha256_hex(session.as_bytes())))
 }
 
-pub(crate) fn list(store: &Store) -> Result<Value, (&'static str, String)> {
-    let tokens = store
-        .list_module_records::<VerifyWorkerTokenRecord>(KIND_VERIFY_WORKER_TOKEN)
-        .map_err(|_| ("storage_error", "Cannot read worker authorizations".into()))?;
-    let mut entries = Vec::new();
-    for t in tokens
-        .into_iter()
-        .filter(|t| !t.revoked && t.secure_source.is_some())
-    {
-        let bound = store
-            .get_module_record::<Pair>(PAIRS, &t.token_id)
-            .map_err(|_| ("storage_error", "Cannot read worker identity".to_string()))?
-            .is_some_and(|p| !p.key.is_empty());
-        if bound || t.created_at_ms + 300_000 > now_ms() {
-            entries.push(json!({"token_id":t.token_id,"node_id":t.node_id,"source":t.secure_source,"bound":bound,"os":t.os}));
+pub(crate) fn list(
+    store: &Store,
+    invite: Option<&pair_code::Invite>,
+) -> Result<Value, (&'static str, String)> {
+    let now = now_ms();
+    let entries = store.with_read_snapshot(|view| {
+        let tokens = view.list_module_records::<VerifyWorkerTokenRecord>(KIND_VERIFY_WORKER_TOKEN)?;
+        let mut entries = Vec::new();
+        for token in tokens.iter()
+            .filter(|t| !t.revoked && t.secure_source.is_some())
+            .chain(invite.and_then(pair_code::Invite::pending))
+        {
+            let bound = view.get_module_record::<Pair>(PAIRS, &token.token_id)?.is_some_and(|p| !p.key.is_empty());
+            if bound || token.created_at_ms.saturating_add(300_000) > now {
+                entries.push(json!({
+                    "token_id": token.token_id, "node_id": token.node_id, "source": token.secure_source,
+                    "bound": bound, "os": token.os,
+                }));
+            }
         }
-    }
-    Ok(json!({"ok":true,"pairings":entries}))
+        Ok(entries)
+    }).map_err(storage_error)?;
+    Ok(json!({"ok": true, "pairings": entries}))
 }
 
 pub(crate) fn revoke(store: &Store, id: &str) -> Result<Value, (&'static str, String)> {
-    let _guard = verify_mutation_lock().lock().unwrap();
-    store
-        .update_module_record::<VerifyWorkerTokenRecord>(KIND_VERIFY_WORKER_TOKEN, id, |t| {
-            if t.secure_source.is_none() {
-                return false;
+    let _guard = verify_mutation_guard();
+    let revoked = store.with_write_tx(|tx| {
+        let Some(mut token) = tx.get_module_record::<VerifyWorkerTokenRecord>(KIND_VERIFY_WORKER_TOKEN, id)?
+            .filter(|t| t.secure_source.is_some()) else { return Ok(false); };
+        if token.revoked { return Ok(true); }
+        token.revoked = true;
+        tx.put_module_record(KIND_VERIFY_WORKER_TOKEN, id, &token)?;
+        tx.delete_module_record(PAIRS, id)?;
+        // A replacement pairing may already own a node with the same display name.
+        if tx.get_module_record::<RegisteredNode>(KIND_VERIFY_NODE, &token.node_id)?
+            .is_some_and(|entry| entry.belongs_to(&token))
+        {
+            tx.delete_module_record(KIND_VERIFY_NODE, &token.node_id)?;
+        }
+
+        // A revoked runner cannot send a completion or acknowledge cancellation.
+        // Retire its leases without replaying side effects on another worker.
+        let now = now_ms();
+        let mut affected = BTreeSet::new();
+        for mut job in tx.list_module_records_matching::<VerifyJobRecord>(
+            KIND_VERIFY_JOB, "$.status", &["running"],
+        )? {
+            if job.claimed_token_id.as_deref() != Some(id) { continue; }
+            cancel_active_job(&mut job, now);
+            tx.put_module_record(KIND_VERIFY_JOB, &job.job_id, &job)?;
+            affected.insert(job.run_id);
+        }
+        for run_id in affected {
+            if let Some(mut run) = tx.get_module_record::<VerifyRunRecord>(KIND_VERIFY_RUN, &run_id)? {
+                finish_epoch(tx, &mut run, now)?;
             }
-            t.revoked = true;
-            true
-        })
-        .map_err(|_| ("storage_error", "Cannot revoke worker".to_string()))?
-        .ok_or(("not_found", "Unknown worker pairing".to_string()))?;
-    Ok(json!({"ok":true}))
+        }
+        Ok(true)
+    }).map_err(storage_error)?;
+    if !revoked { return Err(("not_found", "Unknown worker pairing".into())); }
+    Ok(json!({"ok": true}))
 }

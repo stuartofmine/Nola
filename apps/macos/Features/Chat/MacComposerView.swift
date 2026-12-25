@@ -577,6 +577,7 @@ struct MacComposerView: View {
     var mentionCommand: (String) -> Bool = { _ in false }
     var mentionEditor = AppleMentionEditor()
     var localCommand: () -> Bool = { false }
+    var currentRunID: () -> String? = { nil }
     var quotedMessage: MacComposerQuotedMessage? = nil
     var onDismissQuote: (() -> Void)? = nil
     @State private var fileImporterPresented = false
@@ -599,6 +600,23 @@ struct MacComposerView: View {
 
     private func setQueuedMessagesAnimated(_ items: [AppleQueuedMessageItem]) {
         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { queuedMessages = items }
+    }
+
+    private func handleLocalCommand() -> Bool {
+        guard state.isVisiblyRunning, let parsed = ComposerCommand.parse(state.draft),
+              parsed.command == .now, !parsed.argument.isEmpty else { return localCommand() }
+        let original = state.draft
+        let owner = state.conversationID
+        let active = currentRunID()
+        mutateQueue(.enqueueNow(parsed.argument)) { response in
+            actions.perform(.replaceDraft(conversationID: owner, expected: original, value: ""))
+            if let active, currentRunID() == active {
+                if !response.cancelledActiveRun { actions.perform(.stop(conversationID: owner)) }
+            } else if currentRunID() == nil {
+                drainNextQueuedMessage()
+            }
+        }
+        return true
     }
 
     private func submitMessage() {
@@ -629,17 +647,18 @@ struct MacComposerView: View {
         let original = state.draft
         let text = original.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, isModelConfigured else { return }
-        mutateQueue(.enqueue(text)) { _ in
+        mutateQueue(.enqueue(text.hasPrefix("//") ? String(text.dropFirst()) : text)) { _ in
             actions.perform(.replaceDraft(conversationID: state.conversationID, expected: original, value: ""))
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         }
     }
 
     private func steerQueuedMessage(_ item: AppleQueuedMessageItem) {
+        let active = currentRunID()
         mutateQueue(.steer(item.id)) { response in
-            if state.isVisiblyRunning {
+            if let active, currentRunID() == active {
                 if !response.cancelledActiveRun { actions.perform(.stop(conversationID: state.conversationID)) }
-            } else { drainNextQueuedMessage() }
+            } else if currentRunID() == nil { drainNextQueuedMessage() }
         }
     }
 
@@ -927,7 +946,7 @@ struct MacComposerView: View {
                     onPasteLongText: { importPastedTextAttachment($0, conversationID: state.conversationID) },
                     onDropAttachments: { actions.perform(.importPasteboardAttachments(conversationID: state.conversationID, pasteboard: $0)) },
                     onSubmit: {
-                        if localCommand() { return }
+                        if handleLocalCommand() { return }
                         guard isModelConfigured else { return }
                         if state.isVisiblyRunning && !Self.isSlashCommandDraft(state.draft) { enqueueCurrentDraft(); return }
                         submitMessage()
@@ -990,7 +1009,7 @@ struct MacComposerView: View {
                 .accessibilityIdentifier("mac-composer-queue-send")
             }
             Button {
-                if localCommand() { return }
+                if handleLocalCommand() { return }
                 if state.isVisiblyRunning { actions.perform(.stop(conversationID: state.conversationID)) }
                 else if state.canSend && isModelConfigured { submitMessage() }
             } label: {

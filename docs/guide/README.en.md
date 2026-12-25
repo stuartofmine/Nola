@@ -52,6 +52,19 @@ On a phone, `127.0.0.1` points to the phone itself. Use the reachable address sh
 
 In direct mode you can also use enabled device tools. For example, grant the relevant health permissions on the device, enable the source in the conversation and ask “Summarize steps and sleep over the past seven days. Mark missing dates.” Coverage depends on the platform, available records and permissions. Missing data is different from zero. Check the scope before sharing health information with a remote model.
 
+## Messaging channels and direct messages
+
+Open **Settings → Messaging channels** in the Web or Windows app. After saving a channel, check that background message processing is running. To confirm delivery, send the bot a direct message from the messaging app. The default working directory applies to conversations that have no assigned directory.
+
+With pairing enabled, an unknown sender receives a six-digit code. Check the sender and code in the channel settings before approving. The eight-digit code for collaboration nodes is separate. You can also use the CLI on the same Host. Replace the example ID and code with your own.
+
+```sh
+nola channel list
+nola channel approve telegram_local 012345
+```
+
+Use `nola channel approve telegram_local sender:123456` only to grant access directly to a sender whose ID has six digits. If someone changes access while you edit, review the merged list before saving again. Removing a channel clears its credentials, permissions and pending pairing requests. The message history stays intact.
+
 ## Browser tasks
 
 ### Managed browser

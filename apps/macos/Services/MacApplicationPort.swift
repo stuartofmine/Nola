@@ -27,10 +27,7 @@ nonisolated struct MacCanonicalSemanticMemoryRecord: Codable, Equatable, Sendabl
     let tags, supersedes: [String]; let confidence, importance: Double
 }
 
-nonisolated struct MacCanonicalConversationPlan: Codable, Equatable, Sendable {
-    let conversationID: String; let todos: MacCanonicalJSONValue; let revision, updatedAtMs: Int64
-    private enum CodingKeys: String, CodingKey { case revision, todos, conversationID = "conversation_id", updatedAtMs = "updated_at_ms" }
-}
+typealias MacCanonicalConversationPlan = AppleInspectorProgress.Plan
 
 nonisolated struct MacPluginPageSummary: Codable, Identifiable, Equatable, Sendable {
     let id, pluginId, title, renderMode: String
@@ -651,6 +648,7 @@ nonisolated struct MacCanonicalMessageInput: Codable, Equatable, Sendable {
 }
 nonisolated struct MacCanonicalCreateConversationInput: Codable, Equatable, Sendable {
     let id, title: String; let settingsJSON: String?; let createdAtMs, updatedAtMs: Int64
+    var workspaceRoot: String? = nil
 }
 nonisolated struct MacCanonicalConversationCreation: Codable, Equatable, Sendable {
     let created: Bool; let initialConfigurationRevision: Int64?
@@ -961,6 +959,19 @@ nonisolated final class MacApplicationPort:
     }
     func goalControlObservation(conversationID: String) throws -> GoalControlObservation? {
         try executeOptionalRPC("load_goal_control_observation", ["conversation_id": conversationID])
+    }
+
+    func controlIdleGoal(conversationID: String, control: AppleGoalControl) throws {
+        try control.validate()
+        guard control.action != .start, control.action != .resume else { throw MacApplicationPortError.invalidResponse }
+        struct Receipt: Decodable {
+            let conversation_id: String
+            let operation_id: String
+        }
+        let receipt: Receipt = try executeRPC("step_goal", ["conversation_id": conversationID, "control": control])
+        guard receipt.conversation_id == conversationID, receipt.operation_id == control.operationId else {
+            throw MacApplicationPortError.invalidResponse
+        }
     }
 
     func goalExecutionAssistantIdentity(conversationID: String, goalID: String, runID: String) throws -> String? {
@@ -1441,6 +1452,12 @@ nonisolated final class MacApplicationPort:
             }
     }
 
+    func inspectorProgress(_ conversationID: String) throws -> AppleInspectorProgress {
+        let projection: AppleInspectorProgress = try executeRPC("load_session_projection", ["conversation_id": conversationID, "view": "progress"])
+        guard projection.matches(owner: conversationID, host: nil) else { throw MacApplicationPortError.invalidResponse }
+        return projection
+    }
+
     func loadSessionProjection(_ conversationID: String) throws -> MacCanonicalSessionProjection? {
         try executeRPC("load_session_projection", ["conversation_id": conversationID])
     }
@@ -1541,7 +1558,7 @@ nonisolated final class MacApplicationPort:
     }
 
     func conversationPlan(_ conversationID: String) throws -> MacCanonicalConversationPlan? {
-        try executeOptional(AppleDomainEnvelope.conversationPlan(rpc("get", ["conversation_id": conversationID])))
+        try executeOptional(AppleDomainEnvelope.conversationPlan(rpc("get", ["conversation_id": conversationID, "view": "progress"])))
     }
 
     func synchronizeBuiltInSkills(_ inputs: [MacCanonicalSkillInput]) throws -> [AppleCanonicalSkillEditor] {
@@ -2018,7 +2035,7 @@ nonisolated final class MacApplicationPort:
     private func executeOptionalRPC<Result: Decodable>(_ type: String, _ params: [String: (any Encodable)?] = [:]) throws -> Result? { try executeOptional(rpc(type, params)) }
 
     func executeSlashCommand(conversationID: String?, input: String) throws -> CoreSlashCommandResult {
-        let locale = Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en"
+        let locale = ComposerCommand.locale
         return try executeRPC("slash_command_execute", ["conversation_id": conversationID, "input": input, "locale": locale])
     }
 
@@ -2081,11 +2098,15 @@ nonisolated struct MacExternalTerminalSnapshot: Decodable, Sendable, Equatable {
     let exitCode: Int?
     let screen: String?
     let rawOutput: String?
+    let cols: Int?
+    let rows: Int?
+    let ptySessionID: String?
     let seq: UInt64
 
     private enum CodingKeys: String, CodingKey {
         case conversationID = "conversation_id"
-        case backend, workspace, mode, running, screen, seq
+        case backend, workspace, mode, running, screen, seq, cols, rows
+        case ptySessionID = "pty_session_id"
         case commandPreview = "command_preview"
         case externalSessionID = "external_session_id"
         case exitCode = "exit_code"
@@ -2184,6 +2205,10 @@ extension MacApplicationPort {
         try executeRPC("external_terminal_input", ["conversation_id": conversationID, "input": input])
     }
 
+    func externalTerminalResize(conversationID: String, cols: Int, rows: Int) throws -> MacExternalTerminalSnapshot {
+        try executeRPC("external_terminal_resize", ["conversation_id": conversationID, "cols": cols, "rows": rows])
+    }
+
     func externalTerminalStop(conversationID: String) throws -> MacExternalTerminalSnapshot {
         try executeRPC("external_terminal_stop", ["conversation_id": conversationID])
     }
@@ -2253,7 +2278,8 @@ extension MacApplicationPort {
         enabled: Bool = true,
         mobileAccessible: Bool = false,
         tags: [String] = [],
-        capabilities: AppleBotCapabilities? = nil
+        capabilities: AppleBotCapabilities? = nil,
+        expectedUpdatedAtMs: Int64? = nil
     ) throws -> MacBotDetailResponse {
         var params: [String: (any Encodable)?] = [
             "name": name,
@@ -2271,6 +2297,7 @@ extension MacApplicationPort {
         if let id, !id.isEmpty { params["id"] = id }
         if let workspacePath, !workspacePath.isEmpty { params["workspace_path"] = workspacePath }
         if let capabilities { params["capabilities"] = capabilities }
+        if let expectedUpdatedAtMs { params["expected_updated_at_ms"] = expectedUpdatedAtMs }
         return try executeRPC("bot_upsert", params)
     }
 
@@ -2279,9 +2306,17 @@ extension MacApplicationPort {
         let _: Ack = try executeRPC("bot_delete", ["bot_id": botID])
     }
 
-    func botDocWrite(botID: String, doc: String, content: String) throws {
+    func botDocRead(botID: String, doc: String) throws -> String {
+        struct Content: Decodable { let content: String }
+        let response: Content = try executeRPC("bot_doc_read", ["bot_id": botID, "doc": doc])
+        return response.content
+    }
+
+    func botDocWrite(botID: String, doc: String, content: String, expected: String) throws {
         struct Ack: Decodable { let ok: Bool? }
-        let _: Ack = try executeRPC("bot_doc_write", ["bot_id": botID, "doc": doc, "content": content])
+        let _: Ack = try executeRPC("bot_doc_write", [
+            "bot_id": botID, "doc": doc, "content": content, "expected_content": expected
+        ])
     }
 
     func botConversationCreate(botID: String, title: String? = nil) throws -> MacBotConversationResponse {
@@ -2313,12 +2348,6 @@ nonisolated struct MacBotRecord: Decodable, Identifiable, Equatable, Sendable {
     var resolvedTags: [String] { tags ?? [] }
 }
 
-nonisolated struct MacBotWorkspaceDocs: Decodable, Equatable, Sendable {
-    var soul_md: String
-    var agents_md: String
-    var memory_md: String
-}
-
 nonisolated struct MacBotListResponse: Decodable, Sendable {
     let bots: [MacBotRecord]
 }
@@ -2332,7 +2361,7 @@ nonisolated struct MacBotRecentConversation: Decodable, Identifiable, Equatable,
 
 nonisolated struct MacBotDetailResponse: Decodable, Sendable {
     let bot: MacBotRecord
-    let docs: MacBotWorkspaceDocs
+    let docs: AppleBotWorkspaceDocs
     let conversation_count: Int?
     let recent_conversations: [MacBotRecentConversation]?
 }

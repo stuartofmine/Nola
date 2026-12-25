@@ -3,9 +3,7 @@
 
 use crate::json_args::{copy_non_null_fields, JsonValueExt, KvExt};
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -20,24 +18,53 @@ use crate::config::{load_active_config, redacted_llm_config, AppliedConfig};
 
 pub const MAX_REVIEW_FILES: usize = 200;
 pub const MAX_REVIEW_DIFF_BYTES: usize = 256 * 1024;
-const GIT_REVIEW_TIMEOUT: Duration = Duration::from_secs(5);
+mod messaging;
+pub(crate) use messaging::{list_messaging_channels, messaging_worker_settings, normalize_messaging_channel};
+mod workspace;
+pub use workspace::build_workspace_review;
+pub(crate) use workspace::{change_workspace, list_workspace_checkpoints, workspace_diff_summary, workspace_is_git_repository};
 
 pub fn ms_to_rfc3339(ms: i64) -> String {
     chrono::DateTime::<Utc>::from_timestamp_millis(ms).map(|dt| dt.to_rfc3339()).unwrap_or_else(|| Utc::now().to_rfc3339())
 }
 
-/// Load or generate a persistent host identifier stored in KV `"host_id"`.
-/// Guaranteed to be 16..=128 characters so Android/iOS/macOS pairing validation always succeeds.
-pub fn ensure_host_id(store: &Store) -> String {
-    if let Ok(Some(val)) = store.get_kv("host_id") { if let Some(s) = val.as_str().map(str::trim) { if (16..=128).contains(&s.len()) {
-    return s.to_string(); } } } let id = format!("nola-host-{}", new_id().replace('-', "")); let _ = store.set_kv("host_id", &json!(id)); id
+/// Concurrent Web, daemon and embedded readers may all be the first reader of a
+/// store. Re-read under the writer lock before allocating either persistent ID.
+fn persistent_id(store: &Store, key: &str, host: bool) -> Result<String, nola_store::StoreError> {
+    let parse = |value: Value| -> Result<String, nola_store::StoreError> {
+        value.as_str().map(str::trim)
+            .filter(|s| if host { (16..=128).contains(&s.len()) } else { !s.is_empty() })
+            .map(str::to_owned)
+            .ok_or_else(|| nola_store::StoreError::Other(format!("invalid {key}")))
+    };
+    if let Some(value) = store.get_kv(key)? { return parse(value); }
+    store.with_write_tx(|tx| {
+        if let Some(value) = tx.get_kv(key)? { return parse(value); }
+        let id = if host { format!("nola-host-{}", new_id().replace('-', "")) } else { new_id() };
+        tx.set_kv(key, &json!(id))?;
+        Ok(id)
+    })
 }
 
-/// Load or generate a persistent store epoch identifier stored in KV `"source_store_epoch"`.
-/// Generated once per SQLite store using `new_id()` so paired clients can detect store resets.
+pub(crate) fn initialize_host(store: &Store) -> Result<String, String> {
+    let host = persistent_id(store, "host_id", true).map_err(|e| e.to_string())?;
+    persistent_id(store, "source_store_epoch", false).map_err(|e| e.to_string())?;
+    Ok(host)
+}
+
+fn invalid_source(error: nola_store::StoreError) -> String {
+    // The existing infallible projection APIs use an empty value for unavailable
+    // evidence. Do not issue a transient identity that another reader can never see.
+    eprintln!("[Nola] source identity unavailable: {error}");
+    String::new()
+}
+
+pub fn ensure_host_id(store: &Store) -> String {
+    persistent_id(store, "host_id", true).unwrap_or_else(invalid_source)
+}
+
 pub(crate) fn ensure_source_store_epoch(store: &Store) -> String {
-    if let Ok(Some(val)) = store.get_kv("source_store_epoch") { if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-    return s.to_string(); } } let epoch = new_id(); let _ = store.set_kv("source_store_epoch", &json!(epoch)); epoch
+    persistent_id(store, "source_store_epoch", false).unwrap_or_else(invalid_source)
 }
 
 pub(crate) fn session_revision(meta: &Value) -> i64 { meta.i64_any(&["revision"]).unwrap_or(1).max(1) }
@@ -275,30 +302,21 @@ pub use crate::bot_conversation::{conversation_bot_context_block, conversation_b
 /// Build the `[Conversation Goal]` system block when a conversation has an active bound goal.
 pub fn conversation_goal_block(store: &Store, id: &str) -> Option<nola_types::FrozenSystemBlock> {
     let canonical = crate::runtime_state::resolve_canonical_session_id(store, id);
-    let binding = store.get_kv(&format!("conv_goal:{canonical}")).ok().flatten()?;
-    let goal_id = binding["id"].as_str()?.trim();
-    if goal_id.is_empty() || binding["cancelled"] == true {
-        return None;
+    let goal = crate::conversation_goals::current_conversation_goal(store, &canonical).ok()?;
+    let status = goal["controlState"].as_str()?;
+    if matches!(status, "cancelled" | "completed" | "failed") { return None; }
+    let title = goal["title"].as_str().unwrap_or("").trim();
+    let objective = goal["objective"].as_str().unwrap_or("").trim();
+    if title.is_empty() && objective.is_empty() { return None; }
+    let mut text = format!("[Conversation Goal ({status})]\nTitle: {title}\n{objective}");
+    if matches!(status, "paused" | "scheduled" | "needs_user") {
+        text.push_str("\nDo not resume autonomous work while this goal is on hold.");
     }
-    let record = store
-        .get_module_record::<nola_modules::ExtendedGoalRecord>("goal", goal_id)
-        .ok()
-        .flatten()?;
-    let status = match record.status {
-        nola_types::GoalStatus::Completed | nola_types::GoalStatus::Failed => return None,
-        nola_types::GoalStatus::Pending => "pending",
-        nola_types::GoalStatus::Running => "running",
-        nola_types::GoalStatus::Paused => "paused",
-    };
-    let title = record.title.trim();
-    let desc = record.objective.trim();
-    if title.is_empty() && desc.is_empty() {
-        return None;
+    for constraint in goal["constraints"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        text.push_str("\n- ");
+        text.push_str(constraint);
     }
-    Some(nola_types::FrozenSystemBlock {
-        id: "conversation_goal".into(),
-        text: format!("[Conversation Goal ({status})]\nTitle: {title}\n{desc}"),
-    })
+    Some(nola_types::FrozenSystemBlock { id: "conversation_goal".into(), text })
 }
 
 /// Build the `[Available Experts (Callable as Subagents)]` system block from active saved experts.
@@ -680,8 +698,8 @@ pub(crate) fn compute_is_auto_archived(
 ) -> bool {
     if auto_archive_days == 0 || is_pinned { return false; }
     let ref_ms = last_user_message_at_ms.unwrap_or(created_at_ms);
-    let threshold_ms = i64::from(auto_archive_days).saturating_mul(86_400_000);
-    now_ms().saturating_sub(ref_ms) >= threshold_ms
+    let threshold_ms = i64::from(auto_archive_days) * nola_types::presentation::ARCHIVE_DAY_MS;
+    ref_ms > 0 && now_ms().saturating_sub(ref_ms) >= threshold_ms
 }
 
 fn preview_from_session_state(state: Option<&Value>) -> Option<String> {
@@ -1370,45 +1388,83 @@ pub fn list_host_workspace_directories(
 
 const READ_CACHE_TTL: Duration = Duration::from_secs(2);
 
-type SettingsSnapshotCacheMap = HashMap<(u64, PathBuf), (Instant, Arc<Vec<u8>>)>;
-type ModelProfilesCacheMap = HashMap<u64, (Instant, Value)>;
-type ConversationsListCacheMap = HashMap<(u64, bool, bool, usize), (Instant, Arc<Vec<u8>>)>;
-
-fn settings_snapshot_cache() -> &'static Mutex<SettingsSnapshotCacheMap> {
-    static CACHE: OnceLock<Mutex<SettingsSnapshotCacheMap>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+// The build runs without holding the cache lock. A mutation can finish while
+// SQLite is being read, so an invalidated in-flight read must not repopulate it.
+struct ResponseCache<K, V> {
+    generation: u64,
+    responses: HashMap<K, (Instant, Arc<V>)>,
 }
 
-fn model_profiles_cache() -> &'static Mutex<ModelProfilesCacheMap> {
-    static CACHE: OnceLock<Mutex<ModelProfilesCacheMap>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+impl<K: Eq + std::hash::Hash, V> ResponseCache<K, V> {
+    fn empty() -> Mutex<Self> {
+        Mutex::new(Self { generation: 0, responses: HashMap::new() })
+    }
+
+    fn invalidate(&mut self, matches: impl Fn(&K) -> bool) {
+        self.generation = self.generation.wrapping_add(1);
+        self.responses.retain(|k, _| !matches(k));
+    }
+
+    fn read<E>(
+        cache: &Mutex<Self>,
+        key: K,
+        build: impl FnOnce() -> Result<V, E>,
+    ) -> Result<Arc<V>, E> {
+        let started = Instant::now();
+        let generation = {
+            let guard = cache.lock().unwrap_or_else(|err| err.into_inner());
+            if let Some((at, data)) = guard.responses.get(&key) {
+                if at.elapsed() < READ_CACHE_TTL { return Ok(Arc::clone(data)); }
+            }
+            guard.generation
+        };
+        let data = Arc::new(build()?);
+        let mut guard = cache.lock().unwrap_or_else(|err| err.into_inner());
+        if guard.generation == generation && started.elapsed() < READ_CACHE_TTL
+            && guard.responses.get(&key).is_none_or(|(at, _)| *at <= started)
+        {
+            if guard.responses.len() >= 64 {
+                guard.responses.retain(|_, (at, _)| at.elapsed() < READ_CACHE_TTL);
+                if guard.responses.len() >= 64 { guard.responses.clear(); }
+            }
+            guard.responses.insert(key, (started, Arc::clone(&data)));
+        }
+        Ok(data)
+    }
+
+    fn read_infallible(cache: &Mutex<Self>, key: K, build: impl FnOnce() -> V) -> Arc<V> {
+        match Self::read(cache, key, || Ok::<_, std::convert::Infallible>(build())) {
+            Ok(data) => data,
+            Err(never) => match never {},
+        }
+    }
 }
 
-fn conversations_list_cache() -> &'static Mutex<ConversationsListCacheMap> {
-    static CACHE: OnceLock<Mutex<ConversationsListCacheMap>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
+type SettingsCache = ResponseCache<(u64, PathBuf), Vec<u8>>;
+type ProfilesCache = ResponseCache<u64, Value>;
+type ConversationsCache = ResponseCache<(u64, bool, bool, usize), Vec<u8>>;
+
+static SETTINGS_CACHE: OnceLock<Mutex<SettingsCache>> = OnceLock::new();
+static PROFILES_CACHE: OnceLock<Mutex<ProfilesCache>> = OnceLock::new();
+static CONVERSATIONS_CACHE: OnceLock<Mutex<ConversationsCache>> = OnceLock::new();
 
 pub(crate) fn invalidate_read_caches(instance_id: u64) {
-    if let Ok(mut guard) = settings_snapshot_cache().lock() { guard.retain(|(id, _), _| *id != instance_id); }
-    if let Ok(mut guard) = model_profiles_cache().lock() { guard.remove(&instance_id); }
-    if let Ok(mut guard) = conversations_list_cache().lock() { guard.retain(|(id, _, _, _), _| *id != instance_id); }
+    if let Some(cache) = SETTINGS_CACHE.get() {
+        cache.lock().unwrap_or_else(|err| err.into_inner()).invalidate(|(id, _)| *id == instance_id);
+    }
+    if let Some(cache) = PROFILES_CACHE.get() {
+        cache.lock().unwrap_or_else(|err| err.into_inner()).invalidate(|id| *id == instance_id);
+    }
+    if let Some(cache) = CONVERSATIONS_CACHE.get() {
+        cache.lock().unwrap_or_else(|err| err.into_inner()).invalidate(|(id, ..)| *id == instance_id);
+    }
 }
 
 pub(crate) fn build_agent_settings_snapshot_cached_bytes(store: &Store, suite: &ModulesSuite) -> Arc<Vec<u8>> {
     let key = (store.instance_id(), suite.workspace_root.clone());
-    if let Ok(guard) = settings_snapshot_cache().lock() {
-        if let Some((at, bytes)) = guard.get(&key) {
-            if at.elapsed() < READ_CACHE_TTL { return Arc::clone(bytes); }
-        }
-    }
-    let val = build_agent_settings_snapshot(store, suite);
-    let bytes = Arc::new(serde_json::to_vec(&val).unwrap_or_else(|_| b"{}".to_vec()));
-    if let Ok(mut guard) = settings_snapshot_cache().lock() {
-        if guard.len() >= 64 { guard.clear(); }
-        guard.insert(key, (Instant::now(), Arc::clone(&bytes)));
-    }
-    bytes
+    SettingsCache::read_infallible(SETTINGS_CACHE.get_or_init(SettingsCache::empty), key, || {
+        serde_json::to_vec(&build_agent_settings_snapshot(store, suite)).unwrap_or_else(|_| b"{}".to_vec())
+    })
 }
 
 pub(crate) fn build_conversations_list_cached_bytes(
@@ -1418,33 +1474,26 @@ pub(crate) fn build_conversations_list_cached_bytes(
     limit: usize,
 ) -> Result<Arc<Vec<u8>>, String> {
     let key = (store.instance_id(), is_sessions, header_only, limit);
-    if let Ok(guard) = conversations_list_cache().lock() {
-        if let Some((at, bytes)) = guard.get(&key) {
-            if at.elapsed() < READ_CACHE_TTL { return Ok(Arc::clone(bytes)); }
-        }
-    }
-    let directory = if is_sessions { store.list_sessions(limit) } else { store.list_root_directory(limit) };
-    let list = directory.map_err(|e| e.to_string())?;
-    let conversations: Vec<Value> = if header_only {
-        sessions_to_header_json(store, &list)
-    } else {
-        sessions_to_conversation_json(store, &list)
-    };
-    let payload = json!({"conversations": conversations, "sessions": list});
-    let bytes = Arc::new(serde_json::to_vec(&payload).unwrap_or_else(|_| b"{}".to_vec()));
-    if let Ok(mut guard) = conversations_list_cache().lock() {
-        if guard.len() >= 64 { guard.clear(); }
-        guard.insert(key, (Instant::now(), Arc::clone(&bytes)));
-    }
-    Ok(bytes)
+    ConversationsCache::read(CONVERSATIONS_CACHE.get_or_init(ConversationsCache::empty), key, || {
+        let directory = if is_sessions { store.list_sessions(limit) } else { store.list_root_directory(limit) };
+        let list = directory.map_err(|e| e.to_string())?;
+        let conversations = if header_only {
+            sessions_to_header_json(store, &list)
+        } else {
+            sessions_to_conversation_json(store, &list)
+        };
+        let payload = json!({"conversations": conversations, "sessions": list});
+        serde_json::to_vec(&payload).map_err(|e| e.to_string())
+    })
 }
 
 pub(crate) fn build_model_profiles_response_cached(store: &Store) -> Value {
-    let key = store.instance_id(); if let Ok(guard) = model_profiles_cache().lock() { if let Some((at, val)) = guard.get(&key) {
-    if at.elapsed() < READ_CACHE_TTL { return val.clone(); } } } let val = build_model_profiles_response(store);
-    if let Ok(mut guard) = model_profiles_cache().lock() { if guard.len() >= 64 { guard.clear(); }
-    guard.insert(key, (Instant::now(), val.clone())); } val
+    let data = ProfilesCache::read_infallible(PROFILES_CACHE.get_or_init(ProfilesCache::empty), store.instance_id(), || {
+        build_model_profiles_response(store)
+    });
+    (*data).clone()
 }
+
 
 pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Value {
     let saved = store.kv_opt("agent_settings").unwrap_or_else(|| json!({}));
@@ -1458,29 +1507,8 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
     let mcp_servers: Vec<_> = nola_modules::local_models_plugins::effective_mcp_records(store, &suite.workspace_root)
         .unwrap_or_default().iter().map(project_store_mcp_server).collect();
     let worker_saved = store.kv_opt("messaging_channel_worker").unwrap_or_else(|| json!({}));
-    let messaging_worker = json!({
-        "enabled": worker_saved.bool_any(&["enabled"]).unwrap_or(false), "backend_url": worker_saved.str_or(&["backend_url", "url"], ""),
-        "has_access_token": worker_saved.bool_any(&["has_access_token"]).unwrap_or(false),
-        "execution_backend": worker_saved.str_or(&["execution_backend"], "nola"),
-        "turn_timeout_seconds": worker_saved.i64_any(&["turn_timeout_seconds"]).unwrap_or(600).clamp(30, 14400),
-        "poll_seconds": worker_saved.i64_any(&["poll_seconds"]).unwrap_or(5).clamp(1, 300),
-        "project_root": worker_saved.str_any(&["project_root"]).filter(|s| !s.is_empty()).map(|s| json!(s)).unwrap_or(Value::Null)
-    });
-    let messaging_channels: Vec<Value> = suite.list_records::<Value>("messaging_channel").unwrap_or_default().into_iter().map(|mut ch| {
-            let conn_id = ch.str_any(&["connection_id", "id"]).filter(|s| !s.trim().is_empty()).map(ToString::to_string).unwrap_or_default();
-            let display_name = ch.str_any(&["display_name", "name"]).filter(|s| !s.trim().is_empty()).map(ToString::to_string)
-                .unwrap_or_else(|| conn_id.clone());
-            let kind = ch.str_any(&["kind"]).filter(|s| !s.trim().is_empty()).map(ToString::to_string).unwrap_or_else(|| "telegram".into());
-            if let Some(o) = ch.as_object_mut() {
-                o.remove("webhook_secret");
-                o.insert("id".into(), json!(conn_id));
-                o.insert("connection_id".into(), json!(conn_id));
-                o.insert("name".into(), json!(display_name));
-                o.insert("display_name".into(), json!(display_name));
-                o.insert("kind".into(), json!(kind));
-            }
-            ch
-        }).collect();
+    let messaging_worker = messaging_worker_settings(&worker_saved);
+    let messaging_channels = list_messaging_channels(store).unwrap_or_default();
 
     let cfg = load_active_config(store);
     let model_profiles = projected_model_profiles(store, &cfg);
@@ -1829,6 +1857,15 @@ pub fn canonical_automation_format(raw: Option<&str>) -> String {
 
 /// Strictly normalize a `data_source` record so it always satisfies `dataSources.ts`'s `parseSource`
 /// validator (`id`, `name`, `kind`, `location`, `accessPolicy`, and optional `validationContract`).
+pub(crate) fn conversation_data_source_catalog(
+    suite: &ModulesSuite, limits: &nola_types::conversation_access::BotCapabilities,
+) -> Result<Vec<Value>, nola_store::StoreError> {
+    Ok(suite.list_records::<Value>("data_source")?.iter()
+        .filter(|d| d["deleted_at_ms"].is_null()
+            && limits.data_sources.as_ref().is_none_or(|ids| ids.contains(d.str_or(&["id"], ""))))
+        .map(normalize_data_source_record).collect())
+}
+
 pub fn normalize_data_source_record(raw: &Value) -> Value {
     use nola_modules::data_sources::{connector_kind, source_location};
     let id = raw.str_non_empty(&["id"]).map(str::to_owned).unwrap_or_else(new_id);
@@ -2009,186 +2046,5 @@ pub fn build_dashboard_snapshot(suite: &ModulesSuite) -> Value {
     json!({
         "tasks": tasks, "stats": { "totalTasks": total, "successCount": success_count, "failedCount": failed_count,
         "nextScheduledAt": next_scheduled_iso }, "nextScheduledAt": next_scheduled_iso, "backend": "cli-rust", "localFirst": true
-    })
-}
-
-/// Run a git command with a strict wall-clock timeout and bounded stdout capture.
-/// Returns `Ok((stdout_text, truncated))` on exit 0, or `Err(error_message)` on spawn error,
-/// timeout, or non-zero exit code.
-fn run_git_bounded(root: &Path, args: &[&str], timeout: Duration, max_bytes: usize) -> Result<(String, bool), String> {
-    let git_bin = nola_modules::local_models_plugins::find_binary_on_path("git").unwrap_or_else(|| std::path::PathBuf::from("git"));
-    let mut cmd = Command::new(&git_bin);
-    nola_modules::local_models_plugins::hide_console_window(&mut cmd);
-    let mut child = cmd.args(args).current_dir(root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-        .map_err(|e| format!("failed to spawn git {}: {e}", args.join(" ")))?;
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
-    let out_handle = std::thread::spawn(move || -> (Vec<u8>, bool) {
-        let mut buf = Vec::new();
-        if let Some(pipe) = stdout_pipe {
-            let cap = (max_bytes as u64).saturating_add(1);
-            let _ = pipe.take(cap).read_to_end(&mut buf);
-        }
-        let truncated = buf.len() > max_bytes;
-        if truncated { buf.truncate(max_bytes); }
-        (buf, truncated)
-    });
-    let err_handle = std::thread::spawn(move || -> Vec<u8> {
-        let mut buf = Vec::new();
-        if let Some(pipe) = stderr_pipe { let _ = pipe.take(16 * 1024).read_to_end(&mut buf); }
-        buf
-    });
-
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = out_handle.join();
-                    let _ = err_handle.join();
-                    return Err(format!("git {} timed out after {}s", args.join(" "), timeout.as_secs()));
-                }
-                std::thread::sleep(Duration::from_millis(15));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("git {} wait failed: {e}", args.join(" ")));
-            }
-        }
-    };
-
-    let (stdout_bytes, truncated) = out_handle.join().unwrap_or_default();
-    let stderr_bytes = err_handle.join().unwrap_or_default();
-
-    if !status.success() {
-        let err_text = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
-        let msg = if err_text.is_empty() {
-            format!("git {} exited with status {}", args.join(" "), status)
-        } else { err_text };
-        return Err(msg);
-    }
-
-    Ok((String::from_utf8_lossy(&stdout_bytes).into_owned(), truncated))
-}
-
-pub(crate) fn workspace_is_git_repository(root: &Path) -> bool {
-    root.join(".git").exists() || run_git_bounded(
-            root,
-            &["rev-parse", "--is-inside-work-tree"],
-            Duration::from_secs(2),
-            256,
-        ).map(|(out, _)| out.trim() == "true").unwrap_or(false)
-}
-
-pub fn build_workspace_review(host_id: &str, conversation_id: &str, root: &Path) -> Value {
-    if !workspace_is_git_repository(root) {
-        let mut files = Vec::new();
-        let mut truncated = false;
-        let mut dir_error: Option<String> = None;
-        match std::fs::read_dir(root) {
-            Ok(entries) => {
-                for entry in entries.flatten() {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    if name.starts_with('.') { continue; }
-                    if files.len() >= MAX_REVIEW_FILES { truncated = true; break; }
-                    if let Ok(meta) = entry.metadata() {
-                        let modified_ms = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|d| d.as_millis() as i64).unwrap_or_else(now_ms);
-                        files.push(json!({
-                            "path": name,
-                            "size": meta.len(),
-                            "is_dir": meta.is_dir(),
-                            "modified_at_ms": modified_ms
-                        }));
-                    }
-                }
-            }
-            Err(e) => { dir_error = Some(format!("failed to read workspace directory: {e}")); }
-        }
-        return json!({
-            "source_host_id": host_id,
-            "conversation_id": conversation_id,
-            "workspace_root": root.display().to_string(),
-            "is_git_repository": false,
-            "is_session_sandbox": false,
-            "truncated": truncated,
-            "error": dir_error,
-            "files": files
-        });
-    }
-
-    let status_res = run_git_bounded(root, &["status", "--porcelain=v1", "-uall"], GIT_REVIEW_TIMEOUT, MAX_REVIEW_DIFF_BYTES);
-    let (entries, status_truncated, status_error) = match status_res {
-        Ok((status_out, bytes_trunc)) => {
-            let mut entries = Vec::new();
-            let mut files_trunc = bytes_trunc;
-            for line in status_out.lines().filter(|l| l.len() >= 4) {
-                if entries.len() >= MAX_REVIEW_FILES { files_trunc = true; break; }
-                let bytes = line.as_bytes();
-                entries.push(json!({
-                    "path": line[3..].trim(), "index_status": (bytes[0] as char).to_string(), "worktree_status": (bytes[1] as char).to_string()
-                }));
-            }
-            (entries, files_trunc, Value::Null)
-        }
-        Err(err) => (Vec::new(), false, Value::String(err)),
-    };
-
-    let (unstaged_obj, unstaged_trunc, unstaged_err) = match run_git_bounded(root, &["diff"], GIT_REVIEW_TIMEOUT, MAX_REVIEW_DIFF_BYTES) {
-            Ok((text, trunc)) => (
-                json!({ "text": text, "error": Value::Null, "truncated": trunc }),
-                trunc,
-                None,
-            ),
-            Err(err) => (
-                json!({ "text": Value::Null, "error": err, "truncated": false }),
-                false,
-                Some(err),
-            ),
-        };
-
-    let (staged_obj, staged_trunc, staged_err) = match run_git_bounded(root, &["diff", "--cached"], GIT_REVIEW_TIMEOUT, MAX_REVIEW_DIFF_BYTES) {
-        Ok((text, trunc)) => (
-            json!({ "text": text, "error": Value::Null, "truncated": trunc }),
-            trunc,
-            None,
-        ),
-        Err(err) => (
-            json!({ "text": Value::Null, "error": err, "truncated": false }),
-            false,
-            Some(err),
-        ),
-    };
-
-    let any_truncated = status_truncated || unstaged_trunc || staged_trunc;
-    let top_error = if !status_error.is_null() {
-        status_error.clone()
-    } else if let Some(e) = staged_err.or(unstaged_err) {
-        Value::String(e)
-    } else { Value::Null };
-
-    json!({
-        "source_host_id": host_id,
-        "conversation_id": conversation_id,
-        "workspace_root": root.display().to_string(),
-        "is_git_repository": true,
-        "is_session_sandbox": false,
-        "truncated": any_truncated,
-        "error": top_error,
-        "review": {
-            "inventory": {
-                "entries": entries,
-                "truncated": any_truncated,
-                "error": status_error
-            },
-            "staged": staged_obj,
-            "unstaged": unstaged_obj
-        }
     })
 }

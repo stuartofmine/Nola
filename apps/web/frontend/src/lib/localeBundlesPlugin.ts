@@ -63,6 +63,7 @@ interface CompiledLocaleBundle {
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const localesDir = resolve(currentDir, 'locales');
 const toolNamesPath = resolve(currentDir, '../../../../../shared/localization/tool-names.json');
+const sharedCatalogPaths = ['bot-editor.json', 'worker-pairing.json'].map(file => resolve(dirname(toolNamesPath), file));
 
 function isSupportedLocale(value: string): value is SupportedLocale {
     return (SUPPORTED_LOCALES as readonly string[]).includes(value);
@@ -85,24 +86,35 @@ function listLocaleFiles(): string[] {
     return ordered.map(file => resolve(localesDir, file));
 }
 
-async function compileAllLocaleBundles(cacheBust = 0): Promise<Map<SupportedLocale, CompiledLocaleBundle>> {
-    const files = listLocaleFiles();
-    const mergedByLocale = new Map<SupportedLocale, Record<string, string>>();
-    for (const locale of SUPPORTED_LOCALES) {
-        mergedByLocale.set(locale, {});
-    }
-
-    for (const filePath of files) {
+// Expose the ordered inputs to the source audit before Object.assign can hide
+// duplicate keys or fill gaps across otherwise incomplete catalogs.
+export async function loadLocaleCatalogs(cacheBust = 0): Promise<Record<string, unknown>[]> {
+    const catalogs: Record<string, unknown>[] = sharedCatalogPaths.map(path => JSON.parse(readFileSync(path, 'utf8')));
+    for (const filePath of listLocaleFiles()) {
         const url = pathToFileURL(filePath).href + (cacheBust ? `?v=${cacheBust}` : '');
         const mod = (await import(url)) as Record<string, unknown>;
         for (const exported of Object.values(mod)) {
             if (!exported || typeof exported !== 'object' || Array.isArray(exported)) continue;
             const catalog = exported as Record<string, unknown>;
-            for (const locale of SUPPORTED_LOCALES) {
-                const entries = catalog[locale];
-                if (entries && typeof entries === 'object' && !Array.isArray(entries)) {
-                    Object.assign(mergedByLocale.get(locale)!, entries as Record<string, string>);
-                }
+            // languageNames maps locales to strings, not message dictionaries.
+            if (SUPPORTED_LOCALES.some(locale => typeof catalog[locale] === 'object' && catalog[locale] !== null)) {
+                catalogs.push(catalog);
+            }
+        }
+    }
+    return catalogs;
+}
+
+async function compileAllLocaleBundles(cacheBust = 0): Promise<Map<SupportedLocale, CompiledLocaleBundle>> {
+    const mergedByLocale = new Map<SupportedLocale, Record<string, string>>();
+    for (const locale of SUPPORTED_LOCALES) {
+        mergedByLocale.set(locale, {});
+    }
+    for (const catalog of await loadLocaleCatalogs(cacheBust)) {
+        for (const locale of SUPPORTED_LOCALES) {
+            const entries = catalog[locale];
+            if (entries && typeof entries === 'object' && !Array.isArray(entries)) {
+                Object.assign(mergedByLocale.get(locale)!, entries as Record<string, string>);
             }
         }
     }
@@ -162,6 +174,7 @@ export function localeBundlesPlugin(): Plugin {
                 this.addWatchFile(filePath);
             }
             this.addWatchFile(toolNamesPath);
+            for (const path of sharedCatalogPaths) this.addWatchFile(path);
 
             const bundles = await getBundles();
             const bundle = bundles.get(locale);
@@ -177,7 +190,7 @@ export function localeBundlesPlugin(): Plugin {
         },
         handleHotUpdate(ctx) {
             const normalized = resolve(ctx.file);
-            if (normalized === toolNamesPath || normalized.startsWith(localesDir)) {
+            if (normalized === toolNamesPath || sharedCatalogPaths.includes(normalized) || normalized.startsWith(localesDir)) {
                 version++;
                 cachedBundles = null;
                 const invalidated = [];

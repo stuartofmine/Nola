@@ -22,6 +22,7 @@ Real-scenario, zero-mock mobile E2E harness for iOS and Android:
 
 import argparse
 import base64
+import contextlib
 import http.server
 import hashlib
 import json
@@ -30,6 +31,7 @@ import re
 import shutil
 import socket
 import socketserver
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -539,14 +541,11 @@ class StrictVisionToolModelServer:
 
 def ensure_nola_binary() -> Path:
     debug_bin = ROOT_DIR / "target" / "debug" / "nola"
-    if not debug_bin.exists():
-        print("==> Building `nola` binary for real-scenario E2E...")
-        subprocess.run(
-            ["cargo", "build", "--locked", "-p", "nola-app", "--bin", "nola"],
-            cwd=str(ROOT_DIR),
-            stdin=subprocess.DEVNULL,
-            check=True,
-        )
+    # An existing executable may predate the Core being built into the apps.
+    subprocess.run(
+        ["cargo", "build", "--locked", "-p", "nola-app", "--bin", "nola"],
+        cwd=str(ROOT_DIR), stdin=subprocess.DEVNULL, check=True,
+    )
     return debug_bin
 
 
@@ -573,7 +572,6 @@ def find_available_ios_simulator() -> str | None:
         data = json.loads(out)
     except Exception:
         return None
-    fallback = None
     for runtime, devices in data.get("devices", {}).items():
         if "iOS" not in runtime:
             continue
@@ -582,24 +580,87 @@ def find_available_ios_simulator() -> str | None:
                 return d["udid"]
             if not d.get("isAvailable") or os.getenv("NOLA_DATA_TOOLS_SIMULATOR"):
                 continue
-            if "iPhone" in d.get("name", ""):
+            if d.get("name") == "Nola-Visual-iPhone16Pro":
                 return d["udid"]
-            if fallback is None:
-                fallback = d["udid"]
     if os.getenv("NOLA_DATA_TOOLS_SIMULATOR"):
         raise RuntimeError("Expected an isolated Nola-Data-Tools-E2E simulator")
-    return fallback
+    from run_mobile_visual_e2e import find_or_create_ios_simulator
+    return find_or_create_ios_simulator()[0]
+
+
+def run_android_host_ui(port: int, token: str, out: Path, avd: str, photo: Path, repo: Path) -> None:
+    """Open the actual Host form and nodes sheet on a disposable emulator overlay."""
+    import uuid
+    from run_mobile_visual_e2e import adb_screencap, disposable_android
+
+    android = ROOT_DIR / "apps/android"
+    subprocess.run(["./gradlew", "assembleDebug", "assembleDebugAndroidTest"], cwd=android, check=True)
+    apk = android / "app/build/outputs/apk"
+    out.mkdir(parents=True, exist_ok=True)
+    for scheme, mode, offset in (("light", "no", 0), ("dark", "yes", 2)):
+        with disposable_android(avd, port_offset=offset) as adb:
+            for package in ("debug/app-debug.apk", "androidTest/debug/app-debug-androidTest.apk"):
+                subprocess.run([*adb, "install", "-r", "-t", str(apk / package)], check=True)
+            subprocess.run([*adb, "reverse", f"tcp:{port}", f"tcp:{port}"], check=True)
+            run_id = str(uuid.uuid4())
+            marker = json.dumps({"disposable": True, "run_uuid": run_id, "avd_name": avd, "user_id": 0})
+
+            def stage(name, content):
+                subprocess.run(
+                    [*adb, "shell", f"run-as com.nola sh -c 'mkdir -p files && cat > files/{name}'"],
+                    input=content.encode(), check=True, timeout=20,
+                )
+
+            stage("nola-owned-test-avd.json", marker)
+            subprocess.run([*adb, "shell", "cmd", "uimode", "night", mode], check=True)
+            stage("nola-host-e2e-token", token)
+            stage("nola-host-e2e-project", str(repo.resolve()))
+            stage("nola-host-e2e-photo", base64.b64encode(photo.read_bytes()).decode("ascii"))
+            result = subprocess.run([
+                *adb, "shell", "am", "instrument", "-w", "-r", "-e", "class",
+                "com.nola.RealModelE2EAndroidTest#conversationAccessAndHostRecovery",
+                "-e", "isolatedUserId", "0", "-e", "isolatedAvdRunId", run_id, "-e", "isolatedAvdName", avd,
+                "-e", "testHostUrl", f"http://127.0.0.1:{port}",
+                "com.nola.test/androidx.test.runner.AndroidJUnitRunner",
+            ], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=210)
+            if result.returncode or "OK (1 test)" not in result.stdout:
+                failure = subprocess.run(
+                    [*adb, "exec-out", "run-as", "com.nola", "cat", "files/e2e-screenshots/android-host-failure.png"],
+                    capture_output=True, timeout=10,
+                )
+                target = out / f"android_host-failure_{scheme}.png"
+                if failure.stdout.startswith(b"\x89PNG"):
+                    target.write_bytes(failure.stdout)
+                else:
+                    adb_screencap(adb, target)
+                message = result.stdout.replace(token, "<redacted>")
+                if len(message) > 7000:
+                    message = message[:4000] + "\n…\n" + message[-3000:]
+                raise RuntimeError(f"Paired Host UI failed ({scheme})\n" + message)
+            for name in ("host-checks", "worker-pairing", "worker-task", "worker-confirm", "worker-result", "worker-approval", "host-verified", "workspace", "chat-returned", "host-rejected", "bots", "bot-editor",
+                         "bot-docs", "bot-crop", "bot-conflict", "bot-settings-conflict", "bot-host-chat",
+                         "goal-inspector", "goal-schedule", "model-key-cleared", "model-committed",
+                         "composer-command", "composer-help"):
+                file_name = f"files/e2e-screenshots/android-{name}.png"
+                data = subprocess.check_output([*adb, "exec-out", "run-as", "com.nola", "cat", file_name])
+                if not data.startswith(b"\x89PNG"):
+                    raise RuntimeError(f"Missing {name} screenshot")
+                (out / f"android_{name}_{scheme}.png").write_bytes(data)
+            print(f"==> Android paired Host UI passed in {scheme} mode")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--platform", choices=["all", "ios", "android"], default="all")
+    parser.add_argument("--android-host-ui", action="store_true", help="Open the paired Host and checks on a disposable Android emulator")
+    parser.add_argument("--avd", default="NolaVisualAudit_API35")
     args = parser.parse_args()
 
     nola_bin = ensure_nola_binary()
     tmpdir = Path(tempfile.mkdtemp(prefix="nola-mobile-real-e2e-"))
     model_server: StrictVisionToolModelServer | None = None
     web_proc: subprocess.Popen | None = None
+    worker_proc: subprocess.Popen | None = None
 
     try:
         fixture_dir = tmpdir / "fixtures"
@@ -643,6 +704,8 @@ def main() -> int:
         web_port = find_free_port()
         web_env = os.environ.copy()
         web_env["NOLA_HOME"] = str(nola_home)
+        web_env["HOME"] = str(nola_home)
+        web_env["NOLA_DB_PATH"] = str(db_path)
         web_env["NOLA_CONFIG"] = str(cfg_path)
         web_env["NOLA_ALLOW_LOOPBACK_ENDPOINTS"] = "1"
         web_proc = subprocess.Popen(
@@ -711,6 +774,103 @@ def main() -> int:
                 assert resp.status in (200, 201), f"model-connections failed: {resp.status}"
                 _ = resp.read()
 
+        # Keep the repository independent of files modified by the chat scenarios.
+        # The host makes real Git bundles for two distinct conversation owners.
+        repo = ws_dir / "checks"
+        repo.mkdir()
+        (repo / "sample.txt").write_text("Nola mobile checks\n", encoding="utf-8")
+        for git_args in (["init", "-q"], ["add", "sample.txt"], [
+            "-c", "user.name=Nola E2E", "-c", "user.email=mobile@example.invalid",
+            "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "Mobile checks"
+        ]):
+            subprocess.run(
+                ["git", *git_args], cwd=repo, check=True, stdin=subprocess.DEVNULL,
+                env={**os.environ, "GIT_AUTHOR_DATE": "2026-01-01T12:00:00Z", "GIT_COMMITTER_DATE": "2026-01-01T12:00:00Z"},
+            )
+        for path, body in (
+            ("bots", {"id": "bot-mobile-partner", "name": "Mobile Partner", "description": "For mobile", "mobile_accessible": True, "permission_profile": "cautious"}),
+            ("bots", {"name": "Desktop Only", "description": "Private", "mobile_accessible": False}),
+            ("bots/bot-mobile-partner/conversations", {"conversation_id": "mobile +协作?region=a#1"}),
+            ("verify/runs", {"conversation_id": "mobile-scope-a", "repo_root": str(repo), "specs": []}),
+            ("verify/runs", {"conversation_id": "mobile-scope-b", "repo_root": str(repo), "specs": []}),
+            ("chat/conversations/mobile-scope-a/resources", {
+                "resourceId": "mobile-photo", "displayName": "mobile.png", "mimeType": "image/png",
+                "dataBase64": base64.b64encode((fixture_dir / "source_photo.png").read_bytes()).decode("ascii"),
+            }),
+        ):
+            req = urllib.request.Request(
+                f"{base_url}/api/{path}", data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Origin": base_url, "Authorization": f"Bearer {mobile_token}"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                result = json.load(resp)
+                assert resp.status in (200, 201) and result.get("ok") is not False, f"seeding {path} failed"
+
+        # Give mobile a conversation bound to a different directory from the
+        # Host default and a real command-only node, with no model credentials.
+        headers = {"Content-Type": "application/json", "Origin": base_url, "Authorization": f"Bearer {mobile_token}"}
+        def worker_api(path, payload=None):
+            req = urllib.request.Request(
+                f"{base_url}/api/{path}", headers=headers, method="GET" if payload is None else "POST",
+                data=None if payload is None else json.dumps(payload).encode("utf-8"),
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return json.load(resp)
+        worker_owner = worker_api("chat/conversations", {
+            "title": "Mobile worker", "workspace_root": str(repo),
+        })["conversationId"]
+        (fixture_dir / "worker-owner.txt").write_text(worker_owner, encoding="utf-8")
+        worker_token = worker_api("verify/tokens", {
+            "node_id": "mobile-worker", "os": "macos" if sys.platform == "darwin" else "linux",
+            "allowed_caps": ["default"],
+        })["token"]
+        worker_dir = tmpdir / "worker"
+        worker_dir.mkdir(mode=0o700)
+        worker_proc = subprocess.Popen(
+            [str(nola_bin), "worker", "--host", base_url, "--tasks", "commands", "--poll-ms", "600",
+             "--work-dir", str(worker_dir / "slots")],
+            cwd=worker_dir, env={"HOME": str(worker_dir), "PATH": os.environ["PATH"], "NOLA_WORKER_TOKEN": worker_token},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        for _ in range(60):
+            if worker_proc.poll() is not None:
+                raise RuntimeError("The mobile scenario's isolated worker exited")
+            if any(node["node_id"] == "mobile-worker" and node["online"] and node["task_scope"] == "commands"
+                   for node in worker_api("verify/nodes")["nodes"]):
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError("The mobile scenario's worker did not come online")
+        print("==> Isolated mobile command worker ready")
+
+        # Exercise a real multi-packet /tasks/events response after a cold
+        # connection. Seed only this run's disposable v2 store, using the
+        # persisted format written by update_agent_todos.
+        create_task_owner = urllib.request.Request(
+            f"{base_url}/api/chat/conversations",
+            data=json.dumps({"title": "Mobile task stream"}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Origin": base_url, "Authorization": f"Bearer {mobile_token}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(create_task_owner, timeout=10) as resp:
+            owner = json.load(resp)["conversationId"]
+        stamp = int(time.time() * 1000)
+        todo_list = {"session_id": owner, "updated_at_ms": stamp, "todos": [
+            {"id": f"mobile-{i}", "title": f"任务 {i} " + "复核图像和工具回执🌍" * 24,
+             "status": "done" if i < 95 else "in_progress"} for i in range(96)
+        ]}
+        with contextlib.closing(sqlite3.connect(db_path.as_uri() + "?mode=rw", uri=True)) as db, db:
+            assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+            db.execute("INSERT INTO kv(key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+                       (f"todos:{owner}", json.dumps(todo_list, ensure_ascii=False), stamp))
+            source = {key: json.loads(value) for key, value in db.execute(
+                "SELECT key, value_json FROM kv WHERE key IN ('host_id','source_store_epoch')"
+            )}
+        (fixture_dir / "task-owner.txt").write_text(owner, encoding="utf-8")
+        (fixture_dir / "task-host.txt").write_text(source["host_id"], encoding="utf-8")
+        (fixture_dir / "task-epoch.txt").write_text(source["source_store_epoch"], encoding="utf-8")
+
         # Seed a real Stdio MCP server (url: null, protocolVersion: 2025-03-26) so mobile DTO decoders
         # exercise non-empty Stdio MCP entries with null endpoints against the live Host.
         mcp_req = urllib.request.Request(
@@ -759,11 +919,19 @@ def main() -> int:
                 check=True,
             )
 
+            if args.android_host_ui:
+                evidence = Path(os.getenv("NOLA_E2E_EVIDENCE_DIR", str(tmpdir))) / "mobile"
+                run_android_host_ui(web_port, mobile_token, evidence, args.avd, fixture_dir / "source_photo.png", repo)
+
         if args.platform in ("all", "ios"):
             sim_id = find_available_ios_simulator()
             if sim_id:
                 print(f"==> Running iOS Simulator ({sim_id}) Real-Host Complex Scenario E2E...")
                 ios_env = e2e_env.copy()
+                if evidence_dir := os.getenv("NOLA_E2E_EVIDENCE_DIR"):
+                    mobile_dir = Path(evidence_dir).resolve() / "mobile"
+                    mobile_dir.mkdir(parents=True, exist_ok=True)
+                    ios_env["TEST_RUNNER_NOLA_MOBILE_VISUAL_AUDIT_DIR"] = str(mobile_dir)
                 if os.getenv("NOLA_DATA_TOOLS_SIMULATOR") == sim_id:
                     ios_env["TEST_RUNNER_NOLA_DATA_TOOLS_SIMULATOR"] = sim_id
                 # Pass environment variables into the iOS Simulator test runner process
@@ -776,50 +944,46 @@ def main() -> int:
                     "NOLA_REAL_E2E_MODEL_ID",
                 ):
                     ios_env[f"TEST_RUNNER_{k}"] = e2e_env[k]
-                # Also write a well-known bootstrap JSON in /tmp for the simulator host process
-                bootstrap_path = Path("/tmp/nola_ios_real_e2e_env.json")
-                bootstrap_path.write_text(
-                    json.dumps({
-                        "device_fixture_id": os.getenv("NOLA_DATA_TOOLS_SIMULATOR"),
-                        "host_url": base_url,
-                        "token": mobile_token,
-                        "fixture_dir": str(fixture_dir),
-                        "workspace_dir": str(ws_dir),
-                        "model_url": model_url,
-                        "model_id": model_id,
-                    }),
-                    encoding="utf-8",
+                # Keep credentials within this test process. A shared /tmp bootstrap
+                # can be picked up by a different test or an overlapping run.
+                subprocess.run(
+                    [
+                        "xcodebuild",
+                        "test",
+                        "-project", str(ROOT_DIR / "apple" / "Nola.xcodeproj"),
+                        "-scheme", "Nola",
+                        "-configuration", "Test",
+                        "-destination", f"platform=iOS Simulator,id={sim_id}",
+                        "-parallel-testing-enabled", "NO",
+                        "-collect-test-diagnostics", "on-failure" if os.getenv("NOLA_E2E_FULL_DIAGNOSTICS") == "1" else "never",
+                        "-testLanguage", "zh-Hans", "-testRegion", "CN",
+                        "-only-testing:NolaTests/IOSRealHostComplexScenarioTests",
+                        # The Test host must have an application identifier to use its
+                        # own simulator Keychain. Leave NolaCore's signing switch alone.
+                        "CODE_SIGN_IDENTITY=-",
+                    ],
+                    cwd=str(ROOT_DIR),
+                    env=ios_env,
+                    check=True,
                 )
-                try:
-                    subprocess.run(
-                        [
-                            "xcodebuild",
-                            "test",
-                            "-project", str(ROOT_DIR / "apple" / "Nola.xcodeproj"),
-                            "-scheme", "Nola",
-                            "-destination", f"platform=iOS Simulator,id={sim_id}",
-                            "-parallel-testing-enabled", "NO",
-                            "-testLanguage", "zh-Hans", "-testRegion", "CN",
-                            "-only-testing:NolaTests/IOSRealHostComplexScenarioTests",
-                            "CODE_SIGNING_ALLOWED=NO",
-                        ],
-                        cwd=str(ROOT_DIR),
-                        env=ios_env,
-                        check=True,
-                    )
-                    if os.getenv("NOLA_DATA_TOOLS_SIMULATOR"):
-                        if not any(req["last_user_text"] == "[E2E_DEVICE_READ]" and req["has_tool_result"]
-                                   for req in model_server.requests_log):
-                            raise RuntimeError("The dedicated simulator did not complete the device data tool scenario")
-                        print("==> Contacts, calendar and reminders reached the isolated model endpoint.")
-                finally:
-                    bootstrap_path.unlink(missing_ok=True)
+                if os.getenv("NOLA_DATA_TOOLS_SIMULATOR"):
+                    if not any(req["last_user_text"] == "[E2E_DEVICE_READ]" and req["has_tool_result"]
+                               for req in model_server.requests_log):
+                        raise RuntimeError("The dedicated simulator did not complete the device data tool scenario")
+                    print("==> Contacts, calendar and reminders reached the isolated model endpoint.")
             else:
-                print("==> Skipping iOS Simulator run (no available simulator runtime); verifying build.")
+                raise RuntimeError("The mobile scenario requires a dedicated iOS simulator")
 
         print("==> MOBILE REAL-SCENARIO COMPLEX E2E PASSED!")
         return 0
     finally:
+        if worker_proc:
+            worker_proc.terminate()
+            try:
+                worker_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                worker_proc.kill()
+                worker_proc.wait()
         if web_proc:
             web_proc.terminate()
             try:

@@ -73,6 +73,7 @@ class AndroidApplicationRuntime(
     }
 
     private val applicationContext = context.applicationContext
+    internal val directoryPreferences by lazy { ConversationDirectoryPreferences(this) }
     internal val expertHostFactory by lazy { AndroidExpertHostFactory(context.applicationContext, this) }
     @PublishedApi internal val json = NolaJson.Default
     private val rwLock = ReentrantReadWriteLock()
@@ -211,18 +212,17 @@ class AndroidApplicationRuntime(
 
     @Serializable
     data class CoreSlashCommandResult(
-        val ok: Boolean = true, val command: String = "", val kind: String = "", val title: String = "",
+        val ok: Boolean, val command: String = "", val kind: String, val title: String = "",
         val output: String = "", val action: String = "", val argument: String = "", val prompt: String = "",
         @SerialName("state_changed") val stateChanged: Boolean = false,
     )
 
-    fun executeSlashCommand(conversationId: String?, input: String, locale: String): CoreSlashCommandResult = runCatching {
+    fun executeSlashCommand(conversationId: String?, input: String, locale: String): CoreSlashCommandResult =
         json.decodeFromJsonElement<CoreSlashCommandResult>(exec("slash_command_execute") {
             if (!conversationId.isNullOrBlank()) put("conversation_id", conversationId)
             put("input", input)
             if (locale.isNotBlank()) put("locale", locale)
         })
-    }.getOrDefault(CoreSlashCommandResult())
 
     data class ChatGptPlanModel(val id: String, val name: String)
     data class ChatGptPlanStatus(
@@ -512,6 +512,13 @@ class AndroidApplicationRuntime(
 
     fun putProductSetting(key: String, valueJson: String, updatedAtMs: Long): CanonicalProductSetting =
         mutate("put_product_setting") { put("key", key); put("value_json", valueJson); put("updated_at_ms", updatedAtMs) }.jsonObject.toCanonicalProductSetting()
+    internal fun putProductSettingChecked(key: String, valueJson: String, expectedRevision: Long?): CanonicalProductSetting =
+        mutate("put_product_setting_checked") {
+            put("key", key)
+            put("value_json", valueJson)
+            if (expectedRevision != null) put("expected_revision", expectedRevision)
+            put("updated_at_ms", System.currentTimeMillis())
+        }.jsonObject.toCanonicalProductSetting()
     fun productSetting(key: String): CanonicalProductSetting? =
         exec("get_product_setting") { put("key", key) }.takeUnless { it == JsonNull }?.jsonObject?.toCanonicalProductSetting()
     fun subagentRoutingConfig(): SubagentRoutingConfig =
@@ -546,14 +553,13 @@ class AndroidApplicationRuntime(
 
     fun replaceModelProfiles(
         provider: String, runtime: String, profiles: List<CanonicalModelProfile>, expectedRevisions: Map<String, Long>, updatedAtMs: Long,
-    ) {
+    ): List<CanonicalModelProfile> =
         execDomain("model", "replace_profiles") {
             put("provider", provider); put("runtime", runtime)
             put("expected_revisions", JsonObject(expectedRevisions.mapValues { (_, rev) -> JsonPrimitive(rev) }))
             put("profiles", JsonArray(profiles.map { json.encodeToJsonElement(CanonicalModelProfile.serializer(), it) }))
             put("updated_at_ms", updatedAtMs)
-        }
-    }
+        }.extractJsonArray("profiles").map { json.decodeFromJsonElement(CanonicalModelProfile.serializer(), it) }
 
     fun listModelProfiles(): List<CanonicalModelProfile> =
         execDomain("model", "list_profiles").extractJsonArray("profiles", "items", "records")

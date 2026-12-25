@@ -108,6 +108,11 @@ public final class ServiceContainer: ObservableObject {
 
     let modelDownloader: ModelDownloader
     let applicationRuntime: IOSApplicationRuntime
+    let archiveDaysControl = ApplePreferenceControl(
+        AppleDirectoryPreferences.days,
+        initial: UserDefaults.standard.object(forKey: IOSConversationOrganizationStore.autoArchiveDaysKey) as? Int,
+        normalize: { CorePresentationPolicy.archiveDays($0) }
+    )
     let dataManager: DataManager
     let localJSONStorage: LocalJSONStorage?
     let summaryStorage = SummaryStorageService()

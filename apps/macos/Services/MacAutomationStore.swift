@@ -376,7 +376,7 @@ final class MacAutomationStore {
                 if let next = automation.nextRun { computed[automation.id] = next }
             }
             if Task.isCancelled { return }
-            await MainActor.run { [weak self] in
+            await MainActor.run { [weak self, computed] in
                 guard let self, !Task.isCancelled else { return }
                 self.nextRunsByID = computed
                 self.sortAutomationsByCachedNextRun(&self.automations)

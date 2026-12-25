@@ -2,7 +2,7 @@
 // Native layout of Core-resolved children; no protocol or data evaluation.
 import SwiftUI
 
-struct AppleUIChildWeight: LayoutValueKey {
+nonisolated struct AppleUIChildWeight: LayoutValueKey {
     static let defaultValue: CGFloat = 0
 }
 

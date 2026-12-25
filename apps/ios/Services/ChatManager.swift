@@ -149,8 +149,9 @@ import UniformTypeIdentifiers
 
 @MainActor
 public final class ChatManager: ObservableObject {
-    public nonisolated static let autoCompactTriggerPercentDefault = 85
-    public nonisolated static let autoCompactTriggerPercentRange = 50...95
+    let inspectorDisplayCache = AppleInspectorDisplayCache<IOSInspectorDisplayEntry>()
+    public nonisolated static let autoCompactTriggerPercentDefault = CorePresentationPolicy.autoCompactDefault
+    public nonisolated static let autoCompactTriggerPercentRange = CorePresentationPolicy.autoCompactRange
     private static let maxCachedConversationExecutions = 16
 
     public struct V2UserQuestionPrompt: Identifiable, Equatable, Sendable {
@@ -166,25 +167,25 @@ public final class ChatManager: ObservableObject {
 
     lazy var submissionUseCase = SendConversationTurnUseCase(workspace: self)
     @Published public var processingState: ChatProcessingState = .idle
-    @Published internal(set) var submissionFailure: String?
+    @Published var submissionFailure: String?
     @Published public var currentResponse: String = ""
     @Published public var thinking: String = ""
     @Published public var showThinking: Bool = true
     @Published public var thinkingFinished: Bool = false
     @Published public var hostToolEvents: [HostAgentToolEvent] = []
     @Published public var sourceReferences: [ChatSourceReference] = []
-    @Published internal(set) var committedAssistantProjection: IOSCommittedAssistantProjection?
-    @Published internal(set) var committedAssistantJournalContent: IOSJournalMessageContent?
-    @Published internal(set) var committedJournalPresentation: IOSCommittedJournalPresentation?
+    @Published var committedAssistantProjection: IOSCommittedAssistantProjection?
+    @Published var committedAssistantJournalContent: IOSJournalMessageContent?
+    @Published var committedJournalPresentation: IOSCommittedJournalPresentation?
     var remoteJournalPresentationCache = IOSRemoteJournalPresentationCache()
     @Published public internal(set) var agentTraceProjection = AgentRunProjection()
     @Published public internal(set) var latestResponseMeta: [String: String] = [:]
     @Published public internal(set) var hostPermissionSubmissionError: String?
     @Published public internal(set) var submittingHostPermissionRequestID: String?
-    @Published internal(set) var unknownEffectRecovery: IOSUnknownEffectRecoveryPresentation?
-    @Published internal(set) var unknownEffectRecoveryError: String?
-    @Published internal(set) var unknownEffectRecoveryChecking = false
-    @Published internal(set) var unknownEffectPendingConversationID: UUID?
+    @Published var unknownEffectRecovery: IOSUnknownEffectRecoveryPresentation?
+    @Published var unknownEffectRecoveryError: String?
+    @Published var unknownEffectRecoveryChecking = false
+    @Published var unknownEffectPendingConversationID: UUID?
     var frozenUnknownEffectInspection: IOSUnknownEffectRecoveryInspection?
     @Published public var pendingHostPermissionRequest: HostAgentPermissionRequest?
     @Published public var pendingV2UserQuestions: [V2UserQuestionPrompt] = []
@@ -196,13 +197,13 @@ public final class ChatManager: ObservableObject {
     public var hybridDeviceToolsEnabled = false
     public var hybridDeviceCapabilities: Set<String> = []
     @Published public internal(set) var agentCoreSnapshot: AgentCoreSnapshot?
-    @Published internal(set) var runtimeSnapshotByConversation: [String: AppleConversationRuntimeSnapshot] = [:]
+    @Published var runtimeSnapshotByConversation: [String: AppleConversationRuntimeSnapshot] = [:]
     @Published var permissionConfigurationRevisions: [UUID: Int64] = [:]
-    @Published internal(set) var remotePermissionConfigurations: [UUID: IOSRemotePermissionConfiguration] = [:]
+    @Published var remotePermissionConfigurations: [UUID: IOSRemotePermissionConfiguration] = [:]
     var permissionPolicyObservationTasks: [UUID: Task<Void, Never>] = [:]
     var remotePermissionCommitRevisions: [UUID: Int64] = [:]
     var permissionConfigurationRunIDs: [UUID: String] = [:]
-    @Published internal(set) var permissionConfigurationOwner: IOSPermissionConfigurationOwner = .unknown
+    @Published var permissionConfigurationOwner: IOSPermissionConfigurationOwner = .unknown
     var permissionOwnerProjectionRunID: String?
     var permissionCommittedModes: [UUID: IOSPermissionMode] = [:]
     public var draftPermissionMode: IOSPermissionMode = .workspaceAuto
@@ -229,7 +230,11 @@ public final class ChatManager: ObservableObject {
     var inPlaceExpertWorkspaces: [UUID: IOSRoomSubmissionWorkspace] = [:]
     var editedResendJobs: [UUID: Task<Void, Never>] = [:]
     let container: ServiceContainer
-    var submissionCommitted: (@Sendable () -> Void)?
+    var submissionCommitted: (@Sendable () -> Void)? {
+        didSet {
+            if submissionCommitted == nil { wakeDeferredLocalGoalIfReady() }
+        }
+    }
     let isConversationExecution: Bool
     var automationExecutions: [String: ChatManager] = [:]
     var executionClient: LLMClient?
@@ -273,7 +278,11 @@ public final class ChatManager: ObservableObject {
     var remoteRecoveryGeneration: UInt64 = 0
     var observedRemoteRun: IOSRunObservation?
     var remoteObservationUnresolved = false
+    weak var localGoalWorkspace: ChatManager?
     var localGoalDriver: Task<Void, Never>?
+    var localGoalDriverID: UUID?
+    var localGoalWakeRequested = false
+    var localGoalRunID: String?
     var remoteObservationForeground = true
     var remoteLifecycleSubscriptions = Set<AnyCancellable>()
     var backgroundGraceTask: Task<Void, Never>?
@@ -292,7 +301,11 @@ public final class ChatManager: ObservableObject {
     @Published public var currentConversationId: UUID? {
         didSet {
             guard currentConversationId != oldValue else { return }
-            if !isConversationExecution { selectConversationExecution(); return }
+            if !isConversationExecution {
+                if let oldValue { conversationExecutions[oldValue]?.discardLocalGoalControl() }
+                selectConversationExecution()
+                return
+            }
             remoteRunObserver.cancel(); remoteTaskObservation.cancel()
             agentTaskProjection = AgentCoreTaskProjection()
             webAgentTaskProjectionReducer = AgentCoreTaskProjectionReducer()
@@ -477,7 +490,10 @@ public final class ChatManager: ObservableObject {
 
     func retireObserversAndTasks() {
         cancelBackgroundGraceWindow()
+        localGoalDriverID = nil
         localGoalDriver?.cancel(); localGoalDriver = nil
+        localGoalWakeRequested = false
+        localGoalRunID = nil
         remoteRunObserver.cancel(); remoteTaskObservation.cancel()
         remoteResumeTask?.cancel(); remoteResumeTask = nil
         remoteUIWakeTask?.cancel(); remoteUIWakeTask = nil
@@ -498,7 +514,6 @@ public final class ChatManager: ObservableObject {
         retireObserversAndTasks()
     }
 
-    func pauseLocalGoalForLifecycle() async {}
     func editedResendTask(for conversationID: UUID) -> Task<Void, Never>? { editedResendJobs[conversationID] }
 
     var canCancelRejectedUIQueue: Bool {
@@ -618,6 +633,9 @@ public final class ChatManager: ObservableObject {
         }
         guard let session = ensureExecutionForConversation(id) else { return }
         selectedModelInfo = session.selectedModelInfo
+        session.localGoalWorkspace = self
+        session.remoteObservationForeground = remoteObservationForeground
+        session.wakeLocalGoal(owner: id)
         updateCachedHostPinnedSHA256(for: id, model: session.selectedModelInfo)
         if let model = session.selectedModelInfo { applyModelToContainer(model) }
 
@@ -766,6 +784,8 @@ public final class ChatManager: ObservableObject {
                     Task { @MainActor in
                         guard let self else { return }
                         self.cancelBackgroundGraceWindow(); self.remoteObservationForeground = true
+                        for session in self.conversationExecutions.values { session.remoteObservationForeground = true }
+                        if let owner = self.currentConversationId { self.selectedExecution?.wakeLocalGoal(owner: owner) }
                         await self.restoreRemoteJournalIfNeeded(); self.wakeRemoteUIQueue()
                     }
                 }.store(in: &remoteLifecycleSubscriptions)
@@ -860,6 +880,7 @@ public final class ChatManager: ObservableObject {
         guard let convId = conversationId ?? currentConversationId else { return }
         do {
             try store.deleteConversation(conversationId: convId)
+            inspectorDisplayCache[convId.uuidString] = nil
             submissionUseCase.cancel(conversationID: convId)
             editedResendJobs.removeValue(forKey: convId)?.cancel()
             conversationExecutions.removeValue(forKey: convId)?.retireForConversationDeletion()

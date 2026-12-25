@@ -338,7 +338,7 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
         ("model", "list_connections") => {
             let cfg = crate::config::load_active_config(store);
             let (mut list, mut seen) = (Vec::new(), HashSet::new());
-            for rec in suite.list_records::<Value>("model_connection").unwrap_or_default() {
+            for rec in suite.list_records::<Value>("model_connection").storage_err()? {
                 if let Some(id) = rec.str_any(&["id"]) { seen.insert(id.to_string()); }
                 list.push(build_connection_snapshot(&rec));
             }
@@ -350,7 +350,7 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
             Ok(json!({"connections": list}))
         }
         ("model", "list_accounts") => {
-            let list: Vec<Value> = suite.list_records::<Value>("model_account").unwrap_or_default().into_iter()
+            let list: Vec<Value> = suite.list_records::<Value>("model_account").storage_err()?.into_iter()
                 .map(|rec| json!({"revision": rec.i64_any(&["revision"]).unwrap_or(1), "account": rec})).collect();
             Ok(json!({"accounts": list}))
         }
@@ -361,7 +361,7 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
         }
         ("model", "get_account") => {
             let id = pick_str(&[payload, args], &["id", "account_id"]).ok_or(("invalid_argument", "missing 'id'".into()))?;
-            Ok(suite.get_record::<Value>("model_account", id).ok().flatten()
+            Ok(suite.get_record::<Value>("model_account", id).storage_err()?
                 .map(|rec| json!({"revision": rec.i64_any(&["revision"]).unwrap_or(1), "account": rec})).unwrap_or(Value::Null))
         }
         ("model", "save_account") => crate::model_control::connections::save_account(store, payload, args),

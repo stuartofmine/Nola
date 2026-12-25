@@ -2,6 +2,10 @@
 //! SQLite WAL + FTS5 unified store with per-scope event retention,
 //! atomic `VACUUM INTO` backup, and generic typed business-module CRUD.
 
+mod remote;
+pub use remote::ConversationSourceOwner;
+pub mod organization;
+mod resources;
 mod session_history;
 pub use session_history::{HistoryBoundary, TranscriptIndex};
 
@@ -196,8 +200,170 @@ impl StoreSnapshot<'_> {
         self.0.get_kv(key)
     }
 
+    /// Use the store's timestamp for precedence, never a client-provided clock.
+    pub fn get_kv_with_timestamp(&self, key: &str) -> Result<Option<(Value, i64)>, StoreError> {
+        let row = query_one_opt(
+            self.0.tx, "SELECT value_json, updated_at_ms FROM kv WHERE key = ?1", [key],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        row.map(|(raw, at)| Ok((serde_json::from_str(&raw)?, at))).transpose()
+    }
+
     pub fn get_session(&self, id: &str) -> Result<Option<Session>, StoreError> {
         self.0.get_session(id)
+    }
+
+    /// Resolve ordinary native UUID spellings using a single primary-key query.
+    /// Preserve exact, lower, upper precedence for tied timestamps and Bot bindings.
+    pub fn session_candidates(&self, id: &str) -> Result<Vec<Session>, StoreError> {
+        if !nola_types::is_session_uuid(id) {
+            return Ok(self.get_session(id)?.into_iter().collect());
+        }
+        let lower = id.to_ascii_lowercase();
+        let upper = id.to_ascii_uppercase();
+        let mut rows = query_vec(self.0.tx,
+            &format!("SELECT {SESSION_COLS} FROM sessions WHERE id IN (?1, ?2, ?3)"),
+            params![id, lower, upper], row_to_session)?;
+        if rows.is_empty() {
+            // A mixed-case spelling may already exist in a published v2 store.
+            rows = query_vec(self.0.tx,
+                &format!("SELECT {SESSION_COLS} FROM sessions WHERE id = ?1 COLLATE NOCASE"),
+                [id], row_to_session)?;
+        }
+        if rows.len() > 1 {
+            rows.sort_by_key(|row| (row.id != id, row.id != lower));
+        }
+        Ok(rows)
+    }
+
+    pub fn list_module_records<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<T>, StoreError> {
+        list_module_records_conn(self.0.tx, kind)
+    }
+
+    pub fn list_module_records_matching<T: DeserializeOwned>(
+        &self, kind: &str, path: &str, owners: &[&str],
+    ) -> Result<Vec<T>, StoreError> {
+        self.0.list_module_records_matching(kind, path, owners)
+    }
+
+    /// Resolve verification history using the same ownership rules as the
+    /// directory. An empty selection must never expand to every conversation.
+    pub fn conversation_records<T: DeserializeOwned>(
+        &self, kind: &str, owners: &[&str],
+    ) -> Result<Vec<T>, StoreError> {
+        self.session_records(kind, "$.conversation_id", owners)
+    }
+
+    /// Match a session identity field with UUID aliasing only. Use
+    /// list_module_records_matching for run ids and other exact identifiers.
+    pub fn session_records<T: DeserializeOwned>(
+        &self, kind: &str, path: &str, owners: &[&str],
+    ) -> Result<Vec<T>, StoreError> {
+        let (native, exact): (Vec<_>, Vec<_>) = owners.iter().copied()
+            .partition(|id| nola_types::is_session_uuid(id));
+        let mut records = self.list_module_records_matching(kind, path, &exact)?;
+        if !native.is_empty() {
+            let rows = query_vec(self.0.tx,
+                "SELECT id, json FROM module_records WHERE kind = ?1
+                 AND CASE WHEN json_valid(json) THEN json_extract(json, ?3) END
+                     COLLATE NOCASE IN (SELECT value FROM json_each(?2))
+                 ORDER BY updated_at_ms DESC, id ASC",
+                params![kind, serde_json::to_string(&native)?, path], row_to_string_pair,
+            )?;
+            records.extend(decode_module_records::<T>(kind, rows));
+        }
+        Ok(records)
+    }
+
+    /// Device goals require a foreground model callback, never the default
+    /// Host route. Read only their IDs, without loading every goal's history.
+    pub fn device_goal_ids(&self) -> Result<std::collections::HashSet<String>, StoreError> {
+        let rows = query_vec(self.0.tx,
+            "SELECT json_extract(value_json, '$.id') FROM kv WHERE key GLOB 'conv_goal:*'
+               AND CASE WHEN json_valid(value_json) THEN json_extract(value_json, '$.execution_driver') END = 'device'
+               AND json_type(value_json, '$.id') = 'text'",
+            [], |r| r.get::<_, String>(0))?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// Resolve a conversation binding from the durable goal, including
+    /// older v2 records. Ambiguous ownership must never select a worker.
+    pub fn goal_binding(&self, id: &str) -> Result<Option<(String, Value)>, StoreError> {
+        let mut rows = query_vec(
+            self.0.tx,
+            "SELECT substr(key, 11), value_json FROM kv WHERE key GLOB 'conv_goal:*'
+                AND CASE WHEN json_valid(value_json) THEN json_extract(value_json, '$.id') END = ?1 LIMIT 2",
+            [id], row_to_string_pair,
+        )?;
+        let Some((owner, raw)) = rows.pop() else { return Ok(None) };
+        let binding: Value = serde_json::from_str(&raw)?;
+        if !rows.is_empty() || !self.goal_belongs_to(&owner, id, &binding)? {
+            return Err(StoreError::Other("goal_ownership_mismatch".into()));
+        }
+        Ok(Some((owner, binding)))
+    }
+
+    /// An earlier v2 binding might not have an ownership marker. Do not
+    /// expose its goal if another conversation also points to that record.
+    pub fn goal_belongs_to(&self, owner: &str, id: &str, binding: &Value) -> Result<bool, StoreError> {
+        let Some(bound) = binding["conversation_id"].as_str().or_else(|| binding["conversationId"].as_str())
+        else { return Ok(false); };
+        if !nola_types::same_session_id(bound, owner) || binding["id"] != id { return Ok(false); }
+        if binding["owns_record"] == true { return Ok(true); }
+        let other = query_one_opt(
+            self.0.tx,
+            "SELECT 1 FROM kv WHERE key GLOB 'conv_goal:*' AND key != ?1
+                AND CASE WHEN json_valid(value_json) THEN json_extract(value_json, '$.id') END = ?2 LIMIT 1",
+            params![format!("conv_goal:{owner}"), id], |_| Ok(()),
+        )?;
+        Ok(other.is_none())
+    }
+
+    /// Task rows may describe a child session as well as its owning
+    /// conversation. Resolve the explicit owner before considering the child.
+    /// Keep opaque identifiers byte-exact and only fold native UUID spelling.
+    pub fn task_records(
+        &self, kinds: &[&str], owners: &[&str],
+    ) -> Result<Vec<(Value, i64)>, StoreError> {
+        let (native, exact): (Vec<_>, Vec<_>) = owners.iter().copied().filter(|id| !id.is_empty())
+            .partition(|id| nola_types::is_session_uuid(id));
+        if kinds.is_empty() || (native.is_empty() && exact.is_empty()) { return Ok(Vec::new()); }
+        let rows = query_vec(self.0.tx,
+            "WITH tasks AS (
+                SELECT kind, id, json, updated_at_ms,
+                    CASE WHEN json_valid(json) THEN COALESCE(
+                        NULLIF(json_extract(json, '$.owner_session_id'), ''),
+                        NULLIF(json_extract(json, '$.parent_session_id'), ''),
+                        NULLIF(json_extract(json, '$.parent_conversation_id'), ''),
+                        NULLIF(json_extract(json, '$.conversation_id'), ''),
+                        json_extract(json, '$.session_id')
+                    ) END AS owner
+                FROM module_records WHERE kind IN (SELECT value FROM json_each(?1))
+             )
+             SELECT json, updated_at_ms FROM tasks
+             WHERE owner IN (SELECT value FROM json_each(?2))
+                OR owner COLLATE NOCASE IN (SELECT value FROM json_each(?3))
+             ORDER BY updated_at_ms DESC, id ASC, kind ASC",
+            params![serde_json::to_string(kinds)?, serde_json::to_string(&exact)?, serde_json::to_string(&native)?],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        rows.into_iter().map(|(raw, at)| Ok((serde_json::from_str(&raw)?, at))).collect()
+    }
+
+    /// Lease heartbeats need only the current status and deadline, not the
+    /// objective, accumulated progress notes or acceptance criteria.
+    pub fn goal_lease_matches(&self, id: &str, deadline: i64) -> Result<bool, StoreError> {
+        Ok(query_one_opt(
+            self.0.tx,
+            "SELECT 1 FROM module_records WHERE kind = 'goal' AND id = ?1
+             AND json_extract(json, '$.status') = 'running'
+             AND json_extract(json, '$.lease_until_ms') = ?2",
+            params![id, deadline], |_| Ok(()),
+        )?.is_some())
+    }
+
+    pub fn get_module_record<T: DeserializeOwned>(&self, kind: &str, id: &str) -> Result<Option<T>, StoreError> {
+        self.0.get_module_record(kind, id)
     }
 
     pub fn latest_event_sequence(&self, scope: &str) -> Result<i64, StoreError> {
@@ -215,12 +381,16 @@ fn delete_paired_journals(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()
     const ID_SUB: &str = "$.identity.submission_id";
     for (namespace, scoped, owner_path, run_path) in [
         ("remote_sub_server_receipt", true, ID_CONV, ID_SUB),
+        ("remote_sub_receipt", true, ID_CONV, ID_SUB),
+        ("observed_remote_run", true, ID_CONV, ID_SUB),
+        ("remote_sub_intent", false, ID_CONV, ID_SUB),
         ("source_submission", false, ID_CONV, ID_SUB),
         ("journal_head", true, ID_CONV, ID_RUN),
         ("run_admission_head", true, ID_CONV, ID_RUN),
         ("run_admissions", true, "$[0].identity.conversation_id", "$[0].identity.run_id"),
         ("run_terminal_seal", true, ID_CONV, ID_RUN),
         ("received_admission", false, ID_CONV, ID_RUN),
+        ("terminal_reception", false, "$.seal.identity.conversation_id", "$.seal.identity.run_id"),
         ("received_journal", false, ID_CONV, ID_RUN),
         ("committed_run", false, "$.conversation_id", "$.run_id"),
         ("run_terminal", false, "$.conversation_id", "$.run_id"),
@@ -236,19 +406,45 @@ fn delete_paired_journals(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()
         )?;
         for (key, run, client, digest) in records {
             tx.execute("DELETE FROM kv WHERE key=?1", [&key])?;
-            if let Some(run) = run { runs.insert(run); }
+            if let Some(run) = run {
+                if matches!(namespace, "remote_sub_intent" | "remote_sub_receipt") {
+                    tx.execute("DELETE FROM kv WHERE key=?1 AND COALESCE(json_extract(value_json,'$.conversation_id'),
+                        json_extract(value_json,'$.conversationId'),?2)=?2", params![format!("remote_sub_req:{id}:{run}"), id])?;
+                    if let Some(digest) = &digest {
+                        tx.execute("DELETE FROM kv WHERE key=?1", [format!("remote_sub_req_digest:{id}:{digest}")])?;
+                    }
+                }
+                runs.insert(run);
+            }
             if let Some(client) = client {
                 tx.execute("DELETE FROM kv WHERE key=?1", [format!("paired_latest:{id}:{client}")])?;
+            }
+            if let Some(suffix) = key.strip_prefix("terminal_reception:") {
+                tx.execute("DELETE FROM kv WHERE key=?1",[format!("terminal_manifest_staged:{suffix}")])?;
             }
             if namespace == "source_submission" {
                 if let Some(digest) = digest { request_digests.insert(digest); }
             }
         }
     }
-    for ns in ["received_run_owner", "received_message_owner", "received_journal_owner", "journal_stage"] {
-        let p = format!("{ns}:{id}");
-        tx.execute("DELETE FROM kv WHERE key>=?1 AND key<?2", params![format!("{p}:"), format!("{p};")])?;
+    for (ns, path) in [("received_run_owner", "$[1].conversation_id"), ("received_message_owner", "$.conversation_id"),
+        ("received_journal_owner", ID_CONV)]
+    {
+        tx.execute("DELETE FROM kv WHERE key>=?1 AND key<?2 AND json_extract(value_json,?3)=?4",
+            params![format!("{ns}:{id}:"), format!("{ns}:{id};"), path, id])?;
     }
+    // Staged content carries its owner in the JSON suffix, not in the text body.
+    tx.execute(
+        "DELETE FROM kv WHERE key>=?1 AND key<?2 AND CASE WHEN json_valid(substr(key,length(?1)+1))
+            THEN json_extract(substr(key,length(?1)+1),'$[1].conversation_id')=?3 ELSE 0 END",
+        params![format!("journal_stage:{id}:"), format!("journal_stage:{id};"), id],
+    )?;
+    // Abandoning an unacknowledged request can leave a frozen copy without a receipt.
+    for ns in ["remote_sub_req", "remote_sub_req_digest"] {
+        tx.execute("DELETE FROM kv WHERE key>=?1 AND key<?2 AND COALESCE(json_extract(value_json,'$.conversation_id'),
+            json_extract(value_json,'$.conversationId'))=?3", params![format!("{ns}:{id}:"), format!("{ns}:{id};"), id])?;
+    }
+    StoreTx { tx }.forget_conversation_source(id)?;
     for run in runs {
         for ns in ["source_submission_by_run", "journal_records", "run_terminal_manifest"] {
             tx.execute("DELETE FROM kv WHERE key=?1", [format!("{ns}:{id}:{run}")])?;
@@ -263,7 +459,7 @@ fn delete_paired_journals(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()
          AND COALESCE(json_extract(json,'$.identity.conversation_id'),json_extract(json,'$.header.identity.conversation_id'))=?1",
         [id],
     )?;
-    for ns in ["journal_heads_by_conv", "paired_worker", "active_run"] {
+    for ns in ["journal_heads_by_conv", "paired_worker", "active_run", "remote_sub_intent"] {
         tx.execute("DELETE FROM kv WHERE key=?1", [format!("{ns}:{id}")])?;
     }
     for digest in request_digests {
@@ -282,11 +478,13 @@ const MEMORY_COLS: &str = "id, namespace, title, content, tags_json, created_at_
 const MEMORY_M_COLS: &str = "m.id, m.namespace, m.title, m.content, m.tags_json, m.created_at_ms, m.updated_at_ms";
 const SYMBOL_COLS: &str = "id, workspace_root, rel_path, name, qualified_name, kind, language, start_line, end_line, signature";
 const SYMBOL_S_COLS: &str = "s.id, s.workspace_root, s.rel_path, s.name, s.qualified_name, s.kind, s.language, s.start_line, s.end_line, s.signature";
-const ROOT_SESSION_FILTER: &str = "(NOT ?3 OR instr(sessions.id, ':') = 0) AND (NOT ?2 OR (
+// ?2 restricts to roots, ?3 excludes namespaced ids, ?4 includes automation.
+const SESSION_FILTER: &str = "(NOT ?3 OR instr(sessions.id, ':') = 0) AND (?4 OR (
     sessions.id NOT LIKE 'automation:%'
     AND sessions.id NOT LIKE 'auto-%'
-    AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conv_meta:' || sessions.id AND json_extract(value_json, '$.origin') = 'automation')
-    AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conversation_access_parent:' || sessions.id)
+    AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conv_meta:' || sessions.id AND json_extract(value_json, '$.origin') = 'automation' COLLATE NOCASE)
+)) AND (NOT ?2 OR (
+    NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conversation_access_parent:' || sessions.id)
     AND NOT EXISTS (
         SELECT 1 FROM module_records
         WHERE kind='durable_task' AND id=substr(sessions.id,5)
@@ -294,6 +492,13 @@ const ROOT_SESSION_FILTER: &str = "(NOT ?3 OR instr(sessions.id, ':') = 0) AND (
           AND length(json_extract(json,'$.parent_session_id'))>0
     )
 ))";
+
+pub struct ConversationDirectoryEntry {
+    pub session: Session,
+    pub meta: Value,
+    pub settings: Option<Value>,
+    pub last_user_message_at_ms: Option<i64>,
+}
 
 /// Returns the smallest valid UTF-8 string strictly greater than every string starting with
 /// `prefix` (in SQLite `BINARY` / UTF-8 byte order), or `None` when `prefix` is empty or
@@ -412,6 +617,22 @@ fn delete_source_chunks_tx(tx: &rusqlite::Transaction<'_>, source_id: &str) -> R
     Ok(deleted)
 }
 
+pub(crate) fn conversation_deleted_in(
+    get: &dyn Fn(&str) -> Result<Option<Value>, StoreError>, id: &str,
+) -> Result<bool, StoreError> {
+    let marked = |owner: &str| get(&format!("conversation_tombstone:{owner}")).map(|v| v.is_some());
+    if marked(id)? { return Ok(true); }
+    // Native deletion writes both standard spellings, so only a mixed-case
+    // caller needs a second lookup. Preserve case in every other namespace.
+    if nola_types::is_session_uuid(id)
+        && id.bytes().any(|b| b.is_ascii_uppercase())
+        && id.bytes().any(|b| b.is_ascii_lowercase())
+    {
+        return marked(&id.to_ascii_lowercase());
+    }
+    Ok(false)
+}
+
 fn get_session_conn(conn: &Connection, id: &str) -> Result<Option<Session>, StoreError> {
     query_one_opt(conn, &format!("SELECT {SESSION_COLS} FROM sessions WHERE id = ?1"), params![id], row_to_session)
 }
@@ -434,6 +655,14 @@ fn row_to_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     })
 }
 
+fn decode_event(row: &rusqlite::Row<'_>) -> Result<StoredEvent, StoreError> {
+    Ok(StoredEvent {
+        scope: row.get(0)?, seq: row.get(1)?, kind: row.get(2)?,
+        payload: serde_json::from_str(&row.get::<_, String>(3)?)?,
+        created_at_ms: row.get(4)?,
+    })
+}
+
 fn query_events(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> Result<Vec<StoredEvent>, StoreError> {
     // Decode each row before advancing SQLite. Do not retain a second copy
     // of every document payload alongside the parsed events.
@@ -441,11 +670,7 @@ fn query_events(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> 
     let mut rows = stmt.query(params)?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
-        out.push(StoredEvent {
-            scope: row.get(0)?, seq: row.get(1)?, kind: row.get(2)?,
-            payload: serde_json::from_str(&row.get::<_, String>(3)?)?,
-            created_at_ms: row.get(4)?,
-        });
+        out.push(decode_event(row)?);
     }
     Ok(out)
 }
@@ -517,6 +742,19 @@ fn list_module_records_conn<T: DeserializeOwned>(conn: &Connection, kind: &str) 
     let rows = query_vec(
         conn, "SELECT id, json FROM module_records WHERE kind = ?1 ORDER BY updated_at_ms DESC",
         params![kind], row_to_string_pair,
+    )?;
+    Ok(decode_module_records(kind, rows))
+}
+
+fn list_module_records_matching_conn<T: DeserializeOwned>(
+    conn: &Connection, kind: &str, path: &str, owners: &[&str],
+) -> Result<Vec<T>, StoreError> {
+    if owners.is_empty() { return Ok(Vec::new()); }
+    let rows = query_vec(conn,
+        "SELECT id, json FROM module_records WHERE kind = ?1
+         AND CASE WHEN json_valid(json) THEN json_extract(json, ?2) END IN (SELECT value FROM json_each(?3))
+         ORDER BY updated_at_ms DESC, id ASC",
+        params![kind, path, serde_json::to_string(owners)?], row_to_string_pair,
     )?;
     Ok(decode_module_records(kind, rows))
 }
@@ -613,6 +851,11 @@ fn read_mcp_rows(conn: &rusqlite::Connection) -> Result<Vec<McpRecord>, StoreErr
 }
 
 impl StoreTx<'_> {
+    /// Read a consistent snapshot without opening a second connection or transaction.
+    pub fn snapshot(&self) -> StoreSnapshot<'_> {
+        StoreSnapshot(StoreTx { tx: self.tx })
+    }
+
     pub(crate) fn bot_capabilities(&self, owner: &str) -> Result<Option<nola_types::conversation_access::BotCapabilities>, StoreError> {
         query_json_opt(self.tx, "
             SELECT COALESCE(json_extract(json, '$.capabilities'), '{}')
@@ -625,6 +868,10 @@ impl StoreTx<'_> {
                     ) AS binding FROM kv WHERE key IN (?1, ?2)
                 ) WHERE binding IS NOT NULL ORDER BY key = ?1 DESC LIMIT 1
             )", params![format!("conv_meta:{owner}"), format!("conv_settings:{owner}")])
+    }
+
+    pub fn conversation_deleted(&self, id: &str) -> Result<bool, StoreError> {
+        conversation_deleted_in(&|key| self.get_kv(key), id)
     }
 
     pub fn upsert_session(&self, session: &Session) -> Result<(), StoreError> {
@@ -721,6 +968,24 @@ impl StoreTx<'_> {
         Ok(SessionEvent { scope: scope.to_string(), seq, kind: kind.to_string(), payload, created_at_ms: ts })
     }
 
+    /// A received assistant message and its journal cursor are committed in the
+    /// same transaction. There is no need to reconstruct the full transcript.
+    pub fn has_assistant_reply(&self, scope: &str, run: &str, assistant: &str) -> Result<bool, StoreError> {
+        Ok(self.tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE scope=?1 AND kind IN ('assistant_message','chat_assistant')
+             AND (json_extract(payload_json, '$.run_id')=?2 OR json_extract(payload_json,'$.message_id')=?3
+                  OR json_extract(payload_json,'$.id')=?3))",
+            params![scope,run,assistant], |row| row.get(0),
+        )?)
+    }
+
+    pub fn list_module_records_with_prefix<T: DeserializeOwned>(&self, kind: &str, id_prefix: &str) -> Result<Vec<T>, StoreError> {
+        let rows = query_prefix_pairs(self.tx, "module_records", "id", "json", id_prefix, Some(("kind",kind)))?;
+        // Unlike a best-effort list view, terminal materialization cannot skip a
+        // malformed part and declare the whole turn complete.
+        rows.into_iter().map(|(_, raw)| Ok(serde_json::from_str(&raw)?)).collect()
+    }
+
     pub fn mcp_records(&self) -> Result<Vec<McpRecord>, StoreError> { read_mcp_rows(self.tx) }
 
     pub fn mcp_record(&self, id: &str) -> Result<Option<McpRecord>, StoreError> {
@@ -801,6 +1066,15 @@ impl StoreTx<'_> {
         Ok(n > 0)
     }
 
+    fn set_product_setting(&self, name: &str, value: Value) -> Result<(), StoreError> {
+        let raw = read_setting_record(name, |key| self.get_kv(key))?;
+        let revision = next_product_setting_revision(raw.as_ref())?;
+        self.set_kv(&format!("product_setting:{name}"), &serde_json::json!({
+            "__nola_setting": true, "key": name, "value": value, "value_json": value.to_string(),
+            "revision": revision, "deleted": false, "updated_at_ms": now_ms(),
+        }))
+    }
+
     pub fn set_kv(&self, key: &str, value: &Value) -> Result<(), StoreError> { upsert_kv_conn(self.tx, key, value) }
     pub fn get_kv(&self, key: &str) -> Result<Option<Value>, StoreError> {
         query_json_opt(self.tx, "SELECT value_json FROM kv WHERE key = ?1", params![key])
@@ -832,6 +1106,11 @@ impl StoreTx<'_> {
     pub fn list_module_records<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<T>, StoreError> {
         list_module_records_conn(self.tx, kind)
     }
+    pub fn list_module_records_matching<T: DeserializeOwned>(
+        &self, kind: &str, path: &str, owners: &[&str],
+    ) -> Result<Vec<T>, StoreError> {
+        list_module_records_matching_conn(self.tx, kind, path, owners)
+    }
     pub fn list_module_record_ids(&self, kind: &str) -> Result<Vec<String>, StoreError> {
         query_vec(self.tx, "SELECT id FROM module_records WHERE kind = ?1", params![kind], |r| r.get(0))
     }
@@ -844,7 +1123,7 @@ impl StoreTx<'_> {
             let value = serde_json::to_value(record)?;
             for field in ["parent_session_id", "session_id", "child_session_id"] {
                 if let Some(owner) = value[field].as_str() {
-                    if self.get_kv(&format!("conversation_tombstone:{owner}"))?.is_some() {
+                    if self.conversation_deleted(owner)? {
                         return Err(StoreError::Other("Task conversation was deleted".into()));
                     }
                 }
@@ -1152,6 +1431,10 @@ impl Store {
         })
     }
 
+    pub fn conversation_deleted(&self, id: &str) -> Result<bool, StoreError> {
+        self.with_kv_snapshot(|get| conversation_deleted_in(get, id))
+    }
+
     /// Read a page of keys in one snapshot without a variable SQL parameter list.
     pub fn get_kv_batch(&self, keys: &[String]) -> Result<HashMap<String, Value>, StoreError> {
         if keys.is_empty() { return Ok(HashMap::new()); }
@@ -1208,8 +1491,47 @@ impl Store {
     /// Directory and resume views exclude owned expert conversations before applying their page limit.
     pub fn list_root_sessions(&self, limit: usize) -> Result<Vec<Session>, StoreError> { self.list_session_rows(limit, 0, true, false, false) }
     pub fn list_session_page(&self, limit: usize, offset: usize, roots_only: bool) -> Result<Vec<Session>, StoreError> {
-        self.list_session_rows(limit, offset, roots_only, roots_only, false)
+        self.conversation_page(limit.max(1), offset, roots_only, true)
     }
+    /// Filter before LIMIT/OFFSET. Otherwise hidden automation sessions
+    /// shorten a page and clients stop before reaching older conversations.
+    pub fn conversation_page(
+        &self, limit: usize, offset: usize, roots_only: bool, include_automation: bool,
+    ) -> Result<Vec<Session>, StoreError> {
+        self.read_vec(
+            &format!("SELECT {SESSION_COLS} FROM sessions WHERE {SESSION_FILTER}
+                      ORDER BY updated_at_ms DESC, id LIMIT ?1 OFFSET ?5"),
+            params![limit as i64, roots_only, roots_only, include_automation && !roots_only, offset as i64],
+            row_to_session,
+        )
+    }
+
+    /// A bounded page and its metadata from one WAL snapshot. The message
+    /// lookup uses the covering scope/kind index; it never reads a payload.
+    pub fn conversation_directory_page(
+        &self, limit: usize, offset: usize, roots_only: bool, include_automation: bool,
+    ) -> Result<Vec<ConversationDirectoryEntry>, StoreError> {
+        let rows = self.read_vec(
+            &format!("SELECT page.*, m.value_json, c.value_json,
+                        (SELECT MAX(created_at_ms) FROM events
+                         WHERE scope = page.id AND kind IN ('user_message', 'chat_user', 'messaging_inbound'))
+                      FROM (SELECT {SESSION_COLS} FROM sessions WHERE {SESSION_FILTER}
+                            ORDER BY updated_at_ms DESC, id LIMIT ?1 OFFSET ?5) page
+                      LEFT JOIN kv m ON m.key = 'conv_meta:' || page.id
+                      LEFT JOIN kv c ON c.key = 'conv_settings:' || page.id
+                      ORDER BY page.updated_at_ms DESC, page.id"),
+            params![limit as i64, roots_only, roots_only, include_automation && !roots_only, offset as i64],
+            |row| Ok((row_to_session(row)?, row.get::<_, Option<String>>(7)?, row.get::<_, Option<String>>(8)?, row.get(9)?)),
+        )?;
+        rows.into_iter().map(|(session, meta, settings, last_user_message_at_ms)| {
+            Ok(ConversationDirectoryEntry {
+                session, last_user_message_at_ms,
+                meta: meta.as_deref().map(serde_json::from_str).transpose()?.unwrap_or(Value::Null),
+                settings: settings.as_deref().map(serde_json::from_str).transpose()?,
+            })
+        }).collect()
+    }
+
     /// Bounded desktop directories include older pinned rows without changing resume order.
     pub fn list_root_directory(&self, limit: usize) -> Result<Vec<Session>, StoreError> { self.list_session_rows(limit, 0, true, false, true) }
 
@@ -1229,8 +1551,8 @@ impl Store {
                     let encoded = serde_json::to_string(&pinned_ids)?;
                     let pinned_rows = query_vec(
                         conn,
-                        &format!("SELECT {SESSION_COLS} FROM sessions WHERE id IN (SELECT value FROM json_each(?1)) AND {ROOT_SESSION_FILTER} ORDER BY updated_at_ms DESC, id"),
-                        params![encoded, roots_only, exclude_namespaced], row_to_session,
+                        &format!("SELECT {SESSION_COLS} FROM sessions WHERE id IN (SELECT value FROM json_each(?1)) AND {SESSION_FILTER} ORDER BY updated_at_ms DESC, id"),
+                        params![encoded, roots_only, exclude_namespaced, false], row_to_session,
                     )?;
                     let (mut out, remaining, non_pinned_offset) = if offset < pinned_rows.len() {
                         let taken: Vec<Session> = pinned_rows.into_iter().skip(offset).take(limit).collect();
@@ -1242,8 +1564,8 @@ impl Store {
                     if remaining == 0 { return Ok(out); }
                     out.extend(query_vec(
                         conn,
-                        &format!("SELECT {SESSION_COLS} FROM sessions WHERE sessions.id NOT IN (SELECT value FROM json_each(?5)) AND {ROOT_SESSION_FILTER} ORDER BY updated_at_ms DESC, id LIMIT ?1 OFFSET ?4"),
-                        params![remaining as i64, roots_only, exclude_namespaced, non_pinned_offset as i64, encoded],
+                        &format!("SELECT {SESSION_COLS} FROM sessions WHERE sessions.id NOT IN (SELECT value FROM json_each(?6)) AND {SESSION_FILTER} ORDER BY updated_at_ms DESC, id LIMIT ?1 OFFSET ?5"),
+                        params![remaining as i64, roots_only, exclude_namespaced, false, non_pinned_offset as i64, encoded],
                         row_to_session,
                     )?);
                     return Ok(out);
@@ -1251,8 +1573,8 @@ impl Store {
             }
             query_vec(
                 conn,
-                &format!("SELECT {SESSION_COLS} FROM sessions WHERE {ROOT_SESSION_FILTER} ORDER BY updated_at_ms DESC, id LIMIT ?1 OFFSET ?4"),
-                params![limit as i64, roots_only, exclude_namespaced, offset as i64],
+                &format!("SELECT {SESSION_COLS} FROM sessions WHERE {SESSION_FILTER} ORDER BY updated_at_ms DESC, id LIMIT ?1 OFFSET ?5"),
+                params![limit as i64, roots_only, exclude_namespaced, false, offset as i64],
                 row_to_session,
             )
         })
@@ -1262,7 +1584,32 @@ impl Store {
 
     /// Collect ownership and remove the entire tree under the same SQLite write lock.
     pub fn delete_session_tree(&self, id: &str) -> Result<Vec<String>, StoreError> {
+        self.delete_session_trees(id, false, |_, _| Ok(()))
+    }
+
+    /// Delete the selected session ids and their descendants atomically. A
+    /// native UUID can have multiple spellings but its task graph is shared.
+    /// The callback invalidates domain-owned work in this same transaction.
+    pub fn delete_conversation_tree(
+        &self, id: &str,
+        retire: impl FnOnce(&StoreTx<'_>, &[String]) -> Result<(), StoreError>,
+    ) -> Result<Vec<String>, StoreError> {
+        self.delete_session_trees(id, true, retire)
+    }
+
+    fn delete_session_trees(
+        &self, id: &str, include_variants: bool,
+        retire: impl FnOnce(&StoreTx<'_>, &[String]) -> Result<(), StoreError>,
+    ) -> Result<Vec<String>, StoreError> {
         self.run_write_tx(|tx| {
+            let mut queue = vec![id.to_owned()];
+            if include_variants && nola_types::is_session_uuid(id) {
+                queue.extend([id.to_ascii_lowercase(), id.to_ascii_uppercase()]);
+                // Include any mixed-case native spelling. Read only matching
+                // ids instead of decoding a capped page of whole sessions.
+                queue.extend(query_vec(tx, "SELECT id FROM sessions WHERE id = ?1 COLLATE NOCASE",
+                    [id], |row| row.get::<_, String>(0))?);
+            }
             let mut children = HashMap::<String, Vec<String>>::new();
             let links = query_vec(
                 tx,
@@ -1279,7 +1626,7 @@ impl Store {
                     if !child.is_empty() { children.entry(parent).or_default().push(child); }
                 }
             }
-            let (mut queue, mut seen, mut deleted) = (vec![id.to_owned()], HashSet::new(), Vec::new());
+            let (mut seen, mut deleted) = (HashSet::new(), Vec::new());
             while let Some(owner) = queue.pop() {
                 if !seen.insert(owner.clone()) { continue; }
                 queue.extend(children.remove(&owner).unwrap_or_default());
@@ -1287,6 +1634,7 @@ impl Store {
                 Self::delete_session_tx(tx, &owner)?;
                 deleted.push(owner);
             }
+            retire(&StoreTx { tx }, &deleted)?;
             Ok(deleted)
         })
     }
@@ -1309,6 +1657,7 @@ impl Store {
         tx_handle.set_kv(&format!("conversation_tombstone:{id}"), &Value::from(ts))?;
         tx_handle.clear_conversation_goal(id)?;
         delete_paired_journals(tx, id)?;
+        resources::delete_conversation_resources(tx, id)?;
         for sql in [
             "DELETE FROM events WHERE scope IN (?1, ?2)",
             "DELETE FROM events_fts WHERE scope_id IN (?1, ?2)",
@@ -1320,6 +1669,12 @@ impl Store {
             "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params_from_iter(kv_keys.iter()),
         )?;
+        // Session ids may contain ':'; a prefix deletion could also remove
+        // resume state belonging to a different conversation.
+        let mut remove_external = tx.prepare_cached("DELETE FROM kv WHERE key = ?1")?;
+        for backend in nola_types::SUPPORTED_EXTERNAL_AGENTS {
+            remove_external.execute([format!("conv_ext_session:{id}:{}", backend.canonical_id)])?;
+        }
         tx.execute(
             "DELETE FROM kv WHERE ((key >= ?1 AND key < ?2) OR (key >= ?3 AND key < ?4))
              AND (json_extract(value_json, '$.conversation_id')=?5
@@ -1364,6 +1719,25 @@ impl Store {
                 params![scope_id, like_pat, lim],
             ),
         ))
+    }
+
+    /// Recent event summaries in transcript order. Read one bounded slice in a
+    /// single WAL snapshot, even if retention has moved the earliest sequence.
+    /// Keep large attachment, tool result and stream payloads out of the projection.
+    pub fn recent_event_previews(&self, scope: &str, limit: usize) -> Result<Vec<(i64, String, String)>, StoreError> {
+        self.with_read_conn(|conn| {
+            let mut rows = query_vec(conn,
+                "SELECT seq, kind, CASE
+                    WHEN json_type(payload_json, '$.text') = 'text' THEN substr(json_extract(payload_json, '$.text'), 1, 81)
+                    WHEN json_type(payload_json, '$.content') = 'text' THEN substr(json_extract(payload_json, '$.content'), 1, 81)
+                    ELSE '' END
+                 FROM events WHERE scope = ?1 ORDER BY seq DESC LIMIT ?2",
+                params![scope, limit.min(50) as i64],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            rows.reverse();
+            Ok(rows)
+        })
     }
 
     /// Read an ordered slice of transcript events starting at `from_seq` (inclusive).
@@ -1634,25 +2008,19 @@ impl Store {
     }
 
     fn set_product_setting(&self, name: &str, value: Value) -> Result<(), StoreError> {
-        let key = format!("product_setting:{name}");
-        let prev_rev = self.get_kv(&key)?.and_then(|v| v.get("revision").and_then(Value::as_u64)).unwrap_or(0);
-        let entry = serde_json::json!({
-            "__nola_setting": true, "key": name, "value": value,
-            "revision": prev_rev + 1, "deleted": false, "updated_at_ms": now_ms(),
-        });
-        self.set_kv(&key, &entry)
+        self.with_write_tx(|tx| tx.set_product_setting(name, value))
     }
 
     /// Read the user-configured global auto-compaction trigger percentage (`50..=92`).
     pub fn get_auto_compact_percent(&self) -> Option<u8> {
-        let inner = self.get_product_setting("assistant.auto_compact_trigger_percent")?;
-        Some(parse_setting_u64(&inner, false)?.clamp(50, 92) as u8)
+        let raw = read_setting_record(COMPACT_SETTING, |key| self.get_kv(key)).ok()??;
+        compaction_setting_percent(COMPACT_SETTING, unwrap_product_setting_value(&raw)?).ok()
     }
 
     /// Persist the global auto-compaction trigger percentage (`50..=92`).
     pub fn set_auto_compact_percent(&self, percent: u8) -> Result<u8, StoreError> {
-        let clamped = percent.clamp(50, 92);
-        self.set_product_setting("assistant.auto_compact_trigger_percent", Value::from(clamped))?;
+        let clamped = nola_types::effective_auto_compact_percent(u64::from(percent));
+        self.set_product_setting(COMPACT_SETTING, Value::from(clamped))?;
         Ok(clamped)
     }
 
@@ -1745,29 +2113,28 @@ impl Store {
 
     /// Read the user-configured auto-archive threshold in days (`0` = disabled, default `7`, `0..=365`).
     pub fn get_conversation_auto_archive_days(&self) -> u16 {
-        self.get_product_setting("conversations.auto_archive_days")
-            .and_then(|v| parse_setting_u64(&v, true))
-            .map(|v| v.min(365) as u16)
-            .unwrap_or(7)
+        self.get_product_setting(organization::ARCHIVE_DAYS)
+            .and_then(|v| organization::archive_days(&v))
+            .unwrap_or(organization::DEFAULT_ARCHIVE_DAYS)
     }
 
     /// Persist the auto-archive threshold in days (`0` = disabled, `0..=365`).
     pub fn set_conversation_auto_archive_days(&self, days: u16) -> Result<u16, StoreError> {
-        let clamped = days.min(365);
-        self.set_product_setting("conversations.auto_archive_days", Value::from(clamped))?;
+        let clamped = days.min(organization::MAX_ARCHIVE_DAYS);
+        self.set_product_setting(organization::ARCHIVE_DAYS, Value::from(clamped))?;
         Ok(clamped)
     }
 
     /// Read whether conversations should be grouped by workspace in the sidebar (default `true`).
     pub fn get_group_conversations_by_workspace(&self) -> bool {
-        self.get_product_setting("conversations.group_by_workspace")
+        self.get_product_setting(organization::GROUP_WORKSPACES)
             .and_then(|v| v.as_bool())
             .unwrap_or(true)
     }
 
     /// Persist whether conversations should be grouped by workspace in the sidebar.
     pub fn set_group_conversations_by_workspace(&self, enabled: bool) -> Result<bool, StoreError> {
-        self.set_product_setting("conversations.group_by_workspace", Value::from(enabled))?;
+        self.set_product_setting(organization::GROUP_WORKSPACES, Value::from(enabled))?;
         Ok(enabled)
     }
 
@@ -1894,15 +2261,25 @@ impl Store {
         )
     }
 
+    /// Polling requires identifiers only. Do not deserialize past job payloads,
+    /// summaries, and artifacts for every live worker heartbeat.
+    pub fn pending_worker_cancellations(
+        &self, node_id: &str, token_id: &str, now_ms: i64,
+    ) -> Result<Vec<String>, StoreError> {
+        self.with_read_conn(|conn| query_vec(conn,
+            "SELECT id FROM module_records WHERE kind='verify_job' AND json_valid(json)
+             AND json_extract(json,'$.cancel_requested') = 1
+             AND json_extract(json,'$.lease_expires_at_ms') > ?1
+             AND json_extract(json,'$.claimed_by_node_id') = ?2
+             AND coalesce(json_extract(json,'$.claimed_token_id'), ?3) = ?3
+             AND json_extract(json,'$.status') IN ('running','cancelled')
+             ORDER BY updated_at_ms DESC, id",
+            params![now_ms, node_id, token_id], |row| row.get(0)))
+    }
+
     pub fn list_module_records_matching<T: DeserializeOwned>(&self, kind: &str, path: &str, owners: &[&str]) -> Result<Vec<T>, StoreError> {
         if owners.is_empty() { return Ok(Vec::new()); }
-        let rows = self.read_vec(
-            "SELECT id, json FROM module_records WHERE kind = ?1
-             AND CASE WHEN json_valid(json) THEN json_extract(json, ?2) END IN (SELECT value FROM json_each(?3))
-             ORDER BY updated_at_ms DESC",
-            params![kind, path, serde_json::to_string(owners)?], row_to_string_pair,
-        )?;
-        Ok(decode_module_records(kind, rows))
+        self.with_read_conn(|conn| list_module_records_matching_conn(conn, kind, path, owners))
     }
 
     pub fn list_module_records<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<T>, StoreError> {
@@ -2436,6 +2813,72 @@ fn cosine_similarity_le_blob(query_norm: &[f32], blob: &[u8]) -> f32 {
     }
     let denom = b_sq.sqrt();
     if denom <= 1e-6 { 0.0 } else { (dot / denom).clamp(-1.0, 1.0) }
+}
+
+pub const COMPACT_SETTING: &str = "assistant.auto_compact_trigger_percent";
+pub const MOBILE_CHAT_SETTING: &str = "chat.preferences";
+
+pub fn setting_storage_key(key: &str) -> &str {
+    if key == MOBILE_CHAT_SETTING { COMPACT_SETTING } else { key }
+}
+
+/// Nola 2.0 shipped both the mobile chat preference object and the desktop
+/// percentage. Read the original mobile record when no Core record exists.
+/// Keep its bytes untouched and its revision when the user next saves.
+pub fn read_setting_record(
+    key: &str, mut read: impl FnMut(&str) -> Result<Option<Value>, StoreError>,
+) -> Result<Option<Value>, StoreError> {
+    let canonical = setting_storage_key(key);
+    let current = read(&format!("product_setting:{canonical}"))?;
+    if canonical != COMPACT_SETTING { return Ok(current); }
+    let (raw, source) = match current {
+        Some(raw) if key == canonical => return Ok(Some(raw)),
+        Some(raw) => (raw, canonical),
+        None => match read(&format!("product_setting:{MOBILE_CHAT_SETTING}"))? {
+            Some(raw) => (raw, MOBILE_CHAT_SETTING),
+            None => return Ok(None),
+        }
+    };
+    if raw["__nola_setting"] == true && raw["deleted"] == true { return Ok(Some(raw)); }
+    let stored = unwrap_product_setting_value(&raw)
+        .ok_or_else(|| StoreError::Other("invalid stored auto-compaction preference".into()))?;
+    let pct = compaction_setting_percent(source, stored).map_err(StoreError::Other)?;
+    let value = if key == MOBILE_CHAT_SETTING {
+        serde_json::json!({"schemaVersion":1, "autoCompactTriggerPercent":pct})
+    } else { Value::from(pct) };
+    Ok(Some(serde_json::json!({
+        "__nola_setting":true,"key":key,"value":value,"value_json":value.to_string(),
+        "revision":product_setting_revision(Some(&raw)), "updated_at_ms":raw["updated_at_ms"].as_i64().unwrap_or(0)
+    })))
+}
+
+pub fn compaction_setting_percent(key: &str, value: &Value) -> Result<u8, String> {
+    let percent = if key == MOBILE_CHAT_SETTING {
+        if value["schemaVersion"] != 1 {
+            return Err("unsupported chat preferences schema".into());
+        }
+        // The published mobile controls accepted up to 95%. The execution
+        // budget always caps this at 92% to reserve room for output.
+        value["autoCompactTriggerPercent"].as_u64()
+            .filter(|p| (nola_types::AUTO_COMPACT_MIN_PERCENT as u64..=95).contains(p))
+    } else {
+        parse_setting_u64(unwrap_product_setting_value(value).unwrap_or(value), false)
+    };
+    percent.map(nola_types::effective_auto_compact_percent)
+        .ok_or_else(|| "invalid auto-compaction percentage".into())
+}
+
+pub fn product_setting_revision(raw: Option<&Value>) -> u64 {
+    match raw {
+        Some(v) if v["__nola_setting"] == true => v["revision"].as_u64().unwrap_or(0),
+        Some(_) => 1,
+        None => 0,
+    }
+}
+
+pub fn next_product_setting_revision(raw: Option<&Value>) -> Result<u64, StoreError> {
+    product_setting_revision(raw).checked_add(1).filter(|r| *r <= i64::MAX as u64)
+        .ok_or_else(|| StoreError::Conflict("setting revision exhausted".into()))
 }
 
 /// Unwrap a `product_setting:*` JSON value from either:

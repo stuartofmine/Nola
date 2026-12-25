@@ -60,7 +60,7 @@ pub fn owner_chain(
                 "Conversation access lineage contains a cycle".into(),
             ));
         }
-        if get(&format!("conversation_tombstone:{owner}"))?.is_some() {
+        if crate::db::conversation_deleted_in(get, &owner)? {
             return Err(StoreError::Other("Conversation access owner was deleted".into()));
         }
         result.push(owner.clone());

@@ -129,27 +129,46 @@ class SseClient @Inject constructor(private val httpClient: HttpClient) {
 
     private suspend fun collectSseResponse(response: HttpResponse, mobileCryptoToken: String?, emitEvent: suspend (SseEvent) -> Unit) {
         if (response.status.value !in 200..299) throw SseStatusException(response.status.value)
-        val channel = response.bodyAsChannel(); val dataLines = mutableListOf<String>()
+        val channel = response.bodyAsChannel()
+        var frame = StringBuilder()
+        var hasData = false
+        var frameBytes = 0
         suspend fun flushFrame(): Boolean {
-            val payload = sseFramePayload(dataLines) ?: return false
-            dataLines.clear()
+            if (!hasData) return false
+            val payload = frame.toString().trim()
+            if (frame.capacity() > 64 * 1024) frame = StringBuilder() else frame.clear()
+            hasData = false
+            frameBytes = 0
+            if (payload.isEmpty()) return false
             if (payload == "[DONE]") return true
             decodeAndEmit(payload, mobileCryptoToken, "SSE", emitEvent)
             return false
         }
+        var first = true
         while (!channel.isClosedForRead) {
-            val line = channel.readUTF8Line() ?: break
-            if (line.isEmpty()) { if (flushFrame()) break } else sseDataLineValue(line)?.let(dataLines::add)
+            val raw = channel.readUTF8Line(MAX_SSE_BYTES) ?: break
+            val line = if (first) raw.removePrefix("\uFEFF") else raw
+            first = false
+            if (line.isEmpty()) {
+                if (flushFrame()) return
+                continue
+            }
+            val value = sseDataLineValue(line) ?: continue
+            frameBytes += value.toByteArray(Charsets.UTF_8).size + if (hasData) 1 else 0
+            if (frameBytes > MAX_SSE_BYTES) throw SseStatusException(413)
+            if (hasData) frame.append('\n')
+            frame.append(value)
+            hasData = true
         }
-        if (dataLines.isNotEmpty()) flushFrame()
+        if (hasData) flushFrame()
     }
 }
 
+// Matches nola_llm::MAX_SSE_LINE_BYTES for non-Core transports.
+private const val MAX_SSE_BYTES = 16 * 1024 * 1024
+
 internal fun sseDataLineValue(line: String): String? =
     if (!line.startsWith("data:")) null else line.substringAfter("data:").let { if (it.startsWith(" ")) it.drop(1) else it }
-
-internal fun sseFramePayload(dataLines: List<String>): String? =
-    dataLines.takeIf { it.isNotEmpty() }?.joinToString("\n")?.trim()?.ifEmpty { null }
 
 internal fun decodeSsePayload(payload: String, mobileCryptoToken: String?, json: Json = NolaJson.Lenient): SseEvent? {
     if (payload == "[DONE]") return null

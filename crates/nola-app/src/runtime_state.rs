@@ -17,36 +17,27 @@ use serde_json::{json, Value};
 
 use crate::web_api::session_meta_key;
 
-fn session_id_variants(id: &str) -> Vec<String> {
-    let mut variants = vec![id.to_owned()];
-    for variant in [id.to_ascii_lowercase(), id.to_ascii_uppercase()] {
-        if !variants.contains(&variant) { variants.push(variant); }
-    }
-    variants
-}
-
 /// Native UUID casing varies. Inspect each distinct candidate once within
 /// the same WAL snapshot, including the Bot binding used to resolve shadows.
 pub(crate) fn get_session_case_insensitive(
     store: &Store, id: &str,
 ) -> Result<Option<nola_types::Session>, nola_store::StoreError> {
-    store.with_read_snapshot(|view| {
-        let mut candidates = Vec::new();
-        for key in session_id_variants(id) {
-            if let Some(session) = view.get_session(&key)? {
-                candidates.push(session);
+    store.with_read_snapshot(|view| session_in_snapshot(view, id))
+}
+
+pub(crate) fn session_in_snapshot(
+    view: &nola_store::db::StoreSnapshot<'_>, id: &str,
+) -> Result<Option<nola_types::Session>, nola_store::StoreError> {
+    let mut candidates = view.session_candidates(id)?;
+    if candidates.len() > 1 {
+        for i in 0..candidates.len() {
+            if crate::bot_conversation::binding_id(&|k| view.get_kv(k), &candidates[i].id)?.is_some() {
+                return Ok(Some(candidates.swap_remove(i)));
             }
         }
-        if candidates.len() > 1 {
-            for i in 0..candidates.len() {
-                if crate::bot_conversation::binding_id(&|k| view.get_kv(k), &candidates[i].id)?.is_some() {
-                    return Ok(Some(candidates.swap_remove(i)));
-                }
-            }
-            candidates.sort_by_key(|s| std::cmp::Reverse(s.updated_at_ms));
-        }
-        Ok(candidates.into_iter().next())
-    })
+        candidates.sort_by_key(|s| std::cmp::Reverse(s.updated_at_ms));
+    }
+    Ok(candidates.into_iter().next())
 }
 
 pub(crate) fn resolve_canonical_session_id(store: &Store, id: &str) -> String {
@@ -90,10 +81,7 @@ pub(crate) fn permission_profile_for_turn(
     let conversation_id = conversation_id_owned.as_str();
     let key = session_meta_key(conversation_id);
     store.with_write_tx(|tx| {
-        if tx
-            .get_kv(&format!("conversation_tombstone:{conversation_id}"))?
-            .is_some()
-        {
+        if tx.conversation_deleted(conversation_id)? {
             return Err(nola_store::StoreError::Other("conversation_deleted".into()));
         }
         if let Some(profile) = stored_permission(&|key| tx.get_kv(key), conversation_id)? {
@@ -121,10 +109,7 @@ pub(crate) fn override_permission_profile_for_turn(
     let conversation_id = conversation_id_owned.as_str();
     let key = session_meta_key(conversation_id);
     store.with_write_tx(|tx| {
-        if tx
-            .get_kv(&format!("conversation_tombstone:{conversation_id}"))?
-            .is_some()
-        {
+        if tx.conversation_deleted(conversation_id)? {
             return Err(nola_store::StoreError::Other("conversation_deleted".into()));
         }
         let mut meta = tx.get_kv(&key)?.unwrap_or_else(|| json!({}));
@@ -153,7 +138,7 @@ pub fn load_conversation_control_state(
         })
 }
 
-fn read_control(
+pub(crate) fn read_control(
     store: &nola_store::db::StoreSnapshot<'_>,
     conversation_id: &str,
 ) -> Result<ConversationControlState, nola_store::StoreError> {
@@ -234,31 +219,197 @@ pub(crate) fn task_detail(task: &Value, status: &str, limit: usize) -> Option<St
         .map(|text| text.chars().take(limit).collect())
 }
 
-/// Load background subagent task summaries for `conversation_id` from SQLite `durable_task`
-/// records matching `parent_session_id == conversation_id`, sorted with running tasks first
-/// and then most-recent `updated_at_ms` descending.
+/// Durable rows are newest first. The same identity may have an older
+/// subagent entry and a newer runtime entry; a completed task must not
+/// become active just because an old snapshot happened to be running.
+fn conversation_task_records(
+    view: &nola_store::db::StoreSnapshot<'_>,
+    owner: &str,
+) -> Result<Vec<(Value, i64)>, nola_store::StoreError> {
+    let mut rows = view.task_records(&["runtime_task", "subagent_task", "durable_task"], &[owner])?;
+    let mut seen = std::collections::HashSet::with_capacity(rows.len());
+    rows.retain(|(row, _)| row.str_non_empty(&["task_id", "id"]).is_some_and(|id| seen.insert(id.to_owned())));
+    Ok(rows)
+}
+
+fn collaboration_summaries(
+    view: &nola_store::db::StoreSnapshot<'_>,
+    owner: &str,
+) -> Result<Vec<BackgroundTaskSummary>, nola_store::StoreError> {
+    let mut tasks = crate::verify_runtime::background_tasks(view, owner)?;
+    tasks.extend(crate::orchestrator::background_task_summaries(view, owner)?);
+    Ok(tasks)
+}
+
+fn task_state(task: &Value) -> String {
+    let value = task.str_non_empty(&["status", "state"]).unwrap_or("queued");
+    value.trim().to_ascii_lowercase()
+}
+
+fn task_is_terminal(status: &str) -> bool {
+    matches!(status, "completed" | "succeeded" | "done" | "failed" | "interrupted" | "cancelled"
+        | "timed_out" | "canceled" | "stopped" | "sealed")
+}
+
+/// Load the latest background summaries for one session, running first.
 pub fn load_conversation_background_tasks(
     store: &Store,
     conversation_id: &str,
 ) -> Vec<BackgroundTaskSummary> {
-    let conversation_id_owned = resolve_canonical_session_id(store, conversation_id);
-    let conversation_id = conversation_id_owned.as_str();
-    if store.get_session(conversation_id).ok().flatten().is_none() {
-        return Vec::new();
-    }
-    let Ok(records) = store.list_module_records_matching::<Value>(
-        "durable_task",
-        "$.parent_session_id",
-        &[conversation_id],
-    ) else {
-        return Vec::new();
-    };
-    let mut tasks = Vec::new();
-    for rec in records {
-        let parent = rec.str_or(&["parent_session_id"], "");
-        if parent != conversation_id {
-            continue;
+    try_load_conversation_background_tasks(store, conversation_id).unwrap_or_default()
+}
+
+pub(crate) fn try_load_conversation_background_tasks(
+    store: &Store, conversation_id: &str,
+) -> Result<Vec<BackgroundTaskSummary>, nola_store::StoreError> {
+    store.with_read_snapshot(|view| {
+        let Some(owner) = session_in_snapshot(view, conversation_id)? else { return Ok(Vec::new()); };
+        background_tasks_in_snapshot(view, &owner.id)
+    })
+}
+
+/// Compact inspector read for native and paired clients. The whole result
+/// comes from one WAL snapshot and the wire id retains the caller's casing.
+pub(crate) fn inspector_projection(
+    store: &Store, wire_id: &str, include_tasks: bool,
+) -> Result<Value, nola_store::StoreError> {
+    store.with_read_snapshot(|view| {
+        let session = session_in_snapshot(view, wire_id)?;
+        let owner = session.as_ref().map_or(wire_id, |s| s.id.as_str());
+        let checklist = nola_engine::planning::session_todos_snapshot(view, owner)?;
+        let goals = crate::conversation_goals::snapshot(view, owner)?;
+        let mut result = json!({
+            "conversation_id":wire_id,
+            "goal_projection":goals.projection,
+            "plan":checklist.progress(wire_id),
+        });
+        if include_tasks {
+            result["task_projection"] = task_projection_in_snapshot(view, wire_id, owner)?;
         }
+        Ok(result)
+    })
+}
+
+pub(crate) fn task_projection_in_snapshot(
+    view: &nola_store::db::StoreSnapshot<'_>, conv_id: &str, core_session_id: &str,
+) -> Result<Value, nola_store::StoreError> {
+    let saved = view.get_kv(&format!("session_projection:{core_session_id}"))?;
+    let mut projection = project_tasks(view, conv_id, core_session_id, saved.as_ref())?;
+    // Inspection includes verification and orchestration reports. These are
+    // display rows only. Never manufacture an actionable parent-turn ID.
+    for item in collaboration_summaries(view, core_session_id)? {
+        if projection["tasks"].get(&item.id).is_some() { continue; }
+        let revision = projection["revision"].as_i64().unwrap_or(0).max(item.updated_at_ms);
+        projection["revision"] = json!(revision);
+        if let Some(order) = projection["order"].as_array_mut() { order.push(json!(item.id)); }
+        projection["tasks"][&item.id] = json!({
+            "id":item.id, "owner_session_id":conv_id, "kind":"agent", "state":item.status,
+            "title":item.title, "expert_name":item.role, "current_step":item.summary,
+            "active_tool":item.active_tool.filter(|_| !task_is_terminal(&item.status)),
+            "steps":item.steps, "worktree_path":item.worktree_path, "branch":item.branch,
+            "execution_backend":item.execution_backend, "resolved_model":item.resolved_model,
+            "reasoning_effort":item.reasoning_effort,
+            "lineage":{"parent_task_id":item.parent_task_id,"child_session_id":item.child_session_id}
+        });
+    }
+    Ok(projection)
+}
+
+pub(crate) fn project_tasks(
+    view: &nola_store::db::StoreSnapshot<'_>, conv_id: &str, core_session_id: &str, saved: Option<&Value>,
+) -> Result<Value, nola_store::StoreError> {
+    let mut raw_tasks = conversation_task_records(view, core_session_id)?;
+    let revision = raw_tasks.first().map_or(0, |(_, at)| (*at).max(0));
+    raw_tasks.sort_by(|(a, _), (b, _)| {
+        let created = |v: &Value| v.i64_any(&["created_at_ms", "started_at_ms"]).unwrap_or(0);
+        created(a).cmp(&created(b)).then_with(|| a.str_any(&["task_id", "id"]).cmp(&b.str_any(&["task_id", "id"])))
+    });
+    // Keep projection-only tasks and guidance from v2 snapshots, but let
+    // newer durable task rows replace stale state, progress and tool badges.
+    let previous = saved.and_then(|p| p.get("task_projection"));
+    let mut proj_tasks = previous.and_then(|p| p["tasks"].as_object()).cloned().unwrap_or_default();
+    proj_tasks.retain(|id, task| {
+        if task["id"] != id.as_str() || !task.str_non_empty(&["owner_session_id"]).is_some_and(|owner|
+            nola_types::same_session_id(owner, conv_id) || nola_types::same_session_id(owner, core_session_id)) {
+            return false;
+        }
+        task["owner_session_id"] = json!(conv_id);
+        true
+    });
+    let mut ordered = std::collections::HashSet::new();
+    let mut proj_order: Vec<Value> = previous.and_then(|p| p["order"].as_array()).into_iter().flatten()
+        .filter_map(Value::as_str).filter(|id| proj_tasks.contains_key(*id) && ordered.insert(id.to_string()))
+        .map(|id| json!(id)).collect();
+    let revision = revision.max(previous.and_then(|p| p["revision"].as_i64()).unwrap_or(0));
+    for (task, _) in raw_tasks {
+        let tid = task.str_non_empty(&["task_id", "id"]).unwrap_or_default().to_string();
+        let state_str = task_state(&task);
+        let prior = proj_tasks.get(&tid);
+        let prior_field = |key: &str| prior.and_then(|item| item.get(key));
+        let title_str = task.str_non_empty(&["title", "expert_name", "role"])
+            .or_else(|| prior_field("title").and_then(Value::as_str)).unwrap_or_default();
+        let current_step = task_detail(&task, &state_str, 180);
+        let lineage = prior_field("lineage");
+        let parent_task_id = task.get("parent_task_id").or_else(|| task.pointer("/lineage/parent_task_id"))
+            .or_else(|| lineage.and_then(|v| v.get("parent_task_id")));
+        let child_session_id = task.get("child_session_id").or_else(|| task.pointer("/lineage/child_session_id"))
+            .or_else(|| lineage.and_then(|v| v.get("child_session_id"))).or_else(|| task.get("session_id"));
+        let turn = task.str_non_empty(&["owner_turn_id", "parent_run_id"])
+            .or_else(|| prior_field("owner_turn_id").and_then(Value::as_str)).unwrap_or_default();
+        let handle = json!({
+            "id": tid, "owner_session_id": conv_id,
+            "owner_turn_id": turn,
+            "kind": task.str_non_empty(&["kind"]).or_else(|| prior_field("kind").and_then(Value::as_str)).unwrap_or("agent"),
+            "state": state_str, "title": title_str,
+            "expert_id": task.get("expert_id").cloned().unwrap_or(Value::Null),
+            "expert_name": task.get("expert_name").or_else(|| task.get("role")).cloned().unwrap_or(Value::Null),
+            "execution_backend": task.get("execution_backend").cloned().unwrap_or(Value::Null),
+            "resolved_model": task.get("resolved_model").or_else(|| task.get("model")).cloned().unwrap_or(Value::Null),
+            "reasoning_effort": task.get("reasoning_effort").cloned().unwrap_or(Value::Null),
+            "progress": task.get("progress").filter(|value| value.is_number()).cloned().unwrap_or(Value::Null), "current_step": current_step,
+            "active_tool": task.get("active_tool").filter(|_| !task_is_terminal(&state_str)),
+            "steps": task.u64_any(&["steps"]).or_else(|| prior_field("steps").and_then(Value::as_u64)).unwrap_or(0),
+            "worktree_path": task.get("worktree_path").cloned().unwrap_or(Value::Null),
+            "branch": task.get("branch").cloned().unwrap_or(Value::Null),
+            "cancel_requested": task.bool_any(&["cancel_requested"]).unwrap_or(false), "lineage": { "parent_task_id": parent_task_id,
+            "child_session_id": child_session_id }
+        });
+        if ordered.insert(tid.clone()) { proj_order.push(json!(tid)); }
+        if let Some(existing) = proj_tasks.get_mut(&tid).and_then(Value::as_object_mut) {
+            for (key, value) in handle.as_object().into_iter().flatten() {
+                if !value.is_null() || matches!(key.as_str(), "progress" | "active_tool" | "current_step")
+                    || !existing.contains_key(key) {
+                    existing.insert(key.clone(), value.clone());
+                }
+            }
+        } else {
+            proj_tasks.insert(tid, handle);
+        }
+    }
+    for id in proj_tasks.keys() {
+        if !ordered.contains(id) { proj_order.push(json!(id)); }
+    }
+    let mut guidance = previous.and_then(|p| p["guidance"].as_object()).cloned().unwrap_or_default();
+    guidance.retain(|id, queue| {
+        let Some(task) = proj_tasks.get(id) else { return false };
+        let turn = task.str_non_empty(&["owner_turn_id"]);
+        queue["pending"].as_array().into_iter().flatten().all(|message| {
+            message.str_non_empty(&["parent_session_id"]).is_none_or(|session|
+                nola_types::same_session_id(session, conv_id) || nola_types::same_session_id(session, core_session_id))
+                && turn.is_none_or(|turn| message["parent_turn_id"] == turn)
+        })
+    });
+    Ok(json!({
+        "revision": revision, "tasks": proj_tasks, "guidance": guidance, "order": proj_order
+    }))
+}
+
+fn background_tasks_in_snapshot(
+    view: &nola_store::db::StoreSnapshot<'_>, conversation_id: &str,
+) -> Result<Vec<BackgroundTaskSummary>, nola_store::StoreError> {
+    let records = conversation_task_records(view, conversation_id)?;
+    let mut tasks = Vec::with_capacity(records.len());
+    for (rec, stored_at) in records {
         let Some(id) = rec
             .str_non_empty(&["task_id", "id"])
             .map(ToString::to_string)
@@ -270,21 +421,23 @@ pub fn load_conversation_background_tasks(
             .unwrap_or("subagent")
             .to_string();
         let title = rec
-            .str_non_empty(&["role", "title"])
+            .str_non_empty(&["title", "expert_name", "role"])
             .map(ToString::to_string)
             .unwrap_or_else(|| id.clone());
-        let status = rec
-            .str_or(&["status"], "running")
-            .trim()
-            .to_ascii_lowercase();
+        let status = task_state(&rec);
         let summary = task_detail(&rec, &status, 240);
-        let active_tool = rec.str_non_empty(&["active_tool"]).map(ToString::to_string);
+        let active_tool = rec.str_non_empty(&["active_tool"]).filter(|_| !task_is_terminal(&status))
+            .map(ToString::to_string);
         let steps = rec.u64_any(&["steps"]).unwrap_or(0) as u32;
         let parent_task_id = rec
             .str_non_empty(&["parent_task_id"])
+            .or_else(|| rec["lineage"].str_non_empty(&["parent_task_id"]))
             .map(ToString::to_string);
         let child_session_id = rec
-            .str_non_empty(&["session_id", "child_session_id"])
+            .str_non_empty(&["child_session_id"])
+            .or_else(|| rec["lineage"].str_non_empty(&["child_session_id"]))
+            .or_else(|| rec.str_non_empty(&["session_id"]))
+            .filter(|id| !nola_types::same_session_id(id, conversation_id))
             .map(ToString::to_string);
         let worktree_path = rec
             .str_non_empty(&["worktree_path"])
@@ -316,7 +469,7 @@ pub fn load_conversation_background_tasks(
             .map(ToString::to_string);
         let updated_at_ms = rec
             .i64_any(&["updated_at_ms", "ended_at_ms", "started_at_ms"])
-            .unwrap_or(0);
+            .unwrap_or(stored_at);
         tasks.push(BackgroundTaskSummary {
             id,
             title,
@@ -336,11 +489,7 @@ pub fn load_conversation_background_tasks(
             updated_at_ms,
         });
     }
-    tasks.extend(crate::verify_runtime::background_tasks(store, conversation_id));
-    tasks.extend(crate::orchestrator::list_background_task_summaries(
-        store,
-        conversation_id,
-    ));
+    tasks.extend(collaboration_summaries(view, conversation_id)?);
     tasks.sort_by(|a, b| {
         let a_running = a.status == "running";
         let b_running = b.status == "running";
@@ -349,7 +498,59 @@ pub fn load_conversation_background_tasks(
             .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
             .then_with(|| a.id.cmp(&b.id))
     });
-    tasks
+    let mut identities = std::collections::HashSet::with_capacity(tasks.len());
+    tasks.retain(|task| identities.insert((task.kind.clone(), task.id.clone())));
+    Ok(tasks)
+}
+
+/// A read-only list includes checklists and background work. Actionable
+/// task handles retain their separate v2 ownership and parent-run checks.
+pub(crate) struct ConversationTaskList {
+    pub cursor: i64,
+    pub tasks: Vec<Value>,
+    pub todos: Value,
+}
+
+/// Bind the event cursor, all worker sources and todos to one WAL snapshot.
+/// A reconnect can send this complete projection without replaying the history.
+pub(crate) fn conversation_task_list(
+    store: &Store, conversation_id: &str,
+) -> Result<ConversationTaskList, nola_store::StoreError> {
+    let (cursor, background, todos) = store.with_read_snapshot(|view| {
+        let session = session_in_snapshot(view, conversation_id)?;
+        let owner = session.as_ref().map_or(conversation_id, |s| s.id.as_str());
+        let cursor = view.latest_event_sequence(owner)?;
+        let background = if session.is_some() { background_tasks_in_snapshot(view, owner)? } else { Vec::new() };
+        let todos = nola_engine::planning::session_todos_snapshot(view, owner)?.raw;
+        Ok((cursor, background, todos))
+    })?;
+    let mut tasks: Vec<Value> = background.into_iter()
+        .map(|task| {
+            json!({
+                "id": task.id,
+                "title": task.title,
+                "role": task.role,
+                "agent": task.role,
+                "status": task.status,
+                "summary": task.summary.unwrap_or_default(),
+                "kind": task.kind,
+                "active_tool": task.active_tool,
+                "steps": task.steps,
+                "parent_task_id": task.parent_task_id,
+                "child_session_id": task.child_session_id,
+                "worktree_path": task.worktree_path,
+                "branch": task.branch,
+                "execution_backend": task.execution_backend,
+                "resolved_model": task.resolved_model,
+                "reasoning_effort": task.reasoning_effort,
+                "updated_at_ms": task.updated_at_ms
+            })
+        })
+        .collect();
+    tasks.extend(nola_engine::planning::session_todo_items(&todos).into_iter().map(|todo| json!({
+        "id": todo.id, "title": todo.title, "status": todo.status, "kind": "todo",
+    })));
+    Ok(ConversationTaskList { cursor, tasks, todos })
 }
 
 /// Produce a full `ConversationSnapshot` combining live in-memory execution state
@@ -389,6 +590,26 @@ pub(crate) fn patch_control_with_commit(
     patch: &Value,
     commit: impl FnOnce(&nola_store::StoreTx<'_>) -> Result<(), nola_store::StoreError>,
 ) -> Result<ConversationSnapshot, (&'static str, String)> {
+    let mut snapshot = commit_control(store, runtime, conversation_id, patch, commit, |id| runtime.snapshot(id))?;
+    snapshot.background_tasks = load_conversation_background_tasks(store, &snapshot.conversation_id);
+    Ok(snapshot)
+}
+
+/// Acknowledgement-only callers must not hydrate the live transcript or task history.
+pub(crate) fn patch_control_ack(
+    store: &Store, runtime: &ConversationRuntime, id: &str, patch: &Value,
+) -> Result<(), ControlError> {
+    commit_control(store, runtime, id, patch, |_| Ok(()), |_| ())
+}
+
+fn commit_control<T>(
+    store: &Store,
+    runtime: &ConversationRuntime,
+    conversation_id: &str,
+    patch: &Value,
+    commit: impl FnOnce(&nola_store::StoreTx<'_>) -> Result<(), nola_store::StoreError>,
+    project: impl FnOnce(&str) -> T,
+) -> Result<T, ControlError> {
     let conversation_id_owned = resolve_canonical_session_id(store, conversation_id);
     let conversation_id = conversation_id_owned.as_str();
     let field = |snake: &str, camel: &str| patch.get(snake).or_else(|| patch.get(camel));
@@ -438,13 +659,10 @@ pub(crate) fn patch_control_with_commit(
             .map(str::to_owned)
     });
     let _guard = conversation_commit_guard();
-    let exists = store
+    let state = store
         .with_write_tx(|tx| {
-            if tx
-                .get_kv(&format!("conversation_tombstone:{conversation_id}"))?
-                .is_some()
-            {
-                return Ok(false);
+            if tx.conversation_deleted(conversation_id)? {
+                return Ok(None);
             }
             let draft_key = session_draft_key(conversation_id);
             let mut draft = tx.get_kv(&draft_key)?.unwrap_or_else(|| json!({}));
@@ -533,24 +751,20 @@ pub(crate) fn patch_control_with_commit(
                 tx.update_session_model(conversation_id, next_model_id.as_deref())?;
             }
             commit(tx)?;
-            Ok(true)
+            read_control(&tx.snapshot(), conversation_id).map(Some)
         })
         .map_err(|error| ("storage_error", error.to_string()))?;
-    if !exists {
+    let Some(state) = state else {
         return Err((
             "conversation_not_found",
             "Conversation no longer exists".into(),
         ));
-    }
-    let state = load_conversation_control_state(store, conversation_id);
-    runtime.set_control_state(conversation_id, state.clone());
+    };
+    runtime.set_control_state(conversation_id, state);
     if permission == Some(PermissionProfile::AllowAll) {
         runtime.interactions().approve_all_pending(conversation_id);
     }
-    let mut snapshot = runtime.snapshot_with_control(conversation_id, state);
-    drop(_guard);
-    snapshot.background_tasks = load_conversation_background_tasks(store, conversation_id);
-    Ok(snapshot)
+    Ok(project(conversation_id))
 }
 
 type ControlError = (&'static str, String);
@@ -616,7 +830,7 @@ pub(crate) fn configure_with_settings(
     }
     let mut result = None;
     let mut failure = None;
-    let outcome = patch_control_with_commit(store, runtime, id, &patch, |tx| {
+    let outcome = commit_control(store, runtime, id, &patch, |tx| {
         let mut abort = |code: &'static str, message: String| {
             failure = Some((code, message));
             nola_store::StoreError::Other(code.into())
@@ -797,7 +1011,7 @@ pub(crate) fn configure_with_settings(
         }
         result = Some((session, revision));
         Ok(())
-    });
+    }, |_| ());
     if let Some(err) = failure {
         return Err(err);
     }
@@ -884,12 +1098,22 @@ pub fn delete_conversation_control_state(
     runtime: &ConversationRuntime,
     conversation_id: &str,
 ) -> Result<(), nola_store::StoreError> {
-    let _guard = conversation_commit_guard();
-    for key in session_id_variants(conversation_id) {
-        for owner in store.delete_session_tree(&key)? {
-            runtime.delete_conversation(&owner);
+    let owners = {
+        // Always take verification first. Waiting for a Git operation must not
+        // block unrelated conversation creation or control-state changes.
+        let _verification = crate::verify_runtime::verify_mutation_guard();
+        let _guard = conversation_commit_guard();
+        let owners = store.delete_conversation_tree(
+            conversation_id, crate::verify_runtime::retire_conversation_runs,
+        )?;
+        for owner in &owners {
+            runtime.delete_conversation(owner);
         }
-    }
+        owners
+    };
+    // Child processes can take time to exit. Never block unrelated control
+    // patches or conversation creation on their termination.
+    crate::external_pty::close_conversations(store, &owners);
     Ok(())
 }
 

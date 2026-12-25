@@ -56,11 +56,11 @@ struct MacWorkspaceNavigationActions {
     }
 
     func newConversation() {
-        navigate(to: .chat) {
+        navigate(to: .chat, then: {
             let previousID = model.selectedConversationID
             model.newConversation()
             if let createdID = model.selectedConversationID, createdID != previousID { focusNewConversation(createdID) }
-        }
+        })
     }
 
     func selectConversation(_ id: String) {
@@ -276,7 +276,14 @@ struct MacChatWorkspaceView: View {
     @State private var opensLibraryAfterPicker = false
     @State private var showsAgentRooms = false
     @State private var showsExternalTerminal = false
-    @State private var showsWorktreeFanout = false
+    private struct WorktreeRequest: Identifiable {
+        let id = UUID()
+        let conversationID: String?
+        let repository: URL
+    }
+    @State private var worktreeRequest: WorktreeRequest?
+    @State private var workerPanel: AppleVerifySession?
+    @State private var lastWorkerPanel: AppleVerifySession?
     @State private var selectingPickerExpertID: String?
     @State private var pendingPickerReintroduction: (agent: MacPersistentAgent, owner: String)?
     @State private var messageEditSession: MacMessageEditSession?
@@ -764,7 +771,7 @@ struct MacChatWorkspaceView: View {
         // Mounting loads the initial selection. Subsequent selections are
         // loaded by MacWorkspaceModel.selectedConversationID's observer;
         // keying this task by the same ID duplicated recovery/storage work.
-        .task {
+        .task { [model] in
             roomWorkspace.mainCommand = { [weak model] owner, command in
                 guard let model else { throw CancellationError() }
                 return try await model.expertRoomCommand(owner: owner, command: command)
@@ -966,15 +973,27 @@ struct MacChatWorkspaceView: View {
             }
         }
         .sheet(isPresented: $showsExpertManagement) { MacExpertDirectoryManagementView(workspace: roomWorkspace) }
-        .sheet(isPresented: $showsWorktreeFanout) {
+        .sheet(item: $workerPanel) { session in
+            MacVerifyWorkspace(session: session, chooseRepository: model.isSelectedConversationVisiblyRunning ? nil : {
+                guard workerSessionMatches(session) else { return nil }
+                return await model.chooseWorkspace()
+            })
+            .onChange(of: workerSessionMatches(session), initial: true) { _, current in
+                if !current { workerPanel = nil; lastWorkerPanel = nil }
+            }
+            .onChange(of: model.workspaceURL, initial: true) { _, url in
+                session.setRepository(url?.macRepositoryPath ?? "")
+            }
+        }
+        .sheet(item: $worktreeRequest) { request in
             MacWorktreeFanoutSheet(
-                parentConversationID: model.selectedConversationID,
-                repoRoot: model.workspaceURL?.path ?? FileManager.default.currentDirectoryPath,
+                parentConversationID: request.conversationID,
+                repoRoot: request.repository.path,
                 onOpenConversation: { cid in
                     model.reloadPersistentData()
                     navigationActions.selectConversation(cid)
                 },
-                onClose: { showsWorktreeFanout = false }
+                onClose: { worktreeRequest = nil }
             )
         }
         .sheet(isPresented: $showsAgentRooms, onDismiss: {
@@ -1045,6 +1064,9 @@ struct MacChatWorkspaceView: View {
             showsHeader: showsHeader, showsHeaderNavigation: false, participants: inspectorParticipants,
             expertHistory: AnyView(expertHistory), canReadLocalFiles: canReadLocalConversationFiles,
             inspectFile: openCodeReference,
+            openWorktrees: { repository in
+                worktreeRequest = WorktreeRequest(conversationID: model.selectedConversationID, repository: repository)
+            },
             openReview: { openWindow(value: MacWorkspaceReviewRoute(path: $0.path)) }
         )
     }
@@ -1196,7 +1218,7 @@ struct MacChatWorkspaceView: View {
         case .chat:
             conversationContent
         case .bots:
-            MacBotsCenterView(onOpenConversation: { convID in
+            MacBotsCenterView(port: model.modelApplication, onOpenConversation: { convID in
                 Task { @MainActor in
                     model.reloadPersistentData()
                     model.selectedConversationID = convID
@@ -1246,13 +1268,26 @@ struct MacChatWorkspaceView: View {
                         .padding(.top, 6)
                     }
                 }
+                if model.selectedWorkspaceSaveFailed {
+                    HStack(spacing: 10) {
+                        Label(String(localized: "mac.workspace.save_failed"), systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(MacDesignColor.warning)
+                        Spacer()
+                        Button(String(localized: "Retry")) { model.retryWorkspaceSave() }
+                            .buttonStyle(MacActionButtonStyle())
+                    }
+                    .font(.callout)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                    .accessibilityIdentifier("chat.workspace-save-failed")
+                }
                 if showsExternalTerminal, let cid = model.selectedConversationID, model.executionBackend.id != "nola" {
                     MacExternalTerminalPanel(
                         conversationID: cid,
                         backendID: model.executionBackend.id,
                         workspacePath: model.workspaceURL?.path,
                         onClose: { showsExternalTerminal = false }
-                    )
+                    ).id(cid + ":" + model.executionBackend.id)
                 } else {
                 MacConversationCanvas(model: model, composerFocused: $composerFocused,
                     composerFocusRequest: composerFocusRequest,
@@ -1364,8 +1399,8 @@ struct MacChatWorkspaceView: View {
                     selectedSection = .models
                 }
                 if selectedSection == .chat && inspectorColumnOpen {
+                    workerPanelButton
                     externalTerminalHeaderButton
-                    worktreeFanoutHeaderButton
                     searchConversationButton
                     headerPermissionModeMenu
                 }
@@ -1400,8 +1435,8 @@ struct MacChatWorkspaceView: View {
                     .overlay(alignment: .leading) { Rectangle().fill(MacDesignColor.hairline).frame(width: 1) }
                 } else {
                     HStack(spacing: 8) {
+                        workerPanelButton
                         externalTerminalHeaderButton
-                        worktreeFanoutHeaderButton
                         searchConversationButton
                         headerPermissionModeMenu
                         inspectorButtons(showsLabels: showsInspectorLabels)
@@ -1423,7 +1458,7 @@ struct MacChatWorkspaceView: View {
 
     private var headerPermissionModeMenu: some View {
         let state = model.selectedComposerState
-        return AppleConversationAccessMenu(toolsetRuntime: model.composerToolsetRuntime, owner: state.conversationID,
+        return AppleConversationAccessMenu(toolsetRuntime: model.modelApplication, owner: state.conversationID,
             showsToolsets: state.localToolsetsEnabled && !state.conversationID.isEmpty, toolsetsEnabled: !state.isRunning,
             ensureOwner: { nil }
         ) {
@@ -1451,6 +1486,40 @@ struct MacChatWorkspaceView: View {
         .disabled(state.permissionConfigurationState == .saving)
     }
 
+    private func workerSessionMatches(_ session: AppleVerifySession) -> Bool {
+        guard model.executionHost != .remote, model.selectedConversationID == session.owner,
+              case .ready(let info) = MacManagedNolaServer.shared.state else { return false }
+        return info.origin == session.client.baseURL && info.accessToken == session.client.token
+    }
+
+    @ViewBuilder
+    private var workerPanelButton: some View {
+        if model.executionHost != .remote, let id = model.selectedConversationID,
+           case .ready(let info) = MacManagedNolaServer.shared.state {
+            Button {
+                if let previous = lastWorkerPanel, workerSessionMatches(previous),
+                   previous.repository == (model.workspaceURL?.macRepositoryPath ?? "") {
+                    previous.edit()
+                    workerPanel = previous
+                } else {
+                    let session = AppleVerifySession(
+                        client: info.localClient, owner: id,
+                        repository: model.workspaceURL?.macRepositoryPath ?? ""
+                    )
+                    workerPanel = session
+                    lastWorkerPanel = session
+                }
+            } label: {
+                Image(systemName: "network").font(.system(size: 14, weight: .medium))
+                    .frame(width: 36, height: 36)
+            }
+            .macToolbarIcon()
+            .help(String(localized: "terminal.openVerifyPanel"))
+            .accessibilityLabel(String(localized: "terminal.openVerifyPanel"))
+            .accessibilityIdentifier("workspace.workerPanel")
+        }
+    }
+
     @ViewBuilder
     private var externalTerminalHeaderButton: some View {
         if model.executionBackend.id != "nola" {
@@ -1465,23 +1534,6 @@ struct MacChatWorkspaceView: View {
             .help(String(localized: "Toggle External CLI Terminal / PTY"))
             .accessibilityLabel(String(localized: "External CLI Terminal"))
             .accessibilityIdentifier("workspace.toggleExternalTerminal")
-        }
-    }
-
-    @ViewBuilder
-    private var worktreeFanoutHeaderButton: some View {
-        if model.executionHost == .local, model.workspaceURL != nil {
-            Button {
-                showsWorktreeFanout = true
-            } label: {
-                Image(systemName: "arrow.triangle.branch")
-                    .font(.system(size: 14, weight: .medium))
-                    .frame(width: 36, height: 36)
-            }
-            .macToolbarIcon(isActive: showsWorktreeFanout)
-            .help(String(localized: "Worktree Fanout"))
-            .accessibilityLabel(String(localized: "Worktree Fanout"))
-            .accessibilityIdentifier("workspace.worktreeFanout")
         }
     }
 
@@ -1551,14 +1603,14 @@ struct MacChatWorkspaceView: View {
     }
 
     private func sendPluginPromptToChat(_ prompt: String, newConversation: Bool) {
-        navigationActions.navigate(to: .chat) {
+        navigationActions.navigate(to: .chat, then: {
             if newConversation || model.selectedConversationID == nil { model.newConversation() }
             if let conversationID = model.selectedConversationID {
                 if !prompt.isEmpty { model.setDraft(prompt, conversationID: conversationID) }
                 focusComposer(in: conversationID)
             }
             activeOverlay = nil
-        }
+        })
     }
 
     private var workspaceSidebar: some View {

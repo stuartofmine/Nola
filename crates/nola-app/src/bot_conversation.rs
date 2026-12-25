@@ -20,8 +20,9 @@ pub(crate) fn binding_id(
             return Ok(Some(bot_id.to_owned()));
         }
     }
-    Ok(get(&format!("conv_settings:{id}"))?
-        .as_ref()
+    let settings = get(&format!("conv_settings:{id}"))?;
+    Ok(settings.as_ref()
+        .filter(|s| !s["executionHostBinding"].is_object())
         .and_then(bots::metadata_bot_id)
         .map(str::to_owned))
 }
@@ -67,7 +68,7 @@ pub(crate) fn recent_sessions(
 
 /// Never restore a deliberately cleared avatar or model from a stale alias.
 /// Missing records keep the historical display metadata of a deleted Bot.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct BotIdentity {
     pub id: Option<String>,
     pub name: Option<String>,
@@ -77,20 +78,40 @@ pub(crate) struct BotIdentity {
 }
 
 impl BotIdentity {
+    fn from_record(bot: BotRecord) -> Self {
+        let filled = |s: &String| !s.trim().is_empty();
+        Self {
+            id: Some(bot.id),
+            name: Some(bot.name),
+            color: bot.avatar_color.filter(filled),
+            image: bot.avatar_image.filter(filled),
+            model: bot.model_override.filter(filled),
+        }
+    }
+
     pub fn resolve(store: &Store, meta: &Value, settings: &Value) -> Self {
+        Self::resolve_with(meta, settings, |id| bots::get_bot(store, id).map(Self::from_record))
+    }
+
+    fn resolve_with(meta: &Value, settings: &Value, lookup: impl FnOnce(&str) -> Option<Self>) -> Self {
         let Some(id) = bots::metadata_bot_id(meta).or_else(|| bots::metadata_bot_id(settings))
         else {
             return Self::default();
         };
-        if let Some(bot) = bots::get_bot(store, id) {
-            let filled = |s: &String| !s.trim().is_empty();
-            Self {
-                id: Some(bot.id),
-                name: Some(bot.name),
-                color: bot.avatar_color.filter(filled),
-                image: bot.avatar_image.filter(filled),
-                model: bot.model_override.filter(filled),
-            }
+        // A paired host owns its Bot. Its receipt is a display snapshot only:
+        // a matching local id must never substitute a different Bot or its docs.
+        if bots::metadata_bot_id(meta).is_none() && settings["executionHostBinding"].is_object() {
+            let field = |keys: &[&str]| settings.str_non_empty(keys).map(str::to_owned);
+            return Self {
+                id: Some(id.to_owned()),
+                name: field(&["botName", "bot_name"]),
+                color: field(&["botAvatarColor", "bot_avatar_color"]),
+                image: field(&["botAvatarImage", "bot_avatar_image"]),
+                model: field(&["botModelOverride", "bot_model_override"]),
+            };
+        }
+        if let Some(identity) = lookup(id) {
+            identity
         } else {
             Self {
                 id: Some(id.to_owned()),
@@ -106,6 +127,23 @@ impl BotIdentity {
                 model: None,
             }
         }
+    }
+}
+
+/// Lives only for this directory request. Cache the current local identity,
+/// never the per-conversation fallback or a paired Host's display snapshot.
+#[derive(Default)]
+pub(crate) struct DirectoryBots(std::collections::HashMap<String, Option<BotIdentity>>);
+
+impl DirectoryBots {
+    pub fn settings(&mut self, store: &Store, meta: &Value, raw: Option<String>) -> Option<String> {
+        if matches!(raw.as_deref(), None | Some("{}")) && bots::metadata_bot_id(meta).is_none() {
+            return raw;
+        }
+        merge_settings(raw, |fields| BotIdentity::resolve_with(meta, fields, |id| {
+            self.0.entry(id.to_owned())
+                .or_insert_with(|| bots::get_bot(store, id).map(BotIdentity::from_record)).clone()
+        }))
     }
 }
 

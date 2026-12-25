@@ -624,6 +624,7 @@ pub fn compact_session_now(store: &Store, llm: Option<&LlmClient>, route: Option
 pub type SourceDeliveryCheck = fn(&Store, &str, &str, bool) -> Result<bool, StoreError>;
 
 pub struct AgentEngine {
+    runtime: Option<Arc<crate::runtime::ConversationRuntime>>,
     bot_context: Option<BotContextResolver>,
     check_source: Option<SourceDeliveryCheck>,
     atif: Option<Arc<crate::atif::AtifRecorder>>,
@@ -634,7 +635,11 @@ pub struct AgentEngine {
 
 impl AgentEngine {
     pub fn new(store: Store, registry: Arc<ToolRegistry>, caller: Arc<dyn ModelCaller>) -> Self {
-        Self { store, registry, caller, bot_context: None, check_source: None, atif: None }
+        Self { store, registry, caller, runtime: None, bot_context: None, check_source: None, atif: None }
+    }
+    pub fn with_conversation_runtime(mut self, runtime: Arc<crate::runtime::ConversationRuntime>) -> Self {
+        self.runtime = Some(runtime);
+        self
     }
     pub fn with_bot_context(mut self, resolve: BotContextResolver) -> Self { self.bot_context = Some(resolve); self }
     pub fn with_source_delivery_check(mut self, check: SourceDeliveryCheck) -> Self { self.check_source = Some(check); self }
@@ -701,6 +706,8 @@ impl AgentEngine {
         mut on_event: impl FnMut(AgentEvent), session_id: &str, run_id: Option<&str>, now: i64,
     ) -> Result<AgentRunResult, AgentError> {
         let session_id = session_id.to_owned();
+        let guidance = self.runtime.as_ref().filter(|_| cfg.json_schema.is_none())
+            .and_then(|rt| rt.attach_guidance(&self.store, &session_id, &cfg.cancel));
         let (dc, dr) = (Arc::clone(&self.caller), cfg.route.clone());
         let mut run_ctx = ctx.clone()
             .with_route_disclosure(move || dc.discloses_externally(&dr))
@@ -753,7 +760,7 @@ impl AgentEngine {
         }
 
         self.store.with_write_tx(|tx| {
-            if tx.get_kv(&format!("conversation_tombstone:{session_id}"))?.is_some() {
+            if tx.conversation_deleted(&session_id)? {
                 return Err(StoreError::Other("conversation_deleted".into()));
             }
             let existing = tx.get_session(&session_id)?;
@@ -899,6 +906,11 @@ impl AgentEngine {
                 break;
             }
             steps += 1;
+            if let Some(inbox) = &guidance {
+                for content in inbox.before_step(cfg.max_steps > 0 && steps >= cfg.max_steps) {
+                    history.push(HistoryMessage::User { content, media: Vec::new() });
+                }
+            }
 
             let tools = catalog.compile_preserving_prefix_order(&self.registry);
             let raw_overhead = estimate_request_tokens(&StructuredModelRequest {
@@ -1242,6 +1254,12 @@ impl AgentEngine {
                         save_state!();
                         continue;
                     }
+                }
+                if guidance.as_ref().is_some_and(|inbox| inbox.continue_or_close()) {
+                    consecutive_empty_responses = 0;
+                    consecutive_malformed_tool_calls = 0;
+                    save_state!();
+                    continue;
                 }
                 if let Some(schema) = &cfg.json_schema { validate_json_output(&resp.content, schema)?; }
                 final_text = if cfg.json_schema.is_some() { resp.content } else { join_assistant_segments(&accumulated_text_segments) };

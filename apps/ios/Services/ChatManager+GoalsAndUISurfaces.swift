@@ -88,7 +88,9 @@ extension ChatManager {
     func controlConversationGoal(conversationID: String, control: AppleGoalControl?) async throws -> Bool {
         guard let owner = UUID(uuidString: conversationID) else { throw IOSApplicationRuntimeError.invalidResponse }
         if let provider = try uiProvider(conversationID: owner) {
-            return try await provider.controlConversationGoal(conversationID: conversationID, control: control)
+            let epoch = try uiSourceEpoch(conversationID: owner, provider: provider)
+            return try await provider.controlConversationGoal(conversationID: conversationID, control: control,
+                expectedSourceStoreEpoch: epoch)
         }
         guard let execution = ensureExecutionForConversation(owner) else { throw IOSApplicationRuntimeError.invalidResponse }
         return try await execution.controlLocalGoal(control)
@@ -114,35 +116,172 @@ extension ChatManager {
     }
 
     func controlLocalGoal(_ control: AppleGoalControl?) async throws -> Bool {
-        _ = control
-        throw IOSApplicationRuntimeError.rejected("Local goal execution requires a connected Nola Host")
+        guard let owner = currentConversationId, isConversationExecution,
+              let control else { throw AppleGoalControlOutbox.Failure.invalidIntent }
+        try control.validate()
+        if control.action == .start || control.action == .resume {
+            guard let model = getCurrentModel(), !model.isWebBackend else { throw ChatManagerError.noModelSelected }
+            guard canBeginNewMessage, submissionCommitted == nil, remoteObservationForeground else {
+                throw DeviceAgentCoordinatorError.alreadyRunning
+            }
+            try validateNewMessageAdmission()
+        }
+        let payload = try AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: AppleJSONCodec.encoder.encode(control))
+        let result: AgentCoreJSONValue = try await container.applicationRuntime.executeMutationAsync(
+            AgentCoreJSONValue.object([
+                "type": .string("step_goal"), "conversation_id": .string(owner.uuidString),
+                "control": payload, "host_available": .bool(remoteObservationForeground)
+            ]), requestID: "embedded-goal:\(owner.uuidString):\(control.operationId)")
+        guard let fields = result.objectFields, fields.string("conversation_id") == owner.uuidString,
+              fields.object("goal_projection")?.object("applied_operations")?[control.operationId] != nil else {
+            throw AppleGoalControlOutbox.Failure.invalidResponse
+        }
+        guard currentConversationId == owner else { return true }
+        if fields.bool("replayed") == true { return true }
+        if let interrupted = fields.string("interrupted_run_id"), interrupted == localGoalRunID {
+            localGoalDriver?.cancel()
+        }
+        wakeLocalGoal(owner: owner, initial: result)
+        return true
     }
 
     func discardLocalGoalControl() {
+        localGoalWakeRequested = false
+        guard localGoalRunID == nil else { return }
+        localGoalDriverID = nil
         localGoalDriver?.cancel()
         localGoalDriver = nil
     }
 
+    private var isVisibleGoalOwner: Bool {
+        isConversationExecution && remoteObservationForeground && localGoalWorkspace?.selectedExecution === self
+    }
+
+    func wakeDeferredLocalGoalIfReady() {
+        guard localGoalWakeRequested, localGoalDriver == nil, isVisibleGoalOwner,
+              canBeginNewMessage, submissionCommitted == nil, let owner = currentConversationId else { return }
+        wakeLocalGoal(owner: owner)
+    }
+
+    /// Timers only wake the foreground owner. Every wake re-reads the Core
+    /// instruction, including its revision, before any model can be invoked.
+    func wakeLocalGoal(owner: UUID, initial: AgentCoreJSONValue? = nil) {
+        guard isVisibleGoalOwner, currentConversationId == owner, selectedModelInfo?.isWebBackend != true else { return }
+        if let initial {
+            discardLocalGoalControl()
+            if initial.objectFields?["instruction"]?.objectFields?.string("type") == "idle" { return }
+        }
+        guard localGoalDriver == nil else {
+            if initial != nil { localGoalWakeRequested = true }
+            return
+        }
+        guard canBeginNewMessage, submissionCommitted == nil else {
+            localGoalWakeRequested = true
+            return
+        }
+        localGoalWakeRequested = false
+        let runtime = container.applicationRuntime
+        let driverID = UUID()
+        localGoalDriverID = driverID
+        localGoalDriver = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.localGoalDriverID == driverID {
+                    self.localGoalDriverID = nil
+                    self.localGoalDriver = nil
+                    self.localGoalRunID = nil
+                    self.wakeDeferredLocalGoalIfReady()
+                }
+            }
+            do {
+                var next = initial
+                while !Task.isCancelled {
+                    let result: AgentCoreJSONValue
+                    if let step = next { result = step; next = nil }
+                    else {
+                        result = try await runtime.executeQueryAsync(AgentCoreJSONValue.object([
+                            "type": .string("load_goal_control_observation"), "view": .string("instruction"),
+                            "conversation_id": .string(owner.uuidString)
+                        ]))
+                    }
+                    try Task.checkCancellation()
+                    guard self?.currentConversationId == owner, self?.isVisibleGoalOwner == true, self?.localGoalDriverID == driverID,
+                          result.objectFields?.string("conversation_id") == owner.uuidString,
+                          let instruction = result.objectFields?["instruction"], let fields = instruction.objectFields else { return }
+                    switch fields.string("type") {
+                    case "wait":
+                        guard let wake = fields.iosInt64("wake_at_epoch_ms") else { throw IOSApplicationRuntimeError.invalidResponse }
+                        let remaining = wake - Int64(Date().timeIntervalSince1970 * 1000)
+                        try await Task.sleep(for: .milliseconds(min(1_800_000, max(250, remaining))))
+                    case "execute_goal":
+                        guard let self, self.selectedModelInfo?.isWebBackend != true,
+                              let objective = fields.string("objective"), !objective.isEmpty else { return }
+                        guard self.selectedModelInfo != nil else { throw ChatManagerError.noModelSelected }
+                        guard self.canBeginNewMessage, self.submissionCommitted == nil else {
+                            self.localGoalWakeRequested = true
+                            return
+                        }
+                        let identity = IOSCanonicalAgentTurnIdentity(userMessageID: UUID())
+                        self.localGoalRunID = identity.submissionID
+                        self.prepareAgentTrace(conversationId: owner, canonicalAssistantMessageID: identity.assistantMessageID)
+                        _ = try await self.processMessage(objective, userMessageID: identity.visibleUserMessageID,
+                            assistantMessageID: identity.visibleAssistantMessageID, goalInstruction: instruction)
+                        self.localGoalRunID = nil
+                    case "idle": return
+                    default: throw IOSApplicationRuntimeError.invalidResponse
+                    }
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, !Task.isCancelled, self.currentConversationId == owner else { return }
+                self.recordSubmissionFailure(error)
+                if !self.processingState.blocksInput { self.processingState = .error(error.localizedDescription) }
+            }
+        }
+    }
+
+    func pauseLocalGoalForLifecycle() async {
+        let generation = backgroundLifecycleGeneration
+        let sessions = isConversationExecution ? [self] : Array(conversationExecutions.values)
+        // Stop every timer before yielding. A rapid foreground transition must
+        // never let an older background event mark the next owner inactive.
+        for session in sessions {
+            session.remoteObservationForeground = false
+            session.discardLocalGoalControl()
+        }
+        for session in sessions {
+            guard generation == backgroundLifecycleGeneration, !remoteObservationForeground else { return }
+            guard !session.remoteObservationForeground, let run = session.localGoalRunID,
+                  let owner = session.currentConversationId else { continue }
+            do {
+                let stopped: AgentCoreJSONValue = try await session.container.applicationRuntime.executeMutationAsync(
+                    AgentCoreJSONValue.object(["type": .string("step_goal"),
+                        "conversation_id": .string(owner.uuidString), "host_available": .bool(false),
+                        "expected_run_id": .string(run)]))
+                if session.localGoalRunID == run && stopped.objectFields?.string("interrupted_run_id") == run {
+                    session.localGoalDriver?.cancel()
+                }
+            } catch {
+                if session.localGoalRunID == run { session.recordSubmissionFailure(error) }
+            }
+        }
+    }
 
     func loadConversationProgress(conversationID: String) async throws -> IOSInspectorProgressSnapshot {
         guard let owner = UUID(uuidString: conversationID) else { throw IOSApplicationRuntimeError.invalidResponse }
         if let provider = try uiProvider(conversationID: owner) {
-            return try await provider.conversationProgress(conversationID: conversationID)
+            let epoch = try uiSourceEpoch(conversationID: owner, provider: provider)
+            return try await provider.conversationProgress(conversationID: conversationID, expectedSourceStoreEpoch: epoch)
         }
         let runtime = container.applicationRuntime
         return try await Task.detached {
-            var session = try runtime.executeAgentCommand(.object([
-                "type": .string("load_session_projection"), "conversation_id": .string(conversationID)]))
-            let observation = try runtime.executeAgentCommand(.object([
-                "type": .string("load_goal_control_observation"), "conversation_id": .string(conversationID)]))
-            session = try IOSInspectorProgressSnapshot.applyingGoalObservation(observation, to: session)
-            let plan = try runtime.executeAgentCommand(.object([
-                "type": .string("conversation_plan"), "command": .object([
-                    "type": .string("get"), "conversation_id": .string(conversationID)])]))
-            let decoder = JSONDecoder()
-            return IOSInspectorProgressSnapshot(supportsGoalControl: true,
-                facts: try decoder.decode(IOSInspectorProgressFacts?.self, from: JSONEncoder().encode(session)),
-                plan: try decoder.decode(IOSInspectorProgressFacts.Plan?.self, from: JSONEncoder().encode(plan)))
+            let session = try runtime.executeAgentCommand(.object([
+                "type": .string("load_session_projection"), "conversation_id": .string(conversationID),
+                "view": .string("progress")
+            ]))
+            var snapshot = try IOSInspectorProgressSnapshot.decode(session, sourceHostID: nil, conversationID: conversationID)
+            snapshot.supportsGoalControl = true
+            return snapshot
         }.value
     }
 

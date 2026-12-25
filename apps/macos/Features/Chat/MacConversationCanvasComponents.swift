@@ -651,6 +651,8 @@ struct MacExternalTerminalPanel: View {
     let backendID: String
     let workspacePath: String?
     let onClose: () -> Void
+    var port: MacApplicationPort = .shared
+    @State private var actionRevision = 0
 
     @State private var snapshot: MacExternalTerminalSnapshot?
     @State private var commandInput = ""
@@ -659,21 +661,39 @@ struct MacExternalTerminalPanel: View {
     @State private var copiedFeedback = false
     @FocusState private var isInputFocused: Bool
 
-    private var hasOutput: Bool {
-        if let screen = snapshot?.screen, !screen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return true
-        }
-        if let raw = snapshot?.rawOutput, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return true
-        }
-        return false
+    @State private var followsOutput = true
+    @State private var connectionLost = false
+    @State private var grid = Grid(cols: 120, rows: 32)
+    @Environment(\.scenePhase) private var scenePhase
+
+    private struct Grid: Equatable, Sendable {
+        let cols: Int
+        let rows: Int
     }
 
+    private static let cellSize: CGSize = {
+        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        return CGSize(width: max(1, ("M" as NSString).size(withAttributes: [.font: font]).width),
+                      height: ceil(font.ascender - font.descender + font.leading))
+    }()
+
+    private var hasOutput: Bool { !renderedOutput.isEmpty }
+
     private var renderedOutput: String {
-        if let screen = snapshot?.screen, !screen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return screen
+        if let screen = snapshot?.screen, !screen.isEmpty { return screen }
+        return isInteractivePTY ? "" : snapshot?.rawOutput ?? ""
+    }
+
+    private func applyTerminalSnapshot(_ next: MacExternalTerminalSnapshot) {
+        guard next.conversationID.caseInsensitiveCompare(conversationID) == .orderedSame else { return }
+        connectionLost = false
+        if let backend = next.backend, !backend.isEmpty, backend != backendID {
+            snapshot = nil
+            return
         }
-        return snapshot?.rawOutput ?? ""
+        guard snapshot?.seq != next.seq || snapshot?.mode != next.mode ||
+              snapshot?.ptySessionID != next.ptySessionID else { return }
+        snapshot = next
     }
 
     private var isInteractivePTY: Bool {
@@ -688,10 +708,10 @@ struct MacExternalTerminalPanel: View {
     }
 
     private var statusLabel: String {
-        if isInteractivePTY { return "PTY · Live" }
-        if snapshot?.running == true { return "Stream · Running" }
-        if let code = snapshot?.exitCode { return "Exit \(code)" }
-        return "Idle"
+        if isInteractivePTY { return String(localized: "terminal.live") }
+        if snapshot?.running == true { return String(localized: "terminal.stream") }
+        if let code = snapshot?.exitCode { return String(localized: "terminal.exit") + " " + String(code) }
+        return String(localized: "terminal.idle")
     }
 
     private var workspaceLabel: String? {
@@ -725,7 +745,7 @@ struct MacExternalTerminalPanel: View {
                 }
 
                 if let sid = snapshot?.externalSessionID, !sid.isEmpty {
-                    Text(verbatim: "session:\(sid.prefix(10))")
+                    Text(verbatim: String(sid.prefix(10)))
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, 6)
@@ -738,7 +758,10 @@ struct MacExternalTerminalPanel: View {
                 if hasOutput {
                     Button {
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(renderedOutput, forType: .string)
+                        guard NSPasteboard.general.setString(renderedOutput, forType: .string) else {
+                            errorMessage = String(localized: "terminal.copyFailed")
+                            return
+                        }
                         copiedFeedback = true
                         Task { @MainActor in
                             try? await Task.sleep(for: .seconds(1.4))
@@ -756,7 +779,7 @@ struct MacExternalTerminalPanel: View {
 
                 if isInteractivePTY {
                     Button {
-                        performAction { try MacApplicationPort.shared.externalTerminalStop(conversationID: conversationID) }
+                        performAction { try port.externalTerminalStop(conversationID: conversationID) }
                     } label: {
                         Label(String(localized: "Stop PTY"), systemImage: "stop.circle.fill")
                             .font(.system(size: 11.5, weight: .medium))
@@ -765,7 +788,7 @@ struct MacExternalTerminalPanel: View {
                     .buttonStyle(MacActionButtonStyle())
                     .controlSize(.small)
                     .disabled(isBusy)
-                } else {
+                } else if hasOutput {
                     Button {
                         startTakeover()
                     } label: {
@@ -790,13 +813,14 @@ struct MacExternalTerminalPanel: View {
             .background(MacDesignColor.surfaceRaised)
             .overlay(alignment: .bottom) { Divider().opacity(0.5) }
 
-            if let errorMessage {
+            if let errorMessage = errorMessage ?? (connectionLost ? String(localized: "terminal.error") : nil) {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     Text(errorMessage).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     Spacer()
                     Button {
                         self.errorMessage = nil
+                        connectionLost = false
                     } label: {
                         Image(systemName: "xmark").font(.caption2).foregroundStyle(.secondary)
                     }
@@ -812,20 +836,25 @@ struct MacExternalTerminalPanel: View {
             ZStack {
                 Color(red: 0.055, green: 0.067, blue: 0.090)
 
-                if hasOutput || isInteractivePTY {
+                if (isBusy && !isInteractivePTY && !hasOutput) || (isInteractivePTY && renderedOutput.isEmpty) {
+                    ProgressView().controlSize(.small).colorScheme(.dark)
+                } else if hasOutput || isInteractivePTY {
                     ScrollViewReader { proxy in
-                        ScrollView {
+                        ScrollView([.horizontal, .vertical]) {
                             Text(verbatim: renderedOutput)
                                 .font(.system(size: 12, design: .monospaced))
-                                .lineSpacing(3)
+                                .fixedSize(horizontal: true, vertical: true)
                                 .foregroundStyle(Color(red: 0.90, green: 0.93, blue: 0.96))
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(14)
                             Color.clear.frame(height: 1).id("terminal-bottom")
                         }
-                        .onChange(of: snapshot?.seq) { _, _ in
-                            proxy.scrollTo("terminal-bottom", anchor: .bottom)
+                        .onScrollGeometryChange(for: Bool.self) { geometry in
+                            geometry.visibleRect.maxY >= geometry.contentSize.height - 36
+                        } action: { _, following in followsOutput = following }
+                        .onChange(of: snapshot?.seq, initial: true) { _, _ in
+                            if followsOutput && !isInteractivePTY { proxy.scrollTo("terminal-bottom", anchor: .bottom) }
                         }
                     }
                 } else {
@@ -845,9 +874,13 @@ struct MacExternalTerminalPanel: View {
                             startTakeover()
                         } label: {
                             Label(String(localized: "Takeover PTY"), systemImage: "terminal.fill")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(Color.black)
+                                .padding(.horizontal, 16).padding(.vertical, 8)
+                                .background(Color.white, in: Capsule())
                         }
-                        .buttonStyle(.nolaProminent)
-                        .controlSize(.regular)
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("terminal.start")
                         .disabled(isBusy)
                         .padding(.top, 4)
                     }
@@ -855,12 +888,36 @@ struct MacExternalTerminalPanel: View {
                 }
             }
 
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                let cell = Self.cellSize
+                grid = Grid(cols: min(300, max(40, Int((size.width - 28) / cell.width))),
+                            rows: min(120, max(12, Int((size.height - 28) / cell.height))))
+            }
+            .task(id: isInteractivePTY ? grid : nil) {
+                guard isInteractivePTY else { return }
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, grid.cols != snapshot?.cols || grid.rows != snapshot?.rows else { return }
+                let target = grid, client = port, id = conversationID, revision = actionRevision
+                do {
+                    let resized = try await Task.detached(priority: .utility) {
+                        try client.externalTerminalResize(conversationID: id, cols: target.cols, rows: target.rows)
+                    }.value
+                    if !Task.isCancelled && revision == actionRevision && resized.seq >= (snapshot?.seq ?? 0) {
+                        applyTerminalSnapshot(resized)
+                    }
+                } catch {
+                    if !Task.isCancelled { errorMessage = String(localized: "terminal.error") + " · " + error.localizedDescription }
+                }
+            }
+
             // Interactive PTY Keycap & Input Bar
             if isInteractivePTY {
                 HStack(spacing: 6) {
-                    ForEach([("↵", "\r", "Enter"), ("y", "y\r", "Confirm y"), ("n", "n\r", "Decline n"), ("⌃C", "\u{03}", "Interrupt")], id: \.0) { label, seq, tip in
+                    ForEach([("↵", "\r", String(localized: "terminal.enter")), ("↑", "\u{1B}[A", "↑"),
+                             ("↓", "\u{1B}[B", "↓"), ("Esc", "\u{1B}", "Esc"),
+                             ("⇥", "\t", "Tab"), ("⌃C", "\u{03}", String(localized: "terminal.interrupt"))], id: \.0) { label, seq, tip in
                         Button {
-                            performAction { try MacApplicationPort.shared.externalTerminalInput(conversationID: conversationID, input: seq) }
+                            performAction { try port.externalTerminalInput(conversationID: conversationID, input: seq) }
                         } label: {
                             Text(verbatim: label)
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
@@ -890,7 +947,7 @@ struct MacExternalTerminalPanel: View {
                         }
                         .onSubmit { sendCommandLine() }
 
-                    Button(String(localized: "Send")) { sendCommandLine() }
+                    Button(String(localized: "terminal.send")) { sendCommandLine() }
                         .buttonStyle(.nolaProminent)
                         .controlSize(.small)
                         .disabled(isBusy)
@@ -902,58 +959,67 @@ struct MacExternalTerminalPanel: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: isInteractivePTY, initial: true) { _, active in isInputFocused = active }
         .task(id: conversationID) {
             snapshot = nil
             commandInput = ""
             errorMessage = nil
             while !Task.isCancelled {
                 let cid = conversationID
-                if let snap = try? await Task.detached(priority: .utility, operation: {
-                    try MacApplicationPort.shared.externalTerminalSnapshot(conversationID: cid)
-                }).value {
-                    if !Task.isCancelled && cid == conversationID {
-                        snapshot = snap
+                let revision = actionRevision
+                let client = port
+                if !isBusy && (scenePhase != .background || snapshot == nil) {
+                    do {
+                        let snap = try await Task.detached(priority: .utility) {
+                            try client.externalTerminalSnapshot(conversationID: cid)
+                        }.value
+                        if !Task.isCancelled && revision == actionRevision {
+                            applyTerminalSnapshot(snap)
+                        }
+                    } catch {
+                        if !Task.isCancelled && revision == actionRevision { connectionLost = true }
                     }
                 }
-                try? await Task.sleep(for: .milliseconds(isInteractivePTY ? 450 : 1_000))
+                let interval = connectionLost ? 5_000 : isInteractivePTY ? 450 : snapshot?.running == true ? 1_000 : 2_500
+                try? await Task.sleep(for: .milliseconds(interval))
             }
         }
     }
 
     private func startTakeover() {
+        let size = grid
         performAction {
-            try MacApplicationPort.shared.externalTerminalTakeover(
+            try port.externalTerminalTakeover(
                 conversationID: conversationID,
                 backend: backendID,
-                workspace: workspacePath
+                workspace: workspacePath, cols: size.cols, rows: size.rows
             )
-        }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(200))
-            isInputFocused = true
         }
     }
 
     private func sendCommandLine() {
-        let payload = commandInput + "\r"
-        commandInput = ""
-        performAction { try MacApplicationPort.shared.externalTerminalInput(conversationID: conversationID, input: payload) }
+        let line = commandInput
+        performAction(sent: line) {
+            try port.externalTerminalInput(conversationID: conversationID, input: line + "\r")
+        }
     }
 
-    private func performAction(_ work: @escaping @Sendable () throws -> MacExternalTerminalSnapshot) {
+    private func performAction(sent: String? = nil, _ work: @escaping @Sendable () throws -> MacExternalTerminalSnapshot) {
         guard !isBusy else { return }
+        actionRevision += 1
         isBusy = true
         errorMessage = nil
         Task {
             do {
                 let next = try await Task.detached(priority: .userInitiated, operation: work).value
                 await MainActor.run {
-                    snapshot = next
+                    if let sent, commandInput == sent { commandInput = "" }
+                    applyTerminalSnapshot(next)
                     isBusy = false
                 }
             } catch {
                 await MainActor.run {
-                    errorMessage = error.localizedDescription
+                    errorMessage = String(localized: "terminal.error") + " · " + error.localizedDescription
                     isBusy = false
                 }
             }
@@ -968,6 +1034,7 @@ struct MacWorktreeFanoutSheet: View {
     let onOpenConversation: (String) -> Void
     let onClose: () -> Void
 
+    var port: MacApplicationPort = .shared
     @State private var prompt = ""
     @State private var selectedBackends: Set<String> = ["nola", "codex"]
     @State private var fanouts: [MacWorktreeFanoutGroup] = []
@@ -1025,7 +1092,7 @@ struct MacWorktreeFanoutSheet: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text(verbatim: "\(selectedBackends.count) selected")
+                    Text(String(localized: "\(selectedBackends.count) selected"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(MacDesignColor.brand)
                 }
@@ -1070,7 +1137,7 @@ struct MacWorktreeFanoutSheet: View {
                 HStack {
                     Text(String(localized: "Each target gets its own Git branch and sibling worktree under .nola/worktrees/"))
                         .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                     Spacer()
                     Button {
                         createFanout()
@@ -1159,7 +1226,7 @@ struct MacWorktreeFanoutSheet: View {
                                                     .truncationMode(.middle)
                                             }
                                             HStack(spacing: 8) {
-                                                Text(verbatim: "\(member.filesChanged) files")
+                                                Text(String(localized: "\(member.filesChanged) files"))
                                                     .foregroundStyle(.secondary)
                                                 Text(verbatim: "+\(member.insertions)")
                                                     .foregroundStyle(member.insertions > 0 ? Color.green : Color.secondary)
@@ -1216,6 +1283,7 @@ struct MacWorktreeFanoutSheet: View {
         }
         .padding(18)
         .frame(width: 620, height: 540)
+        .background(MacDesignColor.canvas)
         .task { await reloadFanouts() }
         .confirmationDialog(
             String(localized: "Remove unchosen worktrees?"),
@@ -1242,10 +1310,14 @@ struct MacWorktreeFanoutSheet: View {
         isRefreshing = true
         defer { isRefreshing = false }
         let pid = parentConversationID
-        if let list = try? await Task.detached(priority: .utility, operation: {
-            try MacApplicationPort.shared.worktreeFanoutList(parentConversationID: pid)
-        }).value {
-            fanouts = list
+        do {
+            let client = port
+            let list = try await Task.detached(priority: .utility) {
+                try client.worktreeFanoutList(parentConversationID: pid)
+            }.value
+            if !Task.isCancelled { fanouts = list }
+        } catch {
+            if !Task.isCancelled { errorMessage = error.localizedDescription }
         }
     }
 
@@ -1262,7 +1334,7 @@ struct MacWorktreeFanoutSheet: View {
         Task {
             do {
                 _ = try await Task.detached(priority: .userInitiated) {
-                    try MacApplicationPort.shared.worktreeFanoutCreate(
+                    try port.worktreeFanoutCreate(
                         parentConversationID: pid,
                         repoRoot: root,
                         prompt: text,
@@ -1288,7 +1360,7 @@ struct MacWorktreeFanoutSheet: View {
         Task {
             do {
                 _ = try await Task.detached(priority: .userInitiated) {
-                    try MacApplicationPort.shared.worktreeFanoutCleanup(fanoutID: fanoutID, keepConversationID: keep)
+                    try port.worktreeFanoutCleanup(fanoutID: fanoutID, keepConversationID: keep)
                 }.value
                 await reloadFanouts()
                 await MainActor.run { isWorking = false }

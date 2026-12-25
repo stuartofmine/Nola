@@ -6,6 +6,10 @@ import com.nola.data.local.AndroidJournalPresentation
 import com.nola.data.local.ConversationControlPatch
 import com.nola.data.local.ConversationRuntimeSnapshotDecoder
 import com.nola.data.remote.api.WebHostApiService
+import com.nola.data.remote.dto.VerifyDecision
+import com.nola.data.remote.dto.VerifyDestination
+import com.nola.data.remote.dto.WorkerTask
+import com.nola.data.remote.dto.WorkerTaskIssue
 import com.nola.data.remote.api.WebHostHttpClientFactory
 import com.nola.data.remote.api.mobileAuthHeaders
 import com.nola.data.remote.dto.AgentSettingsResponse
@@ -13,6 +17,7 @@ import com.nola.data.remote.dto.ExecutionBackendsUsageResponseDto
 import com.nola.data.remote.mobile_crypto.EncryptedEnvelope
 import com.nola.data.remote.mobile_crypto.MobileCrypto
 import com.nola.data.remote.sse.SseClient
+import com.nola.data.remote.sse.SseStatusException
 import com.nola.data.remote.sse.SseEvent
 import com.nola.data.remote.sse.decodeSsePayload
 import com.nola.domain.projection.ConversationProjectionV1
@@ -27,6 +32,8 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpMethod
 import io.ktor.http.content.TextContent
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -46,6 +53,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -73,6 +81,144 @@ class RealHostComplexScenarioE2ETest {
             requestTimeoutMillis = 60_000
             connectTimeoutMillis = 15_000
             socketTimeoutMillis = 60_000
+        }
+    }
+
+    @Test
+    fun liveHostTaskListAndResume() = runBlocking {
+        val host = System.getenv("NOLA_REAL_E2E_HOST_URL").orEmpty()
+        val token = System.getenv("NOLA_REAL_E2E_TOKEN").orEmpty()
+        val fixtureRoot = System.getenv("NOLA_REAL_E2E_FIXTURE_DIR").orEmpty()
+        assumeTrue(host.isNotBlank() && token.isNotBlank() && fixtureRoot.isNotBlank())
+        val owner = File(fixtureRoot, "task-owner.txt").readText()
+        val client = liveHttpClient()
+        try {
+            val api = WebHostApiService(client, SseClient(client), WebHostHttpClientFactory(client))
+            val hostId = File(fixtureRoot, "task-host.txt").readText()
+            val epoch = File(fixtureRoot, "task-epoch.txt").readText()
+            val provider = com.nola.llm.provider.WebAgentProvider(api)
+            val configuration = com.nola.llm.provider.WebAgentProvider.Config(host, token, expectedHostId = hostId)
+            val progress = provider.conversationProgress(owner, configuration, epoch)
+            assertEquals(owner, progress.conversationId)
+            assertEquals(96, progress.todos.size)
+            var cursor = 0L
+            suspend fun next(storeEpoch: String) = api.streamAgentTaskEvents(
+                host, token, owner, cursor, expectedHostId = hostId, expectedSourceStoreEpoch = storeEpoch,
+            ).filterIsInstance<SseEvent.TaskProjection>().first()
+            val stale = runCatching { next("other-store") }.exceptionOrNull()
+            assertEquals(409, (stale as? SseStatusException)?.statusCode)
+            repeat(2) {
+                val received = next(epoch)
+                val rows = requireNotNull(received.planRows)
+                assertEquals(owner, received.conversationId)
+                assertTrue(received.cursor >= cursor)
+                assertEquals(96, rows.size)
+                assertEquals(progress.todos.map { it.id }, rows.map { it.id })
+                assertEquals(progress.todos.map { it.text }, rows.map { it.text })
+                assertEquals(progress.todos.map { it.status }, rows.map { it.status })
+                assertEquals("任务 0 " + "复核图像和工具回执🌍".repeat(24), rows.first().text)
+                assertEquals("mobile-95", rows.last().id)
+                assertEquals("in_progress", rows.last().status)
+                cursor = received.cursor
+            }
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun liveMobileChecksStayScopedToTheSelectedConversation() = runBlocking {
+        val host = System.getenv("NOLA_REAL_E2E_HOST_URL").orEmpty()
+        val token = System.getenv("NOLA_REAL_E2E_TOKEN").orEmpty()
+        assumeTrue(host.isNotEmpty() && token.isNotEmpty())
+        val client = liveHttpClient()
+        try {
+            val api = WebHostApiService(client, SseClient(client), WebHostHttpClientFactory(client))
+            val scoped = "mobile +协作?region=a#1"
+            val projection = api.streamAgentTaskEvents(host, token, scoped, 0L)
+                .filterIsInstance<SseEvent.TaskProjection>().first()
+            assertEquals(scoped, projection.conversationId)
+            val status = api.verifyNodes(host, token, "")
+            assertEquals(status.host.totalNodes, status.nodes.size)
+            if (host.startsWith("http://127.0.0.1:")) {
+                val existing = api.workerAccess(host, token, "")
+                val device = com.nola.data.remote.dto.WorkerTarget(os = "linux", modelSource = "worker", capability = "headless")
+                    .resolved(existing, null)
+                val issued = api.issueWorkerCode(host, token, "", device)
+                val record = api.workerAccess(host, token, "").single { it.id == issued.id }
+                assertTrue(record.name == device.name && record.os == device.os && record.source == device.modelSource)
+                assertTrue(!record.bound)
+                api.revokeWorker(host, token, "", record)
+                assertEquals(existing.map { it.id }.toSet(), api.workerAccess(host, token, "").map { it.id }.toSet())
+            }
+            val one = api.verifyRuns(host, token, "", "mobile-scope-a").single()
+            val two = api.verifyRuns(host, token, "", "mobile-scope-b").single()
+            assertEquals("mobile-scope-a", one.run.conversationId)
+            assertEquals("mobile-scope-b", two.run.conversationId)
+            assertTrue(one.run.id != two.run.id)
+            assertTrue(api.verifyRuns(host, token, "", "no checks & conversation_id=mobile-scope-b").isEmpty())
+            val bots = api.v2ListBots(host, token)["bots"]!!.jsonArray
+            val mobile = bots.single { it.jsonObject["name"]?.jsonPrimitive?.content == "Mobile Partner" }
+            val botId = mobile.jsonObject.getValue("id").jsonPrimitive.content
+            val hostIdentity = requireNotNull(api.getAgentSettings(host, token, modelsOnly = true).hostIdentity)
+            assertTrue(hostIdentity.id.isNotBlank())
+            assertEquals(com.nola.data.remote.dto.HOST_PERMISSION_PROTOCOL_VERSION, hostIdentity.permissionProtocolVersion)
+            val id = UUID.randomUUID()
+            val created = api.v2CreateBotConversation(host, token, botId, conversationId = id)
+            assertEquals(id.toString(), created.conversationId)
+            assertEquals(botId, created.bot.id)
+            assertEquals("cautious", created.bot.permissionProfile)
+            assertTrue(runCatching { api.v2CreateBotConversation(host, token, botId, conversationId = id) }.isFailure)
+            assertFalse(bots.any { it.jsonObject["name"]?.jsonPrimitive?.content == "Desktop Only" })
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun mobileRechecksCurrentProjectAndReceivesWorkerResult() = runBlocking {
+        val host = System.getenv("NOLA_REAL_E2E_HOST_URL").orEmpty()
+        val token = System.getenv("NOLA_REAL_E2E_TOKEN").orEmpty()
+        val fixtureDir = System.getenv("NOLA_REAL_E2E_FIXTURE_DIR").orEmpty()
+        val workspace = System.getenv("NOLA_REAL_E2E_WORKSPACE_DIR").orEmpty()
+        assumeTrue(host.startsWith("http://127.0.0.1:") && token.isNotEmpty() && fixtureDir.isNotBlank())
+        val owner = File(fixtureDir, "worker-owner.txt").readText()
+        val client = liveHttpClient()
+        try {
+            val api = WebHostApiService(client, SseClient(client), WebHostHttpClientFactory(client))
+            val nodes = api.verifyNodes(host, token, "")
+            val group = VerifyDestination.options(nodes, false).single()
+            assertTrue(VerifyDestination.options(nodes, true).isEmpty())
+            val project = api.conversationProject(host, token, "", owner)
+            val root = requireNotNull(project.folder)
+            assertTrue(root.endsWith("/workspace/checks"))
+            val baseline = api.verifyRuns(host, token, "", owner)
+            val task = WorkerTask(project, group, false, "cat sample.txt", emptyList())
+            api.updateConversationWorkspace(host, token, owner, workspace)
+            val error = runCatching { api.dispatchWorkerTask(host, token, "", owner, task) }.exceptionOrNull()
+            assertEquals("projectChanged", (error as? WorkerTaskIssue)?.key)
+            assertEquals(baseline, api.verifyRuns(host, token, "", owner))
+            api.updateConversationWorkspace(host, token, owner, root)
+            val receipt = api.dispatchWorkerTask(host, token, "", owner, task)
+            assertEquals(root, receipt.run.repoRoot)
+            val result = kotlinx.coroutines.withTimeout(30_000) {
+                var latest = receipt
+                while (latest.run.phase == "VERIFYING") {
+                    kotlinx.coroutines.delay(350)
+                    latest = api.verifyRuns(host, token, "", owner).single { it.run.id == receipt.run.id }
+                }
+                latest
+            }
+            assertEquals("AWAITING_APPROVAL", result.run.phase)
+            assertEquals("mobile-worker", result.jobs.single().claimedByNodeId)
+            assertTrue(result.jobs.single().summary?.contains("Nola mobile checks") == true)
+            assertFalse(api.verifyRuns(host, token, "", "mobile-scope-b").any { it.run.id == result.run.id })
+            api.verifyDecision(host, token, "", owner, result.run, VerifyDecision.REQUEST_CHANGES)
+            val returned = api.verifyRuns(host, token, "", owner).single { it.run.id == result.run.id }
+            assertEquals(result.run.epoch + 1, returned.run.epoch)
+            assertTrue(returned.jobs.none { it.epoch == returned.run.epoch })
+        } finally {
+            client.close()
         }
     }
 
@@ -153,6 +299,18 @@ class RealHostComplexScenarioE2ETest {
             val snap1 = api.getConversationRuntimeSnapshot(hostUrl, token = mobileToken, conversationId = remoteConvId)
             assertEquals("cautious", snap1.control.permissionProfile)
             assertEquals("medium", snap1.control.reasoningEffort)
+
+            val rejected = api.executeSlashCommand(hostUrl, mobileToken, remoteConvId, "/stop other", "ko", "")
+            assertTrue(!rejected.ok && rejected.kind == "error" && rejected.output.contains("사용법"))
+            val checked = api.executeSlashCommand(hostUrl, mobileToken, remoteConvId, "/thinking", "ko", "")
+            assertTrue(checked.ok && checked.output.contains("medium"))
+            val instruction = "保留段落\n    和缩进"
+            val guide = api.executeSlashCommand(hostUrl, mobileToken, remoteConvId, "/guide " + instruction, "zh-Hans", "")
+            assertEquals(instruction, guide.prompt)
+            val priority = api.mutateQueue(hostUrl, mobileToken, remoteConvId, WebHostApiService.QueueAction.EnqueueNow, instruction, "")
+            assertEquals("steer", priority.queuedMessages.single().mode)
+            assertTrue(api.mutateQueue(hostUrl, mobileToken, remoteConvId,
+                WebHostApiService.QueueAction.Remove, requireNotNull(priority.item).id, "").removed)
 
             val queued = api.mutateQueue(hostUrl, mobileToken, remoteConvId, WebHostApiService.QueueAction.Enqueue, "保留队列内容", "")
             val item = requireNotNull(queued.item)

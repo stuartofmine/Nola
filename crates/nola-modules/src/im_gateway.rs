@@ -550,80 +550,189 @@ pub fn save_im_channel_config(store: &Store, channel_id: &str, cfg: &ImChannelCo
     save_kv_json(store, &format!("{IM_CONFIG_KV_PREFIX}{channel_id}"), cfg)
 }
 
-fn load_pairing_codes(store: &Store, channel_id: &str) -> Vec<PairingCodeRecord> {
+fn read_channel_config(
+    view: &nola_store::db::StoreSnapshot<'_>, id: &str,
+) -> Result<ImChannelConfig, nola_store::StoreError> {
+    Ok(view.get_kv(&format!("{IM_CONFIG_KV_PREFIX}{id}"))?
+        .map(serde_json::from_value).transpose()?.unwrap_or_default())
+}
+
+fn read_pairings(
+    view: &nola_store::db::StoreSnapshot<'_>, id: &str,
+) -> Result<Vec<PairingCodeRecord>, nola_store::StoreError> {
     let now = now_ms();
-    load_kv_json::<Vec<PairingCodeRecord>>(store, &format!("{IM_PAIRING_KV_PREFIX}{channel_id}"))
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|r| r.expires_at_ms > now)
-        .collect()
+    let mut items: Vec<PairingCodeRecord> = view.get_kv(&format!("{IM_PAIRING_KV_PREFIX}{id}"))?
+        .map(serde_json::from_value).transpose()?.unwrap_or_default();
+    items.retain(|record| record.expires_at_ms > now);
+    Ok(items)
 }
 
-fn save_pairing_codes(store: &Store, channel_id: &str, codes: &[PairingCodeRecord]) -> Result<(), String> {
-    save_kv_json(store, &format!("{IM_PAIRING_KV_PREFIX}{channel_id}"), &codes)
+/// Remove credentials and the channel's authorization state together with its
+/// registration. A later connection using the same ID must pair its own senders.
+pub fn remove_messaging_channel(
+    store: &Store, vault: &Vault, id: &str,
+) -> Result<bool, nola_store::StoreError> {
+    store.with_write_tx(|tx| {
+        if !tx.delete_module_record(KIND_MESSAGING, id)? { return Ok(false); }
+        tx.delete_kv(&format!("{IM_CONFIG_KV_PREFIX}{id}"))?;
+        tx.delete_kv(&format!("{IM_PAIRING_KV_PREFIX}{id}"))?;
+        let keys = crate::automations_messaging::channel_secret_vault_keys(id);
+        vault.delete_secrets(keys.iter().map(String::as_str))?;
+        Ok(true)
+    })
 }
 
-fn generate_pairing_code() -> String {
-    let mut bytes = [0u8; 4];
-    let _ = SystemRandom::new().fill(&mut bytes);
-    format!("{:06}", u32::from_be_bytes(bytes) % 1_000_000)
+fn require_channel(
+    view: &nola_store::db::StoreSnapshot<'_>, id: &str,
+) -> Result<(), nola_store::StoreError> {
+    if view.get_module_record::<Value>(KIND_MESSAGING, id)?.is_none() {
+        return Err(nola_store::StoreError::Conflict("channel_not_found".into()));
+    }
+    Ok(())
 }
 
-/// Evaluate whether `sender_id` is authorized to trigger an agent turn on `channel_id`.
-/// Deny-by-default unless `open_dm == true` or `sender_id` is in `allowed_users`.
-/// For unknown senders, issues (or reuses) a 6-digit pairing code valid for 1 hour.
+pub fn channel_access_snapshot(
+    store: &Store, id: &str,
+) -> Result<(ImChannelConfig, Vec<PairingCodeRecord>), nola_store::StoreError> {
+    store.with_read_snapshot(|view| {
+        require_channel(view, id)?;
+        Ok((read_channel_config(view, id)?, read_pairings(view, id)?))
+    })
+}
+
+/// HTTP validators cover the same snapshot presented to the editor. An approval or
+/// an incoming pairing request can change it between GET and PUT.
+pub fn channel_access_tag(id: &str, config: &ImChannelConfig, pending: &[PairingCodeRecord]) -> String {
+    let bytes = serde_json::to_vec(&(id, config, pending)).expect("serializable channel access");
+    format!("\"{}\"", nola_types::sha256_hex(&bytes))
+}
+
+pub fn edit_channel_access(
+    store: &Store, id: &str, expected: Option<&str>, edit: impl FnOnce(&mut ImChannelConfig),
+) -> Result<ImChannelConfig, nola_store::StoreError> {
+    store.with_write_tx(|tx| {
+        let view = tx.snapshot();
+        require_channel(&view, id)?;
+        let mut config = read_channel_config(&view, id)?;
+        if let Some(tags) = expected.filter(|s| s.trim() != "*") {
+            let current = channel_access_tag(id, &config, &read_pairings(&view, id)?);
+            if !tags.split(',').any(|tag| tag.trim() == current) {
+                return Err(nola_store::StoreError::Conflict("access_changed".into()));
+            }
+        }
+        edit(&mut config);
+        tx.set_kv(&format!("{IM_CONFIG_KV_PREFIX}{id}"), &serde_json::to_value(&config)?)?;
+        Ok(config)
+    })
+}
+
+fn update_im_channel_config(
+    store: &Store, id: &str, edit: impl FnOnce(&mut ImChannelConfig),
+) -> Result<ImChannelConfig, nola_store::StoreError> {
+    store.with_write_tx(|tx| {
+        let mut cfg = read_channel_config(&tx.snapshot(), id)?;
+        edit(&mut cfg);
+        tx.set_kv(&format!("{IM_CONFIG_KV_PREFIX}{id}"), &serde_json::to_value(&cfg)?)?;
+        Ok(cfg)
+    })
+}
+
+fn sender_allowed(cfg: &ImChannelConfig, sender: &str) -> bool {
+    cfg.open_dm || (!sender.is_empty() && cfg.allowed_users.iter().any(|u| u.trim() == sender))
+}
+
+/// The common, already-authorized path needs no writer lock. Unknown senders are
+/// checked again under the same transaction as code issuance and expiry.
+pub(crate) fn try_evaluate_sender_access(
+    store: &Store, id: &str, sender: &str,
+) -> Result<ImAccessDecision, String> {
+    let sender = sender.trim();
+    let cfg = store.with_read_snapshot(|view| read_channel_config(view, id)).map_err(|e| e.to_string())?;
+    if sender_allowed(&cfg, sender) { return Ok(ImAccessDecision::Allowed); }
+    if sender.is_empty() { return Err("missing_sender".into()); }
+    store.with_write_tx(|tx| {
+        let view = tx.snapshot();
+        if sender_allowed(&read_channel_config(&view, id)?, sender) {
+            return Ok(ImAccessDecision::Allowed);
+        }
+        let mut codes = read_pairings(&view, id)?;
+        if let Some(record) = codes.iter().find(|r| r.sender_id == sender) {
+            return Ok(ImAccessDecision::PairingRequired { code: record.code.clone() });
+        }
+        let now = now_ms();
+        let random = SystemRandom::new();
+        let code = (0..16).find_map(|_| {
+            let mut bytes = [0u8; 4];
+            random.fill(&mut bytes).ok()?;
+            let code = format!("{:06}", u32::from_be_bytes(bytes) % 1_000_000);
+            (!codes.iter().any(|r| r.code == code)).then_some(code)
+        }).ok_or_else(|| nola_store::StoreError::Other("pairing_unavailable".into()))?;
+        if codes.len() >= MAX_PENDING_PAIRINGS { codes.remove(0); }
+        codes.push(PairingCodeRecord {
+            code: code.clone(), sender_id: sender.to_owned(), created_at_ms: now, expires_at_ms: now + PAIRING_TTL_MS,
+        });
+        tx.set_kv(&format!("{IM_PAIRING_KV_PREFIX}{id}"), &serde_json::to_value(codes)?)?;
+        Ok(ImAccessDecision::PairingRequired { code })
+    }).map_err(|e| e.to_string())
+}
+
+/// Retain the v2 two-state API. An unavailable code never authorizes a sender.
 pub fn evaluate_sender_access(store: &Store, channel_id: &str, sender_id: &str) -> ImAccessDecision {
-    let cfg = load_im_channel_config(store, channel_id);
-    if cfg.open_dm {
-        return ImAccessDecision::Allowed;
-    }
-    let trimmed = sender_id.trim();
-    if !trimmed.is_empty() && cfg.allowed_users.iter().any(|u| u.trim() == trimmed) {
-        return ImAccessDecision::Allowed;
-    }
-    let mut codes = load_pairing_codes(store, channel_id);
-    if let Some(existing) = codes.iter().find(|c| c.sender_id == trimmed) {
-        return ImAccessDecision::PairingRequired { code: existing.code.clone() };
-    }
-    let now = now_ms();
-    let code = generate_pairing_code();
-    if codes.len() >= MAX_PENDING_PAIRINGS {
-        codes.remove(0);
-    }
-    codes.push(PairingCodeRecord {
-        code: code.clone(),
-        sender_id: trimmed.to_string(),
-        created_at_ms: now,
-        expires_at_ms: now + PAIRING_TTL_MS,
-    });
-    let _ = save_pairing_codes(store, channel_id, &codes);
-    ImAccessDecision::PairingRequired { code }
+    try_evaluate_sender_access(store, channel_id, sender_id)
+        .unwrap_or_else(|_| ImAccessDecision::PairingRequired { code: String::new() })
 }
 
 pub fn list_pending_pairings(store: &Store, channel_id: &str) -> Vec<PairingCodeRecord> {
-    load_pairing_codes(store, channel_id)
+    store.with_read_snapshot(|view| read_pairings(view, channel_id)).unwrap_or_default()
 }
 
-/// Approve either a pending 6-digit pairing code OR directly allow a `sender_id`.
+#[derive(Clone, Copy)]
+pub enum ChannelApproval<'a> {
+    Code(&'a str),
+    Sender(&'a str),
+}
+
+pub fn approve_channel_access(store: &Store, id: &str, target: ChannelApproval<'_>) -> Result<String, nola_store::StoreError> {
+    use nola_store::StoreError;
+    store.with_write_tx(|tx| {
+        let view = tx.snapshot();
+        require_channel(&view, id)?;
+        let mut codes = read_pairings(&view, id)?;
+        let sender = match target {
+            ChannelApproval::Sender(sender) => sender.trim(),
+            ChannelApproval::Code(code) => {
+                let mut matches = codes.iter().filter(|r| r.code == code.trim());
+                let first = matches.next().filter(|_| matches.next().is_none())
+                    .ok_or_else(|| StoreError::Conflict("inactive_pairing".into()))?;
+                first.sender_id.trim()
+            }
+        }.to_owned();
+        if sender.is_empty() { return Err(StoreError::Other("missing_sender".into())); }
+        let mut cfg = read_channel_config(&view, id)?;
+        if !cfg.allowed_users.iter().any(|u| u.trim() == sender) {
+            cfg.allowed_users.push(sender.clone());
+            tx.set_kv(&format!("{IM_CONFIG_KV_PREFIX}{id}"), &serde_json::to_value(cfg)?)?;
+        }
+        let previous = codes.len();
+        codes.retain(|r| r.sender_id.trim() != sender);
+        if previous != codes.len() {
+            tx.set_kv(&format!("{IM_PAIRING_KV_PREFIX}{id}"), &serde_json::to_value(codes)?)?;
+        }
+        Ok(sender)
+    })
+}
+
+/// Positional CLI input retains support for direct sender IDs. Six-digit values
+/// are codes, with an explicit sender: prefix for numeric IDs of the same length.
 pub fn approve_pairing_or_sender(store: &Store, channel_id: &str, code_or_sender: &str) -> Result<String, String> {
-    let input = code_or_sender.trim();
-    if input.is_empty() {
-        return Err("pairing code or sender id must not be empty".into());
-    }
-    let mut codes = load_pairing_codes(store, channel_id);
-    let sender = if let Some(pos) = codes.iter().position(|c| c.code == input) {
-        let rec = codes.remove(pos);
-        let _ = save_pairing_codes(store, channel_id, &codes);
-        rec.sender_id
+    let raw = code_or_sender.trim();
+    let is_code = |s: &str| s.len() == 6 && s.bytes().all(|ch| ch.is_ascii_digit());
+    let target = if is_code(raw) {
+        ChannelApproval::Code(raw)
     } else {
-        input.to_string()
+        ChannelApproval::Sender(raw.strip_prefix("sender:").filter(|s| is_code(s)).unwrap_or(raw))
     };
-    let mut cfg = load_im_channel_config(store, channel_id);
-    if !cfg.allowed_users.iter().any(|u| u.trim() == sender) {
-        cfg.allowed_users.push(sender.clone());
-        save_im_channel_config(store, channel_id, &cfg)?;
-    }
-    Ok(sender)
+    approve_channel_access(store, channel_id, target).map_err(|e| e.to_string())
 }
 
 pub fn pairing_notice_text(channel_id: &str, sender_id: &str, code: &str) -> String {
@@ -1567,36 +1676,69 @@ pub fn load_im_thread_binding(store: &Store, channel_id: &str, thread_id: &str) 
     load_kv_json(store, &binding_kv_key(channel_id, thread_id))
 }
 
-pub fn resolve_im_thread_binding(
-    store: &Store,
-    channel_id: &str,
-    thread_id: &str,
-    default_workspace: &Path,
-) -> (String, PathBuf) {
-    if let Some(binding) = load_im_thread_binding(store, channel_id, thread_id) {
-        let sid = if binding.session_id.trim().is_empty() {
-            default_channel_session_id(channel_id, thread_id)
-        } else {
-            binding.session_id
+/// Resolve all per-thread overrides once. Locale and model changes must not pin
+/// a previously unbound channel to yesterday's default project.
+pub(crate) struct ImThreadContext {
+    pub session_id: String,
+    pub workspace: PathBuf,
+    binding: Option<ImThreadBinding>,
+}
+
+pub(crate) fn im_thread_context(
+    store: &Store, channel: &str, thread: &str, default_workspace: &Path,
+) -> Result<ImThreadContext, String> {
+    store.with_read_snapshot(|view| {
+        let binding = view.get_kv(&binding_kv_key(channel, thread))?
+            .map(serde_json::from_value::<ImThreadBinding>).transpose()?;
+        let session_id = binding.as_ref().map(|b| &b.session_id).filter(|v| !v.trim().is_empty())
+            .cloned().unwrap_or_else(|| default_channel_session_id(channel, thread));
+        let session = view.get_session(&session_id)?;
+        let bound = session.as_ref().map(|s| s.workspace_root.as_str()).filter(|s| !s.is_empty())
+            .or_else(|| binding.as_ref()?.workspace_root.as_deref().filter(|s| !s.is_empty()));
+        let workspace = match bound {
+            Some(path) => PathBuf::from(path),
+            None => {
+                let setting = view.get_kv(crate::automations_messaging::WORKER_KV_KEY)?;
+                match setting.as_ref().and_then(|s| s.get("project_root")) {
+                    None | Some(Value::Null) => default_workspace.to_owned(),
+                    Some(Value::String(path)) if path.is_empty() => default_workspace.to_owned(),
+                    Some(Value::String(path)) => PathBuf::from(path),
+                    _ => return Err(nola_store::StoreError::Other("invalid_worker_settings".into())),
+                }
+            }
         };
-        let ws = binding
-            .workspace_root
-            .as_deref()
-            .map(PathBuf::from)
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(|| default_workspace.to_path_buf());
-        return (sid, ws);
-    }
-    (default_channel_session_id(channel_id, thread_id), default_workspace.to_path_buf())
+        Ok(ImThreadContext { session_id, workspace, binding })
+    }).map_err(|e| e.to_string())
+}
+
+pub fn resolve_im_thread_binding(
+    store: &Store, channel_id: &str, thread_id: &str, default_workspace: &Path,
+) -> (String, PathBuf) {
+    im_thread_context(store, channel_id, thread_id, default_workspace)
+        .map(|ctx| (ctx.session_id, ctx.workspace))
+        .unwrap_or_default()
 }
 
 fn save_im_thread_binding(
-    store: &Store,
-    channel_id: &str,
-    thread_id: &str,
-    binding: &ImThreadBinding,
+    store: &Store, channel_id: &str, thread_id: &str, binding: &ImThreadBinding, switch_workspace: bool,
 ) -> Result<(), String> {
-    save_kv_json(store, &binding_kv_key(channel_id, thread_id), binding)
+    let key = binding_kv_key(channel_id, thread_id);
+    store.with_write_tx(|tx| {
+        if switch_workspace {
+            if let Some(mut session) = tx.get_session(&binding.session_id)? {
+                if let Some(workspace) = &binding.workspace_root {
+                    session.workspace_root.clone_from(workspace);
+                    session.updated_at_ms = now_ms();
+                    tx.upsert_session(&session)?;
+                }
+            }
+        }
+        tx.set_kv(&key, &serde_json::to_value(binding)?)
+    }).map_err(|e| e.to_string())
+}
+
+fn im_directory_missing(locale: &str, path: &Path) -> String {
+    im_fmt(locale, ["目录不存在：{0}", "目錄不存在：{0}", "ディレクトリが存在しません：{0}", "디렉터리가 존재하지 않습니다: {0}", "Verzeichnis existiert nicht: {0}", "El directorio no existe: {0}", "Le répertoire n'existe pas : {0}", "Папка не существует: {0}", "Directory does not exist: {0}"], &[("0", &path.display().to_string())])
 }
 
 fn expand_tilde_path(raw: &str) -> PathBuf {
@@ -1724,7 +1866,14 @@ fn try_handle_im_slash_command_inner(
 ) -> Option<String> {
     let trimmed = text.trim();
     let after_slash = trimmed.strip_prefix('/').or_else(|| trimmed.strip_prefix('／'))?;
-    let existing_binding = load_im_thread_binding(store, &channel.id, thread_id);
+    let ImThreadContext { session_id: cur_sid, workspace: cur_ws, binding: existing_binding } =
+        match im_thread_context(store, &channel.id, thread_id, default_workspace) {
+            Ok(thread) => thread,
+            Err(_) => {
+                let locale = resolve_im_locale(None, &channel.kind);
+                return Some(im_t(locale, ["无法读取会话设置，请重试。", "無法讀取工作階段設定，請重試。", "セッション設定を読み込めません。もう一度お試しください。", "세션 설정을 읽을 수 없습니다. 다시 시도하세요.", "Sitzungseinstellungen konnten nicht geladen werden. Bitte erneut versuchen.", "No se pudo leer la configuración de la sesión. Inténtalo de nuevo.", "Impossible de lire les paramètres de la session. Réessayez.", "Не удалось прочитать настройки сеанса. Повторите попытку.", "Could not load conversation settings. Try again."]).to_owned());
+            }
+        };
     let locale = resolve_im_locale(existing_binding.as_ref(), &channel.kind);
 
     let rest_trimmed = after_slash.trim_start();
@@ -1740,18 +1889,21 @@ fn try_handle_im_slash_command_inner(
     let arg = parts.next().map(str::trim).unwrap_or("");
     let cmd = format!("/{cmd_name}");
 
-    let (cur_sid, cur_ws) = resolve_im_thread_binding(store, &channel.id, thread_id, default_workspace);
+    let saved_root = existing_binding.as_ref().and_then(|b| b.workspace_root.clone());
+    if matches!(cmd.as_str(), "/skills" | "/tools") && !cur_ws.is_dir() {
+        return Some(im_directory_missing(locale, &cur_ws));
+    }
     let cur_locale_override = existing_binding.as_ref().and_then(|b| b.locale.clone());
     let cur_model_override = existing_binding.as_ref().and_then(|b| b.model_override.clone());
-    let save_binding = |sid: String, ws: String, loc: Option<String>, model: Option<String>| {
+    let save_binding = |sid: String, ws: Option<String>, loc: Option<String>, model: Option<String>| {
         let binding = ImThreadBinding {
             session_id: sid,
-            workspace_root: Some(ws),
+            workspace_root: ws,
             locale: loc,
             model_override: model,
             updated_at_ms: now_ms(),
         };
-        save_im_thread_binding(store, &channel.id, thread_id, &binding).map(|()| binding)
+        save_im_thread_binding(store, &channel.id, thread_id, &binding, cmd == "/workspace").map(|()| binding)
     };
     let cur_ws_str = || cur_ws.to_string_lossy().into_owned();
 
@@ -1785,7 +1937,7 @@ fn try_handle_im_slash_command_inner(
             } else {
                 return Some(im_format_lang_invalid(locale, arg));
             };
-            match save_binding(cur_sid, cur_ws_str(), next_loc, cur_model_override) {
+            match save_binding(cur_sid, saved_root, next_loc, cur_model_override) {
                 Ok(binding) => {
                     let resolved = resolve_im_locale(Some(&binding), &channel.kind);
                     Some(im_format_lang_switched(resolved, is_reset))
@@ -1800,13 +1952,13 @@ fn try_handle_im_slash_command_inner(
                 return Some(im_format_model_list(locale, &eff_route, matched.as_ref(), is_override, &models));
             }
             if is_reset_keyword(arg) {
-                return match save_binding(cur_sid, cur_ws_str(), cur_locale_override, None) {
+                return match save_binding(cur_sid, saved_root, cur_locale_override, None) {
                     Ok(_) => Some(im_fmt(locale, ["已恢复默认模型：{def_model}（{def_prov}）", "已恢復預設模型：{def_model}（{def_prov}）", "既定のモデルに戻しました：{def_model}（{def_prov}）", "기본 모델로 복원했습니다: {def_model} ({def_prov})", "Auf Standardmodell zurückgesetzt: {def_model} ({def_prov})", "Restablecido al modelo predeterminado: {def_model} ({def_prov})", "Modèle réinitialisé par défaut : {def_model} ({def_prov})", "Модель сброшена по умолчанию: {def_model} ({def_prov})", "Reverted to default model: {def_model} ({def_prov})"], &[("def_model", &current_route.model), ("def_prov", &current_route.connection_id)])),
                     Err(e) => Some(im_fmt(locale, ["重置模型失败：{e}", "重設模型失敗：{e}", "モデルのリセットに失敗しました：{e}", "모델 초기화 실패: {e}", "Modell konnte nicht zurückgesetzt werden: {e}", "Error al restablecer el modelo: {e}", "Échec de la réinitialisation du modèle : {e}", "Не удалось сбросить модель: {e}", "Failed to reset model: {e}"], &[("e", &e)])),
                 };
             }
             match match_im_model_selector(&models, arg) {
-                ImModelMatch::Found(chosen) => match save_binding(cur_sid, cur_ws_str(), cur_locale_override, Some(chosen.id.clone())) {
+                ImModelMatch::Found(chosen) => match save_binding(cur_sid, saved_root, cur_locale_override, Some(chosen.id.clone())) {
                     Ok(_) => Some(im_fmt(locale, ["已切换模型为：{0}（{1}）", "已切換模型為：{0}（{1}）", "モデルを切り替えました：{0}（{1}）", "모델이 전환되었습니다: {0} ({1})", "Modell gewechselt zu: {0} ({1})", "Modelo cambiado a: {0} ({1})", "Modèle changé pour : {0} ({1})", "Модель переключена на: {0} ({1})", "Switched model to: {0} ({1})"], &[("0", &chosen.display_name), ("1", &chosen.provider)])),
                     Err(e) => Some(im_fmt(locale, ["切换模型失败：{e}", "切換模型失敗：{e}", "モデルの切替に失敗しました：{e}", "모델 전환 실패: {e}", "Modellwechsel fehlgeschlagen: {e}", "Error al cambiar de modelo: {e}", "Échec du changement de modèle : {e}", "Не удалось переключить модель: {e}", "Failed to switch model: {e}"], &[("e", &e)])),
                 },
@@ -1817,7 +1969,7 @@ fn try_handle_im_slash_command_inner(
         "/new" | "/clear" => {
             let short: String = new_id().chars().take(8).collect();
             let next_sid = format!("{}_{}", default_channel_session_id(&channel.id, thread_id), short);
-            match save_binding(next_sid.clone(), cur_ws_str(), cur_locale_override, cur_model_override) {
+            match save_binding(next_sid.clone(), Some(cur_ws_str()), cur_locale_override, cur_model_override) {
                 Ok(_) => Some(im_fmt(locale, ["已开启新会话：{next_sid}\n工作区：{0}", "已開啟新工作階段：{next_sid}\n工作區：{0}", "新しいセッションを開始しました：{next_sid}\nワークスペース：{0}", "새 세션을 시작했습니다: {next_sid}\n워크스페이스: {0}", "Neue Sitzung gestartet: {next_sid}\nArbeitsbereich: {0}", "Nueva sesión iniciada: {next_sid}\nEspacio de trabajo: {0}", "Nouvelle session démarrée : {next_sid}\nEspace de travail : {0}", "Начата новая сессия: {next_sid}\nРабочая папка: {0}", "Started new session: {next_sid}\nWorkspace: {0}"], &[("next_sid", &next_sid), ("0", &cur_ws.display().to_string())])),
                 Err(e) => Some(im_fmt(locale, ["开启新会话失败：{e}", "開啟新工作階段失敗：{e}", "新しいセッションの開始に失敗しました：{e}", "새 세션 시작 실패: {e}", "Neue Sitzung konnte nicht gestartet werden: {e}", "Error al iniciar nueva sesión: {e}", "Échec du démarrage d'une nouvelle session : {e}", "Не удалось начать новую сессию: {e}", "Failed to start new session: {e}"], &[("e", &e)])),
             }
@@ -1853,13 +2005,12 @@ fn try_handle_im_slash_command_inner(
             let Some(sess) = target else {
                 return Some(im_fmt(locale, ["未找到会话「{arg}」。请运行 /sessions 查看可用会话。", "找不到工作階段「{arg}」。請執行 /sessions 檢視可用工作階段。", "セッション「{arg}」が見つかりません。/sessions で一覧を確認してください。", "세션 '{arg}'을(를) 찾을 수 없습니다. /sessions 로 목록을 확인하세요.", "Sitzung '{arg}' nicht gefunden. Nutze /sessions für verfügbare Sitzungen.", "Sesión '{arg}' no encontrada. Ejecuta /sessions para listar sesiones.", "Session « {arg} » introuvable. Exécutez /sessions pour la liste.", "Сессия «{arg}» не найдена. Выполните /sessions для списка сессий.", "Session '{arg}' not found. Run /sessions to list available sessions."], &[("arg", arg)]));
             };
-            let next_ws = if !sess.workspace_root.trim().is_empty() && Path::new(&sess.workspace_root).is_dir() {
-                sess.workspace_root.clone()
-            } else {
-                cur_ws_str()
-            };
+            let next_ws = if sess.workspace_root.is_empty() { cur_ws_str() } else { sess.workspace_root.clone() };
+            if !Path::new(&next_ws).is_dir() {
+                return Some(im_directory_missing(locale, Path::new(&next_ws)));
+            }
             let title = if sess.title.trim().is_empty() { im_untitled_label(locale) } else { sess.title.trim() };
-            match save_binding(sess.id.clone(), next_ws.clone(), cur_locale_override, cur_model_override) {
+            match save_binding(sess.id.clone(), Some(next_ws.clone()), cur_locale_override, cur_model_override) {
                 Ok(_) => Some(im_fmt(locale, ["已切换会话：{0}（{title}）\n工作区：{next_ws}", "已切換工作階段：{0}（{title}）\n工作區：{next_ws}", "セッションを切り替えました：{0}（{title}）\nワークスペース：{next_ws}", "세션 전환됨: {0} ({title})\n워크스페이스: {next_ws}", "Zu Sitzung gewechselt: {0} ({title})\nArbeitsbereich: {next_ws}", "Cambiado a sesión: {0} ({title})\nEspacio de trabajo: {next_ws}", "Basculé vers la session : {0} ({title})\nEspace de travail : {next_ws}", "Переключено на сессию: {0} ({title})\nРабочая папка: {next_ws}", "Switched to session: {0} ({title})\nWorkspace: {next_ws}"], &[("0", &sess.id), ("title", title), ("next_ws", &next_ws)])),
                 Err(e) => Some(im_fmt(locale, ["切换会话失败：{e}", "切換工作階段失敗：{e}", "セッションの切替に失敗しました：{e}", "세션 전환 실패: {e}", "Sitzungswechsel fehlgeschlagen: {e}", "Error al cambiar de sesión: {e}", "Échec du changement de session : {e}", "Не удалось переключить сессию: {e}", "Failed to switch session: {e}"], &[("e", &e)])),
             }
@@ -1902,12 +2053,11 @@ fn try_handle_im_slash_command_inner(
             if arg.is_empty() {
                 return Some(im_fmt(locale, ["当前工作区：{0}\n用法：/workspace <目录路径>", "目前工作區：{0}\n用法：/workspace <目錄路徑>", "現在のワークスペース：{0}\n使い方：/workspace <ディレクトリパス>", "현재 워크스페이스: {0}\n사용법: /workspace <디렉터리_경로>", "Aktueller Arbeitsbereich: {0}\nVerwendung: /workspace <Verzeichnispfad>", "Espacio de trabajo actual: {0}\nUso: /workspace <ruta_del_directorio>", "Espace de travail actuel : {0}\nUtilisation : /workspace <chemin_du_répertoire>", "Текущая рабочая папка: {0}\nИспользование: /workspace <путь>", "Current workspace: {0}\nUsage: /workspace <directory_path>"], &[("0", &cur_ws.display().to_string())]));
             }
-            let path = expand_tilde_path(arg);
-            if !path.is_dir() {
-                return Some(im_fmt(locale, ["目录不存在：{0}", "目錄不存在：{0}", "ディレクトリが存在しません：{0}", "디렉터리가 존재하지 않습니다: {0}", "Verzeichnis existiert nicht: {0}", "El directorio no existe: {0}", "Le répertoire n'existe pas : {0}", "Папка не существует: {0}", "Directory does not exist: {0}"], &[("0", &path.display().to_string())]));
-            }
-            let canon = std::fs::canonicalize(&path).unwrap_or(path);
-            match save_binding(cur_sid, canon.to_string_lossy().into_owned(), cur_locale_override, cur_model_override) {
+            let path = cur_ws.join(expand_tilde_path(arg));
+            let Some(canon) = nola_tools::canonicalize_clean(&path).ok().filter(|path| path.is_dir()) else {
+                return Some(im_directory_missing(locale, &path));
+            };
+            match save_binding(cur_sid, Some(canon.to_string_lossy().into_owned()), cur_locale_override, cur_model_override) {
                 Ok(_) => Some(im_fmt(locale, ["已切换工作区至：{0}", "已切換工作區至：{0}", "ワークスペースを切り替えました：{0}", "워크스페이스 전환됨: {0}", "Arbeitsbereich gewechselt zu: {0}", "Espacio de trabajo cambiado a: {0}", "Espace de travail changé pour : {0}", "Рабочая папка изменена на: {0}", "Switched workspace to: {0}"], &[("0", &canon.display().to_string())])),
                 Err(e) => Some(im_fmt(locale, ["切换工作区失败：{e}", "切換工作區失敗：{e}", "ワークスペースの切替に失敗しました：{e}", "워크스페이스 전환 실패: {e}", "Arbeitsbereich konnte nicht gewechselt werden: {e}", "Error al cambiar el espacio de trabajo: {e}", "Échec du changement d'espace de travail : {e}", "Не удалось сменить рабочую папку: {e}", "Failed to switch workspace: {e}"], &[("e", &e)])),
             }
@@ -2247,6 +2397,68 @@ pub(crate) fn im_language_system_hint(binding: Option<&ImThreadBinding>, channel
     }
 }
 
+/// All native IM connections and webhooks execute the same bound turn. Only
+/// delivery, attachment handling and streaming differ between transports.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_bound_im_turn(
+    store: &Store, vault: Option<&Vault>, caller: Arc<dyn ModelCaller>, route: ModelRouteConfig,
+    channel: &MessagingChannel, thread: &ImThreadContext, text: &str, media: Vec<MediaAttachment>,
+    extra_tools: Option<&ExtraToolsHook>, stream: bool, on_event: impl FnMut(AgentEvent),
+) -> Result<nola_engine::AgentRunResult, String> {
+    let session_id = &thread.session_id;
+    let binding = &thread.binding;
+    let effective_workspace = nola_tools::canonicalize_clean(&thread.workspace)
+        .ok().filter(|p| p.is_dir())
+        .ok_or_else(|| im_directory_missing(resolve_im_locale(binding.as_ref(), &channel.kind), &thread.workspace))?;
+    let (effective_route, _, _) = resolve_im_effective_model_route(
+        store,
+        vault,
+        &route,
+        binding.as_ref().and_then(|b| b.model_override.as_deref()),
+    );
+    let lang_hint = im_language_system_hint(binding.as_ref(), &channel.kind);
+
+    let user_home = user_home_dir();
+    let suite = Arc::new(crate::ModulesSuite::new(store.clone(), effective_workspace.clone(), user_home.clone()));
+    let mut registry = suite.tool_registry();
+    if let Some(hook) = extra_tools {
+        hook(store, &mut registry);
+    }
+    let engine = AgentEngine::new(store.clone(), Arc::new(registry), caller);
+    let policy = EffectivePolicy::load(&effective_workspace, user_home.as_deref(), false, Some(nola_types::PermissionProfile::Cautious), true);
+    let mut ctx = ToolContext::new(&effective_workspace).with_session_id(session_id);
+    ctx.permission_profile = policy.profile;
+    ctx.network_allowed = policy.network_allowed;
+    ctx.sandbox_mode = SandboxMode::from_env();
+
+    let hooks = crate::local_models_plugins::load_configured_hooks(store, &effective_workspace, user_home.as_deref(), policy.workspace_trusted);
+    let run_cfg = AgentRunConfig {
+        session_id: Some(session_id.clone()),
+        resume: true,
+        route: effective_route,
+        frozen_system_blocks: vec![FrozenSystemBlock {
+            id: "messaging_channel".into(),
+            text: format!(
+                "You are Nola, a concise local-first AI assistant replying via messaging channel '{}' ({}). Keep answers clear and well-structured for chat.{}",
+                channel.name, channel.kind, lang_hint
+            ),
+        }],
+        host_capabilities: HostCapabilities { interactive_user_input: false, network_allowed: policy.network_allowed },
+        policy,
+        hooks,
+        approval: None,
+        max_steps: 16,
+        force_tool_set: ForceToolSet::Auto,
+        stream,
+        json_schema: None,
+        cancel: Arc::new(AtomicBool::new(false)),
+        auto_recall_memory: true,
+        inbox: None,
+    };
+
+    engine.run_with_media(&ctx, text, media, run_cfg, on_event).map_err(|e| e.to_string())
+}
+
 fn run_im_agent_turn_with_media_and_vault<F: FnMut(&str)>(
     store: &Store,
     vault: Option<&Vault>,
@@ -2272,16 +2484,9 @@ fn run_im_agent_turn_with_media_and_vault<F: FnMut(&str)>(
         text
     };
 
-    let binding = load_im_thread_binding(store, &channel.id, thread_id);
-    let (session_id, effective_workspace) = resolve_im_thread_binding(store, &channel.id, thread_id, workspace_root);
-    let (effective_route, _, _) = resolve_im_effective_model_route(
-        store,
-        vault,
-        &route,
-        binding.as_ref().and_then(|b| b.model_override.as_deref()),
-    );
-    let lang_hint = im_language_system_hint(binding.as_ref(), &channel.kind);
-
+    let thread = im_thread_context(store, &channel.id, thread_id, workspace_root)?;
+    let session_id = &thread.session_id;
+    let effective_workspace = &thread.workspace;
     let inbound_attachments: Vec<ImChannelAttachment> = media
         .iter()
         .map(|m| ImChannelAttachment {
@@ -2303,55 +2508,18 @@ fn run_im_agent_turn_with_media_and_vault<F: FnMut(&str)>(
         DEFAULT_MAX_EVENTS_PER_SCOPE,
     );
 
-    let user_home = user_home_dir();
-    let suite = Arc::new(crate::ModulesSuite::new(store.clone(), effective_workspace.clone(), user_home.clone()));
-    let mut registry = suite.tool_registry();
-    if let Some(hook) = extra_tools {
-        hook(store, &mut registry);
-    }
-    let engine = AgentEngine::new(store.clone(), Arc::new(registry), caller);
-    let policy = EffectivePolicy::load(&effective_workspace, user_home.as_deref(), false, Some(nola_types::PermissionProfile::Cautious), true);
-    let mut ctx = ToolContext::new(&effective_workspace).with_session_id(&session_id);
-    ctx.permission_profile = policy.profile;
-    ctx.network_allowed = policy.network_allowed;
-    ctx.sandbox_mode = SandboxMode::from_env();
-
-    let hooks = crate::local_models_plugins::load_configured_hooks(store, &effective_workspace, user_home.as_deref(), policy.workspace_trusted);
-    let run_cfg = AgentRunConfig {
-        session_id: Some(session_id.clone()),
-        resume: true,
-        route: effective_route,
-        frozen_system_blocks: vec![FrozenSystemBlock {
-            id: "messaging_channel".into(),
-            text: format!(
-                "You are Nola, a concise local-first AI assistant replying via messaging channel '{}' ({}). Keep answers clear and well-structured for chat.{}",
-                channel.name, channel.kind, lang_hint
-            ),
-        }],
-        host_capabilities: HostCapabilities { interactive_user_input: false, network_allowed: policy.network_allowed },
-        policy,
-        hooks,
-        approval: None,
-        max_steps: 16,
-        force_tool_set: ForceToolSet::Auto,
-        stream: true,
-        json_schema: None,
-        cancel: Arc::new(AtomicBool::new(false)),
-        auto_recall_memory: true,
-        inbox: None,
-    };
-
     let mut accumulated = String::new();
-    let res = engine
-        .run_with_media(&ctx, effective_text, media, run_cfg, |ev| match ev {
+    let res = run_bound_im_turn(
+        store, vault, caller, route, channel, &thread, effective_text, media, extra_tools, true,
+        |ev| match ev {
             AgentEvent::TextDelta { delta } => {
                 accumulated.push_str(&delta);
                 on_delta(&accumulated);
             }
-            AgentEvent::StreamReset => accumulated.clear(),
+            AgentEvent::StreamReset => { accumulated.clear(); on_delta(""); }
             _ => {}
-        })
-        .map_err(|e| e.to_string())?;
+        },
+    )?;
 
     let final_text = if !res.final_text.trim().is_empty() {
         res.final_text
@@ -2361,7 +2529,7 @@ fn run_im_agent_turn_with_media_and_vault<F: FnMut(&str)>(
         "(empty response)".to_string()
     };
 
-    let outbound_images = collect_outbound_images(&effective_workspace, user_home.as_deref(), &res.effects, &final_text);
+    let outbound_images = collect_outbound_images(effective_workspace, user_home_dir().as_deref(), &res.effects, &final_text);
     let outbound_attachments: Vec<ImChannelAttachment> = outbound_images
         .iter()
         .map(|img| ImChannelAttachment {
@@ -2577,7 +2745,7 @@ fn poll_telegram_long_once_with_vault(
         if (text.is_empty() && photo_file_id.is_none()) || chat_id.is_empty() {
             continue;
         }
-        if let ImAccessDecision::PairingRequired { code } = evaluate_sender_access(store, &channel.id, &sender_id) {
+        if let ImAccessDecision::PairingRequired { code } = try_evaluate_sender_access(store, &channel.id, &sender_id)? {
             let notice = pairing_notice_text_for_channel(&channel.kind, &channel.id, &sender_id, &code);
             let _ = telegram_send_message(&client, api_base, bot_token, &chat_id, &notice);
             processed += 1;
@@ -3434,7 +3602,7 @@ fn run_feishu_ws_session_with_vault(
                     continue;
                 }
 
-                if let ImAccessDecision::PairingRequired { code } = evaluate_sender_access(store, &channel.id, &sender_id) {
+                if let ImAccessDecision::PairingRequired { code } = try_evaluate_sender_access(store, &channel.id, &sender_id)? {
                     if let Ok(token) = feishu_get_cached_tenant_token(&client, &channel.id, domain, app_id, app_secret) {
                         let notice = pairing_notice_text_for_channel(&channel.kind, &channel.id, &sender_id, &code);
                         let _ = feishu_send_text_message(&client, domain, &token, &chat_id, &notice);
@@ -3634,7 +3802,8 @@ pub fn weixin_ilink_poll_qr_status(
     base_url: Option<&str>,
     qrcode: &str,
 ) -> Result<Value, String> {
-    let saved_cfg = load_im_channel_config(store, channel_id);
+    let saved_cfg = store.with_read_snapshot(|view| read_channel_config(view, channel_id))
+        .map_err(|e| e.to_string())?;
     let base = weixin_effective_base(base_url);
     validate_weixin_url_origin(base, saved_cfg.weixin_base_url.as_deref())
         .map_err(|e| format!("invalid weixin base_url: {e}"))?;
@@ -3653,13 +3822,19 @@ pub fn weixin_ilink_poll_qr_status(
     let qr_status = body.get("status").and_then(Value::as_str).unwrap_or("wait").to_string();
 
     if qr_status == "confirmed" {
-        if let Some(bot_token) = body.get("bot_token").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            if let Some(v) = vault {
-                v.set_secret(&format!("{CANONICAL_CHANNEL_SECRET_PREFIX}{channel_id}"), bot_token)
-                    .map_err(|e| e.to_string())?;
-            }
-            let mut cfg = load_im_channel_config(store, channel_id);
-            if let Some(new_base) = first_str(&body, &["baseurl"]) {
+        let bot_token = first_str(&body, &["bot_token"]).ok_or("weixin_missing_bot_token")?;
+        let vault = vault.ok_or("vault_unavailable")?;
+        let new_base = first_str(&body, &["baseurl"]);
+        if let Some(url) = new_base {
+            validate_weixin_url_origin(url, saved_cfg.weixin_base_url.as_deref())
+                .map_err(|e| format!("invalid weixin base_url: {e}"))?;
+        }
+        vault.set_secret(&format!("{CANONICAL_CHANNEL_SECRET_PREFIX}{channel_id}"), bot_token)
+            .map_err(|e| e.to_string())?;
+        // The poll can take 40 seconds. Merge the account and owner into the latest
+        // access policy under the writer lock, including approvals made during login.
+        update_im_channel_config(store, channel_id, |cfg| {
+            if let Some(new_base) = new_base {
                 cfg.weixin_base_url = Some(new_base.to_string());
             } else if cfg.weixin_base_url.is_none() {
                 cfg.weixin_base_url = Some(base.to_string());
@@ -3668,12 +3843,11 @@ pub fn weixin_ilink_poll_qr_status(
                 cfg.weixin_account_id = Some(acc.to_string());
             }
             if let Some(owner) = first_str(&body, &["ilink_user_id"]) {
-                if !cfg.allowed_users.iter().any(|u| u == owner) {
+                if !cfg.allowed_users.iter().any(|u| u.trim() == owner) {
                     cfg.allowed_users.push(owner.to_string());
                 }
             }
-            save_im_channel_config(store, channel_id, &cfg)?;
-        }
+        }).map_err(|e| e.to_string())?;
     }
 
     Ok(json!({
@@ -3909,7 +4083,7 @@ fn poll_weixin_ilink_once_with_vault(
         if text.is_empty() && pending_images.is_empty() {
             continue;
         }
-        if let ImAccessDecision::PairingRequired { code } = evaluate_sender_access(store, &channel.id, &from_user) {
+        if let ImAccessDecision::PairingRequired { code } = try_evaluate_sender_access(store, &channel.id, &from_user)? {
             let notice = pairing_notice_text_for_channel(&channel.kind, &channel.id, &from_user, &code);
             let _ = weixin_ilink_send_text(&client, base_url, bot_token, &from_user, effective_ctx.as_deref(), &notice);
             processed += 1;

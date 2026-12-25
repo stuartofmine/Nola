@@ -236,10 +236,7 @@ pub fn replace_conversation_bindings(
     }
     store
         .with_write_tx(|tx| {
-            if tx
-                .get_kv(&format!("conversation_tombstone:{owner}"))?
-                .is_some()
-            {
+            if tx.conversation_deleted(owner)? {
                 return Ok(false);
             }
             for source in tx.list_module_record_ids("data_source")? {
@@ -268,10 +265,7 @@ pub fn set_conversation_override(
     let bindings_key = format!("conv_data_sources:{owner}");
     store
         .with_write_tx(|tx| {
-            if tx
-                .get_kv(&format!("conversation_tombstone:{owner}"))?
-                .is_some()
-            {
+            if tx.conversation_deleted(owner)? {
                 return Ok(Err(("not_found", "Conversation was deleted".into())));
             }
             let registered = tx

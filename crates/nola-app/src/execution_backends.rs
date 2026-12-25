@@ -262,6 +262,11 @@ fn parse_agy_usage_json(v: &Value) -> Value {
     }
 }
 
+pub(crate) fn opencode_supports_standalone(bin: &Path) -> bool {
+    run_command_with_timeout(bin, &["--help"], Duration::from_secs(2))
+        .is_some_and(|help| help.split_whitespace().any(|flag| flag == "--standalone"))
+}
+
 pub(crate) fn resolve_backend_binary(backend: &str) -> Option<PathBuf> {
     let agent = ExternalAgentId::parse(backend)?;
     resolve_agent_binary(agent.spec())
@@ -2071,13 +2076,15 @@ pub(crate) fn save_persisted_external_session_state(
         return;
     }
     let key = external_session_kv_key(conv_id, backend_id);
-    let _ = store.set_kv(
-        &key,
-        &json!({
-            "session_id": sid,
-            "last_synced_seq": last_synced_seq.max(0),
-        }),
-    );
+    let _ = store.with_write_tx(|tx| {
+        if !tx.conversation_deleted(conv_id)? {
+            tx.set_kv(&key, &json!({
+                "session_id": sid,
+                "last_synced_seq": last_synced_seq.max(0),
+            }))?;
+        }
+        Ok(())
+    });
 }
 
 pub(crate) fn persist_external_turn_session_state(
@@ -2100,6 +2107,9 @@ pub(crate) fn persist_external_turn_session_state(
     }
     let state_key = format!("session_state:{conv_id}");
     let _ = store.with_write_tx(|tx| {
+        if tx.conversation_deleted(conv_id)? {
+            return Ok(());
+        }
         let mut state = tx.get_kv(&state_key)?.unwrap_or_else(|| json!({}));
         if !state.is_object() {
             state = json!({});
@@ -3845,13 +3855,6 @@ where
 pub(crate) const PRODUCT_SETTING_EXTERNAL_MCP_BRIDGE: &str =
     "assistant.external_agent.mcp_bridge_enabled";
 
-static LAST_KNOWN_EXTERNAL_MCP_BRIDGE_ENABLED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(true);
-
-pub(crate) fn set_cached_external_mcp_bridge_enabled(enabled: bool) {
-    LAST_KNOWN_EXTERNAL_MCP_BRIDGE_ENABLED.store(enabled, std::sync::atomic::Ordering::Release);
-}
-
 pub(crate) fn conversation_mcp_bridge_enabled(store: &nola_store::Store, owner: &str) -> bool {
     // The standalone MCP bridge runs without a conversation identity.
     read_external_agent_mcp_bridge_enabled(store)
@@ -3876,16 +3879,14 @@ pub(crate) fn read_external_agent_mcp_bridge_enabled(store: &nola_store::Store) 
         .ok()
         .flatten()
         .unwrap_or(Value::Null);
-    let enabled = read_kv_bool(&format!("product_setting:{PRODUCT_SETTING_EXTERNAL_MCP_BRIDGE}"))
+    read_kv_bool(&format!("product_setting:{PRODUCT_SETTING_EXTERNAL_MCP_BRIDGE}"))
         .or_else(|| {
             settings
                 .get("external_agent_mcp_bridge_enabled")
                 .and_then(Value::as_bool)
         })
         .or_else(|| read_kv_bool(PRODUCT_SETTING_EXTERNAL_MCP_BRIDGE))
-        .unwrap_or(true);
-    set_cached_external_mcp_bridge_enabled(enabled);
-    enabled
+        .unwrap_or(true)
 }
 
 pub(crate) fn run_external_agent_turn<F>(
@@ -4567,7 +4568,8 @@ pub(crate) fn ensure_external_expert_runner_registered() {
                 let mut acc_reasoning = String::new();
                 let enable_mcp_bridge = match owner {
                     Some((store, id)) => conversation_mcp_bridge_enabled(store, id),
-                    None => LAST_KNOWN_EXTERNAL_MCP_BRIDGE_ENABLED.load(std::sync::atomic::Ordering::Acquire),
+                    // Never inherit another conversation or database's last toggle.
+                    None => false,
                 };
                 let res = run_external_agent_turn(
                     &req.backend,

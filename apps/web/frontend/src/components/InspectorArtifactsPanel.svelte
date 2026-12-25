@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onDestroy, untrack } from 'svelte';
+    import { onDestroy, untrack, type Snippet } from 'svelte';
     import { errorMessage } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { locale, localizedToolName, t } from '../lib/i18n';
@@ -9,54 +9,73 @@
     import { attachmentItemKey } from '../lib/interactionQueue';
     import type { InspectorPreviewItem } from '../lib/inspectorPreview';
 
-    let { conversationId, messages, refreshToken = 0, onpreview }: {
+    let { conversationId, messages, active = true, streaming = false, actions, refreshToken = 0, onpreview }: {
         conversationId: string;
         messages: V2Message[];
+        active?: boolean;
+        actions?: Snippet<[boolean]>;
+        streaming?: boolean;
         refreshToken?: number;
         onpreview?: (item: InspectorPreviewItem) => void;
     } = $props();
 
-    let serverArtifacts = $state<V2Artifact[]>([]);
-    let loading = $state(false);
+    let serverArtifacts = $state.raw<V2Artifact[]>([]);
+    let loading = $state(true);
     let error = $state('');
     let copiedId = $state<string | null>(null);
     let disposed = false, loadToken = 0, loadedConversationId = '';
     let controller: AbortController | null = null;
 
-    // Structural key ignoring streaming content/reasoning deltas so allArtifacts does not rebuild at 60fps.
-    const transcriptArtifactKey = $derived.by(() => {
-        let attCount = 0, completedToolCount = 0, lastAttKey = '', lastToolKey = '';
-        for (const msg of messages) {
-            const atts = msg.attachments;
-            if (atts?.length) {
-                attCount += atts.length;
-                lastAttKey = `${msg.id}:${atts.length}:${atts[atts.length - 1].name}`;
-            }
-            for (const tc of msg.toolCalls ?? []) {
-                if (tc.status === 'completed' && tc.summary) {
-                    completedToolCount++;
-                    lastToolKey = `${msg.id}:${tc.callId}:${tc.summary.length}`;
-                }
-            }
-        }
-        return `${conversationId}:${messages.length}:${attCount}:${lastAttKey}:${completedToolCount}:${lastToolKey}`;
+    interface ArtifactRow extends V2Artifact { rowKey: string; fromUser: boolean; duplicateIndex?: number }
+
+    // Streaming text and reasoning are not inputs to file previews. The Core
+    // supplies persisted records. Only merge attachments or tool results that
+    // are present in the transcript before their next server refresh.
+    const liveAttachmentKey = $derived.by(() => {
+        if (!active || !streaming) return '';
+        const last = messages.at(-1);
+        return JSON.stringify([messages.length, messages[0]?.id, last?.id, last?.attachments?.length,
+            last?.toolCalls?.filter(tool => tool.status === 'completed').map(tool => tool.callId)]);
+    });
+    const allArtifacts = $derived.by(() => {
+        if (!active || !conversationId) return [];
+        const persisted = serverArtifacts;
+        const language = $locale;
+        if (!streaming) return mergeArtifacts(persisted, language);
+        liveAttachmentKey;
+        return untrack(() => mergeArtifacts(persisted, language));
     });
 
-    const allArtifacts = $derived.by(() => {
-        transcriptArtifactKey;
-        const list: V2Artifact[] = [...serverArtifacts];
-        const seen = new Set(list.map(a => `${a.title}:${a.path ?? a.id}`));
-        for (const msg of untrack(() => messages)) {
-            for (const [attIdx, att] of (msg.attachments ?? []).entries()) {
-                const attKey = attachmentItemKey(msg.id, attIdx, att.name);
-                if (seen.has(attKey)) continue;
-                seen.add(attKey);
-                list.push({
-                    id: `att:${attKey}`, title: att.name,
+    function mergeArtifacts(persisted: V2Artifact[], language: typeof $locale) {
+        const rows: ArtifactRow[] = [];
+        const byResource = new Map<string, ArtifactRow>();
+        const rowKeys = new Set<string>();
+        function append(artifact: V2Artifact, key: string, fromUser: boolean) {
+            if (rowKeys.has(key)) return;
+            rowKeys.add(key);
+            const row = { ...artifact, rowKey: key, fromUser };
+            rows.push(row);
+            if (artifact.resource) byResource.set(artifact.id, row);
+        }
+        for (const art of persisted) {
+            append(art, JSON.stringify([art.resource ? 'resource' : art.kind, art.seq, art.id]), !!art.resource);
+        }
+        for (const msg of messages) {
+            for (const [index, att] of (msg.attachments ?? []).entries()) {
+                const server = (att.id && byResource.get(att.id))
+                    || (msg.seq != null ? byResource.get(`res-${msg.seq}-${index}`) : undefined);
+                if (server) {
+                    server.fromUser = msg.role === 'user';
+                    if (att.text != null && server.content == null) server.content = att.text;
+                    continue;
+                }
+                const key = attachmentItemKey(msg.id, index, att.name);
+                append({
+                    id: att.id ?? key, title: att.name,
                     kind: att.mimeType.startsWith('image/') ? 'image' : 'attachment',
                     mimeType: att.mimeType, content: att.text,
-                    preview: att.dataUrl || att.text?.slice(0, 200), messageId: msg.id,
-                });
+                    imageUrl: att.dataUrl, preview: att.text?.slice(0, 200), messageId: msg.id,
+                }, JSON.stringify(['att', msg.id, att.id, index]), msg.role === 'user');
             }
             for (const tc of msg.toolCalls ?? []) {
                 if (tc.status !== 'completed' || !tc.summary) continue;
@@ -66,19 +85,28 @@
                 if (write && args?.dry_run === true) continue;
                 const content = write ? (typeof args?.content === 'string' ? args.content : undefined) : tc.summary;
                 if (filePath || tc.summary.length > 240) {
-                    const title = filePath || localizedToolName($locale, tc.name);
-                    const key = `${title}:${tc.callId}`;
-                    if (seen.has(key)) continue;
-                    seen.add(key);
-                    list.push({ id: `tc-${tc.callId}`, title, kind: filePath ? 'file' : 'output', path: filePath, content, preview: content?.slice(0, 220), messageId: msg.id });
+                    const title = filePath || localizedToolName(language, tc.name);
+                    append({
+                        id: tc.callId, title, kind: filePath ? 'file' : 'output', path: filePath,
+                        content, preview: content?.slice(0, 220), messageId: msg.id,
+                    }, JSON.stringify(['tool', msg.id, tc.callId]), false);
                 }
             }
         }
-        return list;
-    });
+        const sameTitle = new Map<string, ArtifactRow>();
+        for (const row of rows) {
+            const prior = sameTitle.get(row.title);
+            if (prior) {
+                prior.duplicateIndex ??= 1;
+                row.duplicateIndex = prior.duplicateIndex + 1;
+            }
+            sameTitle.set(row.title, row);
+        }
+        return rows;
+    }
 
-    const generatedArtifacts = $derived(allArtifacts.filter(art => !art.id.startsWith('att:')));
-    const userAttachments = $derived(allArtifacts.filter(art => art.id.startsWith('att:')));
+    const generatedArtifacts = $derived(allArtifacts.filter(art => !art.fromUser));
+    const userAttachments = $derived(allArtifacts.filter(art => art.fromUser));
 
     async function load(id: string) {
         controller?.abort();
@@ -96,44 +124,72 @@
         }
     }
 
-    async function copyArtifact(art: V2Artifact) {
-        if (!await copyTextToClipboard(art.content ?? art.preview ?? art.path ?? art.title)) {
+    let copyTimer: ReturnType<typeof setTimeout> | undefined;
+    async function copyArtifact(art: ArtifactRow) {
+        const owner = conversationId;
+        const copied = await copyTextToClipboard(art.content ?? art.preview ?? art.path ?? art.title);
+        if (disposed || owner !== conversationId) return;
+        if (!copied) {
             pushToast(t($locale, 'chatPage.copyFailed'), 'error');
             return;
         }
-        copiedId = art.id;
-        setTimeout(() => { if (copiedId === art.id) copiedId = null; }, 1600);
+        clearTimeout(copyTimer);
+        copiedId = art.rowKey;
+        copyTimer = setTimeout(() => { copiedId = null; }, 1600);
     }
 
-    function openPreview(art: V2Artifact) {
-        const isImage = art.kind === 'image' && Boolean(art.preview?.startsWith('data:image/'));
+    function displayTitle(art: ArtifactRow): string {
+        return art.duplicateIndex ? art.title + ' · ' + art.duplicateIndex : art.title;
+    }
+
+    function openPreview(art: ArtifactRow) {
+        const kind = art.imageUrl ? 'image' : art.pdfUrl ? 'pdf' : art.kind === 'file' ? 'file' : 'text';
         onpreview?.({
-            title: art.title,
-            subtitle: [localizedKindLabel($locale, art.kind), art.path, art.mimeType].filter(Boolean).join(' · '),
-            kind: isImage ? 'image' : art.kind === 'file' ? 'file' : 'text',
-            mimeType: art.mimeType, path: art.path,
-            imageUrl: isImage ? art.preview : undefined,
-            text: isImage ? undefined : art.content ?? art.preview ?? art.path ?? '',
+            title: displayTitle(art),
+            subtitle: [art.mimeType || localizedKindLabel($locale, art.kind), art.path, formatSize(art.size)].filter(Boolean).join(' · '),
+            kind, mimeType: art.mimeType, path: art.path,
+            imageUrl: art.imageUrl, pdfUrl: art.pdfUrl,
+            text: kind === 'image' || kind === 'pdf' ? undefined : art.content ?? art.preview ?? art.path ?? '',
         });
     }
 
     const formatSize = (bytes?: number) => !bytes ? '' : bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
+    let lastRefresh = -1;
+    let lastStreaming = false;
     $effect(() => {
         const id = conversationId;
-        refreshToken;
-        if (id !== loadedConversationId) { loadedConversationId = id; serverArtifacts = []; error = ''; }
-        if (id) void load(id);
-        else { controller?.abort(); controller = null; ++loadToken; loading = false; }
+        const visible = active && Boolean(id);
+        if (!visible) {
+            controller?.abort();
+            lastRefresh = -1;
+            return;
+        }
+        const switched = id !== loadedConversationId;
+        if (switched) {
+            loadedConversationId = id;
+            serverArtifacts = [];
+            copiedId = null;
+            error = '';
+        }
+        const refresh = switched || lastRefresh !== refreshToken || (lastStreaming && !streaming);
+        lastRefresh = refreshToken;
+        lastStreaming = streaming;
+        if (refresh) void load(id);
     });
 
-    onDestroy(() => { disposed = true; controller?.abort(); });
+    onDestroy(() => {
+        disposed = true;
+        controller?.abort();
+        clearTimeout(copyTimer);
+    });
 </script>
 
-{#snippet artifactCard(art: V2Artifact)}
+{#snippet artifactCard(art: ArtifactRow)}
     <li class="art-card">
         <div class="art-head">
             <strong class="art-title" title={art.path || art.title}>{art.title}</strong>
+            {#if art.duplicateIndex}<span class="art-index" title={art.id}>· {art.duplicateIndex}</span>{/if}
             <span class="art-badge">{localizedKindLabel($locale, art.kind)}</span>
         </div>
         {#if art.path || art.size || art.createdAt}
@@ -143,51 +199,61 @@
                 {#if art.createdAt}<span>{art.createdAt}</span>{/if}
             </div>
         {/if}
-        {#if art.kind === 'image' && art.preview?.startsWith('data:image/')}
-            <button type="button" class="art-thumb-btn" onclick={() => openPreview(art)} title={art.title}>
-                <img class="art-thumb" src={art.preview} alt={art.title} />
+        {#if art.imageUrl}
+            <button type="button" class="art-thumb-btn" onclick={() => openPreview(art)} aria-label={t($locale, 'chatResource.previewTitle', { name: displayTitle(art) })}>
+                <img class="art-thumb" src={art.imageUrl} alt={art.title} loading="lazy" decoding="async" />
             </button>
         {:else if art.preview || art.content}
             <pre class="art-preview">{(art.preview || art.content || '').slice(0, 240)}</pre>
         {/if}
+        {#if art.resourceUnavailable}
+            <p class="art-muted">{t($locale, 'chatResource.previewUnavailable')}</p>
+        {/if}
         <div class="art-actions">
-            <button type="button" class="art-btn" onclick={() => void copyArtifact(art)}>
-                {copiedId === art.id ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
-            </button>
-            {#if art.content !== undefined || art.preview}
-                <button type="button" class="art-btn" onclick={() => openPreview(art)}>{t($locale, 'chatPage.openTextReader')}</button>
+            {#if art.pdfUrl || art.imageUrl || art.content !== undefined || art.preview}
+                <button type="button" class="art-btn art-open" aria-label={t($locale, 'chatResource.previewTitle', { name: displayTitle(art) })} onclick={() => openPreview(art)}>
+                    {t($locale, art.pdfUrl ? 'chatResource.title' : art.imageUrl ? 'chatResource.imagePreview' : 'chatPage.openTextReader')}
+                </button>
+            {/if}
+            {#if art.downloadUrl}
+                <a class="art-btn" href={art.downloadUrl} download={art.title} aria-label={t($locale, 'chatResource.downloadFile') + ' ' + displayTitle(art)}>{t($locale, 'chatResource.downloadFile')}</a>
+            {/if}
+            {#if art.path || art.content || art.preview || (!art.downloadUrl && !art.resource)}
+                <button type="button" class="art-btn" onclick={() => void copyArtifact(art)}>
+                    {copiedId === art.rowKey ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
+                </button>
             {/if}
         </div>
     </li>
 {/snippet}
 
-{#snippet artifactGroup(titleKey: string, items: V2Artifact[], testId: string, showEmpty = false)}
+{#snippet artifactGroup(titleKey: string, items: ArtifactRow[], testId: string, first: boolean)}
     <div class="art-group" data-testid={testId}>
         <div class="art-group-head">
             <h3>{t($locale, titleKey)}</h3>
             <span class="art-count">{items.length}</span>
+            {#if first}{@render actions?.(true)}{/if}
         </div>
-        {#if items.length === 0 && showEmpty}
-            <p class="art-muted">{t($locale, 'chatInspector.noArtifacts')}</p>
-        {:else}
-            <ul class="art-list">{#each items as art (art.id)}{@render artifactCard(art)}{/each}</ul>
-        {/if}
+        <ul class="art-list">{#each items as art (art.rowKey)}{@render artifactCard(art)}{/each}</ul>
     </div>
 {/snippet}
 
 <section class="artifacts-panel" aria-label={t($locale, 'chatInspector.artifacts')}>
     {#if error}<p class="art-error" role="alert">{error}</p>{/if}
-    {#if loading && !allArtifacts.length}
-        <p class="art-muted">{t($locale, 'rooms.loading')}</p>
-    {:else if allArtifacts.length === 0}
+    {#if allArtifacts.length === 0}
         <div class="art-group">
-            <h3>{t($locale, 'chatInspector.generatedArtifacts')}</h3>
-            <p class="art-muted">{t($locale, 'chatInspector.noArtifacts')}</p>
+            <div class="art-group-head">
+                <h3>{t($locale, 'chatInspector.generatedArtifacts')}</h3>
+                {@render actions?.(true)}
+            </div>
+            {#if !error}<p class="art-muted">{t($locale, loading ? 'rooms.loading' : 'chatInspector.noArtifacts')}</p>{/if}
         </div>
     {:else}
-        {@render artifactGroup('chatInspector.generatedArtifacts', generatedArtifacts, 'inspector-generated-artifacts', true)}
+        {#if generatedArtifacts.length > 0}
+            {@render artifactGroup('chatInspector.generatedArtifacts', generatedArtifacts, 'inspector-generated-artifacts', true)}
+        {/if}
         {#if userAttachments.length > 0}
-            {@render artifactGroup('chatInspector.userAttachments', userAttachments, 'inspector-user-attachments')}
+            {@render artifactGroup('chatInspector.userAttachments', userAttachments, 'inspector-user-attachments', !generatedArtifacts.length)}
         {/if}
     {/if}
 </section>
@@ -197,6 +263,9 @@
     .artifacts-panel { gap: 14px; }
     .art-group, .art-list, .art-card { gap: 8px; }
     .art-group-head, .art-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .art-group-head h3 { margin-right: auto; }
+    .art-index { flex: none; font-variant-numeric: tabular-nums; color: var(--muted); }
+    .art-badge { margin-left: auto; }
     .art-count { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
     h3 { margin: 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); }
     .art-list { list-style: none; margin: 0; padding: 0; }
@@ -218,7 +287,11 @@
     }
     .art-preview { margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--panel); border: 1px solid var(--glass-rim); font-family: var(--font-code); font-size: 11px; line-height: 1.48; max-height: 96px; overflow: hidden; white-space: pre; color: var(--muted); }
     .art-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-    .art-btn { min-height: 28px; min-width: 0; padding: 4px 12px; font-size: 11.5px; border-radius: 999px; }
+    .art-btn { display: inline-flex; justify-content: center; align-items: center; text-decoration: none;
+        color: var(--content); background: var(--surface); border: 1px solid var(--glass-rim);
+        min-height: 28px; min-width: 0; padding: 4px 12px; font-size: 11.5px; border-radius: 999px; }
+    .art-btn:hover { background: var(--control-hover-bg); border-color: var(--control-hover-border); }
+    .art-open { font-weight: 550; background: var(--surface-subtle); }
     .art-muted { margin: 0; font-size: 12px; color: var(--muted); }
     .art-error { margin: 0; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger); font-size: 12px; }
     @media (pointer: coarse), (max-width: 760px) { .art-btn { min-height: 44px; } }

@@ -179,9 +179,10 @@ struct NolaPrimaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var colorScheme
     var cornerRadius: CGFloat = DesignTokens.radius_md
+    var horizontalPadding: CGFloat = 0
 
     func makeBody(configuration: Configuration) -> some View {
-        styledNolaButton(configuration, colorScheme: colorScheme, isEnabled: isEnabled, isPrimary: true, cornerRadius: cornerRadius)
+        styledNolaButton(configuration, colorScheme: colorScheme, isEnabled: isEnabled, isPrimary: true, cornerRadius: cornerRadius, horizontalPadding: horizontalPadding)
     }
 }
 

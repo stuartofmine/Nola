@@ -44,10 +44,11 @@ pub(crate) struct Invite {
     tries: u8,
     claims: Vec<Zeroizing<String>>,
     certificate: String,
-    id: String,
+    record: VerifyWorkerTokenRecord,
 }
 impl Invite {
-    pub(crate) fn new(token: String, cert: &str, id: &str) -> Option<Self> {
+    pub(crate) fn new(token: String, cert: &str, record: VerifyWorkerTokenRecord) -> Option<Self> {
+        let token = Zeroizing::new(token);
         let number = loop {
             let mut raw = [0u8; 4];
             getrandom::getrandom(&mut raw).ok()?;
@@ -57,18 +58,37 @@ impl Invite {
             }
         };
         Some(Self {
-            token: Zeroizing::new(token),
+            token,
             code: Zeroizing::new(format!("{number:08}")),
             expires: Instant::now() + Duration::from_secs(300),
             tries: 5,
             claims: vec![],
             certificate: cert.to_owned(),
-            id: id.to_owned(),
+            record,
         })
     }
     pub(crate) fn id(&self) -> &str {
-        &self.id
+        &self.record.token_id
     }
+
+    /// An unused code is owned by this listener. Only show it while it can still be
+    /// redeemed. A restart discards the invitation, just like closing the listener.
+    pub(crate) fn pending(&self) -> Option<&VerifyWorkerTokenRecord> {
+        (Instant::now() < self.expires).then_some(&self.record)
+    }
+
+    /// The caller holds the listener lock across replacement, claim and revocation.
+    /// Keep a revoked receipt so a repeated revoke remains idempotent.
+    pub(crate) fn retire(&self, store: &Store) -> Result<(), (&'static str, String)> {
+        let mut receipt = self.record.clone();
+        receipt.revoked = true;
+        if !store.insert_module_record(KIND_VERIFY_WORKER_TOKEN, self.id(), &receipt).map_err(storage_error)? {
+            return Err(("storage_error", "Worker invitation already used".into()));
+        }
+        Ok(())
+    }
+
+
     pub(crate) fn code(&self) -> &str {
         &self.code
     }
@@ -83,10 +103,15 @@ impl Invite {
             *slot = None;
             return None;
         }
-        let record = authenticate_worker_token(store, &invite.token)?;
+        let record = &invite.record;
         if path == "/api/workers/code/claim" {
             let claim = body["claim"].as_str()?;
             if claim.len() != 64 || !invite.claims.iter().any(|c| ct_eq(c, claim)) {
+                return None;
+            }
+            // Only a redeemed code becomes a durable authorization. If a write fails,
+            // the caller can retry without losing the invitation or receiving a dead token.
+            if !store.insert_module_record(KIND_VERIFY_WORKER_TOKEN, invite.id(), record).ok()? {
                 return None;
             }
             let reply = json!({"token":invite.token.as_str()});

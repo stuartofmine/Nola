@@ -10,14 +10,12 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use nola_engine::{
-    AgentEngine, AgentRunConfig, EffectivePolicy, ForceToolSet, ModelCaller,
-};
+use nola_engine::ModelCaller;
 use nola_llm::{LlmClient, LlmError};
 use nola_store::{Store, Vault, DEFAULT_MAX_EVENTS_PER_SCOPE};
-use nola_tools::{SandboxMode, ToolContext, ToolHandler, ToolRegistry};
+use nola_tools::{ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
-    new_id, now_ms, AutomationRecord, CapabilityDomain, FrozenSystemBlock, HostCapabilities,
+    new_id, now_ms, AutomationRecord, CapabilityDomain,
     MessagingChannel, ModelRouteConfig, ModelStreamDelta, NormalizedModelResponse,
     StructuredModelRequest, ToolExecutionResult, ToolSpec,
 };
@@ -33,7 +31,7 @@ use crate::ModulesSuite;
 pub const KIND_AUTOMATION: &str = "automation";
 pub const KIND_MESSAGING: &str = "messaging_channel";
 
-const WORKER_KV_KEY: &str = "messaging_channel_worker";
+pub(crate) const WORKER_KV_KEY: &str = "messaging_channel_worker";
 const OUTBOUND_QUEUE_KV_KEY: &str = "messaging_outbound_queue";
 
 /// Constant-time, fail-closed inbound webhook token verification.
@@ -393,11 +391,11 @@ pub fn handle_inbound_webhook_turn_with_caller(
         })
         .unwrap_or_default();
     let thread = sanitize_thread_segment(chat_id.as_deref().unwrap_or("default"));
-    let (session_id, effective_workspace) =
-        crate::im_gateway::resolve_im_thread_binding(store, &channel.id, &thread, workspace_root);
+    let context = crate::im_gateway::im_thread_context(store, &channel.id, &thread, workspace_root)?;
+    let session_id = &context.session_id;
 
     if let crate::im_gateway::ImAccessDecision::PairingRequired { code } =
-        crate::im_gateway::evaluate_sender_access(store, &channel.id, &sender_id)
+        crate::im_gateway::try_evaluate_sender_access(store, &channel.id, &sender_id)?
     {
         let notice = crate::im_gateway::pairing_notice_text_for_channel(
             &channel.kind,
@@ -472,74 +470,9 @@ pub fn handle_inbound_webhook_turn_with_caller(
         DEFAULT_MAX_EVENTS_PER_SCOPE,
     );
 
-    let user_home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    let suite = Arc::new(ModulesSuite::new(
-        store.clone(),
-        effective_workspace.clone(),
-        user_home.clone(),
-    ));
-    let registry = suite.tool_registry();
-    let engine = AgentEngine::new(store.clone(), Arc::new(registry), caller);
-
-    let policy = EffectivePolicy::load(
-        &effective_workspace,
-        user_home.as_deref(),
-        false,
-        Some(nola_types::PermissionProfile::Cautious),
-        true,
-    );
-    let mut ctx = ToolContext::new(&effective_workspace).with_session_id(&session_id);
-    ctx.permission_profile = policy.profile;
-    ctx.network_allowed = policy.network_allowed;
-    ctx.sandbox_mode = SandboxMode::from_env();
-
-    let binding = crate::im_gateway::load_im_thread_binding(store, &channel.id, &thread);
-    let (effective_route, _, _) = crate::im_gateway::resolve_im_effective_model_route(
-        store,
-        None,
-        &route,
-        binding.as_ref().and_then(|b| b.model_override.as_deref()),
-    );
-    let lang_hint = crate::im_gateway::im_language_system_hint(binding.as_ref(), &channel.kind);
-
-    let hooks = crate::local_models_plugins::load_configured_hooks(
-        store,
-        &effective_workspace,
-        user_home.as_deref(),
-        policy.workspace_trusted,
-    );
-    let run_cfg = AgentRunConfig {
-        session_id: Some(session_id.clone()),
-        resume: true,
-        route: effective_route,
-        frozen_system_blocks: vec![FrozenSystemBlock {
-            id: "messaging_channel".into(),
-            text: format!(
-                "You are replying to a user message received via Nola Messaging Channel '{}' ({}). Be concise and helpful.{}",
-                channel.name, channel.kind, lang_hint
-            ),
-        }],
-        host_capabilities: HostCapabilities {
-            interactive_user_input: false,
-            network_allowed: policy.network_allowed,
-        },
-        policy,
-        hooks,
-        approval: None,
-        max_steps: 16,
-        force_tool_set: ForceToolSet::Auto,
-        stream: false,
-        json_schema: None,
-        cancel: Arc::new(AtomicBool::new(false)),
-        auto_recall_memory: true,
-        inbox: None,
-    };
-
-    let run = engine
-        .run(&ctx, &user_text, run_cfg, |_| {})
-        .map_err(|e| e.to_string())?;
+    let run = crate::im_gateway::run_bound_im_turn(
+        store, None, caller, route, &channel, &context, &user_text, Vec::new(), None, false, |_| {},
+    )?;
     let reply_text = run.final_text;
 
     let delivery = if channel.endpoint.trim().is_empty() {
@@ -749,6 +682,21 @@ where
     (outbound_sent, last_error)
 }
 
+/// Change only the caller's fields in the latest record. The CLI, Web Host and
+/// background heartbeat may update this record through distinct SQLite connections.
+pub fn update_messaging_worker(
+    store: &Store,
+    update: impl FnOnce(&mut serde_json::Map<String, Value>) -> Result<(), nola_store::StoreError>,
+) -> Result<Value, nola_store::StoreError> {
+    store.with_write_tx(|tx| {
+        let mut state = tx.get_kv(WORKER_KV_KEY)?.unwrap_or_else(|| json!({}));
+        let fields = state.as_object_mut().ok_or_else(|| nola_store::StoreError::Other("invalid_worker_settings".into()))?;
+        update(fields)?;
+        tx.set_kv(WORKER_KV_KEY, &state)?;
+        Ok(state)
+    })
+}
+
 /// Spawn a real background messaging channel worker that reads `kv["messaging_channel_worker"]`,
 /// polls configured Telegram `getUpdates` / queued outbound jobs, runs inbound turns via
 /// `handle_inbound_webhook_turn`, and updates worker heartbeat/stats in KV.
@@ -813,11 +761,15 @@ where
 
             while !shutdown.load(Ordering::Relaxed) {
                 polls = polls.saturating_add(1);
-                let mut cfg = store
-                    .get_kv(WORKER_KV_KEY)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| json!({}));
+                let cfg = match store.get_kv(WORKER_KV_KEY) {
+                    Ok(Some(cfg)) if cfg.is_object() => cfg,
+                    Ok(None) => json!({}),
+                    _ => {
+                        supervisor.stop_all();
+                        std::thread::sleep(Duration::from_millis(500));
+                        continue;
+                    }
+                };
                 let enabled = cfg
                     .get("enabled")
                     .and_then(|v| v.as_bool())
@@ -857,32 +809,26 @@ where
                     supervisor.stop_all();
                 }
 
-                // Update worker heartbeat/stats in KV
-                if !cfg.is_object() {
-                    cfg = json!({});
-                }
-                let safe_last_error = last_error
-                    .as_deref()
-                    .map(|e| redact_telegram_token(e, None));
-                if let Some(obj) = cfg.as_object_mut() {
-                    obj.insert("running".into(), json!(true));
-                    obj.insert("last_heartbeat_ms".into(), json!(now_ms()));
-                    obj.insert("polls".into(), json!(polls));
-                    obj.insert("messages_processed".into(), json!(messages_processed));
-                    obj.insert("outbound_sent".into(), json!(outbound_sent));
-                    obj.insert("last_error".into(), json!(safe_last_error));
-                }
-                let _ = store.set_kv(WORKER_KV_KEY, &cfg);
+                let safe_last_error = last_error.as_deref().map(|e| redact_telegram_token(e, None));
+                let _ = update_messaging_worker(&store, |fields| {
+                    fields.insert("running".into(), json!(enabled && fields.get("enabled") != Some(&Value::Bool(false))));
+                    fields.insert("last_heartbeat_ms".into(), json!(now_ms()));
+                    fields.insert("polls".into(), json!(polls));
+                    fields.insert("messages_processed".into(), json!(messages_processed));
+                    fields.insert("outbound_sent".into(), json!(outbound_sent));
+                    fields.insert("last_error".into(), json!(safe_last_error));
+                    Ok(())
+                });
 
                 // Sleep poll_secs in 100ms slices for fast shutdown
                 for _ in 0..(poll_secs * 10) {
                     if shutdown.load(Ordering::Relaxed) {
                         supervisor.stop_all();
-                        if let Some(obj) = cfg.as_object_mut() {
-                            obj.insert("running".into(), json!(false));
-                            obj.insert("last_heartbeat_ms".into(), json!(now_ms()));
-                        }
-                        let _ = store.set_kv(WORKER_KV_KEY, &cfg);
+                        let _ = update_messaging_worker(&store, |fields| {
+                            fields.insert("running".into(), json!(false));
+                            fields.insert("last_heartbeat_ms".into(), json!(now_ms()));
+                            Ok(())
+                        });
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(100));

@@ -858,10 +858,12 @@ impl LiveJournalPublisher {
             frames.push(frame);
         }
         self.run_state["status"] = json!(status);
-        let seal =
-            build_and_store_terminal_seal(store, &self.run_state, &finished.final_text_part_id);
-        if let Some(term_frame) = self.terminal_frame(&seal) {
-            frames.push(term_frame);
+        match build_and_store_terminal_seal(store, &self.run_state, &finished.final_text_part_id) {
+            Ok(seal) => frames.extend(self.terminal_frame(&seal)),
+            Err(error) => {
+                eprintln!("[Nola] terminal commit failed: {error}");
+                frames.push(json!({"type":"error", "code":"storage_error", "message":"storage_error"}));
+            }
         }
         frames
     }

@@ -1,36 +1,29 @@
-<script module lang="ts">
-    import type { WorkerSettings, Channel } from '../lib/messagingSettings';
-
-    let cachedSettings: WorkerSettings | undefined;
-    let cachedChannels: Channel[] = [];
-    let cachedChannelsLoaded = false;
-</script>
-
 <script lang="ts">
-    import { workspaceBeforeUnload, workspaceDialog, workspacePageApi } from '../lib/workspacePageLocation';
+    import { workspaceBeforeUnload, workspaceDialog, workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
+    const pageScope = workspacePageLocation().scope;
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { copyTextToClipboard } from '../lib/clipboard';
     const ownDialog = workspaceDialog();
     import { onMount, tick } from 'svelte';
-    import { api as unscopedApi } from '../lib/api';
+    import { api as unscopedApi, apiResponse, ApiError } from '../lib/api';
     import { locale, t } from '../lib/i18n';
     import { latestRequest } from '../lib/latestRequest';
     import { resultTime } from '../lib/results';
-    import { workerSnapshot, workerDraft, workerPayload, channelsSnapshot, channelDraft, channelPayload, channelReceipt, callbackURL, messagingErrorKey, providerFields, channelKinds, isNativeImKind, listMessagingChannelConversations, listMessagingChannelMessages } from '../lib/messagingSettings';
-    import type { WorkerDraft, ChannelDraft, ChannelAccessConfig, PairingCodeRecord, MessagingChannelConversation, MessagingChannelMessage } from '../lib/messagingSettings';
+    import { MessagingError, workerSnapshot, workerDraft, workerPayload, channelsSnapshot, channelDraft, channelPayload, channelReceipt, channelAccessSnapshot, allowedUsers, mergeAllowedUsers, callbackURL, messagingErrorKey, providerFields, channelKinds, isNativeImKind, listMessagingChannelConversations, listMessagingChannelMessages } from '../lib/messagingSettings';
+    import type { Channel, WorkerSettings, WorkerDraft, ChannelDraft, PairingCodeRecord, MessagingChannelConversation, MessagingChannelMessage } from '../lib/messagingSettings';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import Markdown from './Markdown.svelte';
 
     let confirmation: ConfirmationDialog, dialog: HTMLDialogElement;
-    let settings = $state<WorkerSettings | undefined>(cachedSettings), draft = $state<WorkerDraft | undefined>(cachedSettings ? workerDraft(cachedSettings) : undefined);
+    let settings = $state<WorkerSettings>(), draft = $state<WorkerDraft>();
     let token = $state('');
     let clearToken = $state(false);
     let workerError = $state(''), connectionError = $state(''), editorError = $state('');
     let workerNotice = $state(''), connectionNotice = $state('');
     let workerLoading = $state(false), channelsLoading = $state(false), saving = $state(false), confirming = $state(false);
     let testingId = $state('');
-    let channels = $state<Channel[]>(cachedChannels), channelsLoaded = $state(cachedChannelsLoaded);
+    let channels = $state<Channel[]>([]), channelsLoaded = $state(false);
     let editing = $state<ChannelDraft>(), baseline = $state<Channel>();
     let editorTab = $state<'config' | 'history'>('config');
     let historyConversations = $state<MessagingChannelConversation[]>([]);
@@ -46,7 +39,8 @@
     let wizardCreatedChannel = $state<Channel | undefined>(undefined);
     let channelSecret = $state('');
     let blockUnknownDm = $state(true);
-    let accessLoading = $state(false);
+    let accessLoading = $state(false), accessFailed = $state(false), savedAllowedUsers = $state('');
+    let accessVersion = 0, accessTag = '';
     let accessSaving = $state(false);
     let accessAllowedUsersText = $state('');
     let pendingPairings = $state<PairingCodeRecord[]>([]);
@@ -56,23 +50,30 @@
     let qrCopyNotice = $state('');
     let savedDraft = $state('');
     let copyNotice = $state('');
-    let workerUncertain = $state(false);
+    let workerOpen = $state(false), serviceOpen = $state(false);
+    let workerPanel: HTMLDetailsElement;
     let disposed = false, workerVersion = 0, channelsVersion = 0, editorVersion = 0;
 
     const workerRead = latestRequest<WorkerSettings>(), channelsRead = latestRequest<Channel[]>();
     const busy = $derived(saving || confirming || accessSaving);
     const wizardMode = $derived(!!editing && !baseline);
     const workerDirty = $derived(!!draft && !!settings && (JSON.stringify(draft) !== JSON.stringify(workerDraft(settings)) || !!token || clearToken));
-    const editorDirty = $derived(!!editing && (!wizardMode || wizardStep !== 4) && (JSON.stringify(editing) !== savedDraft || !!channelSecret.trim()));
+    const accessBlocked = $derived(!!baseline && !!editing && isNativeImKind(editing.kind) && (accessLoading || accessFailed));
+    const editorDirty = $derived(!!editing && (!wizardMode || wizardStep !== 4) && (JSON.stringify(editing) !== savedDraft || !!channelSecret.trim() || accessAllowedUsersText !== savedAllowedUsers));
     const callback = $derived(callbackURL(settings, editing));
 
     const commonFields = ['connection_id', 'display_name', 'account_id', 'credential_ref', 'webhook_secret_ref', 'verify_token_ref'] as const;
     const nativeCommonFields = ['connection_id', 'display_name'] as const;
-    const workerFields = ['turn_timeout_seconds', 'poll_seconds', 'project_root'] as const;
+    function showWorkerError(cause: unknown) {
+        workerError = messagingErrorKey(cause);
+        workerOpen = true;
+        if (['messaging.invalidURL', 'messaging.invalidToken', 'messaging.tokenRequired',
+            'messaging.newTokenRequired', 'messaging.invalidBackend'].includes(workerError)) serviceOpen = true;
+    }
     const quickPlatforms = [
         { kind: 'telegram', labelKey: 'messaging.provider.telegram', tagKey: 'messaging.tag.telegram', accent: 'tg' },
-        { kind: 'feishu', labelKey: 'messaging.provider.feishu', tagKey: 'messaging.tag.feishu', accent: 'fs' },
-        { kind: 'weixin', labelKey: 'messaging.provider.weixin', tagKey: 'messaging.tag.weixin', accent: 'wx' },
+        { kind: 'feishu', labelKey: 'messaging.quickFeishu', tagKey: 'messaging.tag.feishu', accent: 'fs' },
+        { kind: 'weixin', labelKey: 'messaging.quickWeChat', tagKey: 'messaging.tag.weixin', accent: 'wx' },
     ] as const;
     const wizardPlatforms = [
         { kind: 'telegram', labelKey: 'messaging.provider.telegram', accent: 'tg', transportKey: 'messaging.transport.longPoll', timeKey: 'messaging.wizard.time.2min', summaryKey: 'messaging.wizard.summary.telegram' },
@@ -199,35 +200,45 @@
     }
     async function copyQrLink() {
         if (!qrCodeUrl) return;
-        const ok = await copyTextToClipboard(qrCodeUrl);
-        if (!disposed) qrCopyNotice = ok ? 'shell.login.copied' : 'messaging.copyFailed';
+        const version = editorVersion, value = qrCodeUrl;
+        const ok = await copyTextToClipboard(value);
+        if (!disposed && version === editorVersion && value === qrCodeUrl) qrCopyNotice = ok ? 'shell.login.copied' : 'messaging.copyFailed';
     }
 
     async function loadChannelAccess(channelId: string, version: number) {
+        const request = ++accessVersion;
+        const current = () => !disposed && version === editorVersion && request === accessVersion;
         accessLoading = true;
+        accessFailed = false;
         try {
-            const res = await api<{ config?: ChannelAccessConfig; pending_pairings?: PairingCodeRecord[] }>(`/api/messaging-channels/${encodeURIComponent(channelId)}/access`);
-            if (disposed || version !== editorVersion) return;
-            const cfg = res?.config;
-            blockUnknownDm = !Boolean(cfg?.open_dm);
-            accessAllowedUsersText = Array.isArray(cfg?.allowed_users) ? cfg.allowed_users.join(', ') : '';
-            pendingPairings = Array.isArray(res?.pending_pairings) ? res.pending_pairings : [];
-            if (editing && cfg) {
-                if (cfg.feishu_app_id && !editing.provider_config.app_id) editing.provider_config.app_id = cfg.feishu_app_id;
-                if (cfg.feishu_domain && !editing.provider_config.domain) editing.provider_config.domain = cfg.feishu_domain;
-                if (cfg.weixin_base_url && !editing.provider_config.base_url) editing.provider_config.base_url = cfg.weixin_base_url;
-                savedDraft = JSON.stringify(editing);
+            const response = await apiResponse(`/api/messaging-channels/${encodeURIComponent(channelId)}/access`, {
+                cache: 'no-store', signal: pageScope?.signal,
+            });
+            if (!response.ok) throw new Error('access_unavailable');
+            const { config, pending } = channelAccessSnapshot(await response.json(), channelId);
+            if (!current() || !editing) return;
+            accessTag = response.headers.get('ETag') ?? '';
+            blockUnknownDm = !config.open_dm;
+            accessAllowedUsersText = mergeAllowedUsers(savedAllowedUsers, accessAllowedUsersText, config.allowed_users);
+            savedAllowedUsers = config.allowed_users.join(', ');
+            pendingPairings = pending;
+            const original: ChannelDraft = JSON.parse(savedDraft);
+            for (const [field, value] of Object.entries({
+                app_id: config.feishu_app_id, domain: config.feishu_domain, base_url: config.weixin_base_url,
+            })) {
+                if (!value) continue;
+                if (editing.provider_config[field] === original.provider_config[field]) editing.provider_config[field] = value;
+                original.provider_config[field] = value;
             }
+            savedDraft = JSON.stringify(original);
         } catch {
-            if (!disposed && version === editorVersion) {
-                blockUnknownDm = true; accessAllowedUsersText = ''; pendingPairings = [];
-            }
+            if (current()) accessFailed = true;
         } finally {
-            if (!disposed && version === editorVersion) accessLoading = false;
+            if (current()) accessLoading = false;
         }
     }
     async function persistBlockUnknownDmChange() {
-        if (!baseline?.connection_id || !editing || !isNativeImKind(editing.kind) || accessLoading || busy) return;
+        if (!baseline?.connection_id || !editing || !isNativeImKind(editing.kind) || accessBlocked || busy) return;
         const version = editorVersion;
         const nextBlock = blockUnknownDm;
         const channelId = baseline.connection_id;
@@ -236,30 +247,43 @@
         try {
             await api(`/api/messaging-channels/${encodeURIComponent(channelId)}/access`, {
                 method: 'PUT',
+                headers: accessTag ? { 'If-Match': accessTag } : undefined,
                 body: JSON.stringify({ open_dm: !nextBlock }),
             });
+            if (!disposed && version === editorVersion) await loadChannelAccess(channelId, version);
         } catch (cause) {
             if (!disposed && version === editorVersion) {
                 blockUnknownDm = !nextBlock;
                 editorError = messagingErrorKey(cause);
+                if (editorError === 'messaging.accessChanged') await loadChannelAccess(channelId, version);
             }
         } finally {
             if (!disposed && version === editorVersion) accessSaving = false;
         }
     }
     async function approvePairing(code: string) {
-        if (!editing?.connection_id || busy) return;
-        const version = editorVersion;
+        if (!baseline || busy || accessBlocked) return;
+        const version = editorVersion, id = baseline.connection_id;
+        accessSaving = true;
+        editorError = '';
         try {
-            await api(`/api/messaging-channels/${encodeURIComponent(editing.connection_id)}/pairing/approve`, {
-                method: 'POST',
-                body: JSON.stringify({ code }),
-            });
-            if (!disposed && version === editorVersion) {
-                await loadChannelAccess(editing.connection_id, version);
+            const receipt = await api<{ channel_id: string; approved_sender: string }>(
+                `/api/messaging-channels/${encodeURIComponent(id)}/pairing/approve`,
+                { method: 'POST', body: JSON.stringify({ code }) },
+            );
+            if (disposed || version !== editorVersion) return;
+            const sender = receipt?.approved_sender;
+            if (receipt?.channel_id !== id || typeof sender !== 'string' || !sender.trim()) {
+                editorError = 'messaging.invalidResponse';
+                return;
             }
+            await loadChannelAccess(id, version);
         } catch (cause) {
-            if (!disposed && version === editorVersion) editorError = messagingErrorKey(cause);
+            if (disposed || version !== editorVersion) return;
+            editorError = messagingErrorKey(cause);
+            if (editorError === 'messaging.inactivePairing') await loadChannelAccess(id, version);
+        } finally {
+            if (!disposed && version === editorVersion) accessSaving = false;
         }
     }
     async function startWeixinQr() {
@@ -274,9 +298,10 @@
                 method: 'POST',
                 body: JSON.stringify(baseUrl ? { base_url: baseUrl } : {}),
             });
+            if (disposed || version !== editorVersion) return;
             const qrcode = res?.qr?.qrcode ?? '';
             qrCodeUrl = res?.qr?.qrcode_img_content ?? '';
-            if (!qrcode || disposed || version !== editorVersion) return;
+            if (!qrcode || !qrCodeUrl) { editorError = 'messaging.invalidResponse'; return; }
             qrStatusKey = 'messaging.weixinQrWaiting';
             let pollBase = res?.qr?.base_url ?? baseUrl;
             for (let i = 0; i < 12; i++) {
@@ -313,26 +338,27 @@
         }
     }
 
-    async function loadWorker() {
-        const version = ++workerVersion; workerLoading = true;
+    async function loadWorker(keepDraft = false) {
+        const version = ++workerVersion; workerLoading = true; workerNotice = '';
         try {
             const value = await workerRead.run(async signal => workerSnapshot(await api('/api/messaging-channel-worker', { signal })));
             if (value && !disposed) {
-                settings = value; draft = workerDraft(value); token = ''; clearToken = false; workerError = ''; workerUncertain = false;
-                cachedSettings = value;
+                if (keepDraft && workerDirty && settings) {
+                    settings.running = value.running;
+                    return;
+                }
+                settings = value; draft = workerDraft(value); token = ''; clearToken = false; workerError = ''; workerNotice = '';
             }
-        } catch (cause) { if (!disposed && version === workerVersion) workerError = messagingErrorKey(cause); }
+        } catch (cause) { if (!disposed && version === workerVersion) showWorkerError(cause); }
         finally { if (!disposed && version === workerVersion) workerLoading = false; }
     }
     async function loadChannels() {
-        if ((workerLoading && !settings) || workerUncertain) return;
         if (connectionNotice === 'messaging.setupRequired') connectionNotice = '';
         const version = ++channelsVersion; channelsLoading = true;
         try {
             const value = await channelsRead.run(async signal => channelsSnapshot(await api('/api/messaging-channels', { signal })));
             if (value && !disposed) {
                 channels = value; channelsLoaded = true; connectionError = '';
-                cachedChannels = value; cachedChannelsLoaded = true;
             }
         } catch (cause) { if (!disposed && version === channelsVersion) connectionError = messagingErrorKey(cause) === 'messaging.authError' ? 'messaging.authError' : 'messaging.loadError'; }
         finally { if (!disposed && version === channelsVersion) channelsLoading = false; }
@@ -344,24 +370,25 @@
     }
     async function reloadWorker() {
         if (busy || editing) return; if (workerDirty && !await confirmDiscard()) return;
-        workerUncertain = true; channelsRead.cancel(); ++channelsVersion; channelsLoading = false;
-        await loadWorker(); if (!disposed && !workerUncertain) await loadChannels();
+        await loadWorker();
     }
-    onMount(() => { void loadWorker().then(() => { if (!disposed) return loadChannels(); }); return () => { disposed = true; ++editorVersion; workerRead.cancel(); channelsRead.cancel(); token = ''; }; });
+    onMount(() => {
+        void Promise.all([loadWorker(), loadChannels()]);
+        return () => { disposed = true; ++editorVersion; workerRead.cancel(); channelsRead.cancel(); token = ''; };
+    });
     async function saveWorker(event: SubmitEvent) {
-        event.preventDefault(); if (busy || editing || !settings || !draft) return;
+        event.preventDefault(); if (busy || workerLoading || editing || !settings || !draft || !workerDirty) return;
         let payload;
-        try { payload = workerPayload(draft, settings, token, clearToken); } catch (cause) { workerError = messagingErrorKey(cause); return; }
+        try { payload = workerPayload(draft, settings, token, clearToken); } catch (cause) { showWorkerError(cause); return; }
         saving = true; workerError = ''; workerNotice = ''; workerRead.cancel(); channelsRead.cancel(); ++workerVersion; ++channelsVersion; workerLoading = false; channelsLoading = false;
         try {
             const value = workerSnapshot(await api('/api/messaging-channel-worker', { method: 'PUT', body: JSON.stringify(payload) }));
             if (!disposed) {
                 settings = value; draft = workerDraft(value); token = ''; clearToken = false;
-                cachedSettings = value;
-                workerNotice = 'messaging.saved'; workerUncertain = false;
+                workerNotice = 'messaging.saved';
                 await loadChannels();
             }
-        } catch (cause) { if (!disposed) workerError = messagingErrorKey(cause); }
+        } catch (cause) { if (!disposed) showWorkerError(cause); }
         finally { if (!disposed) saving = false; }
     }
     function formatEpochMs(ms: number): string {
@@ -422,7 +449,8 @@
     function resetTransientEditorState() {
         wizardChecklist = {}; wizardCreatedChannel = undefined;
         channelSecret = ''; blockUnknownDm = true; accessLoading = false; accessSaving = false;
-        accessAllowedUsersText = ''; pendingPairings = [];
+        ++accessVersion;
+        accessTag = ''; accessFailed = false; savedAllowedUsers = ''; accessAllowedUsersText = ''; pendingPairings = [];
         qrLoading = false; qrCodeUrl = ''; qrStatusKey = ''; qrCopyNotice = '';
         editorError = ''; copyNotice = '';
     }
@@ -431,27 +459,33 @@
         selectedHistorySessionId = ''; historyMessages = []; historyMessagesLoading = false; historyMessagesError = '';
         ++historyVersion;
     }
-    async function persistChannelAccess(payload: ReturnType<typeof channelPayload>, includeWeixinBase = false) {
+    async function persistChannelAccess(payload: ReturnType<typeof channelPayload>) {
         if (!isNativeImKind(payload.kind)) return;
-        const pc = payload.provider_config;
-        const body: Record<string, unknown> = { open_dm: !blockUnknownDm };
-        if (payload.kind !== 'weixin' || includeWeixinBase) {
-            body.allowed_users = accessAllowedUsersText.split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
-            if (typeof pc.app_id === 'string' && pc.app_id.trim()) body.feishu_app_id = pc.app_id.trim();
-            if (typeof pc.domain === 'string' && pc.domain.trim()) body.feishu_domain = pc.domain.trim();
-            if (includeWeixinBase && typeof pc.base_url === 'string' && pc.base_url.trim()) body.weixin_base_url = pc.base_url.trim();
+        const body: Record<string, unknown> = {};
+        if (!baseline) body.open_dm = !blockUnknownDm;
+        if (accessAllowedUsersText !== savedAllowedUsers) body.allowed_users = allowedUsers(accessAllowedUsersText);
+        const original = baseline ? (JSON.parse(savedDraft) as ChannelDraft).provider_config : {};
+        const fields = payload.kind === 'weixin'
+            ? (baseline ? { base_url: 'weixin_base_url' } : {})
+            : { app_id: 'feishu_app_id', domain: 'feishu_domain' };
+        for (const [field, key] of Object.entries(fields)) {
+            const value = payload.provider_config[field];
+            if (typeof value === 'string' && value !== original[field]) body[key] = value.trim();
         }
-        await api(`/api/messaging-channels/${encodeURIComponent(payload.connection_id)}/access`, { method: 'PUT', body: JSON.stringify(body) });
+        if (Object.keys(body).length) {
+            await api(`/api/messaging-channels/${encodeURIComponent(payload.connection_id)}/access`, {
+                method: 'PUT', headers: accessTag ? { 'If-Match': accessTag } : undefined, body: JSON.stringify(body),
+            });
+        }
     }
     function upsertLocalChannel(receipt: Channel) {
         channels = channels.some(c => c.connection_id === receipt.connection_id)
             ? channels.map(c => c.connection_id === receipt.connection_id ? receipt : c)
             : [...channels, receipt];
-        cachedChannels = channels;
     }
 
     async function open(channel?: Channel, preferredKind?: string, initialTab: 'config' | 'history' = 'config') {
-        if (busy || editing || (workerLoading && !settings) || workerUncertain) return;
+        if (busy || editing || workerLoading) return;
         const snapshot = channel ? $state.snapshot(channel) : undefined;
         baseline = snapshot ? structuredClone(snapshot) : undefined;
         editing = snapshot ? channelDraft(snapshot) : defaultChannelDraft(preferredKind ?? 'telegram');
@@ -464,7 +498,7 @@
         const version = ++editorVersion;
         await tick(); if (!disposed) dialog.showModal();
         if (snapshot?.connection_id) {
-            void loadChannelAccess(snapshot.connection_id, version);
+            if (isNativeImKind(snapshot.kind)) void loadChannelAccess(snapshot.connection_id, version);
             if (initialTab === 'history') void loadChannelHistory(snapshot.connection_id);
         }
     }
@@ -499,6 +533,27 @@
         if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
         return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
     }
+    async function saveConnection(payload: ReturnType<typeof channelPayload>) {
+        try {
+            const response = await api('/api/messaging-channels', {
+                method: 'PUT',
+                headers: baseline ? { 'If-Match': '*' } : { 'If-None-Match': '*' },
+                body: JSON.stringify(payload),
+            });
+            return channelReceipt(response, payload);
+        } catch (cause) {
+            if (cause instanceof ApiError && cause.status === 412) throw new MessagingError('messaging.channelChanged');
+            throw cause;
+        }
+    }
+    async function revealWorker() {
+        await close();
+        if (disposed || editing) return;
+        workerOpen = true;
+        await tick();
+        workerPanel?.querySelector('summary')?.focus({ preventScroll: true });
+        workerPanel?.scrollIntoView({ block: 'nearest' });
+    }
     async function saveWizardChannel(event?: SubmitEvent) {
         event?.preventDefault();
         if (busy || !editing) return;
@@ -508,8 +563,9 @@
         try { payload = channelPayload(draftSnapshot, undefined, channelSecret); } catch (cause) { editorError = messagingErrorKey(cause); return; }
         saving = true; editorError = ''; channelsRead.cancel(); ++channelsVersion; channelsLoading = false;
         try {
-            const receipt = channelReceipt(await api('/api/messaging-channels', { method: 'PUT', body: JSON.stringify(payload) }), payload);
-            await persistChannelAccess(payload, false);
+            const receipt = await saveConnection(payload);
+            await persistChannelAccess(payload);
+            await loadWorker(true);
             if (disposed) return;
             upsertLocalChannel(receipt);
             wizardCreatedChannel = receipt; savedDraft = JSON.stringify(editing); channelSecret = '';
@@ -519,7 +575,7 @@
         finally { if (!disposed) saving = false; }
     }
     async function saveChannel(event: SubmitEvent) {
-        event.preventDefault(); if (busy || !editing) return;
+        event.preventDefault(); if (busy || !editing || accessBlocked || qrLoading) return;
         let payload;
         try { payload = channelPayload($state.snapshot(editing), baseline ? $state.snapshot(baseline) : undefined, channelSecret); } catch (cause) { editorError = messagingErrorKey(cause); return; }
         const version = editorVersion;
@@ -530,14 +586,21 @@
         }
         saving = true; editorError = ''; channelsRead.cancel(); ++channelsVersion; channelsLoading = false;
         try {
-            const receipt = channelReceipt(await api('/api/messaging-channels', { method: 'PUT', body: JSON.stringify(payload) }), payload);
-            await persistChannelAccess(payload, true);
-            if (disposed) return;
+            // Reject a stale access edit before changing the connection.
+            if (baseline) await persistChannelAccess(payload);
+            if (disposed || version !== editorVersion) return;
+            const receipt = await saveConnection(payload);
+            if (!baseline) await persistChannelAccess(payload);
+            if (disposed || version !== editorVersion) return;
             upsertLocalChannel(receipt);
             baseline = receipt; editing = channelDraft(receipt); savedDraft = JSON.stringify(editing); channelSecret = ''; connectionNotice = 'messaging.saved';
-            dialog.close(); editing = undefined; baseline = undefined; ++editorVersion; await loadChannels();
-        } catch (cause) { if (!disposed) editorError = messagingErrorKey(cause); }
-        finally { if (!disposed) saving = false; }
+            dialog.close(); editing = undefined; baseline = undefined; ++editorVersion;
+            await Promise.all([loadChannels(), loadWorker(true)]);
+        } catch (cause) {
+            if (disposed || version !== editorVersion) return;
+            editorError = messagingErrorKey(cause);
+            if (baseline && isNativeImKind(baseline.kind)) await loadChannelAccess(baseline.connection_id, version);
+        } finally { if (!disposed) saving = false; }
     }
     async function deleteChannel() {
         if (busy || !baseline) return;
@@ -557,7 +620,6 @@
             await api(`/api/messaging-channels/${encodeURIComponent(target.connection_id)}`, { method: 'DELETE' });
             if (disposed) return;
             channels = channels.filter(channel => channel.connection_id !== target.connection_id);
-            cachedChannels = channels;
             connectionNotice = 'messaging.deleted';
             dialog.close(); editing = undefined; baseline = undefined; ++editorVersion;
             await loadChannels();
@@ -565,15 +627,15 @@
         finally { if (!disposed) saving = false; }
     }
     async function testChannel(channel: Channel) {
-        if (busy || (workerLoading && !settings) || testingId) return;
+        if (busy || workerLoading || testingId) return;
         testingId = channel.connection_id;
         connectionError = '';
         connectionNotice = '';
         try {
-            const result = await api<{ ok?: boolean }>(`/api/messaging-channels/${encodeURIComponent(channel.connection_id)}/test`, { method: 'POST', body: '{}' });
+            const result = await api<{ ok?: boolean; connectivity_checked?: boolean }>(`/api/messaging-channels/${encodeURIComponent(channel.connection_id)}/test`, { method: 'POST', body: '{}' });
             if (disposed) return;
-            if (result?.ok === false) connectionError = 'messaging.testFailed';
-            else connectionNotice = 'messaging.testOk';
+            if (result?.ok !== true) connectionError = 'messaging.testFailed';
+            else connectionNotice = result.connectivity_checked ? 'messaging.testOk' : 'messaging.configuredOnly';
         } catch (cause) {
             if (!disposed) connectionError = messagingErrorKey(cause) === 'messaging.authError' ? 'messaging.authError' : 'messaging.testFailed';
         } finally {
@@ -604,8 +666,8 @@
 
 {#snippet setupGuideCard(kind: string)}
     {#if setupGuideSteps(kind).length > 0}
-        <section class="im-guide-card" aria-label={t($locale, 'messaging.guide.title')}>
-            <h4 class="im-card-title">{t($locale, 'messaging.guide.title')}</h4>
+        <details class="im-guide-card" open={wizardMode}>
+            <summary class="im-card-title">{t($locale, 'messaging.guide.title')}</summary>
             <ol class="im-guide-steps">
                 {#each setupGuideSteps(kind) as stepKey, index (stepKey)}
                     <li class="im-guide-step">
@@ -614,7 +676,7 @@
                     </li>
                 {/each}
             </ol>
-        </section>
+        </details>
     {/if}
 {/snippet}
 
@@ -631,7 +693,11 @@
 {#snippet pairingToggle(livePersist = false)}
     <div class="im-pairing-row-head">
         <label class="toggle im-pairing-toggle">
-            <input type="checkbox" role="switch" disabled={livePersist ? (accessLoading || accessSaving || busy) : false} bind:checked={blockUnknownDm} onchange={livePersist ? (() => void persistBlockUnknownDmChange()) : undefined} />
+            <input type="checkbox" role="switch" disabled={busy || accessBlocked}
+                checked={blockUnknownDm} onchange={event => {
+                    blockUnknownDm = event.currentTarget.checked;
+                    if (livePersist) void persistBlockUnknownDmChange();
+                }} />
             <span>{t($locale, 'messaging.blockUnknownDmPairing')}</span>
         </label>
         <span class="im-pairing-pill" data-state={blockUnknownDm ? 'on' : 'off'}>
@@ -644,13 +710,10 @@
 
 <section class="card im-section" id="channels">
     <header class="im-header">
-        <div>
-            <h2>{t($locale, 'messaging.title')}</h2>
-            <p class="muted">{t($locale, 'messaging.hint')}</p>
-        </div>
+        <p class="muted">{t($locale, 'messaging.hint')}</p>
         <div class="im-header-actions">
-            <button type="button" disabled={busy || (channelsLoading && !channelsLoaded) || (workerLoading && !settings) || workerUncertain} onclick={loadChannels}>{t($locale, 'models.reload')}</button>
-            <button type="button" class="primary" disabled={busy || (workerLoading && !settings) || workerUncertain} onclick={() => open()}>{t($locale, 'messaging.add')}</button>
+            <button type="button" disabled={busy || (channelsLoading && !channelsLoaded) || workerLoading} onclick={loadChannels}>{t($locale, 'models.reload')}</button>
+            <button type="button" class="primary" disabled={busy || workerLoading} onclick={() => open()}>{t($locale, 'messaging.add')}</button>
         </div>
     </header>
 
@@ -658,13 +721,11 @@
         <span class="im-eyebrow">{t($locale, 'messaging.quickConnect')}</span>
         <div class="im-quick-grid">
             {#each quickPlatforms as p (p.kind)}
-                <button type="button" class="im-quick-card" disabled={busy || (workerLoading && !settings) || workerUncertain} onclick={() => open(undefined, p.kind)}>
+                <button type="button" class="im-quick-card" disabled={busy || workerLoading} onclick={() => open(undefined, p.kind)}>
                     {@render providerIcon(p.kind, 18)}
-                    <span class="im-quick-meta">
-                        <strong>{t($locale, p.labelKey)}</strong>
-                        <small>{t($locale, p.tagKey)}</small>
-                    </span>
+                    <strong>{t($locale, p.labelKey)}</strong>
                     <span class="im-quick-plus" aria-hidden="true">+</span>
+                    <small>{t($locale, p.tagKey)}</small>
                 </button>
             {/each}
         </div>
@@ -704,9 +765,9 @@
                         </div>
                     </div>
                     <div class="im-channel-actions">
-                        <button type="button" disabled={busy || (workerLoading && !settings) || !!testingId} onclick={() => open(channel, undefined, 'config')}>{t($locale, 'messaging.configure')}</button>
-                        <button type="button" disabled={busy || (workerLoading && !settings) || !!testingId} onclick={() => open(channel, undefined, 'history')}>{t($locale, 'messaging.tabHistory')}</button>
-                        <button type="button" disabled={busy || (workerLoading && !settings) || !!testingId} onclick={() => void testChannel(channel)}>{t($locale, testingId === channel.connection_id ? 'messaging.testing' : 'messaging.test')}</button>
+                        <button type="button" disabled={busy || workerLoading || !!testingId} onclick={() => open(channel, undefined, 'config')}>{t($locale, 'messaging.configure')}</button>
+                        <button type="button" disabled={busy || workerLoading || !!testingId} onclick={() => open(channel, undefined, 'history')}>{t($locale, 'messaging.tabHistory')}</button>
+                        <button type="button" disabled={busy || workerLoading || !!testingId} onclick={() => void testChannel(channel)}>{t($locale, testingId === channel.connection_id ? 'messaging.testing' : 'messaging.test')}</button>
                     </div>
                 </article>
             {:else}
@@ -715,23 +776,51 @@
         </div>
     {/if}
 
-    <details class="disclosure im-worker-disclosure" open={workerDirty || !!workerError}>
-        <summary>{t($locale, 'messaging.worker')}</summary>
-        <form onsubmit={saveWorker} aria-busy={(workerLoading && !settings) || saving}>
-            <div class="row between"><span class="muted">{t($locale, 'messaging.workerHint')}</span><button type="button" disabled={busy || (workerLoading && !settings) || !!editing} onclick={reloadWorker}>{t($locale, 'models.reload')}</button></div>
+    <details class="disclosure im-worker-disclosure" bind:this={workerPanel} bind:open={workerOpen}>
+        <summary>
+            <span>{t($locale, 'messaging.worker')}</span>
+            {#if settings?.running !== undefined}
+                <span class="im-status-pill" data-tone={settings.running ? 'ok' : 'paused'}>
+                    <span class="im-status-dot" aria-hidden="true"></span>
+                    {t($locale, settings.running ? 'messaging.running' : 'messaging.paused')}
+                </span>
+            {/if}
+        </summary>
+        <form onsubmit={saveWorker} aria-busy={workerLoading || saving} class="im-worker-form" oninput={() => { workerError = ''; workerNotice = ''; }}>
+            <div class="im-worker-head">
+                <span class="muted">{t($locale, 'messaging.workerHint')}</span>
+                <button type="button" disabled={busy || workerLoading || !!editing} onclick={reloadWorker}>{t($locale, 'models.reload')}</button>
+            </div>
             {#if workerLoading && !settings}<p role="status">{t($locale, 'remote.loading')}</p>{/if}
+            {#if draft && settings}
+                <fieldset disabled={busy || workerLoading || !!editing}>
+                    <label class="toggle"><input type="checkbox" role="switch" bind:checked={draft.enabled} />{t($locale, 'messaging.enabled')}</label>
+                    <label>{t($locale, 'messaging.project_root')}
+                        <input name="project_root" bind:value={draft.project_root} autocomplete="off" spellcheck="false"
+                            aria-describedby="im-project-hint" aria-invalid={workerError === 'messaging.workspaceUnavailable'}/>
+                    </label>
+                    <small class="muted" id="im-project-hint">{t($locale, 'messaging.projectHint')}</small>
+                    <div class="im-worker-limits">
+                        <label>{t($locale, 'messaging.poll_seconds')}<input name="poll_seconds" bind:value={draft.poll_seconds} inputmode="numeric" /></label>
+                        <label>{t($locale, 'messaging.turn_timeout_seconds')}<input name="turn_timeout_seconds" bind:value={draft.turn_timeout_seconds} inputmode="numeric" /></label>
+                    </div>
+                    <details class="im-service-options" bind:open={serviceOpen}>
+                        <summary>{t($locale, 'messaging.serviceOptions')}</summary>
+                        <label>{t($locale, 'messaging.backend_url')}<input name="backend_url" bind:value={draft.backend_url} placeholder="https://api.example.com" autocomplete="off" spellcheck="false" /></label>
+                        <label>{t($locale, 'messaging.token')}<input type="password" bind:value={token} disabled={clearToken} autocomplete="new-password" spellcheck="false" /></label>
+                        {#if settings.has_access_token}
+                            <small class="muted">{t($locale, 'messaging.tokenSaved')} · {t($locale, 'messaging.tokenHint')}</small>
+                            <label class="toggle"><input type="checkbox" role="switch" checked={clearToken} onchange={e => { clearToken = e.currentTarget.checked; if (clearToken) token = ''; }} />{t($locale, 'messaging.clearToken')}</label>
+                        {/if}
+                        <label>{t($locale, 'messaging.execution_backend')}<select bind:value={draft.execution_backend}><option value={settings.execution_backend === 'nola-v2' ? 'nola-v2' : 'nola'}>Nola</option>{#if draft.execution_backend !== 'nola' && draft.execution_backend !== 'nola-v2'}<option value={draft.execution_backend}>{draft.execution_backend}</option>{/if}</select></label>
+                    </details>
+                    <div class="im-worker-actions">
+                        {#if workerNotice}<span role="status" class="muted">{t($locale, workerNotice)}</span>{/if}
+                        <button type="submit" class="primary" disabled={!workerDirty}>{t($locale, saving ? 'models.saving' : 'models.save')}</button>
+                    </div>
+                </fieldset>
+            {/if}
             {#if workerError}<p class="error" role="alert">{t($locale, workerError)}</p>{/if}
-            {#if workerNotice}<p role="status">{t($locale, workerNotice)}</p>{/if}
-            {#if draft && settings}<fieldset disabled={busy || (workerLoading && !settings) || !!editing}>
-                <label class="toggle"><input type="checkbox" role="switch" bind:checked={draft.enabled} />{t($locale, 'messaging.enabled')}</label>
-                <label>{t($locale, 'messaging.backend_url')}<input bind:value={draft.backend_url} placeholder="https://api.example.com" autocomplete="off" /></label>
-                <label>{t($locale, 'messaging.token')}<input type="password" bind:value={token} disabled={clearToken} autocomplete="new-password" spellcheck="false" /></label>
-                <label class="toggle"><input type="checkbox" role="switch" bind:checked={clearToken} onchange={() => { if (clearToken) token = ''; }} />{t($locale, 'messaging.clearToken')}</label>
-                <p class="muted">{t($locale, settings.has_access_token ? 'messaging.tokenSaved' : 'messaging.tokenMissing')} · {t($locale, 'messaging.tokenHint')}</p>
-                <label>{t($locale, 'messaging.execution_backend')}<select bind:value={draft.execution_backend}><option value={settings.execution_backend === 'nola-v2' ? 'nola-v2' : 'nola'}>Nola</option>{#if draft.execution_backend !== 'nola' && draft.execution_backend !== 'nola-v2'}<option value={draft.execution_backend}>{draft.execution_backend}</option>{/if}</select></label>
-                <div class="fields">{#each workerFields as field}<label>{t($locale, `messaging.${field}`)}<input bind:value={draft[field]} inputmode={field === 'project_root' ? 'text' : 'numeric'} /></label>{/each}</div>
-                <button type="submit" class="primary" disabled={!workerDirty}>{t($locale, saving ? 'models.saving' : 'models.save')}</button>
-            </fieldset>{/if}
         </form>
     </details>
 </section>
@@ -752,7 +841,7 @@
                     {#each wizardSteps as item, idx (item.step)}
                         {@const completed = item.step < wizardStep || wizardStep === 4}
                         {@const active = item.step === wizardStep && wizardStep < 4}
-                        {@const clickable = item.step < wizardStep && wizardStep < 4 && !busy}
+                        {@const clickable = item.step < wizardStep && wizardStep < 4 && !busy && !qrLoading}
                         {#if idx > 0}
                             <span class="im-step-line" class:done={item.step <= wizardStep} aria-hidden="true"></span>
                         {/if}
@@ -936,7 +1025,7 @@
                             <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
                         </span>
                         <h3>{t($locale, 'messaging.wizard.doneTitle')}</h3>
-                        <p class="muted">{t($locale, 'messaging.wizard.doneSubtitle')}</p>
+                        <p class="muted">{t($locale, settings?.running === false ? 'messaging.wizard.paused' : 'messaging.wizard.doneSubtitle')}</p>
                     </div>
 
                     {#if created}
@@ -945,9 +1034,11 @@
                             <div class="im-channel-info">
                                 <div class="im-channel-title-row">
                                     <strong>{created.display_name || created.connection_id}</strong>
-                                    <span class="im-status-pill" data-tone="ok"><span class="im-status-dot"></span>{t($locale, 'messaging.connected')}</span>
+                                    <span class="im-status-pill" data-tone={settings?.running === false ? 'paused' : statusTone(created)}>
+                                        <span class="im-status-dot"></span>{t($locale, settings?.running === false ? 'messaging.paused' : created.state === 'connected' ? 'messaging.connected' : 'messaging.ready')}
+                                    </span>
                                     <span class="im-meta-pill">{providerTransportBadge(created.kind)}</span>
-                                    <span class="im-meta-pill">{t($locale, 'messaging.vaultProtected')}</span>
+                                    {#if created.has_webhook_secret}<span class="im-meta-pill">{t($locale, 'messaging.vaultProtected')}</span>{/if}
                                 </div>
                                 <div class="im-channel-sub">
                                     <span>{providerName(created.kind)}</span>
@@ -958,19 +1049,25 @@
                         </div>
                     {/if}
 
-                    <section class="im-guide-card">
-                        <h4 class="im-card-title">{t($locale, 'messaging.wizard.pairingTitle')}</h4>
-                        <ol class="im-guide-steps">
-                            <li class="im-guide-step">
-                                <span class="im-step-badge" data-accent={providerAccent(created?.kind ?? editing.kind)} aria-hidden="true">1</span>
-                                <span class="im-step-text">{t($locale, 'messaging.wizard.pairingStep1', { platform: providerName(created?.kind ?? editing.kind) })}</span>
-                            </li>
-                            <li class="im-guide-step">
-                                <span class="im-step-badge" data-accent={providerAccent(created?.kind ?? editing.kind)} aria-hidden="true">2</span>
-                                <span class="im-step-text">{t($locale, 'messaging.wizard.pairingStep2')}</span>
-                            </li>
-                        </ol>
-                    </section>
+                    {#if settings?.running === false}
+                        <div class="im-guide-card">
+                            <button type="button" class="primary" disabled={busy} onclick={revealWorker}>{t($locale, 'messaging.worker')}</button>
+                        </div>
+                    {:else if settings?.running && blockUnknownDm}
+                        <section class="im-guide-card">
+                            <h4 class="im-card-title">{t($locale, 'messaging.wizard.pairingTitle')}</h4>
+                            <ol class="im-guide-steps">
+                                <li class="im-guide-step">
+                                    <span class="im-step-badge" data-accent={providerAccent(created?.kind ?? editing.kind)} aria-hidden="true">1</span>
+                                    <span class="im-step-text">{t($locale, 'messaging.wizard.pairingStep1', { platform: providerName(created?.kind ?? editing.kind) })}</span>
+                                </li>
+                                <li class="im-guide-step">
+                                    <span class="im-step-badge" data-accent={providerAccent(created?.kind ?? editing.kind)} aria-hidden="true">2</span>
+                                    <span class="im-step-text">{t($locale, 'messaging.wizard.pairingStep2')}</span>
+                                </li>
+                            </ol>
+                        </section>
+                    {/if}
                 {/if}
             </div>
 
@@ -991,7 +1088,7 @@
                         <button type="button" disabled={busy} onclick={() => close()}>{t($locale, 'shell.cancel')}</button>
                         {#if editing.kind !== 'weixin'}
                             <button type="submit" form="im-wizard-cred-form" class="primary" disabled={!wizardCanSave || busy}>
-                                {t($locale, saving ? 'messaging.wizard.connecting' : 'messaging.wizard.saveAndConnect')}
+                                {t($locale, saving ? 'models.saving' : 'models.save')}
                             </button>
                         {/if}
                     {:else}
@@ -1002,7 +1099,7 @@
             </footer>
         </div>
     {:else if editing}
-        <form onsubmit={saveChannel} aria-busy={saving}>
+        <form class="im-editor" onsubmit={saveChannel} aria-busy={saving}>
             <header class="im-dialog-header">
                 <div class="im-dialog-title">
                     {@render providerIcon(editing.kind, 18)}
@@ -1047,6 +1144,7 @@
 
             {#if editorError}<p class="error" role="alert">{t($locale, editorError)}</p>{/if}
 
+            <div class="im-editor-body">
             {#if editorTab === 'history' && baseline}
                 {@const activeConv = historyConversations.find(c => c.session_id === selectedHistorySessionId)}
                 <section class="im-history-panel">
@@ -1206,14 +1304,16 @@
                     {/if}
                 </section>
 
-                <footer class="im-dialog-footer">
-                    <div></div>
-                    <div class="actions">
-                        <button type="button" class="primary" onclick={() => close()}>{t($locale, 'messaging.wizard.finish')}</button>
-                    </div>
-                </footer>
             {:else}
-            <fieldset disabled={busy}>
+            {#if accessFailed && baseline && isNativeImKind(editing.kind)}
+                <div class="im-access-retry" role="alert">
+                    <span>{t($locale, 'messaging.accessUnavailable')}</span>
+                    <button type="button" disabled={busy || accessLoading} onclick={() => baseline && loadChannelAccess(baseline.connection_id, editorVersion)}>{t($locale, 'models.reload')}</button>
+                </div>
+            {:else if accessLoading}
+                <p class="muted" role="status">{t($locale, 'remote.loading')}</p>
+            {/if}
+            <fieldset disabled={busy || accessBlocked}>
                 {#if !baseline}
                     <label>{t($locale, 'messaging.kind')}
                         <select value={editing.kind} onchange={event => { editing = defaultChannelDraft(event.currentTarget.value); channelSecret = ''; qrCodeUrl = ''; qrStatusKey = ''; }}>
@@ -1258,7 +1358,7 @@
                     <div class="im-group-card">
                         <h4 class="im-card-title">{t($locale, 'messaging.accessTitle')}</h4>
                         {@render pairingToggle(true)}
-                        <label>{t($locale, 'messaging.allowedUsers')}<input bind:value={accessAllowedUsersText} placeholder={t($locale, 'messaging.allowedUsersPlaceholder')} autocomplete="off" spellcheck="false" /></label>
+                        <label>{t($locale, 'messaging.allowedUsers')}<input name="allowed_users" bind:value={accessAllowedUsersText} placeholder={t($locale, 'messaging.allowedUsersPlaceholder')} autocomplete="off" spellcheck="false" /></label>
                         {#if pendingPairings.length > 0}
                             <div class="im-pairings">
                                 <span class="im-eyebrow">{t($locale, 'messaging.pendingPairings')}</span>
@@ -1282,6 +1382,17 @@
                 </div>
             {/if}
 
+            {/if}
+            </div>
+
+            {#if editorTab === 'history' && baseline}
+                <footer class="im-dialog-footer">
+                    <div></div>
+                    <div class="actions">
+                        <button type="button" class="primary" onclick={() => close()}>{t($locale, 'messaging.wizard.finish')}</button>
+                    </div>
+                </footer>
+            {:else}
             <footer class="im-dialog-footer">
                 <div>
                     {#if baseline}
@@ -1290,7 +1401,7 @@
                 </div>
                 <div class="actions">
                     <button type="button" disabled={busy} onclick={() => close()}>{t($locale, 'shell.cancel')}</button>
-                    <button type="submit" class="primary" disabled={busy}>{t($locale, saving ? 'models.saving' : editing.enabled ? 'messaging.apply' : 'models.save')}</button>
+                    <button type="submit" class="primary" disabled={busy || accessBlocked || qrLoading}>{t($locale, saving ? 'models.saving' : editing.enabled ? 'messaging.apply' : 'models.save')}</button>
                 </div>
             </footer>
             {/if}
@@ -1301,18 +1412,16 @@
 <style>
     .im-section { display: grid; gap: 20px; font-size: 14px; }
     .im-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 14px; }
-    .im-header h2, .im-header p, .im-card-title, .im-dialog-title h2, .im-wizard-head-row h2, .im-wizard-section-head h3, .im-prep-banner-left h3, .im-done-hero h3, p { margin: 0; }
-    .im-header h2 { font-size: 1.25rem; line-height: 1.3; }
-    .im-header p { margin-top: 6px; font-size: 14px; line-height: 1.5; }
+    .im-header p, .im-card-title, .im-dialog-title h2, .im-wizard-head-row h2, .im-wizard-section-head h3, .im-prep-banner-left h3, .im-done-hero h3, p { margin: 0; }
+    .im-header p { flex: 1 1 260px; align-self: center; font-size: 14px; line-height: 1.5; }
     .im-header-actions { display: flex; align-items: center; gap: 10px; }
     .im-eyebrow { font-size: 13px; font-weight: 600; letter-spacing: 0.02em; color: var(--muted); }
     .im-quick-block, .im-channel-list { display: grid; gap: 12px; }
-    .im-quick-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-    .im-quick-card { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: var(--radius-panel, 16px); border: 1px solid var(--border); background: var(--control-bg); color: var(--content); text-align: start; transition: border-color var(--motion-fast, 100ms), background var(--motion-fast, 100ms), transform var(--motion-fast, 100ms); }
+    .im-quick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .im-quick-card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 12px; overflow-wrap: anywhere; border-radius: var(--radius-panel, 16px); border: 1px solid var(--border); background: var(--control-bg); color: var(--content); text-align: start; transition: border-color var(--motion-fast, 100ms), background var(--motion-fast, 100ms), transform var(--motion-fast, 100ms); }
     .im-quick-card:hover:not(:disabled) { border-color: var(--control-hover-border); background: var(--hover); transform: translateY(-1px); }
-    .im-quick-meta { flex: 1; min-width: 0; display: grid; gap: 3px; }
-    .im-quick-meta strong { font-size: 15px; font-weight: 600; }
-    .im-quick-meta small { font-size: 13px; color: var(--muted); }
+    .im-quick-card strong { font-size: 15px; font-weight: 600; }
+    .im-quick-card small { grid-column: 1 / -1; font-size: 13px; color: var(--muted); }
     .im-quick-plus { font-size: 1.2rem; color: var(--muted); font-weight: 500; }
     .im-icon-badge { width: 38px; height: 38px; border-radius: 11px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; background: var(--accent-subtle); color: var(--content); }
     .im-icon-badge[data-accent='tg'] { background: rgba(34, 158, 217, 0.14); color: #229ED9; }
@@ -1335,8 +1444,23 @@
     .im-status-pill[data-tone='warn'], .im-weixin-poll-pill[data-state='warn'] { background: rgba(148, 84, 10, 0.12); border-color: transparent; color: var(--warning, #94540A); }
     .im-notice { padding: 10px 14px; border-radius: 10px; background: rgba(22, 110, 67, 0.10); color: var(--success, #166E43); font-size: 14px; }
     .im-empty { padding: 18px; text-align: center; border: 1px dashed var(--dashed-border); border-radius: var(--radius-panel, 16px); font-size: 14px; }
-    .im-worker-disclosure { border-top: 1px solid var(--hairline); padding-top: 14px; font-size: 14px; }
-    .im-dialog { max-width: 860px; width: min(860px, calc(100vw - 32px)); padding: 24px; border-radius: var(--radius-card, 20px); font-size: 14px; }
+    .im-worker-disclosure { border-top: 1px solid var(--hairline); padding-top: 14px; font-size: 14px; min-width: 0; }
+    .im-worker-disclosure summary { cursor: pointer; line-height: 1.5; font-weight: 600; }
+    .im-worker-disclosure summary .im-status-pill { margin-inline-start: 6px; vertical-align: middle; }
+    .im-worker-form, .im-worker-form fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; border: none; padding: 0; margin: 0; }
+    .im-worker-form { margin-top: 12px; }
+    .im-worker-form label:not(.toggle), .im-service-options[open] { display: grid; gap: 6px; min-width: 0; }
+    .im-service-options[open] { gap: 14px; }
+    .im-worker-form small { font-size: 13px; line-height: 1.5; margin-top: -8px; }
+    .im-worker-form input:not([type="checkbox"]), .im-worker-form select { width: 100%; min-width: 0; }
+    .im-worker-form input[aria-invalid="true"] { border-color: var(--danger); }
+    .im-worker-limits { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); align-items: end; }
+    .im-worker-head, .im-worker-actions, .im-access-retry { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+    .im-worker-actions { justify-content: flex-end; }
+    .im-worker-head span, .im-access-retry span { flex: 1 1 240px; }
+    .im-service-options { border-block: 1px solid var(--hairline); padding-block: 12px; }
+    .im-worker-form p { margin: 0; }
+    .im-dialog { max-width: 860px; width: min(860px, calc(100vw - 32px)); padding: 0; --im-inset: clamp(14px, 3vw, 24px); border-radius: var(--radius-card, 20px); font-size: 14px; }
     .im-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--hairline); }
     .im-dialog-title { display: flex; align-items: center; gap: 14px; }
     .im-dialog-title h2 { font-size: 1.2rem; }
@@ -1353,6 +1477,7 @@
     .im-group-card { gap: 14px; background: var(--surface-subtle); border: 1px solid var(--hairline); }
     .im-guide-card { gap: 12px; background: var(--surface); border: 1px solid var(--border); }
     .im-card-title { font-size: 15px; font-weight: 600; }
+    .im-wizard-body .im-guide-card summary { cursor: pointer; }
     .im-guide-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
     .im-guide-step { display: flex; align-items: flex-start; gap: 10px; font-size: 14px; line-height: 1.55; color: var(--content); }
     .im-step-badge { width: 24px; height: 24px; border-radius: 999px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; margin-top: 1px; background: var(--accent-subtle); color: var(--content); }
@@ -1416,11 +1541,10 @@
     .im-att-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
     .im-att-pill small { color: var(--muted); font-size: 11.5px; flex: none; }
     .im-dialog-footer, .im-wizard-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--hairline); }
-    .im-dialog-footer { padding-top: 14px; }
     .im-wizard-footer { padding: 14px 24px; background: var(--surface); }
     code { overflow-wrap: anywhere; }
-    .im-wizard-dialog { --wizard-accent: #4F6BED; --wizard-accent-soft: rgba(79, 107, 237, 0.12); --wizard-accent-glow: rgba(79, 107, 237, 0.22); width: min(760px, 94vw); max-width: 760px; min-height: 540px; padding: 0; overflow: hidden; }
-    .im-wizard-shell { display: flex; flex-direction: column; min-height: 540px; max-height: min(88vh, 760px); }
+    .im-wizard-dialog { --wizard-accent: #4F6BED; --wizard-accent-soft: rgba(79, 107, 237, 0.12); --wizard-accent-glow: rgba(79, 107, 237, 0.22); width: min(760px, 94vw); max-width: 760px; min-height: min(540px, 88dvh); padding: 0; overflow: auto; }
+    .im-wizard-shell { display: flex; flex-direction: column; min-height: min(540px, 88dvh); max-height: min(calc(100dvh - 34px), 760px); }
     .im-wizard-top { display: grid; gap: 16px; padding: 20px 24px 16px; border-bottom: 1px solid var(--hairline); background: var(--surface); }
     .im-wizard-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
     .im-wizard-head-row h2 { font-size: 1.25rem; }
@@ -1505,4 +1629,42 @@
     }
     @media (max-width: 720px) { .im-history-grid { grid-template-columns: 1fr; max-height: none; } }
     @media (max-width: 620px) { .im-platform-grid { grid-template-columns: 1fr; } .im-step-label { display: none; } .im-wizard-top, .im-wizard-body, .im-wizard-footer { padding-inline: 16px; } }
+    .im-editor { display: flex; flex-direction: column; max-height: calc(100dvh - 34px); gap: 12px; }
+    .im-editor-body { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 3px var(--im-inset); }
+    .im-editor > .im-dialog-header { margin: var(--im-inset) var(--im-inset) 0; }
+    .im-editor > .im-subtab-bar, .im-editor > .error { margin-inline: var(--im-inset); }
+    .im-editor > :not(.im-editor-body) { flex-shrink: 0; }
+    .im-editor > .error { line-height: 1.5; }
+    .im-editor > .im-dialog-footer { padding: 14px var(--im-inset); flex-wrap: wrap; }
+    .im-editor .im-dialog-title { min-width: 0; overflow-wrap: anywhere; }
+    .im-editor .im-dialog-title h2, .im-editor .im-dialog-title p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+    .im-editor .im-close-btn { flex: none; }
+    .im-editor .im-guide-card { display: block; padding: 12px 16px; }
+    .im-editor .im-guide-card summary { cursor: pointer; }
+    .im-editor .im-guide-steps { margin-top: 10px; }
+    .im-quick-block { container-type: inline-size; }
+    @container (max-width: 568px) {
+        .im-quick-grid { grid-template-columns: 1fr; }
+        .im-quick-card { padding: 10px 12px; row-gap: 2px; }
+        .im-quick-card .im-icon-badge, .im-quick-card .im-quick-plus { grid-row: 1 / 3; }
+        .im-quick-card .im-quick-plus { grid-column: 3; }
+        .im-quick-card small { grid-column: 2; }
+    }
+    @media (max-width: 620px) {
+        .im-editor > .im-dialog-footer { padding-block: 10px; gap: 8px; }
+        .im-editor .im-subtab-bar button { font-size: 13px; padding-inline: 10px; }
+        .im-editor .im-group-card { padding: 12px; }
+        .im-editor .im-pairing-pill { white-space: normal; }
+        .im-channel-actions { flex: 1 1 100%; }
+        .im-channel-actions button { flex: 1 1 auto; }
+    }
+    @media (max-height: 580px) {
+        .im-editor > .im-dialog-header { padding-bottom: 8px; }
+        .im-editor > .im-dialog-header p, .im-wizard-top p, .im-stepper { display: none; }
+        .im-editor .im-dialog-title h2 { -webkit-line-clamp: 1; line-clamp: 1; }
+        .im-editor > .error { max-height: 16dvh; overflow: auto; }
+        .im-editor > .im-dialog-header { margin-top: 10px; }
+        .im-editor > .im-dialog-footer { padding-block: 8px; }
+        .im-editor { gap: 6px; }
+    }
 </style>

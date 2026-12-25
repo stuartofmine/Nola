@@ -136,9 +136,9 @@ public actor IOSAgentHostExecutor {
             case .network:
                 switch toolName {
                 case "web_search":
-                    if let core = try executeCoreWebTool("web_search", arguments: request.arguments) { output = core } else { output = try await webSearch(request) }
+                    if let core = executeCoreWebTool("web_search", arguments: request.arguments) { output = core } else { output = try await webSearch(request) }
                 case "web_fetch":
-                    if let core = try executeCoreWebTool("web_fetch", arguments: request.arguments) { output = core } else { output = try await fetchNetworkResource(request) }
+                    if let core = executeCoreWebTool("web_fetch", arguments: request.arguments) { output = core } else { output = try await fetchNetworkResource(request) }
                 case "device_github_skill_find":
                     guard let query = request.arguments.objectFields?["query"]?.stringScalar else { throw HostExecutorError.missingArgument("query") }
                     output = try await IOSGitHubSkillPackages.request(["operation": "find", "query": query], runtime: githubRuntime())

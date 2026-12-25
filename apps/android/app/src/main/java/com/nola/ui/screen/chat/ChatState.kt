@@ -19,7 +19,6 @@ import com.nola.domain.model.AnswerSource
 import com.nola.domain.model.ChatRole
 import com.nola.domain.model.ContextBreakdown
 import com.nola.domain.model.ContextUsage
-import com.nola.domain.model.Conversation
 import com.nola.domain.model.ConversationGenerationOverride
 import com.nola.domain.model.ConversationMessage
 import com.nola.domain.model.CustomDataSourceConfig
@@ -128,7 +127,6 @@ data class ChatUiState(
     val compactionSourceTargetId: String? = null,
     val compactionSourceRequest: Long = 0,
     val compactionSourceStatus: CompactionSourceStatus = CompactionSourceStatus.Idle,
-    val conversations: List<Conversation> = emptyList(),
     val conversationId: String? = null,
     val unknownEffectRecovery: UnknownEffectRecoveryPresentation? = null,
     val resolvingUnknownEffects: Boolean = false,
@@ -188,7 +186,7 @@ data class ChatUiState(
     val customDataSources: List<CustomDataSourceConfig> = emptyList(),
     val selectedDataSourceIds: List<String> = emptyList(),
     val selectableSourceIds: Set<String> = emptySet(),
-    val autoCompactTriggerPercent: Int = 85,
+    val autoCompactTriggerPercent: Int = com.nola.data.local.CorePresentationPolicy.autoCompactDefault,
     val currentParameters: ModelParameters = ModelParameters(),
     val generationOverride: ConversationGenerationOverride = ConversationGenerationOverride(),
     val contextUsageDetail: com.nola.domain.model.ContextUsage? = null,

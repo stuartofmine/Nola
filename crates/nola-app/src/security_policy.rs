@@ -836,11 +836,6 @@ pub fn patch_security_policy(
 
             tx.set_kv(KV_SECURITY_POLICY, &serde_json::to_value(&persisted)?)?;
 
-            // Sync `assistant_memory_default` AND `agent_settings.auto_recall_memory` together.
-            if let Some(enabled) = auto_recall_memory_default {
-                tx.set_kv("assistant_memory_default", &json!({"enabled": enabled}))?;
-            }
-
             if let Some(ref ret) = retrieval_default {
                 tx.set_kv("assistant_retrieval_default", ret)?;
             }
@@ -855,21 +850,17 @@ pub fn patch_security_policy(
 
             if needs_settings_sync {
                 let mut settings = tx.get_kv("agent_settings")?.unwrap_or_else(|| json!({}));
-                if !settings.is_object() {
-                    settings = json!({});
+                let mut mirrored = json!({});
+                if let Some(prof) = default_permission_profile {
+                    mirrored["permission_profile"] = json!(prof.as_canonical_str());
                 }
+                if let Some(recall) = auto_recall_memory_default {
+                    mirrored["auto_recall_memory"] = json!(recall);
+                }
+                crate::product_settings::project_agent_patch(tx, &mut settings, &mirrored)?;
                 if let Some(obj) = settings.as_object_mut() {
-                    if let Some(prof) = default_permission_profile {
-                        obj.insert(
-                            "permission_profile".into(),
-                            json!(prof.as_canonical_str()),
-                        );
-                    }
                     if let Some(en) = enable_local_dev_tools {
                         obj.insert("enable_local_dev_tools".into(), json!(en));
-                    }
-                    if let Some(recall) = auto_recall_memory_default {
-                        obj.insert("auto_recall_memory".into(), json!(recall));
                     }
                     if let Some(ref ws) = default_workspace_dir {
                         obj.insert("default_workspace_dir".into(), json!(ws));

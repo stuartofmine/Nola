@@ -1,44 +1,48 @@
-export interface ConversationPdfResource {
+import { conversationUrl, encodeConversationSegment, sameConversationId } from './chatConversations';
+
+export interface ConversationResource {
     resourceId: string;
     conversationId: string;
     displayName: string;
-    mimeType: 'application/pdf';
+    mimeType: string;
     byteCount: number;
     sha256: string;
 }
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export interface ConversationPdfResource extends ConversationResource {
+    mimeType: 'application/pdf';
+}
+
 const sha256 = /^[0-9a-f]{64}$/i;
 export const MAX_PDF_BYTES = 8 * 1024 * 1024;
 
 export function conversationResourcesUrl(conversationId: string): string {
-    if (!conversationId || /[\p{Cc}]/u.test(conversationId)) throw new Error('chatResource.invalidConversation');
-    return `/api/chat/conversations/${encodeURIComponent(conversationId)}/resources`;
+    return `${conversationUrl(conversationId)}/resources`;
 }
 
-export function conversationPdfUrl(conversationId: string, resourceId: string): string {
-    if (!uuid.test(resourceId)) throw new Error('chatResource.invalidResource');
-    return `${conversationResourcesUrl(conversationId)}/${encodeURIComponent(resourceId)}`;
+const resourceEncoder = new TextEncoder();
+
+export function conversationResourceUrl(conversationId: string, resourceId: string): string {
+    if (resourceId.length > 512 || /[\\/]/.test(resourceId) || resourceEncoder.encode(resourceId).length > 512) {
+        throw new Error('chatResource.invalidResource');
+    }
+    return `${conversationResourcesUrl(conversationId)}/${encodeConversationSegment(resourceId)}`;
 }
 
-export function parseConversationPdfResource(value: unknown, conversationId: string): ConversationPdfResource {
+export function parseConversationResource(value: unknown, conversationId: string): ConversationResource {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('chatResource.invalidResponse');
     const item = value as Record<string, unknown>;
-    if (!uuid.test(String(item.resourceId ?? '')) || item.conversationId !== conversationId
-        || typeof item.displayName !== 'string' || !item.displayName.trim() || item.displayName.length > 256
-        || item.mimeType !== 'application/pdf' || !Number.isSafeInteger(item.byteCount)
-        || Number(item.byteCount) < 1 || Number(item.byteCount) > MAX_PDF_BYTES
+    if (typeof item.resourceId !== 'string' || typeof item.conversationId !== 'string'
+        || !sameConversationId(item.conversationId, conversationId)
+        || typeof item.displayName !== 'string' || !item.displayName.trim() || [...item.displayName].length > 256
+        || typeof item.mimeType !== 'string' || !item.mimeType.trim() || !Number.isSafeInteger(item.byteCount)
+        || Number(item.byteCount) < 1
         || typeof item.sha256 !== 'string' || !sha256.test(item.sha256)
-        || item.previewUrl !== conversationPdfUrl(conversationId, item.resourceId as string)) throw new Error('chatResource.invalidResponse');
-    return { resourceId: item.resourceId as string, conversationId, displayName: item.displayName,
-        mimeType: 'application/pdf', byteCount: item.byteCount as number, sha256: item.sha256 };
-}
-
-export function parseConversationPdfResources(value: unknown, conversationId: string): ConversationPdfResource[] {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('chatResource.invalidResponse');
-    const payload = value as Record<string, unknown>;
-    if (payload.conversationId !== conversationId || !Array.isArray(payload.resources)) throw new Error('chatResource.invalidResponse');
-    const resources = payload.resources.map(item => parseConversationPdfResource(item, conversationId));
-    if (new Set(resources.map(item => item.resourceId)).size !== resources.length) throw new Error('chatResource.invalidResponse');
-    return resources;
+        || item.previewUrl !== conversationResourceUrl(item.conversationId, item.resourceId)) {
+        throw new Error('chatResource.invalidResponse');
+    }
+    return {
+        resourceId: item.resourceId, conversationId: item.conversationId, displayName: item.displayName,
+        mimeType: item.mimeType, byteCount: item.byteCount as number, sha256: item.sha256,
+    };
 }

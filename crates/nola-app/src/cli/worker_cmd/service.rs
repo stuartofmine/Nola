@@ -273,7 +273,10 @@ pub(super) fn handle(args: &[String]) -> Result<u8, String> {
             enabled: false,
             desktop,
         };
-        println!("{}", summary(&p, false)?);
+        // The proposed profile has not been installed. Only status reports a saved profile.
+        let mut proposal = summary(&p, false)?;
+        proposal["installed"] = Value::Bool(false);
+        println!("{proposal}");
         return Ok(0);
     }
     if action == "status" {

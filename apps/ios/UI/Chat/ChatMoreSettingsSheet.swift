@@ -300,9 +300,14 @@ struct ChatMoreSettingsSheet: View {
                     }
                 }
             }
-            Stepper(value: $autoCompactTriggerPercent, in: ChatManager.autoCompactTriggerPercentRange, step: 5) {
-                settingValueRow(title: tr("chat.more_settings.auto_compact_trigger", "Auto-compact trigger", comment: "Auto-compact threshold setting"), value: "\(autoCompactTriggerPercent)%")
+            Picker(tr("chat.more_settings.auto_compact_trigger", "Auto-compact trigger", comment: "Auto-compact threshold setting"),
+                   selection: $autoCompactTriggerPercent) {
+                ForEach(CorePresentationPolicy.compactionChoices(including: autoCompactTriggerPercent), id: \.self) { pct in
+                    Text(verbatim: "\(pct)%").tag(pct)
+                }
             }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("chat.preferences.compaction")
             if let s = hostComputerUseStatus {
                 hostStatusBlock(
                     title: tr("chat.more_settings.computer_use.title", "Computer-use host", comment: "Computer-use host status title"),

@@ -73,7 +73,7 @@ enum MacEditedResendModelResolver {
         return .init(profileID: resolvedPrimary.0.profileID, nativeRevision: nil, fallbacks: fallbacks, frozen: model)
     }
 
-    private struct SiwcBinding: Decodable {
+    private nonisolated struct SiwcBinding: Decodable, Sendable {
         let account_id: String
         let account_revision: Int64
         let credential_ref: String

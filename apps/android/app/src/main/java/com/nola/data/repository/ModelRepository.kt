@@ -3,6 +3,8 @@ package com.nola.data.repository
 import com.nola.core.NolaJson
 import com.nola.data.local.datastore.MemoryProfileDataStore
 import com.nola.data.local.CanonicalModelProfile
+import com.nola.data.local.ModelProfileTarget
+import com.nola.data.local.ModelEditConflict
 import com.nola.domain.model.ModelInfo
 import com.nola.domain.model.ModelParameters
 import com.nola.domain.model.ModelExecutionCapabilities
@@ -18,10 +20,15 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 interface ModelRepository {
+    suspend fun listDirectModels(): List<ModelInfo>
+    suspend fun botModelChoices(): List<Pair<String, String>> = listDirectModels().map {
+        val label = if (it.name == it.selectionId) it.name else it.name + " · " + it.selectionId
+        it.selectionId to label
+    }
     suspend fun listConfiguredModels(): List<ModelInfo>
     suspend fun getApiModelConfig(): ApiModelConfig?
     suspend fun getApiModelConfigFor(model: ModelInfo, parameters: ModelParameters? = null): ApiModelConfig?
-    suspend fun saveApiModelConfig(config: ApiModelConfig)
+    suspend fun saveApiModelConfig(config: ApiModelConfig): ModelInfo
     suspend fun updateModelExecutionCapabilities(model: ModelInfo, capabilities: ModelExecutionCapabilities)
     suspend fun getResponseStyle(): String
     suspend fun saveResponseStyle(style: String)
@@ -33,12 +40,20 @@ data class ApiModelConfig(
     val model: String,
     val wireProtocol: ModelWireProtocol = ModelWireProtocol.ChatCompletions,
     val resolvedRuntime: kotlinx.serialization.json.JsonObject? = null,
+    val target: ModelProfileTarget? = null,
 )
 
 @Singleton
 class ModelRepositoryImpl @Inject constructor(
-    private val memoryProfileDataStore: MemoryProfileDataStore
+    private val memoryProfileDataStore: MemoryProfileDataStore,
+    private val deviceModelStore: com.nola.llm.local.DeviceModelStore,
 ) : ModelRepository {
+    override suspend fun listDirectModels(): List<ModelInfo> = withContext(Dispatchers.IO) {
+        listConfiguredModels() + deviceModelStore.installedModels().map {
+            ModelInfo(it.id, it.displayName, ModelInfo.ModelSource.Local)
+        }
+    }
+
 
     override suspend fun listConfiguredModels(): List<ModelInfo> = withContext(Dispatchers.IO) {
         memoryProfileDataStore.configuredApiModelProfiles().map(CanonicalModelProfile::toConfiguredModelInfo)
@@ -60,7 +75,7 @@ class ModelRepositoryImpl @Inject constructor(
         val model = resolved["model"]?.jsonPrimitive?.contentOrNull
             ?: resolved["model_name"]?.jsonPrimitive?.contentOrNull
             ?: profile.modelName
-        return ApiModelConfig(endpoint, secret, model, protocol, runtime)
+        return ApiModelConfig(endpoint, secret, model, protocol, runtime, ModelProfileTarget(profile.id, profile.revision))
     }
 
     override suspend fun getApiModelConfigFor(model: ModelInfo, parameters: ModelParameters?): ApiModelConfig? =
@@ -68,13 +83,14 @@ class ModelRepositoryImpl @Inject constructor(
             val profile=memoryProfileDataStore.configuredApiModelProfiles().singleOrNull {
                 it.id==model.profileId && it.modelName==model.id
             } ?: return@withContext null
-            require(model.profileRevision==null || profile.revision==model.profileRevision) {"Model profile revision changed"}
+            if (model.profileRevision != null && profile.revision != model.profileRevision) throw ModelEditConflict()
             resolve(profile, parameters)
         }
 
-    override suspend fun saveApiModelConfig(config: ApiModelConfig) {
-        memoryProfileDataStore.addAgentLlmConfig(config.endpoint, config.apiKey, config.model, config.wireProtocol.wireValue)
-    }
+    override suspend fun saveApiModelConfig(config: ApiModelConfig): ModelInfo =
+        memoryProfileDataStore.saveAgentLlmConfig(
+            config.endpoint, config.apiKey, config.model, config.wireProtocol.wireValue, config.target,
+        ).toConfiguredModelInfo()
 
     override suspend fun updateModelExecutionCapabilities(model: ModelInfo, capabilities: ModelExecutionCapabilities) {
         memoryProfileDataStore.updateModelExecutionCapabilities(
@@ -93,16 +109,28 @@ class ModelRepositoryImpl @Inject constructor(
     }
 }
 
-internal fun CanonicalModelProfile.toConfiguredModelInfo(): ModelInfo = ModelInfo(
-    id = modelName,
-    name = displayName,
-    source = ModelInfo.ModelSource.Cloud,
-    profileId = id,
-    profileRevision = revision,
-    executionCapabilitiesDeclared = Json.parseToJsonElement(sourceJson).jsonObject["executionCapabilities"] is kotlinx.serialization.json.JsonObject,
-    executionCapabilities = runCatching {
-        val value = Json.parseToJsonElement(sourceJson).jsonObject["executionCapabilities"]
-        if (value == null) ModelExecutionCapabilities(toolCalls = true)
-        else NolaJson.Default.decodeFromJsonElement(ModelExecutionCapabilities.serializer(), value)
-    }.getOrDefault(ModelExecutionCapabilities(toolCalls = false)),
-)
+internal fun CanonicalModelProfile.toConfiguredModelInfo(): ModelInfo {
+    val source = Json.parseToJsonElement(sourceJson).jsonObject
+    val capabilities = source["executionCapabilities"]
+    val host = source["baseURL"]?.jsonPrimitive?.contentOrNull?.let { endpoint ->
+        runCatching {
+            val url = java.net.URI(endpoint)
+            url.host?.let { host -> if (url.port < 0) host else "$host:" + url.port }
+        }.getOrNull()
+    }
+    return ModelInfo(
+        id = modelName,
+        name = displayName,
+        source = ModelInfo.ModelSource.Cloud,
+        profileId = id,
+        profileRevision = revision,
+        endpointHost = host,
+        endpointProtocol = ModelWireProtocol.fromWireValue(source["wireProtocol"]?.jsonPrimitive?.contentOrNull ?: "chat_completions"),
+        managedConnection = !source["connectionID"]?.jsonPrimitive?.contentOrNull.isNullOrBlank(),
+        executionCapabilitiesDeclared = capabilities is kotlinx.serialization.json.JsonObject,
+        executionCapabilities = runCatching {
+            if (capabilities == null) ModelExecutionCapabilities(toolCalls = true)
+            else NolaJson.Default.decodeFromJsonElement(ModelExecutionCapabilities.serializer(), capabilities)
+        }.getOrDefault(ModelExecutionCapabilities(toolCalls = false)),
+    )
+}

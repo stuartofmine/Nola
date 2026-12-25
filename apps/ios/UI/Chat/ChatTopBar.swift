@@ -55,6 +55,8 @@ struct ChatTopBar: View {
     var onSelectReasoning: (String) -> Void = { _ in }
     var onShowHostModels: (() -> Void)? = nil
     var verifyHostEndpoint: IOSVerifyHostEndpoint? = nil
+    var verifyConversationID: String? = nil
+    var onChooseHostProject: (() -> Void)? = nil
     var botIdentity: AppleBotReplyIdentity? = nil
     var onOpenBotSettings: (() -> Void)? = nil
 
@@ -73,7 +75,7 @@ struct ChatTopBar: View {
         case .actions:
             HStack(spacing: 4) {
                 if hostConnectionPhase == .connected, let verifyHostEndpoint {
-                    IOSVerifyNodesStatusIndicator(endpoint: verifyHostEndpoint)
+                    IOSVerifyNodesStatusIndicator(endpoint: verifyHostEndpoint, conversationID: verifyConversationID, onChooseProject: onChooseHostProject)
                 }
                 Button(action: onShowResources) {
                     Image("nola-file").renderingMode(.template).resizable().scaledToFit()
@@ -220,7 +222,7 @@ struct ChatTopBar: View {
             if roomTitle == nil {
                 HStack(spacing: 6) {
                     if hostConnectionPhase == .connected, let verifyHostEndpoint {
-                        IOSVerifyNodesStatusIndicator(endpoint: verifyHostEndpoint)
+                        IOSVerifyNodesStatusIndicator(endpoint: verifyHostEndpoint, conversationID: verifyConversationID, onChooseProject: onChooseHostProject)
                     }
                     actionsMenu
                 }

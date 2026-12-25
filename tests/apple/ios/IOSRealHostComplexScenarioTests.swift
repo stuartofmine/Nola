@@ -8,6 +8,7 @@ import Foundation
 import Contacts
 import EventKit
 import UniformTypeIdentifiers
+import Vision
 import SwiftUI
 import XCTest
 @testable import Nola
@@ -38,12 +39,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                 device_fixture_id: env["NOLA_DATA_TOOLS_SIMULATOR"]
             )
         }
-        let bootstrapURL = URL(fileURLWithPath: "/tmp/nola_ios_real_e2e_env.json")
-        guard let data = try? Data(contentsOf: bootstrapURL),
-              let decoded = try? JSONDecoder().decode(BootstrapEnv.self, from: data) else {
-            return nil
-        }
-        return decoded
+        return nil
     }
 
     private func buildEncryptedMobileRequest(
@@ -139,6 +135,550 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         #else
         throw XCTSkip("Simulator only")
         #endif
+    }
+
+    @MainActor
+    func testCompactionPreferenceSurvivesReopenAndDesktopUpdates() throws {
+        #if targetEnvironment(simulator)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("chat-settings.db")
+        let app = try IOSApplicationRuntime(databaseURL: url)
+        let desktopKey = "assistant.auto_compact_trigger_percent"
+        _ = try app.putProductSetting(key: desktopKey, valueJSON: #"{"schemaVersion":1,"value":73}"#, updatedAtMs: 100)
+        var preferences = try IOSChatPreferences.load(store: app)
+        XCTAssertEqual(preferences.autoCompactTriggerPercent, 73)
+        XCTAssertTrue(CorePresentationPolicy.compactionChoices(including: 73).contains(73))
+        preferences.autoCompactTriggerPercent = 92
+        try preferences.save(store: app)
+        let other = try IOSApplicationRuntime(databaseURL: url)
+        XCTAssertEqual(try IOSChatPreferences.load(store: other).autoCompactTriggerPercent, 92)
+        XCTAssertEqual(try other.productSetting(key: desktopKey)?.valueJSON, "92")
+
+        let archive = AppleDirectoryPreferences.days
+        let empty = try archive.read(from: app)
+        XCTAssertNil(empty.revision)
+        let custom = try archive.save(11, replacing: empty, in: app)
+        XCTAssertEqual(try archive.read(from: other).value, 11)
+        XCTAssertTrue(CorePresentationPolicy.archiveChoices(including: custom.value).contains(11))
+        let fresh = try archive.save(0, replacing: custom, in: other)
+        XCTAssertThrowsError(try archive.save(7, replacing: custom, in: app))
+        XCTAssertEqual(try archive.read(from: app).revision, fresh.revision)
+        XCTAssertEqual(try archive.read(from: app).value, 0)
+        #else
+        throw XCTSkip("Requires a disposable simulator")
+        #endif
+    }
+
+    func testManualConnectionReopensWithOneAccountAndCoreProfiles() throws {
+        #if targetEnvironment(simulator)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("manual-models.db")
+        let runtime = try IOSApplicationRuntime(databaseURL: url)
+        let service = IOSModelConnectionService(application: runtime)
+        let name = "设备内测试 \(UUID().uuidString)"
+        let address = "http://127.0.0.1:19975/v1"
+        let wire = "chat_completions"
+        let first = try service.create(name: name, endpoint: address, wireProtocol: wire,
+                                       secret: "ios-isolated-first", modelID: "project-a")
+        var refs = Set<String>()
+        defer { for ref in refs { service.credentials.delete(ref) } }
+        let firstRef = try service.credential(connectionID: first.id, endpoint: address, wireProtocol: wire).reference
+        refs.insert(firstRef)
+        let next = try service.create(name: name, endpoint: address, wireProtocol: wire,
+                                      secret: "ios-isolated-second", modelID: "project-b")
+        let current = try service.credential(connectionID: next.id, endpoint: address, wireProtocol: wire)
+        refs.insert(current.reference)
+        XCTAssertEqual(first.id, next.id)
+        XCTAssertEqual(first.document.connection.account_id, next.document.connection.account_id)
+        XCTAssertNotEqual(firstRef, current.reference)
+        XCTAssertNil(service.credentials.read(firstRef))
+        XCTAssertEqual(current.secret, "ios-isolated-second")
+        let reopened = IOSModelConnectionService(application: try IOSApplicationRuntime(databaseURL: url))
+        XCTAssertEqual(try reopened.accounts().map(\.id), [try XCTUnwrap(first.document.connection.account_id)])
+        XCTAssertEqual(try reopened.enabledModels(connectionID: first.id), [wire + ":project-a", wire + ":project-b"])
+        let profiles = try reopened.application.listModelProfiles().filter { $0.enabled && $0.deletedAtMs == nil }
+        XCTAssertEqual(profiles.count, 2)
+        for profile in profiles {
+            let source = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(profile.sourceJSON.utf8)) as? [String: Any])
+            XCTAssertEqual(source["credentialAccount"] as? String, current.reference)
+            XCTAssertEqual(source["connectionID"] as? String, first.id)
+            XCTAssertFalse(profile.sourceJSON.contains("ios-isolated"))
+        }
+        #else
+        throw XCTSkip("Simulator only")
+        #endif
+    }
+
+    @MainActor
+    func testDeviceGoalInspectorUsesEmbeddedControls() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let runtime = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("goals.db"))
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let owner = UUID().uuidString
+        try runtime.createConversation(id: owner, title: "核对发布计划", settingsJSON: "{}", createdAtMs: now, updatedAtMs: now)
+        let container = ServiceContainer(applicationRuntime: runtime)
+        let manager = try XCTUnwrap(container.chatManager)
+        let start = AppleGoalControl(action: .start,
+            objective: "Release checklist · 核对变更并整理多平台发布说明", constraints: ["仅查看本机资料", "保留所有未完成的草稿"])
+        let payload = try AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: AppleJSONCodec.encoder.encode(start))
+        let receipt: AgentCoreJSONValue = try await runtime.executeMutationAsync(
+            AgentCoreJSONValue.object(["type": .string("step_goal"), "conversation_id": .string(owner),
+                "host_available": .bool(false), "control": payload]))
+        XCTAssertEqual(receipt.objectFields?.string("operation_id"), start.operationId)
+        let initial = try await manager.loadConversationProgress(conversationID: owner)
+        let projection = try XCTUnwrap(initial.facts?.goal_projection)
+        let goal = try XCTUnwrap(projection.active)
+        let paused = try await manager.controlConversationGoal(conversationID: owner,
+            control: .init(action: .pause, expectedGoalId: goal.id, expectedControlToken: projection.control_token))
+        XCTAssertTrue(paused)
+        let ownerID = try XCTUnwrap(UUID(uuidString: owner))
+        manager.currentConversationId = ownerID
+        let progress = try await manager.loadConversationProgress(conversationID: owner)
+        XCTAssertEqual(progress.facts?.goal_projection?.active?.status, "paused")
+        XCTAssertEqual(progress.facts?.goal_projection?.active?.constraints, start.constraints)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        for scheme in [ColorScheme.light, .dark] {
+            let window = UIWindow(windowScene: scene)
+            defer { window.isHidden = true }
+            let page = IOSConversationInspector(pane: .goals, conversationID: owner, displayCache: .init(),
+                loadProgress: { try await manager.loadConversationProgress(conversationID: $0) },
+                submitGoalControl: { try await manager.controlConversationGoal(conversationID: $0, control: $1) },
+                documents: [], processingState: .idle)
+                .environmentObject(container).environment(\.locale, Locale(identifier: "zh-Hans"))
+                .environment(\.colorScheme, scheme)
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            window.rootViewController = UIHostingController(rootView: page)
+            window.isHidden = false
+            let deadline = ContinuousClock.now.advanced(by: .seconds(7))
+            var appeared = false
+            repeat {
+                try await Task.sleep(for: .milliseconds(240))
+                let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                if let out = ProcessInfo.processInfo.environment["NOLA_MOBILE_VISUAL_AUDIT_DIR"] {
+                    try XCTUnwrap(image.pngData()).write(to: URL(filePath: out).appendingPathComponent("ios_goal-inspector_\(scheme).png"), options: .atomic)
+                }
+                let words = try await Self.displayedText(XCTUnwrap(image.cgImage))
+                if words.contains("release") { appeared = true; break }
+            } while ContinuousClock.now < deadline
+            XCTAssertTrue(appeared)
+        }
+        let wake = now + 3_600_000
+        let scheduled = try await manager.controlConversationGoal(conversationID: owner, control: .init(action: .schedule,
+            expectedGoalId: goal.id, expectedControlToken: progress.facts?.goal_projection?.control_token, wakeAtEpochMs: wake))
+        XCTAssertTrue(scheduled)
+        let next = try await manager.loadConversationProgress(conversationID: owner)
+        XCTAssertEqual(next.facts?.goal_projection?.active?.next_wake_at_epoch_ms, wake)
+        let execution = try XCTUnwrap(manager.selectedExecution)
+        let firstTimer = try XCTUnwrap(execution.localGoalDriverID)
+        manager.currentConversationId = nil
+        XCTAssertNil(execution.localGoalDriver)
+        manager.currentConversationId = ownerID
+        let restoredTimer = try XCTUnwrap(execution.localGoalDriverID)
+        XCTAssertNotEqual(firstTimer, restoredTimer)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(execution.localGoalDriverID, restoredTimer)
+        await manager.finishBackgroundGraceTeardown()
+        XCTAssertNil(execution.localGoalDriver)
+        let retained = try await manager.loadConversationProgress(conversationID: owner)
+        XCTAssertEqual(retained.facts?.goal_projection?.active?.next_wake_at_epoch_ms, wake)
+        let cancelled = try await manager.controlConversationGoal(conversationID: owner, control: .init(action: .cancel,
+            expectedGoalId: goal.id, expectedControlToken: next.facts?.goal_projection?.control_token))
+        XCTAssertTrue(cancelled)
+        let last = try await manager.loadConversationProgress(conversationID: owner)
+        XCTAssertEqual(last.facts?.goal_projection?.active?.status, "cancelled")
+    }
+
+    @MainActor
+    func testLargeHostTaskStreamAndReconnect() async throws {
+        guard let cfg = loadBootstrapEnv(), let base = URL(string: cfg.host_url), base.host == "127.0.0.1" else {
+            throw XCTSkip("Requires the isolated mobile E2E Host")
+        }
+        let ownerFile = URL(filePath: cfg.fixture_dir).appendingPathComponent("task-owner.txt")
+        let owner = try String(contentsOf: ownerFile, encoding: .utf8)
+        let fixture = URL(filePath: cfg.fixture_dir)
+        let hostID = try String(contentsOf: fixture.appendingPathComponent("task-host.txt"), encoding: .utf8)
+        let epoch = try String(contentsOf: fixture.appendingPathComponent("task-epoch.txt"), encoding: .utf8)
+        let provider = WebAgentProvider(config: .init(baseURL: base, token: cfg.token, expectedHostId: hostID))
+        let snapshot = try await provider.conversationProgress(conversationID: owner, expectedSourceStoreEpoch: epoch)
+        XCTAssertEqual(snapshot.plan?.conversation_id, owner)
+        XCTAssertEqual(snapshot.plan?.todos.count, 96)
+        XCTAssertEqual(snapshot.facts?.conversation_id, owner)
+        var rejected = provider.taskProjectionEvents(conversationId: owner, afterCursor: 0, expectedSourceStoreEpoch: "other-store").makeAsyncIterator()
+        do {
+            _ = try await rejected.next()
+            XCTFail("A different store must not stream task events")
+        } catch IOSRunObservationTransportError.http(let status) {
+            XCTAssertEqual(status, 409)
+        }
+        var cursor: UInt64 = 0
+        for attempt in 1...2 {
+            let started = ProcessInfo.processInfo.systemUptime
+            let stream = provider.taskProjectionEvents(conversationId: owner, afterCursor: cursor, expectedSourceStoreEpoch: epoch)
+            var iterator = stream.makeAsyncIterator()
+            let event = try await iterator.next()
+            let received = try XCTUnwrap(event)
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+            let rows = try XCTUnwrap(received.items)
+            XCTAssertEqual(received.conversationId, owner)
+            XCTAssertGreaterThanOrEqual(received.cursor, cursor)
+            XCTAssertEqual(rows.count, 96)
+            XCTAssertEqual(rows.first?.title, "任务 0 " + String(repeating: "复核图像和工具回执🌍", count: 24))
+            XCTAssertEqual(rows.last?.id, "mobile-95")
+            XCTAssertEqual(rows.last?.status, "in_progress")
+            cursor = received.cursor
+            print("NOLA_HOST_TASK_STREAM attempt=\(attempt) count=\(rows.count) elapsed_ms=\(elapsed)")
+        }
+    }
+
+    func testPreviewReadsOnlyBoundHostAndConversation() async throws {
+        guard let cfg = loadBootstrapEnv(), let base = URL(string: cfg.host_url), base.host == "127.0.0.1" else {
+            throw XCTSkip("Requires the isolated mobile E2E host")
+        }
+        let owner = "mobile-scope-a"
+        let path = "/api/chat/conversations/\(owner)/resources/mobile-photo"
+        func request(_ url: String, token: String?, owner: String = "mobile-scope-a", baseURL: URL? = nil) -> ChatImageResource {
+            ChatImageResource(uri: url, conversationID: owner, artifactID: nil, baseURL: baseURL ?? base, pin: nil, explicitToken: token)
+        }
+        let resource = request(path, token: cfg.token)
+        let first = try await resource.load()
+        XCTAssertEqual(first.size, CGSize(width: 320, height: 240))
+        let absolute = try await request(cfg.host_url + path, token: cfg.token).load()
+        XCTAssertEqual(absolute.size, first.size)
+        let fixture = URL(filePath: cfg.fixture_dir).appendingPathComponent("source_photo.png").absoluteString
+        let local = try await ChatImageResource(uri: fixture, conversationID: owner, artifactID: nil,
+                                                baseURL: nil, pin: nil, explicitToken: nil).load()
+        XCTAssertEqual(local.size, first.size)
+        let alternate = try XCTUnwrap(URL(string: cfg.host_url.replacingOccurrences(of: "127.0.0.1", with: "localhost")))
+        let failures: [(String, ChatImageResource)] = [
+            ("replaced credential", request(path, token: "invalid-e2e-token")),
+            ("unpaired host", request(path, token: nil)),
+            ("other conversation", request(path, token: cfg.token, owner: "mobile-scope-b")),
+            ("other origin", request(cfg.host_url + path, token: cfg.token, baseURL: alternate)),
+            ("local file in host mode", request(fixture, token: cfg.token)),
+        ]
+        for (caseName, invalid) in failures {
+            do {
+                _ = try await invalid.load()
+                XCTFail("Preview must not use the previous image for \(caseName)")
+            } catch is CancellationError { throw CancellationError() }
+            catch {}
+        }
+        let restored = try await resource.load()
+        XCTAssertEqual(restored.size, first.size)
+    }
+
+    @MainActor
+    func testPhoneCanManageWorkerPairingOnConnectedHost() async throws {
+        guard let cfg = loadBootstrapEnv(), let base = URL(string: cfg.host_url), base.host == "127.0.0.1" else {
+            throw XCTSkip("Requires the isolated mobile E2E host")
+        }
+        let client = try WebAgentProvider.makeEndpoint(baseURL: base, token: cfg.token, registerPairedTailcat: false)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        for scheme in [ColorScheme.light, .dark] {
+            let model = AppleWorkerPairing(client: client)
+            await model.refresh()
+            XCTAssertTrue(model.loaded && !model.readFailed)
+            let known = Set(model.entries.map(\.id))
+            model.draft.os = scheme == .light ? "windows" : "macos"
+            model.draft.modelSource = scheme == .light ? "host" : "worker"
+            if scheme == .dark {
+                await model.issue()
+                XCTAssertNotNil(model.invitation)
+            }
+            let window = UIWindow(windowScene: scene)
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            let content = AppleWorkerPairingSheet(model: model)
+                .environment(\.locale, Locale(identifier: "zh-Hans"))
+                .environment(\.scenePhase, .active)
+                .redacted(reason: .privacy)
+            let controller = UIHostingController(rootView: content)
+            window.rootViewController = controller
+            window.isHidden = false
+            defer { window.isHidden = true }
+            try await Task.sleep(for: .milliseconds(400))
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let shot = XCTAttachment(image: image)
+            shot.name = "worker-pairing-\(scheme)"
+            shot.lifetime = .keepAlways
+            add(shot)
+            if let out = ProcessInfo.processInfo.environment["NOLA_MOBILE_VISUAL_AUDIT_DIR"] {
+                let png = try XCTUnwrap(image.pngData())
+                try png.write(to: URL(filePath: out).appendingPathComponent("ios_worker-pairing_\(scheme).png"), options: .atomic)
+            }
+            if scheme == .light { await model.issue() }
+            let invite = try XCTUnwrap(model.invitation)
+            let record = try XCTUnwrap(model.entries.first { $0.id == invite.id })
+            XCTAssertEqual(record.os, model.draft.os)
+            XCTAssertEqual(record.source, model.draft.modelSource)
+            await model.revoke(record)
+            XCTAssertTrue(model.invitation == nil && !model.actionFailed)
+            let current = try await AppleWorkerPairingAPI.list(client)
+            XCTAssertEqual(Set(current.map(\.id)), known)
+        }
+    }
+
+    @MainActor
+    func testPhoneReviewsProjectChangeBeforeSendingRealCommand() async throws {
+        guard let cfg = loadBootstrapEnv(), let base = URL(string: cfg.host_url), base.host == "127.0.0.1" else {
+            throw XCTSkip("Requires the isolated mobile E2E host")
+        }
+        let owner = try String(contentsOf: URL(filePath: cfg.fixture_dir).appendingPathComponent("worker-owner.txt"), encoding: .utf8)
+        let client = try WebAgentProvider.makeEndpoint(baseURL: base, token: cfg.token, registerPairedTailcat: false)
+        let session = AppleVerifySession(client: client, owner: owner)
+        let settings = try await WebAgentProvider.fetchHostAgentSettings(baseURL: base, token: cfg.token)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        func capture(_ name: String) async throws {
+            guard let out = ProcessInfo.processInfo.environment["NOLA_MOBILE_VISUAL_AUDIT_DIR"] else { return }
+            for scheme in [ColorScheme.light, .dark] {
+                let window = UIWindow(windowScene: scene)
+                window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+                let content = Group {
+                    if name == "overview" {
+                        IOSHostWorkspacePickerSheet(
+                            hostDisplayName: settings.host_identity?.effectiveDisplayName ?? base.host ?? "",
+                            baseURL: base, token: cfg.token, pinnedCertificateSHA256: nil,
+                            conversationId: "", currentWorkspaceRoot: settings.effectiveWorkspaceRoot,
+                            isScratchWorkspace: settings.is_scratch_workspace ?? false,
+                            hostModels: settings.model_profiles.filter(\.enabled),
+                            defaultModelProfileID: settings.defaultModelProfileID, defaultModelID: settings.defaultModelID
+                        )
+                    } else if name == "workspace" {
+                        IOSHostWorkspacePickerSheet(
+                            hostDisplayName: settings.host_identity?.effectiveDisplayName ?? base.host ?? "",
+                            baseURL: base, token: cfg.token, pinnedCertificateSHA256: nil,
+                            conversationId: owner, currentWorkspaceRoot: session.repository, isScratchWorkspace: false,
+                            hostModels: settings.model_profiles.filter(\.enabled),
+                            defaultModelProfileID: settings.defaultModelProfileID, defaultModelID: settings.defaultModelID,
+                            onWorkspaceUpdated: { _, _ in Task { await session.refresh(manual: true) } }
+                        )
+                    } else {
+                        IOSWorkerTaskEditor(session: session) {}
+                    }
+                }
+                    .environment(\.locale, Locale(identifier: "zh-Hans"))
+                    .environment(\.scenePhase, .active)
+                window.rootViewController = UIHostingController(rootView: content)
+                window.isHidden = false
+                defer { window.isHidden = true }
+                try await Task.sleep(for: .milliseconds(400))
+                let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let png = try XCTUnwrap(image.pngData())
+                try png.write(to: URL(filePath: out).appendingPathComponent("ios_worker-\(name)_\(scheme).png"), options: .atomic)
+            }
+        }
+        await session.refresh(manual: true)
+        let root = session.repository
+        XCTAssertTrue(root.hasSuffix("/workspace/checks"), session.issue ?? "Missing project")
+        XCTAssertNotEqual(root, settings.effectiveWorkspaceRoot)
+        try await capture("workspace")
+        try await capture("overview")
+        let boundRoot = try await AppleRemoteHostAPI.conversationWorkspace(client, owner: owner)
+        XCTAssertEqual(boundRoot, root)
+        let specialOwner = "mobile +协作?region=a#1"
+        let prior = try await AppleRemoteHostAPI.conversationWorkspace(client, owner: specialOwner)
+        let changed = try await WebAgentProvider.updateConversationWorkspace(
+            baseURL: base, token: cfg.token, conversationId: specialOwner, workspaceRoot: root)
+        XCTAssertEqual(changed.workspaceRoot, root)
+        let selected = try await AppleRemoteHostAPI.conversationWorkspace(client, owner: specialOwner)
+        XCTAssertEqual(selected, root)
+        // This disposable Bot starts in the Host's private Bot storage.
+        // A user-supplied path into that storage must remain blocked.
+        XCTAssertFalse(prior.isEmpty)
+        do {
+            _ = try await WebAgentProvider.updateConversationWorkspace(
+                baseURL: base, token: cfg.token, conversationId: specialOwner, workspaceRoot: prior)
+            XCTFail("Host accepted a private Bot directory as an external workspace")
+        } catch is CancellationError { throw CancellationError() }
+        catch {}
+        let stillSelected = try await AppleRemoteHostAPI.conversationWorkspace(client, owner: specialOwner)
+        XCTAssertEqual(stillSelected, root)
+        XCTAssertFalse(session.forModel)
+        XCTAssertEqual(session.target?.members.first?.name, "mobile-worker")
+        let baseline = try XCTUnwrap(session.runs)
+        session.command = "cat sample.txt"
+        try await capture("task")
+        session.review()
+        XCTAssertNotNil(session.confirmation)
+        try await capture("confirm")
+        _ = try await AppleRemoteHostAPI.updateConversationWorkspace(
+            endpoint: client, conversationID: owner, workspaceRoot: cfg.workspace_dir)
+        await session.send()
+        XCTAssertEqual(session.issue, "projectChanged")
+        XCTAssertNil(session.confirmation)
+        XCTAssertEqual(session.command, "cat sample.txt")
+        XCTAssertEqual(session.runs, baseline)
+        _ = try await AppleRemoteHostAPI.updateConversationWorkspace(
+            endpoint: client, conversationID: owner, workspaceRoot: root)
+        await session.refresh(manual: true)
+        XCTAssertEqual(session.repository, root)
+        session.review()
+        await session.send()
+        let id = try XCTUnwrap(session.selectedRun, session.issue ?? "No run")
+        XCTAssertTrue(session.showingHistory)
+        XCTAssertTrue(session.command.isEmpty)
+        let deadline = Date().addingTimeInterval(30)
+        while session.runs?.first(where: { $0.id == id })?.run.phase == "VERIFYING" && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(400))
+            await session.refresh()
+        }
+        let result = try XCTUnwrap(session.runs?.first { $0.id == id })
+        XCTAssertEqual(result.run.phase, "AWAITING_APPROVAL")
+        XCTAssertEqual(result.run.repo_root, root)
+        XCTAssertEqual(result.currentJobs.first?.claimed_by_node_id, "mobile-worker")
+        XCTAssertTrue(result.currentJobs.first?.summary?.contains("Nola mobile checks") == true)
+        let unrelated = try await AppleVerifyHostAPI.fetchRuns(client, owner: "mobile-scope-b")
+        XCTAssertFalse(unrelated.contains { $0.id == id })
+        await session.decide(result.run, .approve)
+        XCTAssertNotNil(session.runs?.first { $0.id == id }?.verifiedBranch)
+    }
+
+    @MainActor
+    func testPairedHostNodeSheetLightAndDark() async throws {
+        guard let cfg = loadBootstrapEnv(), let base = URL(string: cfg.host_url), base.host == "127.0.0.1" else {
+            throw XCTSkip("Requires the isolated mobile E2E host")
+        }
+        let client = try WebAgentProvider.makeEndpoint(baseURL: base, token: cfg.token, registerPairedTailcat: false)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive })
+        func panel(_ expanded: Bool) -> some View {
+            // A standalone UIKit test window does not inherit the app's SwiftUI scene environment.
+            IOSVerifyPanel(client: client, owner: "mobile-scope-a", showingSheet: .constant(expanded))
+                .environment(\.scenePhase, scene.activationState == .foregroundActive ? .active : .inactive)
+        }
+        let runs = try await AppleVerifyHostAPI.fetchRuns(client, owner: "mobile-scope-a")
+        let snapshot = String(try XCTUnwrap(runs.first?.run.snapshot_oid).prefix(12))
+        XCTAssertEqual(snapshot.count, 12)
+        let host = try await AppleVerifyHostAPI.fetchNodes(client).host
+        for scheme in [ColorScheme.light, .dark] {
+            let window = UIWindow(windowScene: scene)
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            let controller = UIHostingController(rootView: panel(false))
+            window.rootViewController = controller
+            window.isHidden = false
+            defer { window.isHidden = true }
+            try await Task.sleep(for: .milliseconds(150))
+            controller.rootView = panel(true)
+            let deadline = Date().addingTimeInterval(8)
+            while controller.presentedViewController?.viewIfLoaded?.window == nil && Date() < deadline {
+                try await Task.sleep(for: .milliseconds(60))
+            }
+            let shown = try XCTUnwrap(controller.presentedViewController)
+            try await Task.sleep(for: .milliseconds(650))
+            var image = UIImage()
+            var displayed = false
+            var words = ""
+            repeat {
+                image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                words = try await Self.displayedText(try XCTUnwrap(image.cgImage))
+                // Vision occasionally interprets the leading lowercase f as a plus.
+                // Require eight consecutive characters from the real 12-digit label.
+                displayed = words.contains(host.os.lowercased()) && (0...4).contains { offset in
+                    words.contains(snapshot.dropFirst(offset).prefix(8))
+                }
+                if displayed { break }
+                try await Task.sleep(for: .milliseconds(180))
+            } while Date() < deadline
+            let shot = XCTAttachment(image: image)
+            shot.name = "host-checks-\(scheme)"
+            shot.lifetime = .keepAlways
+            add(shot)
+            if let out = ProcessInfo.processInfo.environment["NOLA_MOBILE_VISUAL_AUDIT_DIR"] {
+                let png = try XCTUnwrap(image.pngData())
+                try png.write(to: URL(filePath: out).appendingPathComponent("ios_host-checks_\(scheme).png"), options: .atomic)
+            }
+            XCTAssertTrue(displayed, "Missing Host \(host.os) or snapshot \(snapshot) in rendered sheet (\(words.prefix(350)))")
+            shown.dismiss(animated: false)
+        }
+    }
+
+    // The SwiftUI content of a standalone UIKit window may not publish a
+    // UIAccessibility container. Verify the actual rendered text in that case.
+    nonisolated private static func displayedText(_ image: CGImage) async throws -> String {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["zh-Hans", "en-US"]
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        return (request.results ?? []).flatMap { $0.topCandidates(3) }
+            .map { $0.string.lowercased().filter { !$0.isWhitespace } }.joined(separator: " ")
+    }
+
+    @MainActor
+    func testPairedWorkerStatusScopedChecksAndBotConversation() async throws {
+        guard let cfg = loadBootstrapEnv(), let baseURL = URL(string: cfg.host_url), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Requires the isolated mobile E2E host")
+        }
+        let endpoint = try WebAgentProvider.makeEndpoint(baseURL: baseURL, token: cfg.token, registerPairedTailcat: false)
+        let nodes = try await AppleVerifyHostAPI.fetchNodes(endpoint)
+        XCTAssertTrue(nodes.ok)
+        XCTAssertEqual(nodes.host.total_nodes, nodes.nodes.count)
+        let runs = try await AppleVerifyHostAPI.fetchRuns(endpoint, owner: "mobile-scope-a")
+        XCTAssertEqual(runs.count, 1)
+        XCTAssertEqual(runs.first?.run.conversation_id, "mobile-scope-a")
+        let other = try await AppleVerifyHostAPI.fetchRuns(endpoint, owner: "mobile-scope-b")
+        XCTAssertEqual(other.count, 1)
+        XCTAssertNotEqual(runs.first?.run.run_id, other.first?.run.run_id)
+        let empty = try await AppleVerifyHostAPI.fetchRuns(endpoint, owner: "no checks & conversation_id=mobile-scope-b")
+        XCTAssertTrue(empty.isEmpty)
+
+        let (healthData, _) = try await URLSession.shared.data(from: baseURL.appendingPathComponent("api/health"))
+        let health = try XCTUnwrap(JSONSerialization.jsonObject(with: healthData) as? [String: Any])
+        let hostID = try XCTUnwrap((health["host"] as? [String: Any])?["id"] as? String)
+        let settings = try await WebAgentProvider.fetchHostAgentSettings(
+            baseURL: baseURL, token: cfg.token, modelsOnly: true, expectedHostID: hostID
+        )
+        XCTAssertEqual(settings.host_identity?.id, hostID)
+        XCTAssertEqual(settings.host_identity?.permission_protocol_version, WebAgentProvider.hostPermissionProtocolVersion)
+        let bots = try await IOSRemoteBotAPI.list(endpoint)
+        XCTAssertFalse(bots.contains { $0.name == "Desktop Only" })
+        let bot = try XCTUnwrap(bots.first { $0.name == "Mobile Partner" })
+        let id = UUID()
+        let binding = try await IOSRemoteBotAPI.create(endpoint, botID: bot.id, id: id)
+        XCTAssertEqual(binding.conversationID, id)
+        XCTAssertEqual(binding.permission, .cautious)
+        do {
+            _ = try await IOSRemoteBotAPI.create(endpoint, botID: bot.id, id: id)
+            XCTFail("Repeated creation must not replace an existing conversation")
+        } catch AppleRemoteHostClientError.http { }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let runtime = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("bot.db"))
+        let store = try LocalConversationStore(applicationRuntime: runtime)
+        let model = ModelInfo(id: "web-backend:local-host", name: "Web Host", source: "web", isLocal: false, baseURL: cfg.host_url)
+        try store.attachHostBot(binding, model: model, parameters: .webAlignedCloudDefaults)
+        let invalidID = UUID().uuidString
+        XCTAssertThrowsError(try runtime.createConversation(id: invalidID, title: "Invalid setup",
+            settingsJSON: "[]", createdAtMs: 1, updatedAtMs: 1))
+        XCTAssertNil(try runtime.loadConversationHeader(id: invalidID))
+        let loaded = try XCTUnwrap(store.getConversation(conversationId: id))
+        XCTAssertEqual(loaded.botIdentity, binding.identity)
+        XCTAssertEqual(loaded.permissionMode, .cautious)
+        XCTAssertEqual(loaded.selectedModelInfo?.baseURL, cfg.host_url)
+        XCTAssertTrue(loaded.selectedModelInfo?.isWebBackend == true)
+        XCTAssertThrowsError(try store.attachHostBot(binding, model: model, parameters: .webAlignedCloudDefaults))
+        try store.attachHostBot(binding, model: model, parameters: .webAlignedCloudDefaults, recovering: true)
+        let unrelated = ModelInfo(id: model.id, name: model.name, source: model.source, isLocal: false,
+                                  baseURL: cfg.host_url, tlsCertificateSHA256: String(repeating: "a", count: 64))
+        XCTAssertThrowsError(try store.attachHostBot(binding, model: unrelated, parameters: .webAlignedCloudDefaults,
+                                                     recovering: true))
+        XCTAssertEqual(try store.getAllConversations().count, 1)
     }
 
     @MainActor
@@ -294,14 +834,54 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         XCTAssertEqual(saved.bot.capabilities, limits)
         let catalog = try await AppleBotCapabilityCatalog.deviceCatalog(runtime: runtime, botID: saved.bot.id)
         XCTAssertEqual(catalog.data_sources.first { $0.id == contact }?.name, DataSourceType.contacts.displayName)
-        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first)
-        let previous = window.rootViewController
-        let style = window.overrideUserInterfaceStyle
-        defer {
-            window.rootViewController = previous
-            window.overrideUserInterfaceStyle = style
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let container = ServiceContainer(applicationRuntime: runtime)
+        let document = IOSBotReadDocument(bot_id: saved.bot.id, doc: "memory.md")
+        let opening: IOSBotDocumentContent = try await runtime.executeQueryAsync(document)
+        let write = IOSBotDocWriteCommand(bot_id: saved.bot.id, doc: document.doc,
+                                          content: "Updated by a conversation.", expected_content: opening.content)
+        let _: IOSBotAck = try await runtime.executeMutationAsync(write)
+        do {
+            let _: IOSBotAck = try await runtime.executeMutationAsync(IOSBotDocWriteCommand(
+                bot_id: saved.bot.id, doc: document.doc, content: "Outdated", expected_content: opening.content
+            ))
+            XCTFail("A stale editor replaced newer memory")
+        } catch IOSApplicationRuntimeError.rejected(let message) {
+            XCTAssertEqual(message, "bot_document_changed")
+        }
+        let retained: IOSBotDocumentContent = try await runtime.executeQueryAsync(document)
+        XCTAssertEqual(retained.content, write.content)
+        for scheme in [ColorScheme.light, .dark] {
+            let window = UIWindow(windowScene: scene)
+            defer { window.isHidden = true }
+            let editor = IOSBotSettingsEditorSheet(botID: saved.bot.id)
+                .environmentObject(container)
+                .environment(\.locale, Locale(identifier: "zh-Hans"))
+                .environment(\.colorScheme, scheme)
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            window.rootViewController = UIHostingController(rootView: editor)
+            window.isHidden = false
+            let started = ContinuousClock.now
+            let deadline = started.advanced(by: .seconds(6))
+            var ready = false
+            repeat {
+                try await Task.sleep(for: .milliseconds(160))
+                let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let words = try await Self.displayedText(XCTUnwrap(image.cgImage))
+                guard words.contains("research") else { continue }
+                ready = true
+                if let out = ProcessInfo.processInfo.environment["NOLA_MOBILE_VISUAL_AUDIT_DIR"] {
+                    try XCTUnwrap(image.pngData()).write(to: URL(filePath: out).appendingPathComponent("ios_bot-editor_\(scheme).png"), options: .atomic)
+                }
+                break
+            } while ContinuousClock.now < deadline
+            XCTAssertTrue(ready, "Bot name missing from rendered editor")
         }
         for scheme in [ColorScheme.light, .dark] {
+            let window = UIWindow(windowScene: scene)
+            defer { window.isHidden = true }
             let page = Form {
                 Section {
                     AppleBotCapabilitiesEditor(value: .constant(limits), expanded: .data_sources) {
@@ -311,6 +891,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             }.environment(\.colorScheme, scheme)
             window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
             window.rootViewController = UIHostingController(rootView: page)
+            window.isHidden = false
             try await Task.sleep(for: .milliseconds(550))
             let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
                 window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
@@ -618,13 +1199,15 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             let finalTail = try ink(settled, x: 244, width: 48)
             XCTAssertGreaterThan(tail, finalTail / 10)
             XCTAssertLessThan(tail, finalTail * 9 / 10)
-            for (index, chunk) in ["。", "\n\n", "**第二段**", "继续", "输出。", "\n\n- 第一项", "\n- 第二项", "。"].enumerated() {
+            let chunks = ["。", "\n\n", "**第二段**", "继续", "输出。", "\n\n- 第一项", "\n- 第二项", "。",
+                          "\n\nCafe", "\u{301} ", "👩", "🏽", "\u{200D}", "💻", " 流式输出完成"]
+            for (index, chunk) in chunks.enumerated() {
                 answer += chunk
                 // A lazy timeline row can remount while returning to the live answer.
-                controller.rootView = row(index < 4 ? 0 : 1, streaming: index != 7)
+                controller.rootView = row(index < 4 ? 0 : 1, streaming: index != chunks.count - 1)
                 try await Task.sleep(for: .milliseconds(55))
                 let image = frame()
-                if index == 4 || index == 7 {
+                if index == 4 || index == chunks.count - 1 {
                     let shot = XCTAttachment(image: image)
                     shot.name = "streaming-\(scheme)-\(index)"
                     shot.lifetime = .keepAlways
@@ -632,6 +1215,15 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                 }
                 XCTAssertGreaterThan(try ink(image), baseline * 9 / 10, "Frame \(index), \(scheme)")
             }
+            func text(in view: UIView) -> String {
+                if let native = view as? UITextView { return native.text ?? "" }
+                return view.subviews.map { text(in: $0) }.joined()
+            }
+            try await Task.sleep(for: .milliseconds(280))
+            let visible = text(in: window)
+            XCTAssertTrue(visible.contains("Cafe\u{301} 👩🏽‍💻 流式输出完成"), "Missing joined characters in \(visible)")
+            XCTAssertEqual(visible.components(separatedBy: "流式输出完成").count, 2)
+
         }
     }
 
@@ -755,19 +1347,15 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         XCTAssertTrue(presentation.dismiss(occurrenceID: occurrence, conversationID: owner))
         XCTAssertNil(presentation.message)
         do {
-            let window = try XCTUnwrap(UIApplication.shared.connectedScenes
-                .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first)
-            let previousRoot = window.rootViewController
-            let previousStyle = window.overrideUserInterfaceStyle
-            defer {
-                window.rootViewController = previousRoot
-                window.overrideUserInterfaceStyle = previousStyle
-            }
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             for scheme in [ColorScheme.light, .dark] {
+                let window = UIWindow(windowScene: scene)
+                defer { window.isHidden = true }
                 window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
                 let banner = ChatSubmissionErrorBanner(message: message, onDismissPermissionError: {})
                     .environment(\.colorScheme, scheme)
                 window.rootViewController = UIHostingController(rootView: banner)
+                window.isHidden = false
                 try await Task.sleep(for: .milliseconds(200))
                 let bounds = CGRect(x: 0, y: window.bounds.midY - 78, width: window.bounds.width, height: 156)
                 let image = UIGraphicsImageRenderer(bounds: bounds).image { _ in
@@ -860,6 +1448,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         }
     }
 
+    @MainActor
     func testRealHEICTranscodingStrictVisionLiveHostApprovalAndControlState() async throws {
         guard let cfg = loadBootstrapEnv(), let baseURL = URL(string: cfg.host_url) else {
             throw XCTSkip("Run via scripts/run_mobile_real_scenario_e2e.py --platform ios to attach live nola web Host")
@@ -928,6 +1517,19 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         XCTAssertEqual(snapshot.control.reasoningEffort, "high")
 
         let queue = AppleConversationQueue.remote(try WebAgentProvider.makeEndpoint(baseURL: baseURL, token: cfg.token))
+        let rejected = try await queue.executeCommand("/stop other", conversationID: remoteConvID)
+        XCTAssertFalse(rejected.ok)
+        XCTAssertEqual(rejected.kind, "error")
+        let checked = try await queue.executeCommand("/thinking", conversationID: remoteConvID)
+        XCTAssertTrue(checked.ok)
+        XCTAssertTrue(checked.output?.contains("high") == true)
+        let prompt = "保留段落\n    和缩进"
+        let guide = try await queue.executeCommand("/guide " + prompt, conversationID: remoteConvID)
+        XCTAssertEqual(guide.prompt, prompt)
+        let priority = try await queue.apply(.enqueueNow(prompt), to: remoteConvID)
+        XCTAssertEqual(priority.queuedMessages.first?.mode, "steer")
+        let priorityRemoval = try await queue.apply(.remove(try XCTUnwrap(priority.item?.id)), to: remoteConvID)
+        XCTAssertTrue(priorityRemoval.removed)
         let queued = try await queue.apply(.enqueue("保留队列内容"), to: remoteConvID)
         let item = try XCTUnwrap(queued.item)
         let reloadedQueue = try await queue.load(remoteConvID)
@@ -1103,6 +1705,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         XCTAssertTrue((200..<300).contains((delResp as? HTTPURLResponse)?.statusCode ?? 0))
     }
 
+    @MainActor
     func testAllPagesMemoryDataSourcesSecurityPolicyCapabilitiesAndActivityEndToEnd() async throws {
         guard let cfg = loadBootstrapEnv(), let baseURL = URL(string: cfg.host_url) else {
             throw XCTSkip("Run via scripts/run_mobile_real_scenario_e2e.py --platform ios to attach live nola web Host")

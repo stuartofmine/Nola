@@ -14,6 +14,7 @@ nonisolated struct IOSConversationDirectoryEntry: Identifiable, Sendable {
     var hostBaseURL: String?
     var hostCertificate: String?
     var workspaceRoot: String? = nil
+    var createdAt: Date? = nil
     var lastUserMessageAt: Date? = nil
     var botId: String? = nil
     var botName: String? = nil
@@ -74,6 +75,7 @@ nonisolated enum IOSWorkspaceReadFacts {
                 hostBaseURL: binding?["baseURL"] as? String,
                 hostCertificate: binding?["tlsCertificateSHA256"] as? String,
                 workspaceRoot: trimmedWorkspace?.isEmpty == false ? trimmedWorkspace : nil,
+                createdAt: Date(timeIntervalSince1970: Double(summary.createdAtMs) / 1000),
                 lastUserMessageAt: summary.lastUserMessageAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000) },
                 botId: botId, botName: botName, botAvatarColor: botAvatarColor, botAvatarImage: botAvatarImage
             )

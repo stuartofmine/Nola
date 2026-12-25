@@ -49,7 +49,7 @@ impl ApprovalResolution {
         matches!(self, Self::AllowOnce | Self::AllowSession | Self::AllowAlways)
     }
 
-    fn grants_session(self) -> bool {
+    pub fn grants_session(self) -> bool {
         matches!(self, Self::AllowSession | Self::AllowAlways)
     }
 }
@@ -125,8 +125,23 @@ impl PendingInteractionView {
     pub fn expires_at_ms(&self) -> i64 { *view_field!(self, expires_at_ms) }
 }
 
+// Keep the published bool receiver API while letting Core act on the exact decision.
+enum ApprovalDelivery {
+    Decision(mpsc::Sender<bool>),
+    Scoped(mpsc::Sender<ApprovalResolution>),
+}
+
+impl ApprovalDelivery {
+    fn send(self, resolution: ApprovalResolution) -> bool {
+        match self {
+            Self::Decision(tx) => tx.send(resolution.is_allowed()).is_ok(),
+            Self::Scoped(tx) => tx.send(resolution).is_ok(),
+        }
+    }
+}
+
 enum InteractionResponder {
-    Approval { tool_name: String, target_key: String, tx: mpsc::Sender<bool> },
+    Approval { tool_name: String, target_key: String, tx: ApprovalDelivery },
     UserQuestion { tx: mpsc::Sender<Option<String>> },
     DeviceTool { tx: mpsc::Sender<Value> },
 }
@@ -215,7 +230,7 @@ impl InteractionHub {
         let count = recs.len();
         for rec in recs {
             if let InteractionResponder::Approval { tx, .. } = rec.responder {
-                let _ = tx.send(true);
+                tx.send(ApprovalResolution::AllowOnce);
             }
         }
         count
@@ -256,7 +271,7 @@ impl InteractionHub {
 
     fn notify_cancelled(responder: InteractionResponder, reason: &str) {
         match responder {
-            InteractionResponder::Approval { tx, .. } => { let _ = tx.send(false); }
+            InteractionResponder::Approval { tx, .. } => { tx.send(ApprovalResolution::Deny); }
             InteractionResponder::UserQuestion { tx } => { let _ = tx.send(None); }
             InteractionResponder::DeviceTool { tx } => {
                 let _ = tx.send(json!({ "ok": false, "error": reason }));
@@ -296,9 +311,36 @@ impl InteractionHub {
     #[allow(clippy::too_many_arguments)]
     pub fn register_approval_for_run_with_profile(
         &self, request_id: String, conversation_id: String, run_id: Option<String>,
-        tool_name: String, target_key: String, reason: String, mut arguments: Value,
+        tool_name: String, target_key: String, reason: String, arguments: Value,
         expires_at_ms: i64, profile: PermissionProfile,
     ) -> mpsc::Receiver<bool> {
+        self.register_approval_channel(
+            request_id, conversation_id, run_id, tool_name, target_key, reason, arguments,
+            expires_at_ms, profile, ApprovalDelivery::Decision,
+        )
+    }
+
+    /// Return the user's explicit grant scope to the tool invocation that requested it.
+    /// Auto-approved peers receive AllowOnce. Only the original waiter may save a grant.
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_scoped_approval_for_run(
+        &self, request_id: String, conversation_id: String, run_id: Option<String>,
+        tool_name: String, target_key: String, reason: String, arguments: Value,
+        expires_at_ms: i64, profile: PermissionProfile,
+    ) -> mpsc::Receiver<ApprovalResolution> {
+        self.register_approval_channel(
+            request_id, conversation_id, run_id, tool_name, target_key, reason, arguments,
+            expires_at_ms, profile, ApprovalDelivery::Scoped,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_approval_channel<T>(
+        &self, request_id: String, conversation_id: String, run_id: Option<String>,
+        tool_name: String, target_key: String, reason: String, mut arguments: Value,
+        expires_at_ms: i64, profile: PermissionProfile,
+        delivery: fn(mpsc::Sender<T>) -> ApprovalDelivery,
+    ) -> mpsc::Receiver<T> {
         let meta = crate::policy::classify_approval_metadata_for_profile(
             &tool_name, &arguments, &reason, profile,
         );
@@ -307,14 +349,14 @@ impl InteractionHub {
             let view = PendingInteractionView::Approval {
                 request_id, conversation_id, run_id,
                 tool_name: tool_name.clone(), target_key: target_key.clone(),
-                reason, arguments,
+                reason: nola_llm::PrivacyRedactor::redact_text(&reason), arguments,
                 risk_level: meta.risk_level,
                 allow_session_grant: meta.allow_session_grant,
                 target_preview: meta.target_preview,
                 suggested_prefix: meta.suggested_prefix,
                 created_at_ms: now, expires_at_ms,
             };
-            (view, InteractionResponder::Approval { tool_name, target_key, tx })
+            (view, InteractionResponder::Approval { tool_name, target_key, tx: delivery(tx) })
         })
     }
 
@@ -417,7 +459,7 @@ impl InteractionHub {
             let InteractionResponder::Approval { tool_name, target_key, tx } = rec.responder else {
                 return None;
             };
-            if tx.send(resolution.is_allowed()).is_err() { return None; }
+            if !tx.send(resolution) { return None; }
             if !resolution.grants_session() { return Some(VecDeque::new()); }
             st.session_grants.insert(Self::grant_key(conversation_id, &tool_name, &target_key));
             // Drain & auto-approve any other queued parallel approvals matching `(tool_name, target_key)`.
@@ -1083,7 +1125,35 @@ impl CompletedTurnArtifact {
     }
 }
 
+/// The owning model loop is the only strong holder between submissions. A late
+/// command can never be delivered to a later turn, including after a panic.
+pub(crate) struct TurnGuidance {
+    store: nola_store::Store,
+    path: Option<std::path::PathBuf>,
+    pending: Mutex<Option<Vec<String>>>,
+}
+
+impl TurnGuidance {
+    pub(crate) fn before_step(&self, last_step: bool) -> Vec<String> {
+        let Ok(mut slot) = self.pending.lock() else { return Vec::new() };
+        if last_step { slot.take().unwrap_or_default() }
+        else { slot.as_mut().map(std::mem::take).unwrap_or_default() }
+    }
+
+    /// Admission and the final "no more work" decision share one lock.
+    pub(crate) fn continue_or_close(&self) -> bool {
+        let Ok(mut slot) = self.pending.lock() else { return false };
+        if slot.as_ref().is_some_and(|queue| !queue.is_empty()) { return true; }
+        *slot = None;
+        false
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum GuidanceAdmission { Accepted, Unavailable, Full }
+
 struct ConversationEntry {
+    guidance: std::sync::Weak<TurnGuidance>,
     revision: u64,
     phase: ConversationPhase,
     active_run_id: Option<String>,
@@ -1103,6 +1173,7 @@ impl ConversationEntry {
     fn new() -> Self {
         Self {
             revision: 0, phase: ConversationPhase::Idle,
+            guidance: std::sync::Weak::new(),
             active_run_id: None, cancel_flag: None, turn_slot_owner: None, live_turn: None,
             committed_text_len: 0, committed_reasoning_len: 0,
             control: ConversationControlState::default(), queued_messages: VecDeque::new(),
@@ -1121,6 +1192,18 @@ impl ConversationEntry {
 
     fn queued_vec(&self) -> Vec<QueuedMessageItem> {
         self.queued_messages.iter().cloned().collect()
+    }
+
+    /// Set the exact owner's token while the conversation lock is held.
+    fn mark_cancel(&mut self) -> bool {
+        if matches!(self.phase, ConversationPhase::Running | ConversationPhase::WaitingInteraction) {
+            self.phase = ConversationPhase::Cancelling;
+            self.touch();
+        }
+        self.cancel_flag.as_ref().or(self.turn_slot_owner.as_ref()).is_some_and(|flag| {
+            flag.store(true, Ordering::SeqCst);
+            true
+        })
     }
 
     fn try_reserve(&mut self, cancel_flag: Arc<AtomicBool>) -> bool {
@@ -1284,6 +1367,46 @@ impl ConversationRuntime {
         entry.cancel_flag.clone().or_else(|| entry.turn_slot_owner.clone())
     }
 
+    /// Only the top-level, interactive model loop with the registered turn's
+    /// cancellation token may receive instructions. External CLIs never bind.
+    pub(crate) fn attach_guidance(
+        &self, store: &nola_store::Store, conversation_id: &str, cancel: &Arc<AtomicBool>,
+    ) -> Option<Arc<TurnGuidance>> {
+        let path = store.database_path().ok().flatten();
+        let mut map = self.lock_convs();
+        let entry = map.get_mut(conversation_id)?;
+        if entry.active_run_id.is_none() || cancel.load(Ordering::Acquire)
+            || !entry.cancel_flag.as_ref().is_some_and(|f| Arc::ptr_eq(f, cancel))
+            || entry.guidance.upgrade().is_some() { return None; }
+        let inbox = Arc::new(TurnGuidance {
+            store: store.clone(), path, pending: Mutex::new(Some(Vec::new())),
+        });
+        entry.guidance = Arc::downgrade(&inbox);
+        Some(inbox)
+    }
+
+    pub fn offer_guidance(
+        &self, store: &nola_store::Store, conversation_id: &str, run_id: &str, text: &str,
+    ) -> GuidanceAdmission {
+        use GuidanceAdmission::*;
+        let text = text.trim();
+        if text.is_empty() { return Unavailable; }
+        let path = store.database_path().ok().flatten();
+        let map = self.lock_convs();
+        let Some(entry) = map.get(conversation_id) else { return Unavailable };
+        if entry.active_run_id.as_deref() != Some(run_id)
+            || entry.cancel_flag.as_ref().is_none_or(|f| f.load(Ordering::Acquire)) { return Unavailable; }
+        let Some(inbox) = entry.guidance.upgrade() else { return Unavailable };
+        if !store.ptr_eq(&inbox.store) && (path.is_none() || path != inbox.path) { return Unavailable; }
+        let Ok(mut slot) = inbox.pending.lock() else { return Unavailable };
+        let Some(queue) = slot.as_mut() else { return Unavailable };
+        if queue.len() >= 16 || text.len().saturating_add(queue.iter().map(String::len).sum()) > 32 * 1024 {
+            return Full;
+        }
+        queue.push(text.to_owned());
+        Accepted
+    }
+
     /// Start a new turn on `conversation_id`, binding a cooperative cancellation flag.
     pub fn begin_turn(
         &self, conversation_id: &str, run_id: String, model: String, cancel_flag: Arc<AtomicBool>,
@@ -1307,6 +1430,7 @@ impl ConversationRuntime {
         } else {
             ConversationPhase::Running
         };
+        entry.guidance = std::sync::Weak::new();
         entry.active_run_id = Some(run_id.clone());
         entry.cancel_flag = Some(cancel_flag);
         entry.last_error = None;
@@ -1469,19 +1593,24 @@ impl ConversationRuntime {
 
     /// Request cooperative cancellation for `conversation_id`, immediately unblocking pending waits.
     pub fn request_cancel(&self, conversation_id: &str) -> bool {
-        let flag = {
+        self.cancel_if_owned(conversation_id, None)
+    }
+
+    /// A late control frame must never cancel the next turn in the conversation.
+    pub fn request_cancel_run(&self, conversation_id: &str, run_id: &str) -> bool {
+        self.cancel_if_owned(conversation_id, Some(run_id))
+    }
+
+    fn cancel_if_owned(&self, conversation_id: &str, expected: Option<&str>) -> bool {
+        let flag_set = {
             let mut map = self.lock_convs();
-            map.get_mut(conversation_id).and_then(|entry| {
-                if matches!(entry.phase, ConversationPhase::Running | ConversationPhase::WaitingInteraction) {
-                    entry.phase = ConversationPhase::Cancelling;
-                    entry.touch();
-                }
-                entry.cancel_flag.clone().or_else(|| entry.turn_slot_owner.clone())
-            })
+            let entry = map.get_mut(conversation_id);
+            if expected.is_some() && entry.as_ref().and_then(|e| e.active_run_id.as_deref()) != expected {
+                return false;
+            }
+            entry.is_some_and(ConversationEntry::mark_cancel)
         };
-        // Set cancel flag BEFORE unblocking waiting interactions so woken threads see `true`.
-        let flag_set = flag.inspect(|f| f.store(true, Ordering::SeqCst)).is_some();
-        let unblocked = self.interactions.cancel_conversation(conversation_id, false);
+        let unblocked = self.interactions.cancel_conversation_for_run(conversation_id, expected, false);
         flag_set || unblocked > 0
     }
 
@@ -1589,7 +1718,7 @@ impl ConversationRuntime {
             mode: normalized_mode.to_string(),
             created_at_ms: now,
         };
-        let (list, should_cancel) = {
+        let (list, cancelled, run) = {
             let mut map = self.lock_convs();
             let entry = Self::entry_mut(&mut map, conversation_id);
             if entry.queued_messages.len() >= MAX_QUEUED_MESSAGES { return Err("queue_full"); }
@@ -1599,9 +1728,12 @@ impl ConversationRuntime {
                 entry.queued_messages.push_back(item.clone());
             }
             entry.touch();
-            (entry.queued_vec(), normalized_mode == "steer" && entry.is_active())
+            let cancelled = normalized_mode == "steer" && entry.mark_cancel();
+            (entry.queued_vec(), cancelled, entry.active_run_id.clone())
         };
-        let cancelled = should_cancel && self.request_cancel(conversation_id);
+        if let Some(id) = run.filter(|_| cancelled) {
+            self.interactions.cancel_conversation_for_run(conversation_id, Some(&id), false);
+        }
         Ok((item, list, cancelled))
     }
 
@@ -1609,7 +1741,7 @@ impl ConversationRuntime {
     pub fn steer_queued_message_now(
         &self, conversation_id: &str, item_id: &str,
     ) -> Option<(QueuedMessageItem, Vec<QueuedMessageItem>, bool)> {
-        let (promoted, list, should_cancel) = {
+        let (promoted, list, cancelled, run) = {
             let mut map = self.lock_convs();
             let entry = map.get_mut(conversation_id)?;
             let pos = entry.queued_messages.iter().position(|it| it.id == item_id)?;
@@ -1617,9 +1749,12 @@ impl ConversationRuntime {
             item.mode = "steer".to_string();
             entry.queued_messages.push_front(item.clone());
             entry.touch();
-            (item, entry.queued_vec(), entry.is_active())
+            let cancelled = entry.mark_cancel();
+            (item, entry.queued_vec(), cancelled, entry.active_run_id.clone())
         };
-        let cancelled = should_cancel && self.request_cancel(conversation_id);
+        if let Some(id) = run.filter(|_| cancelled) {
+            self.interactions.cancel_conversation_for_run(conversation_id, Some(&id), false);
+        }
         Some((promoted, list, cancelled))
     }
 
@@ -1650,6 +1785,23 @@ impl ConversationRuntime {
         self.lock_convs().get(conversation_id)?.active_run_id.clone()
     }
 
+    fn project_phase(entry: Option<&ConversationEntry>, pending: bool) -> ConversationPhase {
+        match entry {
+            Some(e) if e.phase == ConversationPhase::Running && pending => ConversationPhase::WaitingInteraction,
+            Some(e) => e.phase,
+            None if pending => ConversationPhase::WaitingInteraction,
+            None => ConversationPhase::Idle,
+        }
+    }
+
+    /// Identical phase projection to snapshot(), without copying the live turn or queued text.
+    pub fn phase(&self, conversation_id: &str) -> ConversationPhase {
+        let pending = self.interactions.with_pruned(|st, _| {
+            st.queues.get(conversation_id).is_some_and(|q| !q.is_empty())
+        });
+        Self::project_phase(self.lock_convs().get(conversation_id), pending)
+    }
+
     pub fn snapshot(&self, conversation_id: &str) -> ConversationSnapshot {
         self.snapshot_inner(conversation_id, None)
     }
@@ -1660,14 +1812,7 @@ impl ConversationRuntime {
         let pending = self.interactions.pending_for_conversation(conversation_id);
         let map = self.lock_convs();
         let entry = map.get(conversation_id);
-        let phase = match entry {
-            Some(e) if e.phase == ConversationPhase::Running && !pending.is_empty() => {
-                ConversationPhase::WaitingInteraction
-            }
-            Some(e) => e.phase,
-            None if pending.is_empty() => ConversationPhase::Idle,
-            None => ConversationPhase::WaitingInteraction,
-        };
+        let phase = Self::project_phase(entry, !pending.is_empty());
         let mut live_turn = entry.and_then(|e| e.live_turn.clone());
         if phase == ConversationPhase::WaitingInteraction {
             if let Some(ref mut turn) = live_turn {

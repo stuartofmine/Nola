@@ -527,7 +527,7 @@ struct ChatContextSheet: View {
                     Text(String(localized: "chat.context.mcp.local.footer"))
                 }
             } else {
-                Text(String(localized: !hostMCPServers.isEmpty ? "chat.context.mcp.host.footer" : "chat.context.mcp.local.footer"))
+                Text(!hostMCPServers.isEmpty ? String(localized: "chat.context.mcp.host.footer") : String(localized: "chat.context.mcp.local.footer"))
             }
         }
 
@@ -1071,7 +1071,7 @@ struct ChatContextSheet: View {
                         HStack {
                             Text(item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "chat.host_document.default_name") : item.name).font(.subheadline.weight(.semibold))
                             Spacer()
-                            Text(String(localized: item.enabled ? "chat.context.documents.host.enabled" : "chat.context.documents.host.disabled"))
+                            Text(item.enabled ? String(localized: "chat.context.documents.host.enabled") : String(localized: "chat.context.documents.host.disabled"))
                                 .font(.caption2.weight(.semibold)).foregroundColor(item.enabled ? DesignTokens.successColor : .secondary)
                         }
                         if !item.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

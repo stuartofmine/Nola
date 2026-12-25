@@ -17,6 +17,7 @@ pub mod siwc;
 pub mod sse;
 mod streaming;
 mod transport;
+pub use transport::open_cancellable_response;
 
 pub use adapter::{
     adapter_for, audio_format_for_mime, extract_provider_error_message, finalize_response,

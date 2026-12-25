@@ -29,6 +29,9 @@ pub struct SseReader<'a> {
     saw_first_line: bool,
     max_line_bytes: usize,
     cancel: Option<Arc<AtomicBool>>,
+    host_fields: bool,
+    event_id: Option<String>,
+    retry_ms: Option<u64>,
 }
 
 impl<'a> SseReader<'a> {
@@ -39,6 +42,9 @@ impl<'a> SseReader<'a> {
             saw_first_line: false,
             max_line_bytes: MAX_SSE_LINE_BYTES,
             cancel: None,
+            host_fields: false,
+            event_id: None,
+            retry_ms: None,
         }
     }
 
@@ -63,9 +69,25 @@ impl<'a> SseReader<'a> {
         Ok(())
     }
 
+    /// Paired Hosts also carry resumable event ids, retry hints, and
+    /// occasional named control events without a data line.
+    pub fn with_host_fields(mut self) -> Self {
+        self.host_fields = true;
+        self
+    }
+
+    pub fn take_event_id(&mut self) -> Option<String> {
+        self.event_id.take()
+    }
+
+    pub fn retry_ms(&self) -> Option<u64> {
+        self.retry_ms
+    }
+
     pub fn next_event(&mut self) -> Result<Option<SseEvent>, LlmError> {
         let mut event_name: Option<String> = None;
-        let mut data_lines: Vec<String> = Vec::new();
+        let mut data = String::new();
+        let mut has_data = false;
         loop {
             self.check_cancelled()?;
             self.raw_buf.clear();
@@ -74,54 +96,55 @@ impl<'a> SseReader<'a> {
                 .take(limit)
                 .read_until(b'\n', &mut self.raw_buf)?;
             self.check_cancelled()?;
-            if n == 0 {
-                if data_lines.is_empty() {
-                    return Ok(None);
-                }
-                return Ok(Some(SseEvent {
-                    event: event_name,
-                    data: data_lines.join("\n"),
-                }));
-            }
-            let effective_len = if self.raw_buf.ends_with(b"\r\n") {
-                self.raw_buf.len().saturating_sub(2)
-            } else if self.raw_buf.ends_with(b"\n") {
-                self.raw_buf.len().saturating_sub(1)
-            } else {
-                self.raw_buf.len()
-            };
-            if effective_len > self.max_line_bytes {
+            let raw = self.raw_buf.strip_suffix(b"\n").unwrap_or(&self.raw_buf);
+            let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+            if raw.len() > self.max_line_bytes {
                 return Err(LlmError::Wire(format!(
-                    "SSE line exceeded maximum allowed size of {} bytes",
-                    self.max_line_bytes
+                    "SSE line exceeded maximum allowed size of {} bytes", self.max_line_bytes
                 )));
             }
-            let raw_str = std::str::from_utf8(&self.raw_buf).map_err(|e| {
+            let mut line = std::str::from_utf8(raw).map_err(|e| {
                 LlmError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
             })?;
-            let mut line = raw_str.trim_end_matches(&['\r', '\n'][..]);
             if !self.saw_first_line {
                 self.saw_first_line = true;
                 line = line.strip_prefix('\u{feff}').unwrap_or(line);
             }
             if line.is_empty() {
-                if !data_lines.is_empty() {
-                    return Ok(Some(SseEvent {
-                        event: event_name,
-                        data: data_lines.join("\n"),
-                    }));
+                if has_data || (self.host_fields && event_name.is_some()) {
+                    return Ok(Some(SseEvent { event: event_name, data }));
                 }
+                if n == 0 { return Ok(None); }
                 event_name = None;
                 continue;
             }
-            if line.starts_with(':') {
-                continue;
-            }
-            if let Some(rest) = line.strip_prefix("event:") {
-                event_name = Some(rest.trim().to_string());
-            } else if let Some(rest) = line.strip_prefix("data:") {
-                let value = rest.strip_prefix(' ').unwrap_or(rest);
-                data_lines.push(value.to_string());
+            if line.starts_with(':') { continue; }
+            let (field, rest) = line.split_once(':').unwrap_or((line, ""));
+            let value = rest.strip_prefix(' ').unwrap_or(rest);
+            match field {
+                "event" => event_name = Some(if self.host_fields { value } else { value.trim() }.to_owned()),
+                "data" => {
+                    // Bound a complete multi-line frame as well as each line.
+                    // A single buffer also avoids an allocation per data line.
+                    let available = MAX_SSE_LINE_BYTES.saturating_sub(data.len());
+                    if value.len().saturating_add(usize::from(has_data)) > available {
+                        return Err(LlmError::Wire(format!(
+                            "SSE data exceeded maximum allowed size of {MAX_SSE_LINE_BYTES} bytes"
+                        )));
+                    }
+                    if has_data { data.push('\n'); }
+                    data.push_str(value);
+                    has_data = true;
+                }
+                "id" if self.host_fields && !value.contains('\0') => {
+                    self.event_id = Some(value.to_owned());
+                }
+                "retry" if self.host_fields => {
+                    if let Ok(ms) = value.trim().parse::<u64>() {
+                        self.retry_ms = Some(ms.clamp(250, 30_000));
+                    }
+                }
+                _ => {}
             }
         }
     }

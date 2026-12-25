@@ -35,13 +35,9 @@ val privacyRustTarget = privacyTestDir.resolve("cargo")
 val privacyWorkspace = rootProject.projectDir.parentFile.parentFile
 val privacyCore = tasks.register<Exec>("buildJvmModelPrivacyCore") {
     workingDir(privacyWorkspace)
-    inputs.files(
-        fileTree(privacyWorkspace.resolve("crates/nola-app")),
-        fileTree(privacyWorkspace.resolve("crates/nola-llm")),
-        privacyWorkspace.resolve("Cargo.lock"),
-        privacyWorkspace.resolve("Cargo.toml"),
-        privacyWorkspace.resolve("rust-toolchain.toml")
-    )
+    // The JVM bridge links all workspace crates. Let Cargo validate every
+    // included resource and transitive dependency just like the device build.
+    outputs.upToDateWhen { false }
     outputs.file(privacyRustTarget.resolve("debug/" + System.mapLibraryName("nola_app")))
     commandLine("cargo", "build", "--locked", "-p", "nola-app", "--lib",
         "--target-dir", privacyRustTarget)
@@ -86,13 +82,13 @@ tasks.register<JacocoReport>("jacocoDebugUnitTestReport") {
     )
     classDirectories.setFrom(
         files(
-            fileTree("$buildDir/tmp/kotlin-classes/debug") { exclude(generatedClasses) },
-            fileTree("$buildDir/intermediates/javac/debug/classes") { exclude(generatedClasses) }
+            fileTree(layout.buildDirectory.dir("tmp/kotlin-classes/debug")) { exclude(generatedClasses) },
+            fileTree(layout.buildDirectory.dir("intermediates/javac/debug/classes")) { exclude(generatedClasses) }
         )
     )
     sourceDirectories.setFrom(files("src/main/java"))
     executionData.setFrom(
-        fileTree(buildDir) {
+        fileTree(layout.buildDirectory) {
             include("jacoco/testDebugUnitTest.exec")
             include("outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec")
         }

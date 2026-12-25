@@ -295,7 +295,7 @@ impl SpawnGatekeeper {
         }
         if cluster.current_depth >= cluster.max_depth {
             return Err(format!(
-                "depth limit ({}) reached; execute inline",
+                "depth limit ({}) reached",
                 cluster.max_depth
             ));
         }
@@ -308,7 +308,7 @@ impl SpawnGatekeeper {
             .sum();
         if estimated_cost > cluster.remaining_budget_usd {
             return Err(format!(
-                "insufficient budget ({:.4} < {:.4}) for SubAgent fan-out; execute inline",
+                "insufficient budget ({:.4} < {:.4}) for SubAgent fan-out",
                 cluster.remaining_budget_usd, estimated_cost
             ));
         }
@@ -390,6 +390,12 @@ pub fn preflight_cross_platform_paths(paths: &[String]) -> Result<(), Vec<String
     let mut dir_case: BTreeMap<String, String> = BTreeMap::new();
 
     for raw in paths {
+        // This is a Git tree, not a path typed into the UI. Preserve trailing
+        // spaces, backslashes and control characters until they are checked.
+        if raw.ends_with(' ') || raw.chars().any(|c| c < ' ' || matches!(c, '<' | '>' | ':' | '"' | '\\' | '|' | '?' | '*')) {
+            errors.push("Filename cannot be represented on Windows".to_string());
+            continue;
+        }
         let norm = match normalize_rel_path(raw) {
             Ok(n) => n,
             Err(e) => {

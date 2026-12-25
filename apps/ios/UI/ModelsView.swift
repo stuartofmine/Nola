@@ -59,7 +59,6 @@ struct ModelsView: View {
     @State private var hostPairingRevision = 0
     @State private var isOpeningHostManagement = false
     @State private var hostSheetInitialTab: IOSHostWorkspacePickerSheet.Tab? = nil
-    @State private var activeHostModelOverride: String? = nil
 
     init(ownsNavigationStack: Bool = true, onConfigured: ((ModelInfo) -> Void)? = nil) {
         self.ownsNavigationStack = ownsNavigationStack; self.onConfigured = onConfigured
@@ -143,23 +142,17 @@ struct ModelsView: View {
         .task(id: [hostModels.first?.baseURL ?? "", String(hostPairingRevision)]) { await refreshHostAgentSettings() }
         .sheet(item: $hostSheetInitialTab) { initialTab in
             if let model = hostModels.first, let connection = model.pairedHostConnection {
-                let convID = (container.chatManager.currentConversationId ?? container.chatManager.ensureCurrentConversation())?.uuidString ?? ""
                 let rosterProfile = IOSPairedHostRoster.profile(forBaseURL: connection.baseURL.absoluteString)
                 let hostName = rosterProfile?.displayName ?? hostAgentSettings?.host_identity?.effectiveDisplayName ?? connection.baseURL.host ?? connection.baseURL.absoluteString
                 IOSHostWorkspacePickerSheet(
                     hostDisplayName: hostName, isHostOnline: hostAgentSettings != nil,
                     baseURL: connection.baseURL, token: connection.token, pinnedCertificateSHA256: model.tlsCertificateSHA256,
-                    conversationId: convID,
+                    conversationId: "",
                     currentWorkspaceRoot: hostAgentSettings?.effectiveWorkspaceRoot ?? rosterProfile?.lastWorkspaceRoot,
                     isScratchWorkspace: hostAgentSettings?.is_scratch_workspace ?? false,
                     hostModels: hostAgentSettings?.model_profiles.filter(\.enabled) ?? [],
                     defaultModelProfileID: hostAgentSettings?.defaultModelProfileID, defaultModelID: hostAgentSettings?.defaultModelID,
-                    currentModelOverride: activeHostModelOverride, initialTab: initialTab,
-                    onWorkspaceUpdated: { newPath, _ in
-                        IOSPairedHostRoster.updateMetadata(hostID: connection.hostID, baseURLString: connection.baseURL.absoluteString, workspaceRoot: newPath)
-                        hostPairingRevision += 1
-                    },
-                    onModelUpdated: { _, resolvedOverride in activeHostModelOverride = resolvedOverride }
+                    initialTab: initialTab
                 )
             }
         }
@@ -331,11 +324,6 @@ struct ModelsView: View {
             IOSPairedHostRoster.updateMetadata(hostID: connection.hostID, baseURLString: connection.baseURL.absoluteString,
                 hostDisplayName: settings.host_identity?.effectiveDisplayName, workspaceRoot: settings.effectiveWorkspaceRoot,
                 modelNames: settings.model_profiles.filter(\.enabled).map(\.displayName), latencyMs: elapsedMs, isReachable: true, transport: transport)
-            if let convID = container.chatManager.currentConversationId?.uuidString, !convID.isEmpty,
-               let override = try? await WebAgentProvider.fetchConversationRuntimeSnapshotModelOverride(baseURL: connection.baseURL, token: connection.token, conversationId: convID, pinnedCertificateSHA256: model.tlsCertificateSHA256) {
-                guard !Task.isCancelled else { return }
-                activeHostModelOverride = override
-            }
         } catch {
             guard !Task.isCancelled else { return }
             hostAgentSettings = nil; IOSModelsViewCache.hostAgentSettings = nil
@@ -363,11 +351,11 @@ struct ModelsView: View {
         DisclosureGroup(isExpanded: Binding(get: { detailTarget?.id == model.id }, set: { detailTarget = $0 ? model : nil })) {
             modelDetailContent(model)
         } label: {
-            let monogram = String(model.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased()
+            let monogram = model.name.trimmingCharacters(in: .whitespacesAndNewlines).first?.uppercased() ?? "M"
             let badgeTint: Color = model.isWebBackend ? Color(red: 0.06, green: 0.58, blue: 0.53)
                 : (model.isLocal ? Color(red: 0.42, green: 0.35, blue: 0.88) : Color(red: 0.25, green: 0.42, blue: 0.78))
             HStack(spacing: 12) {
-                Text(verbatim: monogram.isEmpty ? "M" : monogram)
+                Text(verbatim: monogram)
                     .font(.system(size: 14, weight: .bold, design: .rounded))
                     .foregroundStyle(isSelected(model) ? DesignTokens.onActionColor : badgeTint)
                     .frame(width: 34, height: 34)
@@ -612,7 +600,7 @@ private struct IOSModelExecutionCapabilitiesView: View {
 
 
 /// Saved pairing credentials belong to the approved endpoint, never an edited destination.
-enum IOSHostConnectionDraftPolicy {
+nonisolated enum IOSHostConnectionDraftPolicy {
     static func endpoint(_ raw: String) -> URL? { AppleHostConnectionSetup.endpoint(raw) }
 
     static func canReuseSavedToken(for url: URL, original: String?) -> Bool {
@@ -784,7 +772,7 @@ struct WebHostConfigurationView: View {
                 }.accessibilityIdentifier("model.host.roster.menu.\(profile.id)")
             }
             Divider()
-            hostActiveActionRow(symbol: "folder", title: mLoc("model.host.workspace.title", "Workspace Directory"), subtitle: wsDisplay, truncationMode: .middle, actionLabel: mLoc("model.host.roster.switch", "Switch"), identifier: "model.host.active.switch_workspace", tab: .workspace)
+            hostActiveActionRow(symbol: "folder", title: mLoc("model.host.workspace.title", "Workspace Directory"), subtitle: wsDisplay, truncationMode: .middle, actionLabel: mLoc("model.host.card.view_models", "View"), identifier: "model.host.active.switch_workspace", tab: .workspace)
             Divider()
             hostActiveActionRow(symbol: "sparkles", title: mLoc("chat.host_workspace.models_section", "Host Models"), subtitle: hostModelSummary(for: profile), truncationMode: .tail, actionLabel: mLoc("model.host.card.view_models", "View"), identifier: "model.host.active.view_models", tab: .models)
         }

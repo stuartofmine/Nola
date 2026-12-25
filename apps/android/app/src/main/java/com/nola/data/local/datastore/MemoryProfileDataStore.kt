@@ -100,10 +100,10 @@ class MemoryProfileDataStore @Inject constructor(
     val responseStyle: Flow<String> = revisionFlow { productSetting(RESPONSE_STYLE_SETTING_KEY, "casual") }
     val memoryEnabled: Flow<Boolean> = revisionFlow { productSetting(MEMORY_ENABLED_SETTING_KEY, true) }
     val autoCompactTriggerPercent: Flow<Int> = revisionFlow {
-        val setting = applicationRuntime.productSetting(CHAT_PREFERENCES_SETTING_KEY) ?: return@revisionFlow 85
+        val setting = applicationRuntime.productSetting(CHAT_PREFERENCES_SETTING_KEY) ?: return@revisionFlow CorePresentationPolicy.autoCompactDefault
         val prefs = json.decodeFromString<ChatPreferences>(setting.valueJson)
         require(prefs.schemaVersion == 1) { "Unsupported chat preferences schema version: ${prefs.schemaVersion}" }
-        require(prefs.autoCompactTriggerPercent in 50..95) { "Invalid auto-compact trigger percentage: ${prefs.autoCompactTriggerPercent}" }
+        require(prefs.autoCompactTriggerPercent in CorePresentationPolicy.autoCompactRange) { "Invalid auto-compact trigger percentage: ${prefs.autoCompactTriggerPercent}" }
         prefs.autoCompactTriggerPercent
     }
 
@@ -191,35 +191,73 @@ class MemoryProfileDataStore @Inject constructor(
     fun deleteDataSource(id: String) { applicationRuntime.deleteDataSource(id); bumpRevision() }
     fun setDataSourceEnabled(id: String, enabled: Boolean) { applicationRuntime.setDataSourceEnabled(id, enabled); bumpRevision() }
 
-    fun pruneOrphanedModelSecrets() {
-        val referenced = applicationRuntime.listModelProfiles().filter { it.deletedAtMs == null }
-            .mapNotNull { runCatching { json.parseToJsonElement(it.sourceJson).jsonObject.str("credentialRef") }.getOrNull() }
-            .filter { it.startsWith("android-model:") }.toSet()
-        secureTokenStore.pruneModelAccountSecrets(referenced)
-    }
-    fun deleteApiModelProfile(profileId: String) { modelConfiguration.delete(profileId); pruneOrphanedModelSecrets(); bumpRevision() }
-
-    private suspend fun persistLlmConfig(endpoint: String, apiKey: String, model: String, wireProtocol: String, action: (String, String, String, String?) -> Unit) = withContext(Dispatchers.IO) {
-        modelConfiguration.validateInput(endpoint, model)
-        val trimmedKey = apiKey.trim()
-        val ref = trimmedKey.takeIf { it.isNotEmpty() }?.let { "android-model:${UUID.randomUUID()}" }
-        if (ref != null) check(secureTokenStore.saveModelAccountSecret(ref, trimmedKey)) { "Unable to store model account credential" }
-        try { action(endpoint, model, wireProtocol, ref) } catch (error: Throwable) { if (ref != null) secureTokenStore.deleteModelAccountSecret(ref); throw error }
-        pruneOrphanedModelSecrets(); bumpRevision()
+    private fun credentialFor(target: ModelProfileTarget): String? {
+        val current = configuredApiModelProfiles().singleOrNull { it.id == target.id && it.revision == target.revision }
+            ?: throw ModelEditConflict()
+        return json.parseToJsonElement(current.sourceJson).jsonObject.str("credentialRef")?.takeIf { it.startsWith("android-model:") }
     }
 
-    suspend fun addAgentLlmConfig(endpoint: String, apiKey: String, model: String, wireProtocol: String = "chat_completions") = persistLlmConfig(endpoint, apiKey, model, wireProtocol, modelConfiguration::add)
-    suspend fun saveAgentLlmConfig(endpoint: String, apiKey: String, model: String, wireProtocol: String = "chat_completions") = persistLlmConfig(endpoint, apiKey, model, wireProtocol, modelConfiguration::save)
+    private fun retireCredential(reference: String?) {
+        if (reference == null) return
+        // Clean only this edit's old reference. A failed read or an unparseable
+        // catalog cannot prove it is safe to remove a device credential.
+        val stillInUse = runCatching {
+            applicationRuntime.listModelProfiles().any {
+                it.deletedAtMs == null && json.parseToJsonElement(it.sourceJson).jsonObject.str("credentialRef") == reference
+            }
+        }.getOrDefault(true)
+        if (!stillInUse) secureTokenStore.deleteModelAccountSecret(reference)
+    }
+
+    fun deleteApiModelProfile(target: ModelProfileTarget) = synchronized(modelConfiguration) {
+        val oldReference = credentialFor(target)
+        modelConfiguration.delete(target)
+        bumpRevision()
+        retireCredential(oldReference)
+    }
+
+    suspend fun saveAgentLlmConfig(
+        endpoint: String,
+        apiKey: String,
+        model: String,
+        wireProtocol: String = "chat_completions",
+        target: ModelProfileTarget? = null,
+    ): CanonicalModelProfile = withContext(Dispatchers.IO) {
+        synchronized(modelConfiguration) {
+            modelConfiguration.validateInput(endpoint, model)
+            val previous = target?.let(::credentialFor)
+            val key = apiKey.trim()
+            val ref = key.takeIf { it.isNotEmpty() }?.let { "android-model:" + UUID.randomUUID() }
+            if (ref != null) check(secureTokenStore.saveModelAccountSecret(ref, key)) { "Unable to store model account credential" }
+            val saved = try {
+                modelConfiguration.save(endpoint, model, wireProtocol, ref, target)
+            } catch (pending: AndroidApplicationRuntime.PendingMutation) {
+                // The transaction may yet commit. Do not revoke its credential.
+                throw pending
+            } catch (error: Throwable) {
+                retireCredential(ref)
+                throw error
+            }
+            bumpRevision()
+            retireCredential(previous)
+            saved
+        }
+    }
+
     suspend fun saveResponseStyle(style: String) = withContext(Dispatchers.IO) { putProductSetting(RESPONSE_STYLE_SETTING_KEY, style); bumpRevision() }
     suspend fun saveMemoryEnabled(enabled: Boolean) = withContext(Dispatchers.IO) { putProductSetting(MEMORY_ENABLED_SETTING_KEY, enabled); bumpRevision() }
     suspend fun saveAutoCompactTriggerPercent(percent: Int) = withContext(Dispatchers.IO) {
-        require(percent in 50..95) { "Invalid auto-compact trigger percentage: $percent" }
+        require(percent in CorePresentationPolicy.autoCompactRange) { "Invalid auto-compact trigger percentage: $percent" }
         applicationRuntime.putProductSetting(CHAT_PREFERENCES_SETTING_KEY, json.encodeToString(ChatPreferences(autoCompactTriggerPercent = percent)), System.currentTimeMillis())
         bumpRevision()
     }
 
     suspend fun clearAll() = withContext(Dispatchers.IO) {
-        modelConfiguration.clearAll(); secureTokenStore.clearModelAccountSecrets(); secureTokenStore.deleteLocalModelApiKey()
+        synchronized(modelConfiguration) {
+            modelConfiguration.clearAll()
+            secureTokenStore.clearModelAccountSecrets()
+            secureTokenStore.deleteLocalModelApiKey()
+        }
         listOf(MEMORY_ENABLED_SETTING_KEY, UPLOADED_DOCUMENTS_SETTING_KEY, RESOURCE_PRINCIPAL_SETTING_KEY, RESPONSE_STYLE_SETTING_KEY, CHAT_PREFERENCES_SETTING_KEY)
             .forEach(applicationRuntime::deleteProductSetting)
         bumpRevision()

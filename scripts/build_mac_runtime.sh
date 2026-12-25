@@ -6,6 +6,7 @@ set -euo pipefail
 ROOT="${NOLA_REPOSITORY_ROOT:-${SRCROOT:?SRCROOT is required}}"
 NOLA_RUST_BUILD_CACHE_HELPER="$(cd "$(dirname "$0")" && pwd -P)/lib/rust_build_cache.sh"
 . "$NOLA_RUST_BUILD_CACHE_HELPER"
+if nola_xcode_indexing_only; then exit 0; fi
 NOLA_MAC_INSTALL_HELPER="$(dirname "$NOLA_RUST_BUILD_CACHE_HELPER")/install_mac_executable.sh"
 . "$NOLA_MAC_INSTALL_HELPER"
 CARGO_BIN="${CARGO:-}"

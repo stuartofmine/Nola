@@ -1,4 +1,5 @@
 import { api } from './api';
+import { coreComposerCommands, coreComposerLocales, coreComposerCopy } from './coreComposerCatalog';
 
 export interface CoreSlashCommandSpec {
     name: string;
@@ -33,52 +34,26 @@ export interface SlashCommandExecuteResult {
     state_changed?: boolean;
 }
 
-export const SLASH_COMMANDS: readonly SlashCommandItem[] = [
-    {
-        command: '/help',
-        usage: '/help',
-        description: 'Show all slash commands',
-        acceptsArgument: false,
-        allowMidRun: true,
-        requiresActiveConversation: false,
-        category: 'session',
-    },
-    {
-        command: '/status',
-        usage: '/status',
-        description: 'Show session, model, permission, and usage overview',
-        acceptsArgument: false,
-        allowMidRun: true,
-        requiresActiveConversation: false,
-        category: 'session',
-    },
-    {
-        command: '/compact',
-        usage: '/compact',
-        descriptionKey: 'chatPage.slashCompactDesc',
-        acceptsArgument: false,
-        allowMidRun: false,
-        requiresActiveConversation: true,
-        category: 'session',
-    },
-    {
-        command: '/clear',
-        usage: '/clear',
-        descriptionKey: 'chatPage.slashClearDesc',
-        acceptsArgument: false,
-        allowMidRun: true,
-        requiresActiveConversation: false,
-        category: 'session',
-    },
-];
+const activeCommands = new Set<string>(coreComposerCommands.filter(item => item.requiresActiveConversation).map(item => item.command));
 
-const ACTIVE_CONVERSATION_COMMANDS = new Set([
-    '/compact',
-    '/thinking',
-    '/allow',
-    '/history',
-    '/checkpoints',
-]);
+export function commandFeedback(locale: string, key: keyof typeof coreComposerCopy): string {
+    return coreComposerCopy[key][Math.max(0, coreComposerLocales.indexOf(locale))];
+}
+
+export function bundledSlashCommands(locale: string): readonly SlashCommandItem[] {
+    const index = Math.max(0, coreComposerLocales.indexOf(locale));
+    return coreComposerCommands.map(({descriptions, usages, ...item}) => ({
+        ...item, description: descriptions[index], usage: usages[index] ?? item.usage,
+    }));
+}
+
+export function splitComposerCommand(text: string): {name: string; argument: string} | null {
+    if (!text.startsWith('/') || text.startsWith('//')) return null;
+    const firstSpace = text.search(/\s/);
+    const name = (firstSpace < 0 ? text : text.slice(0, firstSpace)).toLowerCase();
+    if (name.indexOf('/', 1) >= 0) return null;
+    return { name: name === '/commands' ? '/command' : name, argument: firstSpace < 0 ? '' : text.slice(firstSpace).trim() };
+}
 
 export function mapCoreSlashCommand(spec: CoreSlashCommandSpec): SlashCommandItem {
     return {
@@ -87,7 +62,7 @@ export function mapCoreSlashCommand(spec: CoreSlashCommandSpec): SlashCommandIte
         description: spec.description,
         acceptsArgument: Boolean(spec.accepts_argument),
         allowMidRun: Boolean(spec.allow_mid_run),
-        requiresActiveConversation: ACTIVE_CONVERSATION_COMMANDS.has(spec.name),
+        requiresActiveConversation: activeCommands.has(spec.name),
         category: spec.category,
     };
 }
@@ -95,15 +70,16 @@ export function mapCoreSlashCommand(spec: CoreSlashCommandSpec): SlashCommandIte
 export async function fetchCoreSlashCommands(
     locale: string,
     running = false,
+    signal?: AbortSignal,
 ): Promise<readonly SlashCommandItem[]> {
     const qs = new URLSearchParams();
     if (locale) qs.set('locale', locale);
     if (running) qs.set('running', '1');
     const data = await api<{ ok?: boolean; commands?: CoreSlashCommandSpec[] }>(
-        `/api/chat/slash-commands?${qs.toString()}`,
+        `/api/chat/slash-commands?${qs.toString()}`, { signal },
     );
     if (!Array.isArray(data?.commands) || data.commands.length === 0) {
-        return SLASH_COMMANDS;
+        return bundledSlashCommands(locale);
     }
     return data.commands.map(mapCoreSlashCommand);
 }
@@ -136,12 +112,17 @@ export function detectSlashCommandQuery(draft: string, cursorPos: number = draft
 
 export function filterSlashCommands(
     query: string,
-    catalog: readonly SlashCommandItem[] = SLASH_COMMANDS,
+    catalog: readonly SlashCommandItem[],
 ): readonly SlashCommandItem[] {
     const normalized = query.trim().toLowerCase();
     if (!normalized) return catalog;
-    return catalog.filter(item =>
-        item.command.slice(1).toLowerCase().includes(normalized) ||
-        (item.description?.toLowerCase().includes(normalized) ?? false),
-    );
+    const key = normalized === 'commands' ? 'command' : normalized;
+    const rank = (item: SlashCommandItem) => {
+        const command = item.command.slice(1).toLowerCase();
+        if (command === key) return 0;
+        if (command.startsWith(key)) return 1;
+        if (command.includes(key)) return 2;
+        return item.description?.toLowerCase().includes(key) ? 3 : 4;
+    };
+    return catalog.filter(item => rank(item) < 4).sort((a, b) => rank(a) - rank(b));
 }

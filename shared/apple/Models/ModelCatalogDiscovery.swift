@@ -148,64 +148,21 @@ nonisolated final class AppleCoreAgentTurnPump: @unchecked Sendable {
     deinit { close() }
 }
 
-nonisolated final class AppleModelCatalogTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+nonisolated enum AppleModelCatalogTransport {
     private static let budget = AppleModelCatalogBudget()
-    private let lock = NSLock(); private let limit = 2 * 1024 * 1024
-    private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
-    private var session: URLSession?; private var response: URLResponse?
-    private var body = Data(); private var finished = false
 
     static func fetch(_ request: URLRequest, configuration: URLSessionConfiguration = .ephemeral, timeout: TimeInterval = 10) async throws -> (Data, URLResponse) {
         try Task.checkCancellation()
         guard budget.acquire() else { throw URLError(.resourceUnavailable) }
         defer { budget.release() }
-        configuration.urlCredentialStorage = nil; configuration.httpCookieStorage = nil; configuration.urlCache = nil
-        configuration.timeoutIntervalForRequest = timeout; configuration.timeoutIntervalForResource = timeout
-        let transport = AppleModelCatalogTransport()
-        let result = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { transport.start(request, configuration: configuration, continuation: $0) }
-        } onCancel: { transport.finish(.failure(CancellationError())) }
-        try Task.checkCancellation(); return result
-    }
-
-    private func start(_ request: URLRequest, configuration: URLSessionConfiguration, continuation: CheckedContinuation<(Data, URLResponse), Error>) {
-        lock.lock()
-        guard !finished else { lock.unlock(); continuation.resume(throwing: CancellationError()); return }
-        self.continuation = continuation
-        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
-        self.session = session; let task = session.dataTask(with: request); lock.unlock(); task.resume()
-    }
-
-    private func finish(_ result: Result<(Data, URLResponse), Error>) {
-        lock.lock()
-        guard !finished else { lock.unlock(); return }
-        finished = true; let cont = continuation, sess = session
-        continuation = nil; session = nil; body = Data(); response = nil; lock.unlock()
-        sess?.invalidateAndCancel(); cont?.resume(with: result)
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard let http = response as? HTTPURLResponse else { completionHandler(.cancel); finish(.failure(URLError(.badServerResponse))); return }
-        let maxBytes = (200..<300).contains(http.statusCode) ? limit : 64 * 1024
-        guard response.expectedContentLength <= Int64(maxBytes) else { completionHandler(.cancel); finish(.failure(URLError(.dataLengthExceedsMaximum))); return }
-        lock.lock(); let active = !finished; if active { self.response = response }; lock.unlock()
-        completionHandler(active ? .allow : .cancel)
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        lock.lock(); guard !finished else { lock.unlock(); return }
-        guard data.count <= limit - body.count else { lock.unlock(); finish(.failure(URLError(.dataLengthExceedsMaximum))); return }
-        body.append(data); lock.unlock()
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        lock.lock()
-        let result: Result<(Data, URLResponse), Error> = error.map { .failure($0) } ?? response.map { .success((body, $0)) } ?? .failure(URLError(.badServerResponse))
-        lock.unlock(); finish(result)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
+        configuration.urlCredentialStorage = nil
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.timeoutIntervalForResource = timeout
+        let session = URLSession(configuration: configuration)
+        defer { session.finishTasksAndInvalidate() }
+        return try await AppleBoundedHTTP.read(request, session: session, limit: 2 * 1024 * 1024, errorLimit: 64 * 1024)
     }
 }
 
@@ -263,9 +220,9 @@ nonisolated enum AppleModelCatalogDiscovery {
         var errorDescription: String? {
             switch self {
             case .httpStatus(let code, let detail): return (detail?.isEmpty == false) ? "HTTP \(code): \(detail!)" : "HTTP \(code) \(HTTPURLResponse.localizedString(forStatusCode: code))"
-            case .responseTooLarge(let bytes): return "Model catalog response exceeded size limit (\(bytes) bytes)"
-            case .invalidPayload: return "Endpoint did not return a valid OpenAI/Anthropic model list (expected JSON with 'data' array)"
-            case .localNetworkProhibited(let host): return "macOS blocked local network access to \(host) (Local network prohibited). Enable Nola in System Settings → Privacy & Security → Local Network, then try again."
+            case .responseTooLarge(let bytes): return String.localizedStringWithFormat(String(localized: "model.setup.catalog_limit"), Int64(bytes))
+            case .invalidPayload: return String(localized: "model.setup.discovery_failed")
+            case .localNetworkProhibited(let host): return String.localizedStringWithFormat(String(localized: "model.setup.lan_error"), host)
             }
         }
     }
@@ -291,7 +248,7 @@ nonisolated enum AppleModelCatalogDiscovery {
     static func parse(data: Data, response: URLResponse, wireProtocol: String = "chat_completions") throws -> [Model] {
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else { throw DiscoveryError.httpStatus(http.statusCode, extractErrorMessage(from: data)) }
-        guard data.count <= 8 * 1024 * 1024 else { throw DiscoveryError.responseTooLarge(data.count) }
+        guard data.count <= 8 * 1024 * 1024 else { throw DiscoveryError.responseTooLarge(8 * 1024 * 1024) }
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let models = (obj["data"] as? [[String: Any]]) ?? (obj["models"] as? [[String: Any]]) else { throw DiscoveryError.invalidPayload }
         #if canImport(NolaCore)
@@ -383,15 +340,43 @@ nonisolated enum AppleModelCatalogDiscovery {
 
     static func discover(endpoint: String, wireProtocol: String, secret: String) async throws -> [Model] {
         #if canImport(NolaCore)
-        return try await Task.detached(priority: .userInitiated) {
-            guard let obj = coreJSONCall(["endpoint": endpoint, "wire_protocol": wireProtocol, "api_key": secret], nola_core_model_catalog_discover_json) else { throw URLError(.badServerResponse) }
-            if obj["ok"] as? Bool != true {
-                let errMsg = (obj["error"] as? String) ?? "Model discovery failed"
-                if errMsg.localizedCaseInsensitiveContains("local network prohibited") { throw DiscoveryError.localNetworkProhibited(URL(string: endpoint)?.host ?? endpoint) }
-                throw NSError(domain: "Nola.ModelCatalogDiscovery", code: 1, userInfo: [NSLocalizedDescriptionKey: errMsg])
+        try Task.checkCancellation()
+        // Rust's synchronous HTTP client waits on its own runtime thread. Run the
+        // blocking FFI call on a matching GCD queue, outside Swift's cooperative
+        // executor. Cancelling the consumer never commits a late catalog result.
+        let response = AsyncThrowingStream<[Model], Error>(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            DispatchQueue.global(qos: .default).async(qos: .default, flags: .enforceQoS) {
+                do {
+                    guard let obj = coreJSONCall(["endpoint": endpoint, "wire_protocol": wireProtocol, "api_key": secret],
+                                                 nola_core_model_catalog_discover_json) else {
+                        throw URLError(.badServerResponse)
+                    }
+                    guard obj["ok"] as? Bool == true else {
+                        let message = (obj["error"] as? String) ?? String(localized: "model.setup.discovery_failed")
+                        if message.localizedCaseInsensitiveContains("local network prohibited") {
+                            throw DiscoveryError.localNetworkProhibited(URL(string: endpoint)?.host ?? endpoint)
+                        }
+                        if message.hasPrefix("HTTP "), let code = Int(message.dropFirst(5).prefix(3)) {
+                            throw DiscoveryError.httpStatus(code, nil)
+                        }
+                        if message == "model catalog response exceeded 8 MiB" {
+                            throw DiscoveryError.responseTooLarge(8 * 1024 * 1024)
+                        }
+                        throw DiscoveryError.invalidPayload
+                    }
+                    let rows = (obj["models"] as? [[String: Any]]) ?? []
+                    continuation.yield(rows.compactMap { Model.fromCoreEntry($0, includeImageGeneration: false) })
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
             }
-            return ((obj["models"] as? [[String: Any]]) ?? []).compactMap { Model.fromCoreEntry($0, includeImageGeneration: false) }
-        }.value
+        }
+        var iterator = response.makeAsyncIterator()
+        let models = try await iterator.next()
+        try Task.checkCancellation()
+        guard let models else { throw URLError(.badServerResponse) }
+        return models
         #else
         let primary = try request(endpoint: endpoint, wireProtocol: wireProtocol, secret: secret)
         do {

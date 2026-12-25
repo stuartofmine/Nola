@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 use super::conversation_access;
-use super::{canonical_json_value, clear_active_run, lookup_active_run};
+use super::{canonical_json_value, lookup_active_run};
 
 type JournalResult<T> = Result<T, (&'static str, String)>;
 const EMPTY_APPLICATIONS_DIGEST: &str = "e0aeaeba0c6a61c02edcc186902f9b41dd82835d01b780eb0e479cc513ea66dd";
@@ -167,18 +167,9 @@ pub(super) fn dispatch_read_source_submission_receipt(store: &Store, args: &Valu
     Ok(found.unwrap_or(Value::Null))
 }
 
-fn ensure_source_store_epoch(store: &Store) -> String {
-    if let Ok(Some(Value::String(ep))) = store.get_kv("source_store_epoch") {
-        if !ep.is_empty() { return ep; }
-    }
-    let ep = new_id();
-    let _ = store.set_kv("source_store_epoch", &json!(ep));
-    ep
-}
-
 pub(crate) fn journal_identity_value(store: &Store, conv_id: &str, run_id: &str, assistant_msg_id: &str) -> Value {
     json!({
-        "source_store_epoch": ensure_source_store_epoch(store),
+        "source_store_epoch": crate::web_api::ensure_source_store_epoch(store),
         "conversation_id": conv_id, "run_id": run_id, "assistant_message_id": assistant_msg_id
     })
 }
@@ -314,7 +305,15 @@ pub(super) fn reset_stream_parts(
     Ok(cursors)
 }
 
-pub(crate) fn build_and_store_terminal_seal(store: &Store, run: &Value, text_part_id: &str) -> Value {
+pub(super) fn terminal_digest(conv: &str, run: &str, result: &str, manifest: &str, transition: &str) -> String {
+    sha256_hex(format!("{conv}:{run}:{result}:{manifest}:{transition}").as_bytes())
+}
+
+pub(super) fn manifest_entry_digest(entry: &Value) -> String {
+    sha256_hex(canonical_json_value(entry).to_string().as_bytes())
+}
+
+pub(crate) fn build_and_store_terminal_seal(store: &Store, run: &Value, text_part_id: &str) -> Result<Value, nola_store::StoreError> {
     let (conv_id, run_id, assistant_msg_id) = (run.str_or(&["conversation_id"], ""), run.str_or(&["run_id"], ""), run.str_or(&["assistant_message_id"], ""));
     let session_id = run.str_any(&["session_id"]).unwrap_or(conv_id);
     let identity = run.get("journal_identity").cloned().unwrap_or_else(|| journal_identity_value(store, conv_id, run_id, assistant_msg_id));
@@ -359,9 +358,9 @@ pub(crate) fn build_and_store_terminal_seal(store: &Store, run: &Value, text_par
         "created_at_ms": run.i64_any(&["created_at_ms"]).unwrap_or(completed_at_ms),
         "state": "completed", "completed_at_ms": completed_at_ms
     });
-    let manifest_digest = sha256_hex(canonical_json_value(&manifest_entry).to_string().as_bytes());
+    let manifest_digest = manifest_entry_digest(&manifest_entry);
     let transition_id = new_id();
-    let seal_digest = sha256_hex(format!("{conv_id}:{run_id}:{result_digest}:{manifest_digest}:{transition_id}").as_bytes());
+    let seal_digest = terminal_digest(conv_id, run_id, &result_digest, &manifest_digest, &transition_id);
     let seal = json!({
         "protocol_version": 1u16, "admission": admission, "identity": identity,
         "core_session_id": session_id, "transition_id": transition_id, "checkpoint_revision": "1",
@@ -370,30 +369,55 @@ pub(crate) fn build_and_store_terminal_seal(store: &Store, run: &Value, text_par
         "entry_count": "1", "heads_count": "1", "child_receipt_count": "0",
         "manifest_digest": manifest_digest, "seal_digest": seal_digest
     });
-    let _ = store.set_kv(&format!("run_terminal_seal:{conv_id}:{run_id}"), &seal);
-    let _ = store.set_kv(&format!("run_terminal:{run_id}"), &json!({
-        "conversation_id": conv_id, "run_id": run_id, "assistant_message_id": assistant_msg_id,
-        "status": "sealed", "result": result, "result_digest": result_digest, "completed_at_ms": completed_at_ms
-    }));
-    if !conv_id.is_empty() && !run_id.is_empty() {
+    store.with_write_tx(|tx| {
+        if conv_id.is_empty() || run_id.is_empty() || tx.conversation_deleted(conv_id)? {
+            return Err(nola_store::StoreError::Conflict("terminal owner unavailable".into()));
+        }
+        let key = format!("run_terminal_seal:{conv_id}:{run_id}");
+        if let Some(existing) = tx.get_kv(&key)?.filter(|s| !s.is_null()) {
+            if existing["identity"] != identity {
+                return Err(nola_store::StoreError::Conflict("terminal identity mismatch".into()));
+            }
+            clear_matching_run_tx(tx,conv_id,run_id)?;
+            return Ok(existing);
+        }
+        // All evidence becomes visible at once, including the manifest. A
+        // reconnect cannot observe a seal with the previous page or no page.
+        tx.set_kv(&key, &seal)?;
+        tx.set_kv(&format!("run_terminal_manifest:{conv_id}:{run_id}"), &json!([manifest_entry]))?;
+        let terminal = format!("run_terminal:{run_id}");
+        if tx.get_kv(&terminal)?.is_none_or(|prior| prior.is_null() || prior["conversation_id"] == conv_id) {
+            tx.set_kv(&terminal, &json!({
+                "conversation_id":conv_id, "run_id":run_id, "assistant_message_id":assistant_msg_id,
+                "status":"sealed", "result":result, "result_digest":result_digest, "completed_at_ms":completed_at_ms
+            }))?;
+        }
         let exact_key = format!("exact_run_invocation:{conv_id}:{run_id}");
-        if let Ok(Some(mut exact)) = store.get_kv(&exact_key) {
-            if let Some(obj) = exact.as_object_mut() { obj.insert("status".into(), json!("sealed")); }
-            let _ = store.set_kv(&exact_key, &exact);
+        if let Some(mut exact) = tx.get_kv(&exact_key)?.filter(Value::is_object) {
+            exact["status"] = json!("sealed");
+            tx.set_kv(&exact_key,&exact)?;
+        }
+        clear_matching_run_tx(tx,conv_id,run_id)?;
+        if let Some(occ_id) = run.str_non_empty(&["automation_occurrence_id"]) {
+            let akey = format!("automation_exec_state:{occ_id}");
+            let mut obs = tx.get_kv(&akey)?.filter(Value::is_object).unwrap_or_else(|| json!({}));
+            obs["terminal"] = seal.clone();
+            tx.set_kv(&akey, &obs)?;
+        }
+        Ok(seal)
+    })
+}
+
+pub(super) fn clear_matching_run_tx(
+    tx: &StoreTx<'_>, conv: &str, run: &str,
+) -> Result<(), nola_store::StoreError> {
+    for ns in ["current_run", "active_run"] {
+        let key = format!("{ns}:{conv}");
+        if tx.get_kv(&key)?.is_some_and(|value| value["run_id"] == run || value == run) {
+            tx.delete_kv(&key)?;
         }
     }
-    if active_run_matches(store, conv_id, run_id) {
-        clear_active_run(store, conv_id);
-        let _ = store.set_kv(&format!("active_run:{conv_id}"), &Value::Null);
-    }
-    let _ = store.set_kv(&format!("run_terminal_manifest:{conv_id}:{run_id}"), &json!([manifest_entry]));
-    if let Some(occ_id) = run.str_any(&["automation_occurrence_id"]).filter(|s| !s.is_empty()) {
-        let akey = format!("automation_exec_state:{occ_id}");
-        let mut obs = store.kv_opt(&akey).and_then(|v| v.as_object().cloned()).unwrap_or_default();
-        obs.insert("terminal".into(), seal.clone());
-        let _ = store.set_kv(&akey, &Value::Object(obs));
-    }
-    seal
+    Ok(())
 }
 
 fn finish_device_tool(run: &mut Value, result: Value) -> JournalResult<()> {
@@ -669,7 +693,7 @@ pub(super) fn dispatch_begin_assistant_turn(store: &Store, suite: &ModulesSuite,
     let remote_tool_plan = input.get("remote_tool_plan").cloned().unwrap_or(Value::Null);
 
     store.with_write_tx(|tx| {
-        if tx.get_kv(&format!("conversation_tombstone:{conv_id}"))?.is_some() {
+        if tx.conversation_deleted(conv_id)? {
             return Ok(Err(("conversation_not_found", "Conversation no longer exists".to_owned())));
         }
         if tx.get_kv(&format!("current_run:{conv_id}"))?.is_some_and(|v| !v.is_null()) {
@@ -1246,9 +1270,8 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
 
     if is_terminal && !eff_conv.is_empty() {
         store.append_event(&eff_conv, "assistant_message", terminal_assistant_message(&run), 50_000).storage_err()?;
-        clear_active_run(store, &eff_conv);
         let t_pid = run.str_any(&["journal_text_part_id"]).map(str::to_owned).unwrap_or_else(|| format!("{assistant_msg_id}:text"));
-        let _ = build_and_store_terminal_seal(store, &run, &t_pid);
+        build_and_store_terminal_seal(store, &run, &t_pid).storage_err()?;
     }
     if !run_persisted { persist_run_response(store, &key, &run, durable_grant)?; }
     let perm_rev = run.u64_any(&["permission_projection_revision"]).unwrap_or(1);
@@ -1307,9 +1330,9 @@ pub(super) fn dispatch_reduce_and_commit_active_submission(store: &Store, args: 
         let msg = terminal_assistant_message(&run);
         store.with_write_tx(|tx| {
             if !conv_id.is_empty() && msg["id"].is_string() { tx.append_event(&conv_id, "assistant_message", msg, 50_000)?; }
-            tx.set_kv(&key, &run)
+            tx.set_kv(&key, &run)?;
+            clear_matching_run_tx(tx, &conv_id, run_id)
         }).storage_err()?;
-        if active_run_matches(store, &conv_id, run_id) { clear_active_run(store, &conv_id); }
     }
     Ok(json!({
         "events": [], "traces": [],
@@ -1421,6 +1444,8 @@ pub(super) fn dispatch_receive_run_message_admissions(store: &Store, args: &Valu
         if current["identity"] != *identity { return Ok(false); }
         if sequence(&current).unwrap_or(0) >= end { return Ok(current == *next || sequence(&current) > Some(end)); }
         if current != *after { return Ok(false); }
+        let source = nola_store::db::ConversationSourceOwner::remote(host, identity["source_store_epoch"].as_str().unwrap_or_default());
+        if !tx.bind_conversation_source(conv, &source)? { return Ok(false); }
         tx.set_kv(&binding, &owner)?;
         for r in records {
             if let Some(id) = r["assistant_message_id"].as_str() {
@@ -1530,7 +1555,7 @@ fn valid_admission(get: impl Fn(&str) -> Result<Option<Value>, nola_store::Store
     Ok(get(&format!("received_admission:{host}:{conv}:{run}"))?.is_some_and(|v| v["identity"] == *identity && sequence(&v).is_some_and(|s| s > 0)))
 }
 
-fn reception_cursor(get: impl Fn(&str) -> Result<Option<Value>, nola_store::StoreError>, host: &str, identity: &Value) -> Result<Value, nola_store::StoreError> {
+pub(super) fn reception_cursor(get: impl Fn(&str) -> Result<Option<Value>, nola_store::StoreError>, host: &str, identity: &Value) -> Result<Value, nola_store::StoreError> {
     let key = serde_json::to_string(&(host, identity))?;
     let conv = identity["conversation_id"].as_str().unwrap_or("");
     if let Some(c) = get(&format!("received_journal_owner:{conv}:{key}"))? { return Ok(c); }
@@ -1694,13 +1719,27 @@ pub(super) fn dispatch_local_assistant_run_terminal_seal(store: &Store, args: &V
 
 pub(super) fn dispatch_read_local_assistant_run_terminal_manifest(store: &Store, args: &Value) -> JournalResult<Value> {
     let seal = args.get("seal").cloned().ok_or(("invalid_argument", "missing 'seal'".into()))?;
-    let conv_id = seal.pointer("/identity/conversation_id").and_then(Value::as_str).unwrap_or("");
-    let run_id = seal.pointer("/identity/run_id").and_then(Value::as_str).unwrap_or("");
-    let entries = store.kv_opt(&format!("run_terminal_manifest:{conv_id}:{run_id}")).and_then(|v| v.as_array().cloned()).unwrap_or_default();
-    Ok(json!({
-        "seal": seal, "after_entry": args.str_or(&["after_entry"], "0"),
-        "next_entry": entries.len().to_string(), "complete": true, "entries": entries
-    }))
+    let conv_id = seal.ptr_str(&["/identity/conversation_id"]).ok_or_else(cursor_error)?;
+    let run_id = seal.ptr_str(&["/identity/run_id"]).ok_or_else(cursor_error)?;
+    let start = match args.get("after_entry") {
+        None => 0,
+        Some(Value::String(s)) => s.parse::<usize>().ok().filter(|n| n.to_string() == *s).ok_or_else(cursor_error)?,
+        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(cursor_error)?,
+    };
+    let limit = args.u64_any(&["max_entries", "limit"]).unwrap_or(64).clamp(1,64) as usize;
+    store.with_read_snapshot(|view| {
+        let saved = view.get_kv(&format!("run_terminal_seal:{conv_id}:{run_id}"))?;
+        let record = view.get_kv(&format!("run_terminal_manifest:{conv_id}:{run_id}"))?;
+        let Some(entries) = record.as_ref().and_then(Value::as_array) else { return Ok(None); };
+        if saved.as_ref() != Some(&seal) || start > entries.len() || seal["entry_count"] != entries.len().to_string() {
+            return Ok(None);
+        }
+        let end = start.saturating_add(limit).min(entries.len());
+        Ok(Some(json!({
+            "seal":seal, "after_entry":start.to_string(), "next_entry":end.to_string(),
+            "complete":end == entries.len(), "entries":&entries[start..end]
+        })))
+    }).storage_err()?.ok_or_else(cursor_error)
 }
 
 pub(super) fn dispatch_load_run_delivery_ownership(store: &Store, args: &Value) -> JournalResult<Value> {

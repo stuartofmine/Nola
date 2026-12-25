@@ -39,6 +39,18 @@ struct MacNativeDocumentPreview: NSViewRepresentable {
         private var observers: [NSObjectProtocol] = []
         private(set) var generation: UInt64 = 0
         private var hasClosedQuickLook = false
+        private var pendingCapture: Task<Void, Never>?
+
+        // Page, zoom and clip notifications can all arrive during one scroll.
+        // Save at most once per interval; detach always flushes the final position.
+        private func scheduleCapture() {
+            guard pendingCapture == nil else { return }
+            pendingCapture = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                self?.pendingCapture = nil
+                self?.capture()
+            }
+        }
 
         func closeQuickLookIfNeeded(_ view: QLPreviewView) {
             guard !hasClosedQuickLook else { return }
@@ -55,6 +67,8 @@ struct MacNativeDocumentPreview: NSViewRepresentable {
         func detach() { generation &+= 1; detachCurrentOwner() }
 
         private func detachCurrentOwner() {
+            pendingCapture?.cancel()
+            pendingCapture = nil
             capture()
             for observer in observers { NotificationCenter.default.removeObserver(observer) }
             observers = []; view = nil
@@ -79,16 +93,16 @@ struct MacNativeDocumentPreview: NSViewRepresentable {
                 view.autoScales = true
                 view.go(to: PDFDestination(page: page, at: NSPoint(x: 0, y: page.bounds(for: .cropBox).maxY)))
             }
+            let changed: @Sendable (Notification) -> Void = { [weak self] _ in
+                // Both observers below deliver exclusively on the main queue.
+                MainActor.assumeIsolated { self?.scheduleCapture() }
+            }
             for name in [Notification.Name.PDFViewPageChanged, .PDFViewScaleChanged] {
-                observers.append(NotificationCenter.default.addObserver(forName: name, object: view, queue: .main) { [weak self] _ in
-                    Task { @MainActor in self?.capture() }
-                })
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: view, queue: .main, using: changed))
             }
             if let clip = view.documentView?.enclosingScrollView?.contentView {
                 clip.postsBoundsChangedNotifications = true
-                observers.append(NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
-                    Task { @MainActor in self?.capture() }
-                })
+                observers.append(NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main, using: changed))
             }
         }
     }
@@ -633,7 +647,7 @@ private final class MacCodeHighlightTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        guard let targetRange = highlightedLineRange, let layoutManager, let textContainer,
+        guard let targetRange = highlightedLineRange, let layoutManager, textContainer != nil,
               targetRange.location != NSNotFound, NSMaxRange(targetRange) <= (string as NSString).length else { return }
         let glyphRange = layoutManager.glyphRange(forCharacterRange: targetRange, actualCharacterRange: nil)
         guard glyphRange.length > 0 else { return }

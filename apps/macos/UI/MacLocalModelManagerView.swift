@@ -482,8 +482,8 @@ struct MacLocalModelManagerView: View {
                     }
                     Text(model.description).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 7) { Label("256K", systemImage: "doc.text"); Text("·"); Text(runtimeText); Text("·"); Text(memoryText) }
-                        VStack(alignment: .leading, spacing: 3) { Label("256K", systemImage: "doc.text"); Text(runtimeText); Text(memoryText) }
+                        HStack(spacing: 7) { Label { Text(verbatim: "256K") } icon: { Image(systemName: "doc.text") }; Text("·"); Text(runtimeText); Text("·"); Text(memoryText) }
+                        VStack(alignment: .leading, spacing: 3) { Label { Text(verbatim: "256K") } icon: { Image(systemName: "doc.text") }; Text(runtimeText); Text(memoryText) }
                     }
                     .font(.system(size: 10, weight: .medium)).foregroundStyle(model.isRecommendedForCurrentDevice ? Color.secondary : MacDesignColor.warning)
                     Text(mcText("Estimated download") + " · \(bytes(model.estimatedSize))").font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)

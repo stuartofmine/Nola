@@ -439,7 +439,7 @@ pub(crate) fn redeem_ticket(
         local_peer,
     )
     .map_err(|_| denied())?;
-    let _guard = verify_mutation_lock().lock().unwrap();
+    let _guard = verify_mutation_guard();
     if !store
         .get_module_record::<VerifyWorkerTokenRecord>(KIND_VERIFY_WORKER_TOKEN, &record.token_id)
         .map_err(|_| denied())?

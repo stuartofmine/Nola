@@ -228,6 +228,15 @@ impl Vault {
     }
 
     pub fn set_secret(&self, name: &str, plaintext: &str) -> Result<(), StoreError> {
+        self.set_secrets([(name, plaintext)])
+    }
+
+    /// A batch of credential updates uses one lock and one file replacement.
+    pub fn set_secrets<'a>(
+        &self, entries: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<(), StoreError> {
+        let mut entries = entries.into_iter().peekable();
+        if entries.peek().is_none() { return Ok(()); }
         let mut cache = self.lock_cache()?;
         let _flock = acquire_blocking_flock(&self.lock_path)?;
 
@@ -239,27 +248,29 @@ impl Vault {
                 entries: BTreeMap::new(),
             });
         let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&self.master_key));
-        let mut nonce_bytes = [0u8; 12];
-        getrandom::getrandom(&mut nonce_bytes)
-            .map_err(|e| StoreError::Crypto(format!("nonce csprng failed: {e}")))?;
-        let nonce = Nonce::from_slice(&nonce_bytes);
-        let ct = cipher
-            .encrypt(
-                nonce,
-                Payload {
-                    msg: plaintext.as_bytes(),
-                    aad: name.as_bytes(),
-                },
-            )
-            .map_err(|_| StoreError::Crypto("aes-gcm encryption failed".into()))?;
         file.version = 2;
-        file.entries.insert(
-            name.to_string(),
-            EncryptedEntry {
-                nonce_b64: B64.encode(nonce_bytes),
-                ciphertext_b64: B64.encode(ct),
-            },
-        );
+        for (name, plaintext) in entries {
+            let mut nonce_bytes = [0u8; 12];
+            getrandom::getrandom(&mut nonce_bytes)
+                .map_err(|e| StoreError::Crypto(format!("nonce csprng failed: {e}")))?;
+            let nonce = Nonce::from_slice(&nonce_bytes);
+            let ct = cipher
+                .encrypt(
+                    nonce,
+                    Payload {
+                        msg: plaintext.as_bytes(),
+                        aad: name.as_bytes(),
+                    },
+                )
+                .map_err(|_| StoreError::Crypto("aes-gcm encryption failed".into()))?;
+            file.entries.insert(
+                name.to_string(),
+                EncryptedEntry {
+                    nonce_b64: B64.encode(nonce_bytes),
+                    ciphertext_b64: B64.encode(ct),
+                },
+            );
+        }
         self.persist_and_cache(&mut cache, file)
     }
 

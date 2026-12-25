@@ -1,3 +1,9 @@
+import { conversationResourceUrl, parseConversationResource, MAX_PDF_BYTES } from './chatResources';
+import { get } from 'svelte/store';
+import { t, locale } from './i18n';
+import { parseInitializationSession } from './chatInitialization';
+import { parseWorkspaceReview, type WorkspaceReview } from './workspaceReview';
+import type { ConfirmationHandle } from './confirmation';
 import { MAX_PDF_ATTACHMENT_PAGES } from './documentLimits';
 import { reasoningOptions, type ReasoningConfiguration } from './modelProfiles';
 import {
@@ -10,6 +16,8 @@ import {
     type CanonicalError,
 } from './api';
 import {
+    encodeConversationSegment,
+    sameConversationId,
     parseChatConversation,
     parseChatConversations,
     conversationUrl,
@@ -200,7 +208,7 @@ function sanitizeAttachmentDataUrl(raw: string | undefined): string | undefined 
 
 export function parseV2Attachments(raw: unknown): V2Attachment[] {
     return mapObjList(raw, obj => {
-        const id = pickStr(obj, 'id', 'artifact_id', 'attachment_id'), path = pickStr(obj, 'path'), uri = pickStr(obj, 'uri');
+        const id = pickStr(obj, 'resourceId', 'resource_id', 'id', 'artifact_id', 'attachment_id'), path = pickStr(obj, 'path'), uri = pickStr(obj, 'uri');
         const url = sanitizeAttachmentUrl(pickStr(obj, 'url')), dataUrl = sanitizeAttachmentDataUrl(pickStr(obj, 'dataUrl', 'data_url'));
         const text = typeof obj.text === 'string' ? obj.text : undefined;
         return {
@@ -280,7 +288,24 @@ export interface V2ExpertReply {
     error?: string; expertId?: string; expertName: string; role?: string; content: string; status?: string; color?: string;
     backendId?: string; backendName?: string; modelId?: string; replyAttribution?: ReplyAttribution; createdAtMs?: number;
 }
-export interface V2Artifact { id: string; title: string; kind: string; path?: string; mimeType?: string; size?: number; content?: string; preview?: string; createdAt?: string; messageId?: string; }
+export interface V2Artifact {
+    id: string;
+    title: string;
+    kind: string;
+    path?: string;
+    mimeType?: string;
+    size?: number;
+    content?: string;
+    preview?: string;
+    createdAt?: string;
+    messageId?: string;
+    seq?: number;
+    resource?: boolean;
+    resourceUnavailable?: boolean;
+    downloadUrl?: string;
+    imageUrl?: string;
+    pdfUrl?: string;
+}
 export interface V2RecallHit { messageId: string; seq?: number; ordinal?: number; role: string; snippet: string; timestamp?: string; }
 export interface V2DocumentSearchHit { id: string; kind: 'document' | 'memory' | 'file'; title: string; snippet?: string; path?: string; sourceId?: string; score?: number; }
 export interface V2ConversationPlanStep { id?: string; title: string; status?: string; detail?: string; }
@@ -311,12 +336,7 @@ export interface V2TurnObservation {
     toolCalls?: V2ToolCall[]; pendingPermission?: V2PermissionPrompt | null; pendingQuestion?: V2UserQuestion | null; usage?: V2TokenUsage | null; step?: string;
 }
 export interface V2BrowserState { managedAvailable: boolean; managedConnected: boolean; nativeConnected: boolean; previewUrl?: string; pages: Array<{ id: string; title: string; url: string; active?: boolean }>; }
-export interface V2ConversationGoal { id?: string; revision?: number; title: string; description?: string; status?: string; updatedAt?: string; }
 export interface V2WorkspaceCheckpoint { id: string; label: string; summary?: string; createdAt?: string; }
-export interface V2WorkspaceDiffSnapshot {
-    root: string; isGitRepository: boolean; entries: Array<{ path: string; index: string; worktree: string }>;
-    files: Array<{ path: string; size: number; isDir: boolean }>; stagedText: string; unstagedText: string; rawDiffText?: string;
-}
 export interface V2DataSourceItem { id: string; name: string; kind: string; location: string; enabled: boolean; blocked: boolean; }
 export interface V2ConversationConfiguration {
     permissionProfile: V2PermissionProfile; reasoningEffort: V2ReasoningEffort; knowledge: string; keyPointsMarkdown: string;
@@ -677,63 +697,12 @@ export async function patchV2ConversationConfiguration(
     return patchJson(`${conversationUrl(conversationId)}/configuration`, patch, signal);
 }
 
-function parseConversationGoal(raw: unknown): V2ConversationGoal | null {
-    const g = asObj(raw);
-    if (!g) return null;
-    const title = String(g.title ?? g.text ?? g.goal ?? '').trim();
-    const description = pickStr(g, 'description') ?? '';
-    if (!title && !description) return null;
-    return {
-        id: pickStr(g, 'id'),
-        revision: pickNum(g, 'revision'),
-        title: title || description,
-        description: description || undefined,
-        status: pickStr(g, 'controlState', 'status'),
-        updatedAt: pickStr(g, 'updatedAt'),
-    };
-}
-
-export async function getV2ConversationGoal(conversationId: string, signal?: AbortSignal): Promise<V2ConversationGoal | null> {
-    const res = await api<{ goal?: unknown }>(`${conversationUrl(conversationId)}/goal`, { signal });
-    return parseConversationGoal(res.goal);
-}
-
-export async function saveV2ConversationGoal(
-    conversationId: string,
-    control: ({ title: string; description?: string } | { action: 'pause' | 'resume' }) & { expectedRevision?: number },
-    signal?: AbortSignal,
-): Promise<V2ConversationGoal | null> {
-    const res = await postJson<{ goal?: unknown }>(`${conversationUrl(conversationId)}/goal`, control, signal);
-    return parseConversationGoal(res.goal);
-}
-
-export async function clearV2ConversationGoal(conversationId: string, signal?: AbortSignal): Promise<void> {
-    await api(`${conversationUrl(conversationId)}/goal`, { method: 'DELETE', signal });
-}
-
-export async function getV2WorkspaceDiff(conversationId: string, signal?: AbortSignal): Promise<V2WorkspaceDiffSnapshot> {
-    const raw = await api<Obj>(`${conversationUrl(conversationId)}/workspace-review`, { signal });
-    const review = pickObj(raw, 'review') ?? raw;
-    const inventory = pickObj(review, 'inventory') ?? {};
-    const entries = mapObjList(pickArr(inventory, 'entries') ?? pickArr(raw, 'entries'), e => {
-        const path = String(e.path ?? '');
-        return path ? { path, index: String(e.index_status ?? e.index ?? ''), worktree: String(e.worktree_status ?? e.worktree ?? '') } : null;
-    });
-    const files = mapObjList(pickArr(raw, 'files'), f => {
-        const path = String(f.path ?? '');
-        return path ? { path, size: Number(f.size ?? 0), isDir: f.is_dir === true || f.isDir === true } : null;
-    });
-    const readDiffText = (field: unknown): string =>
-        typeof field === 'string' ? field : (pickStr(asObj(field) ?? {}, 'text') ?? '');
-    return {
-        root: pickStr(raw, 'workspace_root', 'root') ?? '',
-        isGitRepository: raw.is_git_repository !== false && raw.isGitRepository !== false,
-        entries,
-        files,
-        stagedText: readDiffText(review.staged),
-        unstagedText: readDiffText(review.unstaged),
-        rawDiffText: pickStr(raw, 'diff'),
-    };
+export async function getV2WorkspaceReview(conversationId: string, signal?: AbortSignal, hostId?: string): Promise<WorkspaceReview> {
+    const [raw, owner] = await Promise.all([
+        api(`${conversationUrl(conversationId)}/workspace-review`, { signal }),
+        hostId && hostId !== 'local' ? hostId : api('/api/web/session', { signal }).then(value => parseInitializationSession(value).hostId),
+    ]);
+    return parseWorkspaceReview(raw, owner, conversationId);
 }
 
 export async function listV2WorkspaceCheckpoints(conversationId: string, signal?: AbortSignal): Promise<V2WorkspaceCheckpoint[]> {
@@ -750,16 +719,28 @@ export async function listV2WorkspaceCheckpoints(conversationId: string, signal?
     });
 }
 
-async function postWorkspaceHistory(conversationId: string, action: 'undo' | 'redo', signal?: AbortSignal) {
-    const res = await postJson<Obj>(`${conversationUrl(conversationId)}/workspace/${action}`, {}, signal);
-    return { ok: res.ok !== false, message: typeof res.stdout === 'string' ? res.stdout.trim() : pickStr(res, 'message') };
+async function postWorkspaceHistory(conversationId: string, action: 'undo' | 'redo', signal?: AbortSignal, root?: string) {
+    const res = await postJson<Obj>(`${conversationUrl(conversationId)}/workspace/${action}`, { workspace_root: root }, signal);
+    return { ok: res.ok === true, message: typeof res.stdout === 'string' ? res.stdout.trim() : pickStr(res, 'message') };
 }
 
-export const undoV2Workspace = (conversationId: string, signal?: AbortSignal) =>
-    postWorkspaceHistory(conversationId, 'undo', signal);
-
-export const redoV2Workspace = (conversationId: string, signal?: AbortSignal) =>
-    postWorkspaceHistory(conversationId, 'redo', signal);
+export async function changeWorkspaceHistory(
+    action: 'undo' | 'redo', id: string, root: string, confirmation: ConfirmationHandle,
+    current: () => boolean, signal?: AbortSignal,
+): Promise<boolean> {
+    if (!root || !id || !current()) return false;
+    const lang = get(locale);
+    const label = t(lang, 'chatInspector.' + action);
+    const confirmed = await confirmation.ask({
+        title: label,
+        description: t(lang, 'chatInspector.' + action + 'Confirm', { root }),
+        confirmLabel: label,
+    });
+    if (!confirmed || !current() || signal?.aborted) return false;
+    const receipt = await postWorkspaceHistory(id, action, signal, root);
+    if (!receipt.ok) throw new Error('review.invalid');
+    return true;
+}
 
 export async function listV2ConversationDataSources(conversationId: string, signal?: AbortSignal): Promise<V2DataSourceItem[]> {
     const { items } = await api<{ items: V2DataSourceItem[] }>(`${conversationUrl(conversationId)}/data-sources`, { signal });
@@ -965,70 +946,74 @@ export function dispatchV2StreamFrame(
     }
 }
 
-function findSseFrameSeparator(buf: string, from: number): { index: number; length: number } | null {
-    let i = from;
-    while (i < buf.length) {
-        const nl = buf.indexOf('\n', i);
-        if (nl === -1) return null;
-        if (nl + 1 < buf.length && buf.charCodeAt(nl + 1) === 10) {
-            const start = nl > 0 && buf.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
-            return { index: start, length: nl + 2 - start };
-        }
-        if (nl + 2 < buf.length && buf.charCodeAt(nl + 1) === 13 && buf.charCodeAt(nl + 2) === 10) {
-            const start = nl > 0 && buf.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
-            return { index: start, length: nl + 3 - start };
-        }
-        i = nl + 1;
-    }
-    return null;
-}
+const MAX_SSE_FRAME_BYTES = 16 * 1024 * 1024;
 
-/** A Host may keep a socket alive after its SSE terminator. The marker closes the stream,
- * while the turn result still requires an explicit turn_completed or error event. */
+/** Buffer one frame, not one ever-growing string per connection. Line
+ * endings and UTF-8 scalars may be split at any network packet boundary. */
 async function readSseFrames(response: Response, handleFrame: (frame: string) => void): Promise<void> {
     const reader = response.body?.getReader();
     if (!reader) return;
     const decoder = new TextDecoder();
-    let buffer = '';
-    let scanFrom = 0;
+    let bytes = new Uint8Array(8192);
+    let length = 0;
+    let lineStart = 0;
+    let afterCr = false;
+    let ended = false;
+    function append(chunk: Uint8Array) {
+        const needed = length + chunk.length;
+        if (needed > MAX_SSE_FRAME_BYTES) {
+            throw new ApiError(413, t(get(locale), 'chatInspector.frameTooLarge'));
+        }
+        if (needed > bytes.length) {
+            const next = new Uint8Array(Math.min(MAX_SSE_FRAME_BYTES, Math.max(needed, bytes.length * 2)));
+            next.set(bytes.subarray(0, length));
+            bytes = next;
+        }
+        bytes.set(chunk, length);
+        length = needed;
+    }
+    function flush(): boolean {
+        if (!length) return false;
+        const frame = decoder.decode(bytes.subarray(0, length));
+        if (bytes.length > 256 * 1024) bytes = new Uint8Array(8192);
+        length = lineStart = 0;
+        if (/^data:\s*\[DONE\]\s*$/m.test(frame)) return true;
+        if (frame.trim()) handleFrame(frame);
+        return false;
+    }
+    const lf = new Uint8Array([10]);
     try {
         while (true) {
             const { value, done } = await reader.read();
-            if (value) {
-                buffer += decoder.decode(value, { stream: !done });
-            } else if (done) {
-                buffer += decoder.decode();
-            }
-            let frameStart = 0;
-            let pos = scanFrom;
-            while (true) {
-                const sep = findSseFrameSeparator(buffer, pos);
-                if (!sep) break;
-                const frame = buffer.slice(frameStart, sep.index);
-                frameStart = sep.index + sep.length;
-                pos = frameStart;
-                if (/^data:\s*\[DONE\]\s*$/m.test(frame)) {
-                    await reader.cancel().catch(() => {});
-                    return;
-                }
-                if (frame.trim()) handleFrame(frame);
-            }
-            if (frameStart > 0) {
-                buffer = buffer.slice(frameStart);
-            }
-            scanFrom = Math.max(0, buffer.length - 3);
             if (done) {
-                if (buffer.trim()) {
-                    if (/^data:\s*\[DONE\]\s*$/m.test(buffer)) {
-                        await reader.cancel().catch(() => {});
-                        return;
-                    }
-                    handleFrame(buffer);
-                }
+                ended = true;
+                flush();
                 return;
             }
+            let start = 0;
+            for (let i = 0; i < value.length; i++) {
+                const byte = value[i];
+                if (afterCr) {
+                    afterCr = false;
+                    if (byte === 10) { start = i + 1; continue; }
+                }
+                if (byte !== 10 && byte !== 13) continue;
+                if (i > start) append(value.subarray(start, i));
+                afterCr = byte === 13;
+                start = i + 1;
+                if (length === lineStart) {
+                    if (flush()) return;
+                } else {
+                    append(lf);
+                    lineStart = length;
+                }
+            }
+            if (start < value.length) append(value.subarray(start));
         }
     } finally {
+        // The Host may hold a socket after [DONE]. Also close on decoder
+        // or callback errors so a failed reader cannot accumulate more data.
+        if (!ended) await reader.cancel().catch(() => {});
         reader.releaseLock();
     }
 }
@@ -1224,20 +1209,49 @@ export async function updateV2ConversationWorkspace(
 export async function listV2ConversationArtifacts(conversationId: string, signal?: AbortSignal): Promise<V2Artifact[]> {
     return orOn404(async () => {
         const res = await api<Obj>(`${conversationUrl(conversationId)}/artifacts`, { signal });
+        if (res.conversationId != null && (typeof res.conversationId !== 'string'
+            || !sameConversationId(res.conversationId, conversationId))) throw new Error('chatResource.invalidResponse');
         const raw = pickArr(res, 'artifacts', 'items') ?? (Array.isArray(res) ? (res as unknown[]) : []);
         return mapObjList(raw, (entry, idx) => {
             const item = pickObj(entry, 'item') ?? entry;
             const createdMs = firstNum(item.createdAtMs, item.created_at_ms, entry.createdAtMs, entry.created_at_ms);
-            return {
+            const artifact: V2Artifact = {
                 id: String(entry.id ?? item.id ?? item.artifact_id ?? item.artifactId ?? pickObj(item, 'identity')?.surface_id ?? (entry.seq != null ? `art-seq-${entry.seq}-${idx}` : `art-${idx}`)),
                 title: String(item.title ?? item.name ?? item.filename ?? item.path ?? entry.title ?? entry.name ?? entry.path ?? item.summary ?? `Artifact ${idx + 1}`),
                 kind: String(entry.kind ?? item.kind ?? item.type ?? 'file'), path: firstString(item.path, entry.path),
                 mimeType: firstString(item.mimeType, item.mime_type, entry.mimeType, entry.mime_type),
-                size: firstNum(item.size, item.byte_count, item.size_bytes, entry.size),
+                size: firstNum(item.byteCount, item.size, item.byte_count, item.size_bytes, entry.size),
                 content: firstString(item.content, item.text, entry.content), preview: firstString(item.preview, item.summary, entry.preview, entry.summary),
+                seq: firstNum(item.seq, entry.seq),
                 createdAt: firstString(item.createdAt, item.created_at, entry.createdAt, entry.created_at) ?? (createdMs !== undefined ? new Date(createdMs).toLocaleString() : undefined),
                 messageId: firstString(item.messageId, item.message_id, entry.messageId, entry.message_id),
             };
+            if (entry.source !== 'conversation_resource' && item.source !== 'conversation_resource') return artifact;
+            artifact.resource = true;
+            try {
+                const resource = parseConversationResource(item, conversationId);
+                if (resource.resourceId !== artifact.id) throw new Error('chatResource.invalidResponse');
+                const file = item.path || (typeof item.uri === 'string' && item.uri.startsWith('file://'));
+                const url = file
+                    ? `${conversationUrl(resource.conversationId)}/artifacts/${encodeConversationSegment(resource.resourceId)}`
+                    : conversationResourceUrl(resource.conversationId, resource.resourceId);
+                const type = resource.mimeType.split(';')[0].trim().toLowerCase();
+                artifact.title = resource.displayName;
+                artifact.size = resource.byteCount;
+                artifact.mimeType = type;
+                artifact.downloadUrl = url;
+                if (type === 'application/pdf') {
+                    if (resource.byteCount > MAX_PDF_BYTES || file) artifact.resourceUnavailable = true;
+                    else artifact.pdfUrl = url;
+                } else if (['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(type)) {
+                    artifact.imageUrl = url;
+                    artifact.kind = 'image';
+                }
+            } catch {
+                // One unsupported legacy attachment must not conceal the rest of the list.
+                artifact.resourceUnavailable = true;
+            }
+            return artifact;
         });
     }, []);
 }
@@ -1373,10 +1387,10 @@ export async function subscribeV2ConversationTasks(
 
     function applyProjection(event: Record<string, unknown>) {
         const owner = event.conversationId ?? event.conversation_id;
-        if (signal.aborted || (owner != null && owner !== conversationId)) return;
+        if (signal.aborted || (owner != null && (typeof owner !== 'string' || !sameConversationId(owner, conversationId)))) return;
         const projection = event.taskProjection ?? event.task_projection ?? event.projection;
         const nested = projection as Record<string, unknown> | undefined;
-        if (nested?.session_id != null && nested.session_id !== conversationId) return;
+        if (nested?.session_id != null && (typeof nested.session_id !== 'string' || !sameConversationId(nested.session_id, conversationId))) return;
         const rows = event.tasks ?? nested?.tasks ?? event.items ?? nested?.items;
         const todos = event.todos ?? nested?.todos;
         const todoRows = Array.isArray(todos) ? todos : (todos as { todos?: unknown })?.todos;
@@ -1408,52 +1422,68 @@ export async function stopV2ConversationTask(conversationId: string, taskId: str
     await postJson(`${conversationUrl(conversationId)}/tasks/${encodeURIComponent(taskId)}/stop`, { task_id: taskId }, signal);
 }
 
-function parseWorktreeItem(raw: unknown, idx: number): V2GitWorktree | null {
+function parseWorktreeItem(raw: unknown): V2GitWorktree | null {
     const o = asObj(raw);
     if (!o) return null;
-    const path = String(o.path ?? o.worktree ?? '').trim();
-    const rawBranch = pickTrim(o, 'branch', 'ref', 'name') ?? '';
-    if (!path && !rawBranch) return null;
-    const detached = o.detached === true || !rawBranch || rawBranch === '(detached)' || rawBranch === 'detached';
-    const branch = rawBranch || '(detached)';
+    // Whitespace and line breaks can be part of a real path. Use it verbatim for Git.
+    const path = pickStr(o, 'path', 'worktree');
+    if (!path || !path.trim()) return null;
+    const branch = pickStr(o, 'branch', 'ref', 'name') ?? '';
     return {
-        id: String(o.id ?? path ?? `${branch}-${idx}`), path: path || branch, branch, head: pickStr(o, 'head', 'commit'),
-        isMain: o.is_main === true || o.isMain === true || o.main === true, detached,
-        locked: o.locked === true, prunable: o.prunable === true, dirty: o.dirty === true, status: pickStr(o, 'status'),
+        id: pickTrim(o, 'id') || path, path, branch, head: pickStr(o, 'head', 'commit'),
+        isMain: o.is_main === true || o.isMain === true || o.main === true,
+        detached: o.detached === true || !branch,
+        locked: o.locked === true, prunable: o.prunable === true, dirty: o.dirty === true,
+        status: pickStr(o, 'status'),
     };
 }
 
-export async function listV2WorkspaceWorktrees(signal?: AbortSignal): Promise<{ isRepository: boolean; worktrees: V2GitWorktree[] }> {
-    return orOn404(async () => {
-        const res = await api<Obj>('/api/workspace/worktrees', { signal });
-        const raw = pickArr(res, 'worktrees', 'items') ?? (Array.isArray(res) ? (res as unknown[]) : []);
-        return { isRepository: res.isRepository !== false, worktrees: raw.map(parseWorktreeItem).filter((w): w is V2GitWorktree => !!w) };
-    }, { isRepository: false, worktrees: [] });
+function parseWorktrees(res: Obj) {
+    const rows = pickArr(res, 'worktrees', 'items') ?? (Array.isArray(res) ? res : undefined);
+    if (!rows || res.ok === false) throw new Error('review.invalid');
+    const worktrees = rows.map(row => {
+        const entry = parseWorktreeItem(row);
+        if (!entry) throw new Error('review.invalid');
+        return entry;
+    });
+    if (new Set(worktrees.map(item => item.id)).size !== worktrees.length) throw new Error('review.invalid');
+    return { isRepository: res.isRepository !== false, worktrees };
 }
 
-async function postWorktreeAction(body: Obj, signal?: AbortSignal): Promise<{ ok: boolean; message?: string; raw: Obj }> {
-    const raw = await postJson<Obj>('/api/workspace/worktrees', body, signal);
-    return { ok: raw.ok !== false, message: pickStr(raw, 'message', 'stdout'), raw };
+const worktreesUrl = (id: string) => `${conversationUrl(id)}/workspace/worktrees`;
+
+export async function listV2WorkspaceWorktrees(id: string, signal?: AbortSignal) {
+    return parseWorktrees(await api<Obj>(worktreesUrl(id), { signal, cache: 'no-store' }));
 }
 
-export async function createV2WorkspaceWorktree(payload: { branch: string; path?: string; baseRef?: string }, signal?: AbortSignal): Promise<{ ok: boolean; message?: string; worktree?: V2GitWorktree | null }> {
-    const { ok, raw } = await postWorktreeAction({
+async function postWorktreeAction(id: string, root: string, body: Obj, signal?: AbortSignal) {
+    const raw = await postJson<Obj>(worktreesUrl(id), { ...body, workspace_root: root }, signal);
+    if (raw.ok !== true) throw new Error('review.invalid');
+    return {
+        updated: Array.isArray(raw.worktrees) ? parseWorktrees(raw) : undefined,
+        alreadyIntegrated: asObj(raw.result)?.already_up_to_date === true,
+    };
+}
+
+export function createV2WorkspaceWorktree(
+    id: string, root: string, payload: { branch: string; path?: string; baseRef?: string }, signal?: AbortSignal,
+) {
+    return postWorktreeAction(id, root, {
         action: 'create', branch: payload.branch.trim(),
-        ...(payload.path?.trim() ? { path: payload.path.trim() } : {}),
-        ...(payload.baseRef?.trim() ? { base_ref: payload.baseRef.trim(), baseRef: payload.baseRef.trim() } : {}),
+        ...(payload.path?.trim() ? { path: payload.path } : {}),
+        ...(payload.baseRef?.trim() ? { base_ref: payload.baseRef.trim() } : {}),
     }, signal);
-    return { ok, message: pickStr(raw, 'message'), worktree: parseWorktreeItem(raw.worktree, 0) };
 }
 
-export const integrateV2WorkspaceWorktree = async (w: Pick<V2GitWorktree, 'id' | 'path' | 'branch'>, signal?: AbortSignal) => {
-    const { ok, message } = await postWorktreeAction({ action: 'integrate', id: w.id, path: w.path, branch: w.branch }, signal);
-    return { ok, message };
-};
+type WorktreeTarget = Pick<V2GitWorktree, 'id' | 'path' | 'branch' | 'head'>;
 
-export const removeV2WorkspaceWorktree = async (w: Pick<V2GitWorktree, 'id' | 'path' | 'branch'>, force = false, signal?: AbortSignal) => {
-    const { ok, message } = await postWorktreeAction({ action: 'remove', id: w.id, path: w.path, branch: w.branch, force }, signal);
-    return { ok, message };
-};
+export function integrateV2WorkspaceWorktree(id: string, root: string, w: WorktreeTarget, signal?: AbortSignal) {
+    return postWorktreeAction(id, root, { action: 'integrate', id: w.id, path: w.path, branch: w.branch, head: w.head }, signal);
+}
+
+export function removeV2WorkspaceWorktree(id: string, root: string, w: WorktreeTarget, signal?: AbortSignal) {
+    return postWorktreeAction(id, root, { action: 'remove', id: w.id, path: w.path, branch: w.branch, head: w.head, force: false }, signal);
+}
 
 const firstRecord = (v: unknown): Obj | null => Array.isArray(v) ? (v.map(asObj).find(Boolean) ?? null) : asObj(v);
 const ACTIVE_OBSERVE_STATUSES = new Set(['running', 'streaming', 'working', 'waiting_permission', 'waiting_input', 'waiting_for_input']);
@@ -1627,6 +1657,20 @@ export async function getV2ExecutionBackendsUsage(refresh = false, signal?: Abor
 
 export const getV2ConversationRuntimeSnapshot = async (conversationId: string, signal?: AbortSignal) =>
     parseRuntimeSnapshot(conversationId, await api<Obj>(`${conversationUrl(conversationId)}/runtime-snapshot`, { signal }));
+
+/** Old hosts may ignore Prefer and return the full snapshot. Both acknowledge the same write. */
+export async function saveV2ConversationDraft(
+    conversationId: string,
+    patch: Pick<V2ConversationControlPatch, 'draft_attachments' | 'draft_experts'> & { draft_text: string },
+    signal: AbortSignal,
+    keepalive = false,
+): Promise<void> {
+    const body = JSON.stringify(patch);
+    await api(`${conversationUrl(conversationId)}/runtime-state`, {
+        method: 'PATCH', signal, headers: { Prefer: 'return=minimal' }, body,
+        keepalive: keepalive && new Blob([body]).size <= 64 * 1024,
+    });
+}
 
 export async function patchV2ConversationRuntimeState(conversationId: string, patch: V2ConversationControlPatch, signal?: AbortSignal, keepalive = false) {
     const body = JSON.stringify(patch);

@@ -29,7 +29,7 @@
 #   SKIP_BUILD       - set 1 to run tests without building (default: 0)
 #   PARALLEL_TEST_WORKERS - maximum parallel XCTest workers (default: 4)
 #   XCODE_OPTS       - extra flags forwarded verbatim to xcodebuild
-#   SIMULATOR_SIGNING - unsigned (default), or adhoc for real Keychain UI tests
+#   SIMULATOR_SIGNING - adhoc (default) for real Keychain tests, or unsigned for builds
 
 # Preserve xcodebuild failures when its output is piped through xcbeautify.
 set -euo pipefail
@@ -49,7 +49,7 @@ case "${IOS_PARALLEL_TESTING_ENABLED:-YES}" in
     *) echo "IOS_PARALLEL_TESTING_ENABLED must be YES or NO." >&2; exit 64 ;;
 esac
 XCODE_DESTINATION_TIMEOUT="${XCODE_DESTINATION_TIMEOUT:-10}"
-case "${SIMULATOR_SIGNING:-unsigned}" in
+case "${SIMULATOR_SIGNING:-adhoc}" in
     unsigned) IOS_TEST_SIGNING_FLAGS=(CODE_SIGNING_ALLOWED=NO) ;;
     # Do not globally force CODE_SIGNING_ALLOWED=YES: static frameworks such as
     # NolaCore intentionally disable signing in their own target settings.

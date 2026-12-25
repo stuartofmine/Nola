@@ -4,6 +4,8 @@
 //
 import SwiftUI
 import UIKit
+import CryptoKit
+import Combine
 
 struct HostToolEventsView: View {
     let events: [HostAgentToolEvent]
@@ -473,7 +475,7 @@ enum ChatToolTextPresentation {
 }
 
 
-func localizedHostToolDisplayName(_ rawName: String) -> String {
+nonisolated func localizedHostToolDisplayName(_ rawName: String) -> String {
     if rawName == "tool_search" { return NSLocalizedString("chat.execution.stage.toolLookup.group", comment: "Find tools") }
     if let label = AppleToolDisplayName.localized(rawName) { return label }
     let normalized = rawName
@@ -568,7 +570,7 @@ struct ChatToolDetailProjection: Equatable {
 }
 
 private extension String {
-    var nonEmpty: String? {
+    nonisolated var nonEmpty: String? {
         let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
@@ -647,14 +649,158 @@ final class ChatResolvedImageCache {
     }
 }
 
-private struct ChatResolvedHostCredentials: Sendable {
+/// Resolve credentials only for the host that owns this bubble. An absolute
+/// public URL, a local file and a Host artifact use distinct loading paths.
+nonisolated struct ChatImageResource: Sendable, Hashable {
+    let uri: String
+    let conversationID: String?
+    let artifactID: String?
     let baseURL: URL?
-    let token: String?
-    let pinnedCertificateSHA256: String?
+    let pin: String?
+    let explicitToken: String?
+
+    private static func digest(_ fields: [String?]) -> String {
+        let joined = fields.map { value in value.map { "\($0.utf8.count)#\($0)" } ?? "-" }.joined()
+        return Data(SHA256.hash(data: Data(joined.utf8))).base64EncodedString()
+    }
+
+    // Never put bearer tokens or signed URLs in cache keys or view identifiers.
+    var viewID: String { Self.digest([uri, conversationID, artifactID, baseURL?.absoluteString, pin, explicitToken]) }
+
+    private static func sameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
+        func port(_ url: URL) -> Int { url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80) }
+        return lhs.scheme?.lowercased() == rhs.scheme?.lowercased()
+            && lhs.host?.lowercased() == rhs.host?.lowercased()
+            && port(lhs) == port(rhs)
+    }
+
+    private static func pathComponent(_ value: String) -> Bool {
+        !value.isEmpty && value != "." && value != ".." && !value.contains("/") && !value.contains("\\")
+    }
+
+    private func hostURLs(for base: URL) throws -> [URL] {
+        let root = AppleRemoteHostURL.apiURL(baseURL: base, path: "")
+        if uri.hasPrefix("/api/") {
+            guard let path = URLComponents(string: uri), var url = URLComponents(url: root, resolvingAgainstBaseURL: false)
+            else { throw URLError(.badURL) }
+            url.percentEncodedPath += "/" + String(path.percentEncodedPath.dropFirst("/api/".count))
+            url.percentEncodedQuery = path.percentEncodedQuery
+            guard let resource = url.url else { throw URLError(.badURL) }
+            return [resource]
+        }
+        if uri.hasPrefix("/") || URL(string: uri)?.isFileURL == true {
+            guard let conversationID, Self.pathComponent(conversationID) else { throw URLError(.badURL) }
+            let path = uri.hasPrefix("/") ? URL(filePath: uri) : URL(string: uri)
+            var candidates = [String]()
+            for name in [artifactID, path?.lastPathComponent].compactMap({ $0 })
+                where Self.pathComponent(name) && !candidates.contains(name) {
+                candidates.append(name)
+            }
+            let artifacts = root.appendingPathComponent("chat/conversations")
+                .appendingPathComponent(conversationID).appendingPathComponent("artifacts")
+            return candidates.map { artifacts.appendingPathComponent($0) }
+        }
+        guard let url = URL(string: uri), Self.sameOrigin(base, url) else { throw URLError(.badURL) }
+        return [url]
+    }
+
+    func load() async throws -> UIImage {
+        try Task.checkCancellation()
+        guard !uri.isEmpty else { throw URLError(.badURL) }
+        if let url = URL(string: uri), url.scheme?.lowercased() == "https",
+           baseURL.map({ !Self.sameOrigin($0, url) }) ?? true {
+            // No implicit host lookup. A link to another server stays public.
+            return try await remote(urls: [url], token: nil, certificate: nil)
+        }
+        if let baseURL {
+            let urls = try hostURLs(for: baseURL)
+            let prefix = AppleRemoteHostURL.apiURL(baseURL: baseURL, path: "").path + "/"
+            guard !urls.isEmpty, urls.allSatisfy({ url in
+                Self.sameOrigin(url, baseURL) && url.user == nil && url.password == nil
+                    && url.path.hasPrefix(prefix)
+                    && url.path.split(separator: "/").allSatisfy { Self.pathComponent(String($0)) }
+            }) else { throw URLError(.badURL) }
+            for url in urls {
+                let relative = url.path.dropFirst(prefix.count)
+                let parts = relative.split(separator: "/")
+                if parts.starts(with: ["chat", "conversations"]) {
+                    guard parts.count >= 4, let conversationID else { throw URLError(.badURL) }
+                    let owner = String(parts[2]).removingPercentEncoding ?? String(parts[2])
+                    guard conversationID == owner || (UUID(uuidString: owner) != nil && UUID(uuidString: owner) == UUID(uuidString: conversationID)) else {
+                        throw URLError(.noPermissionsToReadFile)
+                    }
+                }
+            }
+            let token: String
+            if let explicitToken, !explicitToken.isEmpty {
+                token = explicitToken
+            } else {
+                guard ModelSelectionManager.pairedWebHostIdentity(for: baseURL) != nil,
+                      let saved = ModelSelectionManager.webHostToken(for: baseURL.absoluteString), !saved.isEmpty
+                else { throw URLError(.userAuthenticationRequired) }
+                token = saved
+            }
+            try Task.checkCancellation()
+            _ = try await WebAgentProvider.makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pin)
+            return try await remote(urls: urls, token: token, certificate: pin)
+        }
+        guard !uri.hasPrefix("/api/"), !uri.hasPrefix("//"),
+              let file = uri.hasPrefix("/") ? URL(filePath: uri) : URL(string: uri),
+              file.isFileURL, (file.host ?? "").isEmpty || file.host == "localhost"
+        else { throw URLError(.badURL) }
+        return try await local(file)
+    }
+
+    private func remote(urls: [URL], token: String?, certificate: String?) async throws -> UIImage {
+        let key = Self.digest([viewID, token])
+        if let cached = await ChatResolvedImageCache.shared.image(forKey: key) { return cached }
+        for (i, url) in urls.enumerated() {
+            try Task.checkCancellation()
+            do {
+                let data = try await WebAgentProvider.fetchHostResource(from: url, token: token, pinnedCertificateSHA256: certificate)
+                return try await decode(data, key: key)
+            } catch {
+                try Task.checkCancellation()
+                if i == urls.count - 1 { throw error }
+            }
+        }
+        throw URLError(.fileDoesNotExist)
+    }
+
+    private func local(_ url: URL) async throws -> UIImage {
+        let attrs = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard attrs.isRegularFile == true, attrs.isSymbolicLink != true else { throw URLError(.fileIsDirectory) }
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw URLError(.cannotOpenFile) }
+        let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? input.close() }
+        var info = stat()
+        let limit = WebAgentProvider.maxPreviewBytes
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size > 0, info.st_size <= limit else { throw URLError(.cannotOpenFile) }
+        let key = Self.digest([viewID, String(info.st_ino), String(info.st_size),
+                               String(info.st_mtimespec.tv_sec), String(info.st_mtimespec.tv_nsec)])
+        if let cached = await ChatResolvedImageCache.shared.image(forKey: key) { return cached }
+        try Task.checkCancellation()
+        guard let data = try input.read(upToCount: limit + 1), data.count <= limit else {
+            throw URLError(.dataLengthExceedsMaximum)
+        }
+        return try await decode(data, key: key)
+    }
+
+    private func decode(_ data: Data, key: String) async throws -> UIImage {
+        try Task.checkCancellation()
+        guard let image = UIImage(data: data), let cg = image.cgImage,
+              cg.width > 0, cg.height > 0, cg.width <= (64 * 1024 * 1024) / cg.height
+        else { throw URLError(.cannotDecodeContentData) }
+        let ready = cg.width * cg.height <= 4_194_304 ? (image.preparingForDisplay() ?? image) : image
+        try Task.checkCancellation()
+        await ChatResolvedImageCache.shared.store(ready, forKey: key)
+        return ready
+    }
 }
 
 struct ChatResolvedImageView: View {
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.iosChatImageRemoteHostContext) private var hostContext
     @Environment(\.iosHostScreenshotPinnedSHA256) private var boundPinnedSHA256
 
@@ -669,23 +815,45 @@ struct ChatResolvedImageView: View {
     var maxHeight: CGFloat = 260
     var cornerRadius: CGFloat = DesignTokens.radius_md
 
+    @State private var credentialsChanged = 0
+
+    var body: some View {
+        let base = remoteHostBaseURL ?? hostContext?.baseURL
+        let inherited = remoteHostBaseURL == nil || remoteHostBaseURL == hostContext?.baseURL
+        let request = ChatImageResource(
+            uri: uri.trimmingCharacters(in: .whitespacesAndNewlines),
+            conversationID: conversationID?.nonEmpty ?? hostContext?.conversationID?.nonEmpty,
+            artifactID: artifactID?.nonEmpty, baseURL: base,
+            pin: remoteHostPinnedCert?.nonEmpty ?? (inherited ? hostContext?.pinnedCertificateSHA256?.nonEmpty ?? boundPinnedSHA256?.nonEmpty : nil),
+            explicitToken: remoteHostToken?.nonEmpty ?? (inherited ? hostContext?.token?.nonEmpty : nil)
+        )
+        ChatImagePreview(request: request, altText: altText, maxWidth: maxWidth, maxHeight: maxHeight, cornerRadius: cornerRadius)
+            .id("\(request.viewID):\(credentialsChanged)")
+            .onReceive(NotificationCenter.default.publisher(for: ModelSelectionManager.webHostCredentialsChanged).receive(on: RunLoop.main)) { change in
+                guard let base else { return }
+                if let account = change.object as? String,
+                   ModelSelectionManager.normalizedWebHostURL(base.absoluteString) != account { return }
+                credentialsChanged &+= 1
+            }
+    }
+}
+
+private struct ChatImagePreview: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let request: ChatImageResource
+    let altText: String?
+    let maxWidth: CGFloat?
+    let maxHeight: CGFloat
+    let cornerRadius: CGFloat
+
     @State private var loadedImage: UIImage?
-    @State private var isLoading = false
     @State private var loadFailed = false
     @State private var reloadToken = 0
     @State private var showLightbox = false
 
-    private var trimmedURI: String { uri.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var effectiveConversationID: String? { conversationID?.nonEmpty ?? hostContext?.conversationID?.nonEmpty }
-    private var effectiveBaseURL: URL? { remoteHostBaseURL ?? hostContext?.baseURL }
-    private var effectiveToken: String? { remoteHostToken?.nonEmpty ?? hostContext?.token?.nonEmpty }
-    private var effectivePinnedCert: String? { remoteHostPinnedCert?.nonEmpty ?? hostContext?.pinnedCertificateSHA256?.nonEmpty ?? boundPinnedSHA256?.nonEmpty }
-    private var cacheKey: String { "\(trimmedURI)|conv=\(effectiveConversationID ?? "")|art=\(artifactID ?? "")|host=\(effectiveBaseURL?.absoluteString ?? "")" }
-    private var taskKey: String { "\(cacheKey)|r=\(reloadToken)" }
-
     var body: some View {
         Group {
-            if let image = loadedImage ?? ChatResolvedImageCache.shared.image(forKey: cacheKey) {
+            if let image = loadedImage {
                 Button { showLightbox = true } label: {
                     Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: maxWidth, maxHeight: maxHeight)
                         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -693,19 +861,21 @@ struct ChatResolvedImageView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(altText?.nonEmpty ?? NSLocalizedString("chat.image.preview", value: "Image", comment: ""))
-                .accessibilityHint(NSLocalizedString("chat.image.tap_to_zoom", value: "Double tap to view full screen", comment: ""))
+                .accessibilityHint(NSLocalizedString("chat.image.tap_to_zoom", value: "Opens the image in full screen", comment: ""))
+                .accessibilityIdentifier("chat.image.preview")
                 .fullScreenCover(isPresented: $showLightbox) { ChatImageLightboxSheet(image: image, title: altText?.nonEmpty) }
             } else if loadFailed {
                 HStack(spacing: 8) {
                     Image(systemName: "photo").font(.caption).foregroundStyle(.secondary)
-                    Text(altText?.nonEmpty ?? NSLocalizedString("chat.image.load_failed", value: "Unable to load image", comment: "")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    Button { reloadToken += 1 } label: { Image(systemName: "arrow.clockwise").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor) }
+                    Text(NSLocalizedString("chat.image.load_failed", value: "Couldn’t load the image", comment: "")).font(.caption).foregroundStyle(.secondary)
+                    Button { loadFailed = false; reloadToken &+= 1 } label: { Image(systemName: "arrow.clockwise").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor) }
                         .buttonStyle(.plain).accessibilityLabel(NSLocalizedString("common.retry", value: "Retry", comment: ""))
+                        .accessibilityIdentifier("chat.image.retry")
                 }
                 .padding(.horizontal, 10).padding(.vertical, 8)
                 .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75) }
-            } else if isLoading {
+            } else {
                 HStack(spacing: 8) {
                     ProgressView().scaleEffect(0.75)
                     Text(NSLocalizedString("chat.image.loading", value: "Loading image…", comment: "")).font(.caption).foregroundStyle(.secondary)
@@ -714,172 +884,16 @@ struct ChatResolvedImageView: View {
                 .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
         }
-        .task(id: taskKey) { await loadImageIfNeeded() }
-    }
-
-    @MainActor
-    private func loadImageIfNeeded() async {
-        let raw = trimmedURI
-        guard !raw.isEmpty else { loadFailed = true; isLoading = false; return }
-        let key = cacheKey
-        if let cached = ChatResolvedImageCache.shared.image(forKey: key) { loadedImage = cached; loadFailed = false; isLoading = false; return }
-        isLoading = true; loadFailed = false
-        do {
-            if let image = try await Self.fetchImage(rawURI: raw, conversationID: effectiveConversationID, artifactID: artifactID?.nonEmpty,
-                                                     explicitBaseURL: effectiveBaseURL, explicitToken: effectiveToken, explicitPin: effectivePinnedCert) {
-                guard !Task.isCancelled else { return }
-                ChatResolvedImageCache.shared.store(image, forKey: key)
-                loadedImage = image; loadFailed = false; isLoading = false
-            } else {
-                guard !Task.isCancelled else { return }
-                loadFailed = true; isLoading = false
+        .task(id: reloadToken) {
+            guard loadedImage == nil else { return }
+            do {
+                let image = try await request.load()
+                try Task.checkCancellation()
+                loadedImage = image
+            } catch {
+                if !Task.isCancelled { loadFailed = true }
             }
-        } catch {
-            guard !Task.isCancelled else { return }
-            loadFailed = true; isLoading = false
         }
-    }
-
-    private static func fetchImage(
-        rawURI: String,
-        conversationID: String?,
-        artifactID: String?,
-        explicitBaseURL: URL?,
-        explicitToken: String?,
-        explicitPin: String?
-    ) async throws -> UIImage? {
-        // 1. Local mode: file:// or absolute local path existing on disk.
-        if let localPath = existingLocalFilePath(for: rawURI) {
-            return await Task.detached(priority: .userInitiated) {
-                UIImage(contentsOfFile: localPath)
-            }.value
-        }
-
-        // 2. Relative /api/... path on Remote Host.
-        if rawURI.hasPrefix("/api/") {
-            guard let host = await resolveRemoteHost(matchingURL: nil, explicitBaseURL: explicitBaseURL, explicitToken: explicitToken, explicitPin: explicitPin),
-                  let baseURL = host.baseURL, let resolvedURL = URL(string: rawURI, relativeTo: baseURL)?.absoluteURL else { return nil }
-            let data = try await WebAgentProvider.fetchHostResource(from: resolvedURL, token: host.token, pinnedCertificateSHA256: host.pinnedCertificateSHA256)
-            return UIImage(data: data)
-        }
-
-        // 3. Host-local file:// or /... artifact path in Remote Host mode.
-        if rawURI.hasPrefix("file://") || rawURI.hasPrefix("/") {
-            guard let convID = conversationID?.nonEmpty,
-                  let host = await resolveRemoteHost(matchingURL: nil, explicitBaseURL: explicitBaseURL, explicitToken: explicitToken, explicitPin: explicitPin),
-                  let baseURL = host.baseURL else { return nil }
-            let filename: String? = (URL(string: rawURI).flatMap { $0.isFileURL ? $0.lastPathComponent.nonEmpty : nil }) ?? (rawURI as NSString).lastPathComponent.nonEmpty
-            var candidates: [String] = []
-            if let artID = artifactID?.nonEmpty { candidates.append(artID) }
-            if let filename, !candidates.contains(filename) { candidates.append(filename) }
-            guard !candidates.isEmpty else { return nil }
-            var lastError: Error?
-            for candidate in candidates {
-                let artifactURL = baseURL.appendingPathComponent("api").appendingPathComponent("chat").appendingPathComponent("conversations").appendingPathComponent(convID).appendingPathComponent("artifacts").appendingPathComponent(candidate)
-                do {
-                    let data = try await WebAgentProvider.fetchHostResource(from: artifactURL, token: host.token, pinnedCertificateSHA256: host.pinnedCertificateSHA256)
-                    if let image = UIImage(data: data) { return image }
-                } catch { lastError = error }
-            }
-            if let lastError { throw lastError }
-            return nil
-        }
-
-        // 4. Absolute http(s) URL: authenticated host resource if it matches a paired/active host,
-        // otherwise public https:// via URLSession.shared.
-        guard let url = URL(string: rawURI),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http" else {
-            return nil
-        }
-
-        let hostMatch = await resolveRemoteHostIfMatched(
-            url: url,
-            explicitBaseURL: explicitBaseURL,
-            explicitToken: explicitToken,
-            explicitPin: explicitPin
-        )
-        if let hostMatch {
-            let data = try await WebAgentProvider.fetchHostResource(
-                from: url,
-                token: hostMatch.token,
-                pinnedCertificateSHA256: hostMatch.pinnedCertificateSHA256
-            )
-            return UIImage(data: data)
-        }
-
-        guard scheme == "https" else { return nil }
-        let (data, response) = try await URLSession.shared.data(from: url)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            return nil
-        }
-        return UIImage(data: data)
-    }
-
-    private static func existingLocalFilePath(for rawURI: String) -> String? {
-        if let url = URL(string: rawURI), url.isFileURL {
-            return FileManager.default.fileExists(atPath: url.path) ? url.path : nil
-        }
-        if rawURI.hasPrefix("/") {
-            return FileManager.default.fileExists(atPath: rawURI) ? rawURI : nil
-        }
-        return nil
-    }
-
-    private static func originsMatch(_ lhs: URL, _ rhs: URL) -> Bool {
-        lhs.scheme?.lowercased() == rhs.scheme?.lowercased()
-            && lhs.host?.lowercased() == rhs.host?.lowercased()
-            && lhs.port == rhs.port
-    }
-
-    private static func originURL(for url: URL) -> URL? {
-        guard let scheme = url.scheme?.lowercased(),
-              let host = url.host?.lowercased() else { return nil }
-        var components = URLComponents()
-        components.scheme = scheme
-        components.host = host
-        components.port = url.port
-        return components.url
-    }
-
-    private static func resolveRemoteHost(
-        matchingURL: URL?, explicitBaseURL: URL?, explicitToken: String?, explicitPin: String?, requireMatch: Bool = false
-    ) async -> ChatResolvedHostCredentials? {
-        await Task.detached(priority: .userInitiated) {
-            let webModels = ModelSelectionManager.getAvailableModels().filter(\.isWebBackend)
-            let findMatching: (URL) -> ModelInfo? = { target in
-                webModels.first { $0.baseURL.flatMap(URL.init(string:)).map { originsMatch($0, target) } == true }
-            }
-            let matchedModel: ModelInfo?
-            if let matchingURL { matchedModel = findMatching(matchingURL) }
-            else if let explicitBaseURL { matchedModel = findMatching(explicitBaseURL) ?? webModels.first }
-            else { matchedModel = webModels.first }
-
-            if requireMatch, let matchingURL {
-                let matchesExplicit = explicitBaseURL.map { originsMatch($0, matchingURL) } ?? false
-                let origin = originURL(for: matchingURL)
-                let isPairedOrigin = origin.map { ModelSelectionManager.pairedWebHostIdentity(for: $0) != nil } ?? false
-                guard matchedModel != nil || matchesExplicit || isPairedOrigin else { return nil }
-                var token = explicitToken ?? matchedModel?.resolvedAPIKey?.nonEmpty
-                if token == nil, let origin { token = ModelSelectionManager.webHostToken(for: origin.absoluteString)?.nonEmpty }
-                return ChatResolvedHostCredentials(baseURL: explicitBaseURL ?? origin, token: token, pinnedCertificateSHA256: explicitPin ?? matchedModel?.tlsCertificateSHA256)
-            }
-            let resolvedBase = explicitBaseURL ?? matchedModel?.baseURL.flatMap(URL.init(string:))
-            var resolvedToken = explicitToken ?? matchedModel?.resolvedAPIKey?.nonEmpty
-            if resolvedToken == nil, let base = resolvedBase {
-                if let direct = ModelSelectionManager.webHostToken(for: base.absoluteString)?.nonEmpty { resolvedToken = direct }
-                else if let origin = originURL(for: base), ModelSelectionManager.pairedWebHostIdentity(for: origin) != nil {
-                    resolvedToken = ModelSelectionManager.webHostToken(for: origin.absoluteString)?.nonEmpty
-                }
-            }
-            return ChatResolvedHostCredentials(baseURL: resolvedBase, token: resolvedToken, pinnedCertificateSHA256: explicitPin ?? matchedModel?.tlsCertificateSHA256)
-        }.value
-    }
-
-    private static func resolveRemoteHostIfMatched(
-        url: URL, explicitBaseURL: URL?, explicitToken: String?, explicitPin: String?
-    ) async -> ChatResolvedHostCredentials? {
-        await resolveRemoteHost(matchingURL: url, explicitBaseURL: explicitBaseURL, explicitToken: explicitToken, explicitPin: explicitPin, requireMatch: true)
     }
 }
 

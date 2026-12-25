@@ -3303,8 +3303,8 @@ pub fn effective_mcp_records(store: &Store, workspace: &Path) -> Result<Vec<nola
     Ok(records)
 }
 
-pub(crate) fn installed_skill_dirs(store: &Store, workspace: &Path) -> Vec<PathBuf> {
-    active_plugin_tools(store, workspace).unwrap_or_default().into_iter().flat_map(|p| p.skill_dirs).collect()
+pub(crate) fn installed_skill_dirs(store: &Store, workspace: &Path) -> Result<Vec<PathBuf>, nola_store::StoreError> {
+    Ok(active_plugin_tools(store, workspace)?.into_iter().flat_map(|p| p.skill_dirs).collect())
 }
 
 pub fn read_hooks_settings(store: &Store) -> (bool, bool) {

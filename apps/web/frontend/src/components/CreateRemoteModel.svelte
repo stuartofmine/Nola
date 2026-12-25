@@ -30,7 +30,8 @@
         { id: 'custom', label: '', name: '', baseURL: '', wireProtocol: 'chat_completions', modelHint: '', suggestedModels: [] },
     ] as const;
 
-    const isZh = $derived($locale.startsWith('zh'));
+    const keyFieldId = $props.id();
+    let keyCleared = $state(false);
 
     let { profiles, stageOnly, onCreate }: { profiles: RemoteProfile[]; stageOnly: boolean; onCreate: (profile: RemoteProfile, apiKey?: string) => Promise<string | null> } = $props();
     let dialog: HTMLDialogElement;
@@ -50,12 +51,24 @@
     const activePresetHint = $derived(activePresetObj?.modelHint || '');
     const activeSuggestedModels = $derived(activePresetObj?.suggestedModels ?? []);
 
-    function applyPreset(preset: typeof providerPresets[number]) {
+    function changeAddress(value: string) {
+        if (baseURL.trim() !== value.trim()) {
+            showApiKey = false;
+            if (apiKey) {
+                apiKey = '';
+                keyCleared = true;
+            }
+        }
+        baseURL = value;
         submitError = '';
-        if (activePreset !== preset.id) { apiKey = ''; showApiKey = false; }
-        endpointName = preset.id === 'custom' ? '' : preset.name;
-        baseURL = preset.id === 'custom' ? '' : preset.baseURL;
-        wireProtocol = preset.id === 'custom' ? 'chat_completions' : preset.wireProtocol;
+    }
+
+    function applyPreset(preset: typeof providerPresets[number]) {
+        if (activePreset === preset.id && preset.id !== 'custom') return;
+        if (activeSuggestedModels.some(id => id === modelName.trim())) modelName = '';
+        changeAddress(preset.baseURL);
+        endpointName = preset.name;
+        wireProtocol = preset.wireProtocol;
     }
 
     const priorityInvalid = $derived(!Number.isSafeInteger(priority) || priority < 0 || priority > 100);
@@ -71,6 +84,8 @@
         return null;
     });
     const valid = $derived(validationErrorKey === null);
+    const visibleError = $derived(validationErrorKey === 'remote.validation_url' && !baseURL.trim() ||
+        validationErrorKey === 'remote.validation_model_id' && !modelName.trim() ? null : validationErrorKey);
 
     $effect(() => { if (opened && priorityInvalid) advancedOpen = true; });
 
@@ -81,7 +96,7 @@
         modelName = initialModelName; displayName = ''; priority = 50;
         temperature = null; topP = null; topK = null; capabilities = ['chat'];
         executionCapabilities = importExecutionCapabilities();
-        advancedOpen = false; submitError = ''; baseline = draftSnapshot(); opened = true;
+        advancedOpen = false; keyCleared = false; submitError = ''; baseline = draftSnapshot(); opened = true;
         void tick().then(() => {
             if (!opened || !dialog?.isConnected || dialog.open) return;
             dialog.showModal();
@@ -121,6 +136,8 @@
             const failure = await onCreate(profile, (!endpointId ? apiKey.trim() : '') || undefined);
             if (failure) { submitError = failure; return; }
             apiKey = ''; dialog.close(); opened = false;
+        } catch {
+            submitError = t($locale, 'remote.create_error');
         } finally { saving = false; }
     }
 
@@ -137,46 +154,46 @@
 
 <svelte:window onbeforeunload={event => { if (acceptsWorkspaceUnload(event) && dirty) { event.preventDefault(); event.returnValue = ''; } }} />
 <ConfirmationDialog bind:this={confirmation} />
-<dialog use:ownDialog use:dialogBackdropDismiss={() => void close()} bind:this={dialog} oncancel={close} aria-label={t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}>
+<dialog data-testid="model-create" use:ownDialog use:dialogBackdropDismiss={() => void close()} bind:this={dialog} oncancel={close} aria-label={t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}>
     <form onsubmit={save} aria-busy={saving}>
         <header><h2>{t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}</h2><button type="button" class="close" disabled={saving} aria-label={t($locale, 'shell.cancel')} onclick={() => close()}><PrototypeIcon name="close" /></button></header>
         <div class="fields" inert={saving}>
             {#if !endpointId}
-                <div class="setup-steps-bar" aria-hidden="true">
-                    <span class="step-pill done"><b>1</b> {isZh ? '选择服务商' : 'Provider'}</span>
-                    <span class="step-sep">›</span>
-                    <span class="step-pill" class:done={validEndpointURL(baseURL)}><b>2</b> {isZh ? '接口与密钥' : 'Endpoint & Key'}</span>
-                    <span class="step-sep">›</span>
-                    <span class="step-pill" class:done={Boolean(modelName.trim())}><b>3</b> {isZh ? '选择模型' : 'Model'}</span>
-                </div>
                 <div class="presets" role="group" aria-label={t($locale, 'remote.presets')}>
                     <span class="presets-label">1. {t($locale, 'remote.presets')}</span>
                     {#each providerPresets as preset (preset.id)}
-                        <button type="button" class="preset-chip" aria-pressed={activePreset === preset.id} onclick={() => applyPreset(preset)}>{preset.label || t($locale, 'remote.preset.custom')}</button>
+                        <button type="button" data-provider={preset.id} class="preset-chip" aria-pressed={activePreset === preset.id} onclick={() => applyPreset(preset)}>{preset.label || t($locale, 'remote.preset.custom')}</button>
                     {/each}
                 </div>
-                <div class="step-group-label">2. {isZh ? '填写提供方名称、接口地址与密钥' : 'Provider Name, Endpoint & Credentials'}</div>
-                <label>{t($locale, 'remote.endpoint_name')}<input bind:value={endpointName} maxlength="512" placeholder={suggestedEndpointName || (isZh ? '例如：我的中转站 / OpenCode Go' : 'e.g. My Provider')} /></label>
-                <label>{t($locale, 'remote.base_url')}<input type="url" bind:value={baseURL} placeholder="https://api.example.com/v1" required /></label>
-                <label>{t($locale, 'remote.api_key_optional')}
+                <div class="step-group-label">2. {t($locale, 'remote.endpoint_setup')}</div>
+                <label>{t($locale, 'remote.endpoint_name')}<input bind:value={endpointName} maxlength="512" placeholder={suggestedEndpointName || t($locale, 'remote.provider_name_hint')} /></label>
+                <label>{t($locale, 'remote.base_url')}<input type="url" value={baseURL} oninput={event => changeAddress(event.currentTarget.value)} placeholder="https://api.example.com/v1" autocapitalize="none" spellcheck="false" required /></label>
+                <div class="secret-field">
+                    <label for={keyFieldId}>{t($locale, 'remote.api_key_optional')}</label>
                     <div class="secret-input-row">
-                        <input type={showApiKey ? 'text' : 'password'} bind:value={apiKey} autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder={activePreset === 'ollama' ? (isZh ? '本地 Ollama 可留空' : 'Optional for local Ollama') : t($locale, 'remote.api_key_placeholder')} />
-                        <button type="button" class="toggle-secret-btn" onclick={() => (showApiKey = !showApiKey)}>{t($locale, showApiKey ? 'shell.login.hide' : 'shell.login.show')}</button>
+                        <input id={keyFieldId} type={showApiKey ? 'text' : 'password'} bind:value={apiKey}
+                            oninput={() => (keyCleared = false)} autocomplete="new-password" autocapitalize="none" spellcheck="false"
+                            aria-describedby={keyFieldId + '-info'} placeholder={activePreset === 'ollama' ? t($locale, 'remote.ollama_optional') : ''} />
+                        <button type="button" class="toggle-secret-btn" aria-controls={keyFieldId}
+                            onclick={() => (showApiKey = !showApiKey)}>{t($locale, showApiKey ? 'shell.login.hide' : 'shell.login.show')}</button>
                     </div>
-                </label>
-                <div class="step-group-label">3. {isZh ? '选择或输入模型 ID' : 'Choose or Enter Model ID'}</div>
+                    <p id={keyFieldId + '-info'} role="status" class:key-notice={keyCleared}>
+                        {t($locale, keyCleared ? 'remote.key_cleared' : 'remote.api_key_placeholder')}
+                    </p>
+                </div>
+                <div class="step-group-label">3. {t($locale, 'remote.choose_model')}</div>
             {:else}
                 <p class="muted">{endpointName} · {baseURL}</p>
             {/if}
             {#if activeSuggestedModels.length > 0}
-                <div class="suggested-models" role="group" aria-label={isZh ? '常用模型快选' : 'Quick-pick models'}>
-                    <span class="presets-label">{isZh ? '常用模型快选' : 'Popular models'}</span>
+                <div class="suggested-models" role="group" aria-label={t($locale, 'remote.quick_models')}>
+                    <span class="presets-label">{t($locale, 'remote.quick_models')}</span>
                     {#each activeSuggestedModels as m (m)}
                         <button type="button" class="preset-chip" aria-pressed={modelName.trim() === m} onclick={() => (modelName = m)}>{m}</button>
                     {/each}
                 </div>
             {/if}
-            <label>{t($locale, 'remote.model_id')}<input data-model-id bind:value={modelName} autocapitalize="none" spellcheck="false" maxlength="512" placeholder={activePresetHint || (isZh ? '输入服务商提供的模型 ID' : 'Enter model ID from provider')} required /></label>
+            <label>{t($locale, 'remote.model_id')}<input data-model-id bind:value={modelName} autocapitalize="none" spellcheck="false" maxlength="512" placeholder={activePresetHint || t($locale, 'remote.model_id_hint')} required /></label>
             <details class="disclosure" bind:open={advancedOpen}>
                 <summary>{t($locale, 'remote.advanced')}</summary>
                 <div class="advanced-fields">
@@ -208,8 +225,41 @@
             </details>
         </div>
         {#if submitError}<p class="validation-hint" role="alert">{submitError}</p>
-        {:else if validationErrorKey && opened}<p class="validation-hint" role="status">{t($locale, validationErrorKey)}</p>{/if}
+        {:else if visibleError && opened}<p class="validation-hint" role="status">{t($locale, visibleError)}</p>{/if}
         <div class="actions"><button type="button" disabled={saving} onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={saving || !valid}>{t($locale, saving ? 'models.saving' : stageOnly ? 'remote.stage_changes' : 'remote.add_model')}</button></div>
     </form>
 </dialog>
-<style>dialog{overflow:hidden}dialog form{display:flex;flex-direction:column;gap:16px;max-height:calc(100dvh - 96px)}header{display:flex;justify-content:space-between;align-items:center;gap:16px}header h2{margin:0}.close{display:grid;place-items:center;width:44px;min-height:44px;padding:0;border-color:transparent;background:transparent}.close:hover:not(:disabled){border-color:transparent}header,.actions,form>.validation-hint{flex:none}.fields{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;border:0;padding:2px;margin:0;min-inline-size:0}.secret-input-row{display:flex;align-items:center;gap:8px}.secret-input-row input{flex:1;min-width:0}.toggle-secret-btn{flex:none;white-space:nowrap}.validation-hint{margin:0;color:var(--warning);font-size:12.5px;overflow-wrap:anywhere}.setup-steps-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 10px;border-radius:12px;background:var(--choice-bg);border:1px solid var(--border);font-size:12px;color:var(--muted)}.step-pill{display:inline-flex;align-items:center;gap:5px}.step-pill b{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;font-size:11px;background:var(--border);color:var(--muted)}.step-pill.done{color:var(--content);font-weight:550}.step-pill.done b{background:var(--primary-bg);color:var(--on-primary-btn,var(--on-primary))}.step-sep{opacity:.45}.step-group-label{font-size:12px;font-weight:600;color:var(--muted);margin-top:4px}.suggested-models{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.presets{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.presets-label{flex-basis:100%;font-size:12px;color:var(--muted)}.preset-chip{min-height:34px;padding:4px 10px;font-size:12.5px;border-radius:999px;background:var(--choice-bg);border-color:var(--choice-border)}.preset-chip[aria-pressed='true']{background:var(--primary-bg);border-color:var(--primary-border);color:var(--on-primary-btn,var(--on-primary));font-weight:600}.preset-chip[aria-pressed='true']:hover:not(:disabled),.preset-chip[aria-pressed='true']:active:not(:disabled){background:var(--primary-hover-bg);border-color:var(--primary-hover-border);color:var(--on-primary-btn,var(--on-primary))}.advanced-fields{display:grid;gap:12px;padding-top:10px}.uses{display:flex;flex-wrap:wrap;gap:8px 12px;font-size:12px}.uses span{flex-basis:100%;color:var(--muted)}.uses label{display:flex;align-items:center;gap:5px}.uses input{width:auto}.muted{color:var(--muted);overflow-wrap:anywhere}</style>
+<style>
+    dialog { overflow: hidden }
+    dialog form { display: flex; flex-direction: column; gap: 16px; max-height: calc(100dvh - 96px) }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 16px }
+    header h2 { margin: 0 }
+    .close { display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; border-color: transparent; background: transparent }
+    .close:hover:not(:disabled) { border-color: transparent }
+    header,.actions,form>.validation-hint { flex: none }
+    .fields { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; padding: 4px; margin: -4px; min-inline-size: 0; overscroll-behavior: contain }
+    .secret-input-row { display: flex; align-items: center; gap: 8px }
+    .secret-input-row input { flex: 1; min-width: 0 }
+    .toggle-secret-btn { flex: none; white-space: nowrap }
+    .validation-hint { margin: 0; color: var(--warning); font-size: 12.5px; overflow-wrap: anywhere }
+    .secret-field { display: grid; gap: 6px; min-width: 0 }
+    .secret-field p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.45 }
+    .secret-field p.key-notice { color: var(--warning) }
+    .step-group-label { font-size: 12px; font-weight: 600; color: var(--muted); margin-top: 4px }
+    .suggested-models, .presets { display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
+    .presets-label { flex-basis: 100%; font-size: 12px; font-weight: 600; color: var(--muted) }
+    .preset-chip { min-height: 34px; padding: 4px 10px; font-size: 12.5px; border-radius: 999px; background: var(--choice-bg); border-color: var(--choice-border); overflow-wrap: anywhere; max-width: 100% }
+    .preset-chip[aria-pressed='true'] { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn,var(--on-primary)); font-weight: 600 }
+    .preset-chip[aria-pressed='true']:hover:not(:disabled),.preset-chip[aria-pressed='true']:active:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn,var(--on-primary)) }
+    .advanced-fields { display: grid; gap: 12px; padding-top: 10px }
+    .uses { display: flex; flex-wrap: wrap; gap: 8px 12px; font-size: 12px }
+    .uses span { flex-basis: 100%; color: var(--muted) }
+    .uses label { display: flex; align-items: center; gap: 5px }
+    .uses input { width: auto }
+    .muted { color: var(--muted); overflow-wrap: anywhere }
+    @media (max-width: 600px) {
+        .preset-chip { min-height: 40px }
+        .actions { flex-wrap: wrap }
+        .actions button { flex: 1 1 auto; white-space: normal }
+    }
+</style>

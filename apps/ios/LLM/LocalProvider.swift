@@ -460,7 +460,7 @@ public final class LocalProvider: LLMClient, LLMAgentCapabilityProviding {
             // Start the timeout task
             group.addTask {
                 try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-                await Logger.shared.log("Operation timed out after \(timeout)s", level: .warn)
+                Logger.shared.log("Operation timed out after \(timeout)s", level: .warn)
                 throw NolaError.timeout
             }
             

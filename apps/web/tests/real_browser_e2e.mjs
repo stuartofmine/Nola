@@ -166,7 +166,9 @@ class CdpClient {
             if (predicate(lastValue)) return lastValue;
             await new Promise((r) => setTimeout(r, intervalMs));
         }
-        return lastValue;
+        // A caller waiting for an action to finish must never continue with the
+        // last, unsatisfied sample. Do not print the page value (it may contain a PIN).
+        throw new Error('Browser condition still unmet after ' + timeoutMs + ' ms');
     }
 
     close() {
@@ -178,7 +180,74 @@ class CdpClient {
     }
 }
 
-test('Real Chrome E2E against live nola web covering all pages and features', async (t) => {
+// Keep the host, CLI settings, credentials, and workspace private to one test.
+function isolatedHostEnv(home) {
+    return {
+        HOME: home,
+        PATH: process.env.PATH,
+        TMPDIR: home,
+        LANG: 'en_US.UTF-8',
+        XDG_CONFIG_HOME: path.join(home, '.config'),
+        XDG_CACHE_HOME: path.join(home, '.cache'),
+        XDG_DATA_HOME: path.join(home, '.local/share'),
+        XDG_STATE_HOME: path.join(home, '.local/state'),
+        OPENCODE_DISABLE_AUTOUPDATE: 'true',
+        OPENCODE_DISABLE_MODELS_FETCH: 'true',
+        OPENCODE_DISABLE_DEFAULT_PLUGINS: 'true',
+    };
+}
+
+async function screenshot(cdp, name) {
+    const evidence = process.env.NOLA_E2E_EVIDENCE_DIR;
+    if (!evidence) return;
+    const folder = path.join(evidence, 'web');
+    fs.mkdirSync(folder, { recursive: true });
+    // Capture finite dialog/theme transitions at rest, even on a fast host.
+    await cdp.evalJson(`(async () => {
+        await document.fonts.ready;
+        await new Promise(requestAnimationFrame);
+        const transitions = document.getAnimations().filter(a => a.playState === 'running' &&
+            a.effect?.getComputedTiming().endTime <= 500);
+        if (transitions.length) await Promise.race([
+            Promise.allSettled(transitions.map(a => a.finished)),
+            new Promise(resolve => setTimeout(resolve, 550)),
+        ]);
+        await new Promise(requestAnimationFrame);
+        return true;
+    })()`);
+    const image = await cdp.send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(folder, name + '.png'), Buffer.from(image.data, 'base64'));
+}
+
+function pageActions(cdp) {
+    const query = selector => 'document.querySelector(' + JSON.stringify(selector) + ')';
+    const ready = async (expr, timeout = 8000) => {
+        const present = await cdp.waitFor('Boolean(' + expr + ')', Boolean, timeout, 80);
+        assert.ok(present, 'Timed out waiting for ' + expr);
+    };
+    const click = async selector => {
+        const el = query(selector);
+        await ready(el + ' && !' + el + '.disabled');
+        await cdp.evalJson(el + '.click();true');
+    };
+    const fill = async (selector, value) => {
+        const el = query(selector);
+        await ready(el + ' && !' + el + '.disabled');
+        await cdp.evalJson(el + '.focus();' + el + '.select();true');
+        await cdp.send('Input.insertText', { text: value });
+        await ready(el + '.value === ' + JSON.stringify(value));
+    };
+    const viewport = (width, height, mobile = false) => cdp.send(
+        'Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile },
+    );
+    const appearance = theme => cdp.evalJson('document.documentElement.dataset.appearance=' + JSON.stringify(theme));
+    const escape = () => cdp.send('Input.dispatchKeyEvent', {
+        type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27,
+    });
+    return { query, ready, click, fill, viewport, appearance, escape };
+}
+
+async function withRealNolaChrome(t, run) {
     if (!fs.existsSync(CHROME_BIN)) {
         t.skip('Google Chrome not installed');
         return;
@@ -201,7 +270,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         ['web', '--host', '127.0.0.1', '--port', String(webPort), '--web-root', path.join(REPO_ROOT, 'apps/web')],
         {
             env: {
-                ...process.env,
+                ...isolatedHostEnv(tmpDir),
                 NOLA_DB_PATH: dbPath,
                 NOLA_PROJECT_ROOT: wsDir,
                 NOLA_CLI_PROJECT_ROOT: wsDir,
@@ -234,6 +303,1203 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
 
         cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
 
+        await run({ cdp, baseUrl, pageTarget, tmpDir, wsDir });
+        // =========================================================================
+        // No uncaught Runtime.exceptionThrown or HTTP 5xx across the session
+        // =========================================================================
+        assert.deepEqual(cdp.exceptions, [], `Uncaught runtime exceptions in Chrome: ${cdp.exceptions.join('; ')}`);
+        assert.deepEqual(cdp.http5xx, [], `HTTP 5xx responses observed in Chrome: ${cdp.http5xx.join('; ')}`);
+    } finally {
+        if (cdp) cdp.close();
+        nolaProc.kill('SIGKILL');
+        chromeProc.kill('SIGKILL');
+        try {
+            fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        } catch {
+            // Chrome helper processes may still be flushing profile files briefly after SIGKILL.
+        }
+    }
+}
+
+// Generate a complete, selectable single-page PDF with a real cross-reference table.
+function inspectionPdf() {
+    const content = 'BT /F1 24 Tf 32 382 Td (Nola review 2401) Tj ET\n0.2 0.5 0.8 rg 32 344 232 8 re f\n';
+    const objects = [
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 440] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+        '<< /Length ' + content.length + ' >>\nstream\n' + content + 'endstream',
+    ];
+    let file = '%PDF-1.4\n';
+    const offsets = [];
+    for (const [index, body] of objects.entries()) {
+        offsets.push(file.length);
+        file += (index + 1) + ' 0 obj\n' + body + '\nendobj\n';
+    }
+    const start = file.length;
+    file += 'xref\n0 6\n0000000000 65535 f \n';
+    for (const offset of offsets) file += String(offset).padStart(10, '0') + ' 00000 n \n';
+    file += 'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n' + start + '\n%%EOF\n';
+    return Buffer.from(file, 'ascii');
+}
+
+test('Real Chrome E2E for directory preferences, archive changes and workspace order', async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl, tmpDir }) => {
+        const { query, ready, click, viewport, appearance } = pageActions(cdp);
+        await viewport(1380, 935);
+        const headers = { 'Content-Type': 'application/json', Origin: baseUrl };
+        const route = '/api/settings/conversations';
+        const current = async () => (await fetch(baseUrl + route)).json();
+        const save = async data => {
+            const result = await fetch(baseUrl + route, { method: 'PATCH', headers, body: JSON.stringify(data) });
+            assert.equal(result.status, 200);
+        };
+        const sql = value => "'" + String(value).replaceAll("'", "''") + "'";
+        const paths = [path.join(tmpDir, '甲'), path.join(tmpDir, '乙')];
+        for (const [i, root] of paths.entries()) {
+            fs.mkdirSync(root);
+            const creation = await fetch(baseUrl + '/api/chat/conversations', {
+                method: 'POST', headers, body: JSON.stringify({ title: i ? '同步测试' : '改名后仍按最后输入归档' }),
+            });
+            assert.equal(creation.ok, true);
+            const { conversationId } = await creation.json();
+            const created = Date.now() - (i ? 0 : 9) * 86400000;
+            execFileSync('sqlite3', ['-bail', path.join(tmpDir, 'e2e.db')], {
+                input: '.timeout 5000\nUPDATE sessions SET created_at_ms=' + created +
+                    ', workspace_root=' + sql(root) + ' WHERE id=' + sql(conversationId) + ';\n',
+            });
+        }
+        await save({ autoArchiveDays: 11, groupByWorkspace: true, workspaceOrder: [paths[1], '', paths[0]] });
+        await cdp.navigate(baseUrl + '/?new=1');
+        await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans')");
+        await cdp.navigate(baseUrl + '/settings?section=general');
+        const archive = query('[data-testid="settings-archive-days"]');
+        const grouped = '[data-testid="settings-group-workspace"]';
+        const group = path => query('.workspace-group-header[title="' + path + '"]');
+        const archived = query('.archived-group-header');
+        await ready(archive + '?.value === "11"');
+        await ready(group(paths[0]) + ' && ' + group(paths[1]));
+        const order = () => cdp.evalJson("Array.from(document.querySelectorAll('.workspace-group-flip .group-name'), e => e.innerText)");
+        assert.deepEqual((await order()).filter(n => ['甲', '乙'].includes(n)), ['乙', '甲']);
+        const choose = days => cdp.evalJson(archive + '.value="' + days + '";' +
+            archive + '.dispatchEvent(new Event("change", { bubbles: true }))');
+        await choose(7);
+        await ready('!' + group(paths[0]) + ' && ' + archived);
+        await click('.archived-group-header');
+        await ready("document.body.innerText.includes('改名后仍按最后输入归档')");
+        await choose(0);
+        await ready(group(paths[0]) + ' && !' + archived);
+        await click(grouped);
+        await ready('!' + group(paths[1]));
+        await click(grouped);
+        await ready(group(paths[1]) + ' && ' + group(paths[0]));
+        for (const theme of ['light', 'dark']) {
+            await appearance(theme);
+            await screenshot(cdp, 'settings-directory-' + theme);
+        }
+        const stored = await current();
+        assert.equal(stored.autoArchiveDays, 0);
+        assert.equal(stored.groupByWorkspace, true);
+        assert.deepEqual(stored.workspaceOrder, [paths[1], '', paths[0]]);
+        const savedOrder = async expected => {
+            const confirmed = await cdp.waitFor(
+                "fetch('/api/settings/conversations').then(r => r.json()).then(data => data.workspaceOrder)",
+                values => Array.isArray(values) && JSON.stringify(values) === JSON.stringify(expected),
+            );
+            assert.deepEqual(confirmed, expected);
+        };
+        const original = [paths[1], '', paths[0]], moved = [paths[0], '', paths[1]];
+        const titleOrder = async labels => assert.deepEqual((await order()).filter(n => ['甲', '乙'].includes(n)), labels);
+        const focus = i => cdp.evalJson(group(paths[i]) + '.focus();true');
+        const press = async key => {
+            await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', modifiers: 1, code: key, key });
+            await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', modifiers: 1, code: key, key });
+        };
+        await focus(1);
+        await press('ArrowDown');
+        await savedOrder(moved);
+        await titleOrder(['甲', '乙']);
+        await focus(1);
+        for (const theme of ['light', 'dark']) {
+            await appearance(theme);
+            await screenshot(cdp, 'settings-workspace-' + theme);
+        }
+
+        // Real browser drag from the lower workspace into the upper half of the first.
+        const point = i => cdp.evalJson('(() => { const rect = ' + group(paths[i]) +
+            '.getBoundingClientRect(); return { x: rect.left + 18, y: rect.top + rect.height/2 }; })()');
+        const from = await point(1), to = await point(0);
+        const mouse = (type, point, down) => cdp.send('Input.dispatchMouseEvent', {
+            type, ...point, button: 'left', buttons: down ? 1 : 0, clickCount: 1,
+        });
+        await mouse('mouseMoved', from, false);
+        await mouse('mousePressed', from, true);
+        await mouse('mouseMoved', { ...from, x: from.x + 12 }, true);
+        await mouse('mouseMoved', { ...to, y: to.y + 5 }, true);
+        await mouse('mouseMoved', to, true);
+        await mouse('mouseReleased', to, false);
+        await savedOrder(original);
+        await titleOrder(['乙', '甲']);
+        await cdp.navigate(baseUrl + '/settings?section=general');
+        await ready(group(paths[0]) + ' && ' + group(paths[1]));
+        await titleOrder(['乙', '甲']);
+
+        // Exercise a real failed write to the disposable test database.
+        const db = path.join(tmpDir, 'e2e.db');
+        execFileSync('sqlite3', ['-bail', db], {
+            input: ".timeout 5000\nUPDATE kv SET value_json=json_set(value_json,'$.revision',9223372036854775807) " +
+                "WHERE key='product_setting:conversations.workspace_order';\n",
+        });
+        await click('.workspace-group-flip .workspace-moves button:not(.up):enabled');
+        await ready("document.body.innerText.includes('设置未保存')");
+        await titleOrder(['乙', '甲']);
+        await savedOrder(original);
+    });
+});
+
+test('Real Chrome E2E for restored task trees and independent checklists', async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl, tmpDir }) => {
+        const { query, ready, click, viewport, appearance } = pageActions(cdp);
+        await viewport(1380, 935);
+        await cdp.navigate(baseUrl + '/?new=1');
+        await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');localStorage.setItem('nola.appearance','light')");
+        const response = await fetch(baseUrl + '/api/chat/conversations', {
+            method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+            body: JSON.stringify({ title: '多端验收' }),
+        });
+        assert.ok(response.ok);
+        const { conversationId: id } = await response.json();
+        const db = path.join(tmpDir, 'e2e.db');
+        const sql = s => "'" + String(s).replaceAll("'", "''") + "'";
+        const commit = stmts => execFileSync('sqlite3', ['-bail', db], {
+            input: '.timeout 5000\nBEGIN IMMEDIATE;\n' + stmts.join(';\n') + ';\nCOMMIT;\n', stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        const ts = Date.now();
+        const record = (kind, key, task, at = ts) => "INSERT OR REPLACE INTO module_records(kind,id,json,updated_at_ms) VALUES(" +
+            [sql(kind), sql(key), sql(JSON.stringify(task)), at].join(',') + ')';
+        const checklist = rows => 'INSERT OR REPLACE INTO kv(key,value_json,updated_at_ms) VALUES(' +
+            [sql('todos:' + id), sql(JSON.stringify({ session_id: id, todos: rows })), Date.now()].join(',') + ')';
+        const kinds = ['subagent_task', 'runtime_task', 'durable_task'];
+        const count = 96;
+        const items = Array.from({ length: count }, (_, index) => {
+            const parent = index === 0 ? null : index === 90 ? 'task-91' : index === 91 ? 'task-90' :
+                (index < 8 ? 'task-' + (index - 1) : 'task-0');
+            const title = ['验证桌面端', '核对会话列表', '核对任务进度', '复核按钮状态'][index] ?? '检查 ' + index;
+            return { id: 'task-' + index, parent_session_id: id, parent_task_id: parent, role: 'Reviewer', title,
+                state: index === 0 ? 'running' : 'completed', updated_at_ms: ts - index };
+        });
+        commit([
+            ...items.map((item, index) => record(kinds[index % kinds.length], item.id, item)),
+            record('runtime_task', 'task-2', { ...items[2], state: 'running', title: '过期的任务标题' }, ts - 100),
+            record('durable_task', 'other', { id: 'other', owner_session_id: 'other', session_id: id, title: '其他会话' }),
+            checklist([{ id: 'task-0', title: '准备测试资料', status: 'done' }, { id: 'task-0', title: '整理结果', status: 'pending' }]),
+        ]);
+        await cdp.navigate(baseUrl + '/chat?conversation=' + encodeURIComponent(id));
+        const start = performance.now();
+        await click('[data-testid="inspector-toggle-tasks"]');
+        const nodes = "document.querySelectorAll('.delegation-node')";
+        await ready(nodes + '.length === ' + count);
+        console.log('NOLA_WEB_TASK_TREE count=' + count + ' displayed_ms=' + Math.round(performance.now() - start));
+        await ready("document.querySelectorAll('.task-checklist li').length === 2");
+        assert.equal(await cdp.evalJson("document.querySelector('.delegation-branches').textContent.includes('过期的任务标题')"), false);
+        assert.equal(await cdp.evalJson("document.querySelector('.delegation-branches').textContent.includes('其他会话')"), false);
+        await screenshot(cdp, 'inspector-task-tree-light');
+        await click('.delegation-branch:nth-child(7) .focus-task');
+        await ready(query('.focus-title') + '?.textContent.includes("检查 6")');
+        await appearance('dark');
+        await new Promise(resolve => setTimeout(resolve, 250));
+        await screenshot(cdp, 'inspector-task-tree-dark');
+        commit([record('runtime_task', 'task-0', { ...items[0], state: 'completed', title: '桌面端已核对' }, Date.now()), checklist([])]);
+        await ready("document.querySelector('.delegation-node')?.textContent.includes('桌面端已核对')");
+        await ready("document.querySelectorAll('.task-checklist li').length === 0");
+        assert.equal(await cdp.evalJson(nodes + '.length'), count);
+        assert.equal(await cdp.evalJson(query('.focus-title') + '.textContent.includes("检查 6")'), true);
+    });
+});
+
+test('Real Chrome E2E for localized model setup and provider changes', async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { query, ready, click, fill, viewport, appearance, escape } = pageActions(cdp);
+        const add = '[data-testid="model-new-endpoint"]';
+        const selector = '[data-testid="model-create"][open]';
+        const dialog = query(selector);
+        const field = suffix => selector + ' ' + suffix;
+        const key = field('.secret-input-row input');
+        const model = field('input[data-model-id]');
+        const save = field('.actions .primary');
+        await viewport(1280, 865);
+        await cdp.navigate(baseUrl + '/?new=1');
+        await cdp.evalJson("localStorage.setItem('nola.web.locale','de');localStorage.setItem('nola.appearance','light');true");
+        await cdp.navigate(baseUrl + '/models');
+        await click(add);
+        await ready(dialog + "?.innerText.includes('Endpunkt und API-Schlüssel')");
+        await ready('!' + query(field('.validation-hint')) + ' && ' + query(save) + '.disabled');
+        await screenshot(cdp, 'model-create-de-light');
+        await click(field('[data-provider="ollama"]'));
+        await click(field('.suggested-models .preset-chip'));
+        await ready(query(model) + ".value === 'llama3.2' && !" + query(save) + '.disabled');
+        await fill(key, 'isolated-placeholder');
+        await click(field('.toggle-secret-btn'));
+        await ready(query(key) + ".type === 'text'");
+        await fill(field('input[type="url"]'), 'http://127.0.0.1:8099/v1');
+        await ready(query(key) + ".type === 'password' && " + query(key) + ".value === '' && " + query(field('.key-notice')));
+        await appearance('dark');
+        await viewport(390, 820, true);
+        await ready(dialog + '.scrollWidth <= ' + dialog + '.clientWidth && ' + query(field('.fields')) + '.scrollWidth <= ' + query(field('.fields')) + '.clientWidth');
+        await screenshot(cdp, 'model-create-de-dark');
+        await fill(key, 'isolated-placeholder');
+        await click(field('[data-provider="anthropic"]'));
+        await ready(query(key) + ".value === '' && " + query(field('.key-notice')));
+        await escape();
+        await click('.confirmation .danger');
+        await ready('!' + dialog);
+        await click(add);
+        await ready(dialog + ' && !' + query(field('.key-notice')) + ' && !' + query(key) + '.value && !' + query(model) + '.value');
+        await click(field('[data-provider="ollama"]'));
+        await click(field('.suggested-models .preset-chip'));
+        await click(field('[data-provider="openai"]'));
+        await ready(query(model) + ".value === '' && " + query(save) + '.disabled');
+        await click(field('[data-provider="ollama"]'));
+        await cdp.evalJson(query(model) + '.focus();' + query(model) + '.select();true');
+        await cdp.send('Input.imeSetComposition', { text: '模型', selectionStart: 2, selectionEnd: 2 });
+        await cdp.send('Input.dispatchKeyEvent', {
+            type: 'keyDown', code: 'Enter', key: 'Process', windowsVirtualKeyCode: 229,
+        });
+        await cdp.send('Input.insertText', { text: '模型' });
+        await cdp.send('Input.dispatchKeyEvent', {
+            type: 'keyDown', code: 'Enter', key: 'Enter', windowsVirtualKeyCode: 13, text: '\r',
+        });
+        await ready(dialog + ' && ' + query(model) + ".value === '模型' && !" + query(save) + '.disabled');
+        await fill(model, 'nola-isolated-model');
+        await click(save);
+        await ready('!' + dialog);
+        await cdp.navigate(baseUrl + '/models');
+        await ready("document.body.innerText.includes('nola-isolated-model')");
+        await viewport(1280, 865);
+        const profile = (await (await fetch(baseUrl + '/api/model-profiles')).json()).profiles
+            .find(p => p.modelName === 'nola-isolated-model');
+        assert.ok(profile?.endpoint?.id);
+        const path = '/api/model-endpoints/' + encodeURIComponent(profile.endpoint.id) + '/credential';
+        const status = async () => (await fetch(baseUrl + path)).json();
+        const post = (url, body) => fetch(baseUrl + url, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl }, body: JSON.stringify(body),
+        });
+        const original = await status();
+        assert.equal(original.hasCredential, false);
+        const edit = '[data-testid="model-endpoint-edit"][open]';
+        const openEdit = '[data-testid="model-edit-address"]';
+        const changedURL = 'http://127.0.0.1:8098/v1';
+        const reviewCapabilities = async () => {
+            await click('[data-testid="model-review-capabilities"]');
+            await ready(query('[data-testid="model-confirm-capabilities"]'));
+            await screenshot(cdp, 'model-check-capabilities-de-' + await cdp.evalJson('document.documentElement.dataset.appearance'));
+            await click('[data-testid="model-confirm-capabilities"]');
+            await ready('!' + query('[data-testid="model-preferences"][open]'));
+            await ready('!' + query('[data-testid="model-review-capabilities"]'));
+        };
+        await click(openEdit);
+        await fill(edit + ' input[type="url"]', changedURL);
+        await click(edit + ' .actions .primary');
+        await reviewCapabilities();
+        await ready(query('.sticky-save-actions .primary'));
+        assert.equal(await cdp.evalJson(query('.sticky-save-actions .primary') + '.disabled'), false,
+            await cdp.evalJson("document.querySelector('.notice.error[role=alert]')?.textContent || 'Invalid catalog'"));
+        // The second writer changes just the credential. The catalog draft still
+        // has the same profile revisions, but must not move that credential.
+        const change = await post(path, { ...original, action: 'replace', secret: 'nola-web-e2e-placeholder' });
+        assert.equal(change.status, 200);
+        const current = await status();
+        assert.equal(current.hasCredential, true);
+        assert.equal(current.baseURL, original.baseURL);
+        assert.equal((await post(path, { ...original, action: 'clear' })).status, 409);
+        await click('.sticky-save-actions .primary');
+        await ready(query('.notice.error[role="alert"]') + "?.innerText.includes('Zugangsdaten')");
+        const retained = await status();
+        assert.equal(retained.baseURL, original.baseURL);
+        assert.equal(retained.credentialRevision, current.credentialRevision);
+        assert.equal(retained.hasCredential, true);
+        await click('.sticky-save-actions .danger');
+        await click('.confirmation .danger');
+        await ready('!' + query('.sticky-save-actions'));
+        await click(openEdit);
+        await fill(edit + ' input[type="url"]', changedURL);
+        await ready(query('[data-testid="endpoint-key-bound"]') + ' && ' + query(edit + ' .primary') + '.disabled');
+        await screenshot(cdp, 'model-key-bound-de-light');
+        await appearance('dark');
+        await viewport(390, 832, true);
+        await screenshot(cdp, 'model-key-bound-de-dark');
+        await escape();
+        await click('.confirmation .danger');
+        assert.equal((await post(path, { ...retained, action: 'clear' })).status, 200);
+        await viewport(1280, 865);
+        await click(openEdit);
+        await fill(edit + ' input[type="url"]', changedURL);
+        await click(edit + ' .actions .primary');
+        await reviewCapabilities();
+        await click('.sticky-save-actions .primary');
+        await ready('!' + query('.sticky-save-actions'));
+        const updated = await status();
+        assert.equal(updated.baseURL, changedURL);
+        assert.equal(updated.hasCredential, false);
+
+        await cdp.navigate(baseUrl + '/settings?section=agent');
+        const route = slot => query('[data-route="' + slot + '_model"]');
+        const fast = route('fast');
+        const strong = route('strong');
+        const card = query('[data-testid="subagent-routing-card"]');
+        await ready(fast + '?.disabled === false && ' + fast + '.options.length > 1');
+        assert.doesNotMatch(await cdp.evalJson(card + '.innerText'), /\b(?:models|settings)\.[a-zA-Z]+/);
+        const picked = await cdp.evalJson(fast + '.options[1].value');
+        // A second client selected the strong model after this tab loaded.
+        const savedElsewhere = await post('/api/models/config', { strong_model: picked });
+        assert.equal(savedElsewhere.status, 200);
+        await cdp.evalJson(fast + '.selectedIndex = 1; ' + fast + '.dispatchEvent(new Event("change", {bubbles:true}))');
+        await ready(fast + '.disabled === false && ' + strong + '.value === ' + JSON.stringify(picked));
+        const active = (await (await fetch(baseUrl + '/api/model-profiles')).json()).llm;
+        assert.equal(active.fast_model ?? active.fastModel, picked);
+        assert.equal(active.strong_model ?? active.strongModel, picked);
+        await cdp.evalJson(card + '.scrollIntoView({block:"center"})');
+        for (const theme of ['light', 'dark']) {
+            await appearance(theme);
+            await screenshot(cdp, 'settings-routing-de-' + theme);
+        }
+    });
+});
+
+test('Real Chrome E2E for messaging worker, concurrent approvals and unavailable channels', async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl, wsDir }) => {
+        const { query, ready, click, fill, viewport, appearance } = pageActions(cdp);
+        const request = async (resource, method = 'GET', data) => {
+            const response = await fetch(baseUrl + resource, {
+                method, headers: { Origin: baseUrl, 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+            });
+            assert.ok(response.ok, method + ' ' + resource + ' returned ' + response.status);
+            return response.json();
+        };
+        const path = '/api/messaging-channels';
+        const channel = { connection_id: 'telegram_local', display_name: '产品支持', kind: 'telegram', enabled: false };
+        const item = path + '/' + channel.connection_id;
+        const access = async () => (await request(item + '/access')).config;
+        const service = '/api/messaging-channel-worker';
+        await request(path, 'PUT', channel);
+        await request(item + '/access', 'PUT', { allowed_users: ['10001', '10002'] });
+        await viewport(1190, 940);
+        await cdp.navigate(baseUrl + '/?new=1');
+        await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans')");
+        const page = baseUrl + '/settings?section=messaging';
+        await cdp.navigate(page);
+        const panel = '.im-worker-disclosure';
+        const form = '.im-worker-form';
+        const project = form + ' [name=project_root]';
+        const save = form + ' button[type=submit]';
+        const enable = form + ' input[role=switch]';
+        await click(panel + ' > summary');
+        await ready(query(panel) + '.open && ' + query(enable + ':enabled'));
+        await ready(query(project) + '.checkVisibility() && !' + query(project) + '.closest("[inert]")');
+        await fill(project, wsDir + '/missing');
+        await click(save);
+        await ready(query(form + ' [role=alert]') + '?.textContent.includes("目录")');
+        assert.equal((await request(service)).running, false);
+        await fill(project, wsDir);
+        if (!await cdp.evalJson(query(enable) + '.checked')) await click(enable);
+        await click(save);
+        await ready(query(panel + ' .im-status-pill[data-tone=ok]') + ' && ' + query(enable + ':enabled'));
+        assert.ok(await cdp.evalJson(query(panel) + '.open'));
+        const configured = await request(service);
+        assert.ok(configured.running);
+        assert.equal(fs.realpathSync(configured.project_root), fs.realpathSync(wsDir));
+        for (const theme of ['light', 'dark']) {
+            await appearance(theme);
+            await screenshot(cdp, 'messaging-worker-' + theme);
+        }
+        await click(enable);
+        await click(save);
+        await ready(query(panel + ' .im-status-pill[data-tone=paused]') + ' && ' + query(enable + ':enabled'));
+        assert.equal((await request(service)).running, false);
+        const edit = '.im-channel-actions button:first-child';
+        const dialog = 'dialog[open].im-dialog';
+        const users = dialog + ' input[name=allowed_users]:enabled';
+        const toggle = dialog + ' .im-pairing-toggle input:enabled';
+        const commit = dialog + ' button[type=submit]:enabled';
+        await click(edit);
+        await ready(query(users) + '?.value === "10001, 10002"');
+        await click(toggle);
+        await ready(query(toggle) + ' && !' + query(toggle) + '.checked');
+        assert.equal((await access()).open_dm, true);
+        await click(toggle);
+        await ready(query(toggle) + '?.checked');
+        assert.equal((await access()).open_dm, false);
+        await fill(users, '10002, 10003');
+        await request(item + '/pairing/approve', 'POST', { sender_id: '123456' });
+        await click(commit);
+        await ready(query(dialog + ' [role=alert]') + '?.textContent.includes("合并") && ' + query(users) + '?.value.includes("123456")');
+        assert.deepEqual((await access()).allowed_users, ['10001', '10002', '123456']);
+        assert.equal(await cdp.evalJson(query(users) + '.value'), '10002, 10003, 123456');
+        for (const theme of ['light', 'dark']) {
+            await appearance(theme);
+            await screenshot(cdp, 'messaging-conflict-' + theme);
+        }
+        for (const [width, height, theme] of [[390, 844, 'light'], [844, 390, 'dark']]) {
+            await viewport(width, height);
+            await appearance(theme);
+            await screenshot(cdp, 'messaging-compact-' + theme);
+            const visible = await cdp.evalJson(`(() => {
+                const dialog = document.querySelector('.im-dialog[open]');
+                const button = dialog.querySelector('button[type=submit]').getBoundingClientRect();
+                return [dialog.scrollWidth <= dialog.clientWidth + 1, button.bottom <= innerHeight, button.right <= innerWidth];
+            })()`);
+            assert.deepEqual(visible, [true, true, true]);
+        }
+        await viewport(1190, 940);
+        await click(commit);
+        await ready('!' + query(dialog));
+        assert.deepEqual((await access()).allowed_users, ['10002', '10003', '123456']);
+        await cdp.evalJson("localStorage.setItem('nola.web.locale','en')");
+        await cdp.navigate(page);
+        await ready(query(edit + ':enabled'));
+        await request(item, 'DELETE');
+        await click(edit);
+        await ready(query(dialog + ' .im-access-retry[role=alert]'));
+        assert.equal(await cdp.evalJson('Boolean(' + query(commit) + ')'), false);
+        await request(path, 'PUT', channel);
+        await click(dialog + ' .im-access-retry button');
+        await ready(query(users) + '?.value === ""');
+        const reset = await access();
+        assert.deepEqual(reset.allowed_users, []);
+        assert.equal(reset.open_dm, false);
+        await click(dialog + ' .im-close-btn');
+        await click(panel + ' > summary');
+        await ready(query(project) + '.checkVisibility()');
+        await fill(project, wsDir + '/unsaved');
+        await click('.im-quick-card:first-child');
+        await click('.im-wizard-footer button.primary');
+        await ready(query('.im-wizard-body input[type=password]'));
+        const button = '.im-wizard-footer button[type=submit]';
+        await ready(query(button) + '?.form === ' + query('.im-wizard-body form'));
+        for (const theme of ['light', 'dark']) {
+            await appearance(theme);
+            await screenshot(cdp, 'messaging-wizard-' + theme);
+        }
+        await fill('.im-wizard-body .fields > label:nth-child(2) input', 'not/an/id');
+        await fill('.im-wizard-body input[type=password]', 'only-for-local-form-validation');
+        await click(button);
+        await ready(query('.im-wizard-body [role=alert]') + '?.textContent.includes("connection ID")');
+        assert.equal((await request(path)).channels.length, 1);
+        const identity = '.im-wizard-body .fields > label:nth-child(2) input';
+        await fill(identity, channel.connection_id);
+        await click(button);
+        await ready(query('.im-wizard-body [role=alert]') + '?.textContent.includes("in use")');
+        const beforeSave = await request(path);
+        assert.equal(beforeSave.channels[0].enabled, false);
+        assert.equal(beforeSave.channels[0].has_webhook_secret, false);
+        assert.equal((await request(service)).running, false);
+        await fill(identity, 'onboarding');
+        await click(button);
+        const done = '.im-wizard-body .im-done-hero';
+        await ready(query(done) + '?.textContent.includes("paused")');
+        const afterSave = await request(path);
+        assert.equal(afterSave.channels.length, 2);
+        assert.equal(afterSave.channels.find(c => c.connection_id === 'onboarding').has_webhook_secret, true);
+        assert.equal((await request(service)).running, false);
+        for (const theme of ['light', 'dark']) {
+            await appearance(theme);
+            await screenshot(cdp, 'messaging-paused-' + theme);
+        }
+        await click('.im-wizard-body .im-guide-card button');
+        await ready('!' + query(dialog) + ' && ' + query(panel) + '.open');
+        assert.equal(await cdp.evalJson(query(project) + '.value'), wsDir + '/unsaved');
+        const persisted = await request(service);
+        assert.equal(fs.realpathSync(persisted.project_root), fs.realpathSync(wsDir));
+        await request(path + '/onboarding', 'DELETE');
+    });
+});
+
+test('Real Chrome E2E for workspace review, scoped stashes and linked worktrees', async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl, wsDir }) => {
+        const { query, ready, click, fill, viewport, appearance, escape } = pageActions(cdp);
+        const root = fs.realpathSync(fs.mkdtempSync(path.join(wsDir, '评审 project-')));
+        initRealGitWorkspace(root);
+        const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+        const request = async (url, method = 'GET', data) => {
+            const result = await fetch(baseUrl + url, {
+                method, headers: { Origin: baseUrl, 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+            });
+            assert.equal(result.status, 200, await result.clone().text());
+            return result.json();
+        };
+        const { conversationId: id } = await request('/api/chat/conversations', 'POST', { title: 'Git 工作区' });
+        const session = '/api/chat/conversations/' + id;
+        const setWorkspace = workspace_root => request(session + '/workspace', 'PATCH', { workspace_root });
+        await setWorkspace(root);
+        git('add', 'demo.txt');
+        fs.appendFileSync(path.join(root, 'demo.txt'), 'local changes\n');
+        fs.writeFileSync(path.join(root, '新文件.txt'), 'untracked\n');
+        const prior = git('status', '--short');
+        const index = git('show', ':demo.txt');
+        const calls = suffix => cdp.evalJson("performance.getEntriesByType('resource').filter(e => new URL(e.name).pathname.endsWith(" + JSON.stringify(suffix) + ")).length");
+        const worktrees = session + '/workspace/worktrees';
+        const dialog = 'dialog[open] .confirmation';
+        const description = query(dialog + ' .muted');
+        const apply = dialog + ' .actions button:last-child';
+        await viewport(1390, 920);
+        await cdp.navigate(baseUrl + '/?new=1');
+        await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');localStorage.setItem('nola.appearance','light')");
+        await cdp.navigate(baseUrl + '/chat?conversation=' + encodeURIComponent(id));
+        await click('[data-testid="inspector-toggle-artifacts"]');
+        await ready(query('.wt-disclosure > summary') + ' && ' + query('.inspector-diff-section .diff-file-list') + '?.textContent.includes("新文件.txt")');
+        assert.equal(await calls(worktrees), 0);
+        await click('.wt-disclosure > summary');
+        await ready(query('.wt-item.active .wt-path') + '?.textContent === ' + JSON.stringify(root));
+        assert.equal(await calls(worktrees), 1);
+        assert.equal(await calls('/api/workspace/worktrees'), 0);
+        assert.equal(await cdp.evalJson('!!' + query('.wt-item.active .wt-actions')), false);
+        const create = '.wt-head button[aria-expanded]';
+        await click(create);
+        await fill('.wt-form input[name=branch]', 'review/safe-change');
+        await fill('.wt-form input[name=base_ref]', 'HEAD');
+        await cdp.evalJson(query('.wt-form') + '.scrollIntoView({block:"center"})');
+        for (const theme of ['light', 'dark']) {
+            await appearance(theme);
+            await screenshot(cdp, 'review-inspector-' + theme);
+        }
+        await click('.wt-form button[type=submit]');
+        const linked = '.wt-item:not(.active)';
+        const remove = linked + ' .danger';
+        await ready(query(remove) + ' && ' + query(linked + ' .wt-branch') + '?.textContent === "review/safe-change"');
+        const linkedPath = await cdp.evalJson(query(linked + ' .wt-path') + '.textContent');
+        assert.ok(linkedPath.startsWith(root + path.sep) && fs.existsSync(path.join(linkedPath, '.git')));
+        assert.equal(await calls(worktrees), 2);
+        await click(remove);
+        await ready(description + '?.textContent.includes(' + JSON.stringify(linkedPath) + ')');
+        await escape();
+        await ready('!' + query(dialog));
+        assert.ok(fs.existsSync(linkedPath));
+        assert.equal(await calls(worktrees), 2);
+        const withLinkedTree = git('status', '--short');
+
+        await cdp.navigate(baseUrl + '/workspace-review?conversation=' + encodeURIComponent(id));
+        const bar = '.summary-bar .summary-actions ';
+        const undo = bar + 'button:first-child';
+        const redo = bar + 'button:nth-child(2)';
+        const refresh = bar + 'button:last-child';
+        const notice = query('.status-banner[role=status]');
+        await ready(query(undo) + '?.textContent.includes("搁置更改")');
+        assert.equal(await calls(worktrees), 0);
+        assert.equal(await calls(session + '/workspace-review'), 1);
+        await click(undo);
+        await ready(description + '?.textContent.includes(' + JSON.stringify(root) + ')');
+        await click(apply);
+        await ready(notice + '?.textContent.includes("已搁置")');
+        assert.ok(git('stash', 'list').includes('nola-v2-undo:'));
+        assert.equal(fs.existsSync(path.join(root, '新文件.txt')), false);
+        assert.ok(fs.existsSync(path.join(linkedPath, '.git')));
+        await click(redo);
+        await click(apply);
+        await ready(notice + '?.textContent.includes("已恢复")');
+        assert.equal(git('status', '--short'), withLinkedTree);
+        assert.equal(git('show', ':demo.txt'), index);
+        assert.equal(git('stash', 'list'), '');
+        await click('.summary-drawer-toggles button:nth-child(2)');
+        await ready(query(remove));
+        for (const theme of ['light', 'dark']) {
+            await appearance(theme);
+            await screenshot(cdp, 'review-worktrees-' + theme);
+        }
+        await click(remove);
+        await ready(description + '?.textContent.includes("review/safe-change")');
+        await click(apply);
+        await ready('!' + query(remove) + ' && ' + query('.wt-notice') + '?.textContent.includes("已移除")');
+        assert.equal(fs.existsSync(linkedPath), false);
+        assert.ok(git('branch', '--list', 'review/safe-change').includes('review/safe-change'));
+        assert.equal(await calls(worktrees), 2);
+        await click(redo);
+        await click(apply);
+        await ready(query('.status-banner[role=alert]') + '?.textContent.includes("没有可恢复")');
+        assert.equal(git('status', '--short'), prior);
+
+        // Another window reassigns the conversation while confirmation is open.
+        await click(undo);
+        await ready(description + '?.textContent.includes(' + JSON.stringify(root) + ')');
+        await setWorkspace(wsDir);
+        await click(apply);
+        await ready(query('.status-banner[role=alert]') + '?.textContent.includes("刷新")');
+        assert.equal(git('stash', 'list'), '');
+        assert.equal(git('status', '--short'), prior);
+        assert.match(fs.readFileSync(path.join(wsDir, 'demo.txt'), 'utf8'), /updated in real e2e/);
+        await click(refresh);
+        await ready(query('.workspace-path-text') + '?.textContent === ' + JSON.stringify(fs.realpathSync(wsDir)));
+        await ready(query('.wt-item.active .wt-path') + '?.textContent === ' + JSON.stringify(fs.realpathSync(wsDir)));
+        assert.equal(await calls('/api/workspace/worktrees'), 0);
+    });
+});
+
+test('Real Chrome E2E for large review and exact Git filenames', async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl, wsDir }) => {
+        const { query, ready, click, viewport, appearance } = pageActions(cdp);
+        const git = (...args) => execFileSync('git', args, { cwd: wsDir, stdio: 'ignore' });
+        git('config', 'diff.noprefix', 'true');
+        git('restore', 'demo.txt');
+        const large = '00-large.txt';
+        const paths = ['a/带空格的文件.txt ', 'b/同名.txt', 'c/同名.txt', ' d/b/有\\反斜线\n和\t制表符 ".txt'];
+        const contents = new Map();
+        for (const [i, name] of paths.entries()) {
+            const filename = path.join(wsDir, name);
+            fs.mkdirSync(path.dirname(filename), { recursive: true });
+            fs.writeFileSync(filename, 'original\n');
+            contents.set(name, 'exact line ' + i + '   ');
+        }
+        fs.writeFileSync(path.join(wsDir, large), 'original\n');
+        git('add', '--', large, ...paths);
+        git('commit', '-m', 'Worktree changes');
+        for (const [name, value] of contents) fs.writeFileSync(path.join(wsDir, name), value + '\n');
+        fs.writeFileSync(path.join(wsDir, large), 'start\n' + 'z'.repeat(900) + '\n' + 'x\n'.repeat(30000) + 'end\n');
+        const creation = await fetch(baseUrl + '/api/chat/conversations', {
+            method: 'POST', headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: 'Review large patch' }),
+        });
+        assert.equal(creation.status, 200);
+        const { conversationId } = await creation.json();
+        await viewport(1280, 880);
+        await cdp.navigate(baseUrl + '/?new=1');
+        await cdp.evalJson("localStorage.setItem('nola.web.locale','de')");
+        await cdp.navigate(baseUrl + '/workspace-review?conversation=' + encodeURIComponent(conversationId));
+        const scroll = query('.diff-scroll-body');
+        const pane = query('.diff-code-table');
+        const buttons = '[...document.querySelectorAll(".file-row-name")]';
+        const count = () => cdp.evalJson('document.querySelectorAll(".diff-line").length');
+        await ready(query('.file-row-name[title="00-large.txt"]'));
+        await click('.file-row-name[title="00-large.txt"]');
+        await ready(pane + '?.textContent.includes("start")');
+        const initialCount = await count();
+        assert.ok(initialCount < 500, 'Only render lines near the visible area');
+        assert.deepEqual((await cdp.evalJson(buttons + '.map(el => el.title)')).sort(), [large, ...paths].sort());
+        assert.equal(await cdp.evalJson(pane + '.getAttribute("aria-rowcount")'), '30005');
+        await click('.diff-tool-btn[aria-pressed=false]');
+        await ready(scroll + '.scrollWidth <= ' + scroll + '.clientWidth + 1');
+        await cdp.evalJson(scroll + '.scrollTop=' + scroll + '.scrollHeight');
+        await ready(query('.diff-line[aria-rowindex="30005"] .diff-code') + '?.textContent === "end"');
+        const tailCount = await count();
+        assert.ok(tailCount < 500);
+        t.diagnostic('Review 30,005 rows, initial ' + initialCount + ' mounted, end ' + tailCount + ' mounted.');
+        for (const [name, value] of contents) {
+            await cdp.evalJson(buttons + '.find(el => el.title === ' + JSON.stringify(name) + ').click()');
+            await ready(query('.diff-line[data-kind=add] .diff-code') + '?.textContent === ' + JSON.stringify(value));
+            assert.equal(await cdp.evalJson(scroll + '.scrollTop'), 0);
+        }
+        for (const [width, height, theme] of [[390, 844, 'light'], [844, 390, 'dark']]) {
+            await viewport(width, height);
+            await appearance(theme);
+            await screenshot(cdp, 'review-compact-' + theme);
+            assert.ok(await cdp.evalJson('document.documentElement.scrollWidth <= innerWidth'));
+        }
+    });
+});
+
+test('Real Chrome E2E for localized composer commands, draft ownership and goal prefill', async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { query, ready, click, fill, viewport, appearance, escape } = pageActions(cdp);
+        const post = async (path, data) => {
+            const response = await fetch(baseUrl + path, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl }, body: JSON.stringify(data),
+            });
+            assert.ok(response.ok, path + ' returned ' + response.status);
+            return response.json();
+        };
+        const {conversationId: id} = await post('/api/chat/conversations', {title: '命令与草稿'});
+        const url = baseUrl + '/chat?conversation=' + encodeURIComponent(id);
+        const api = '/api/chat/slash-commands';
+        const execute = (input, locale = 'zh-Hans') => post(api + '/execute', {conversation_id:id, input, locale});
+        const control = async () => (await (await fetch(baseUrl + '/api/chat/conversations/' + id + '/runtime-snapshot')).json()).control;
+        const original = await control();
+        const editor = '#chat-composer';
+        const send = 'button[type="submit"].composer-send-btn';
+        const languages = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru'];
+        const guides = new Set();
+        for (const lang of languages) {
+            const {commands} = await (await fetch(baseUrl + api + '?locale=' + lang)).json();
+            const live = await (await fetch(baseUrl + api + '?running=1&locale=' + lang)).json();
+            assert.deepEqual(live.commands, commands.filter(command => command.allow_mid_run));
+            assert.ok(!live.commands.some(command => command.name === '/clear'));
+            assert.ok(commands.length >= 32 && commands.every(item => item.description && item.usage));
+            guides.add(commands.find(item => item.name === '/guide').description);
+        }
+        assert.equal(guides.size, languages.length);
+        for (const input of ['/stop later', '/compact ignore', '/model gpt invalid', '/model other high extra',
+            '/thinking invalid', '/history -1', '/history 99', '/diff /--staged', '/clear all']) {
+            const result = await execute(input);
+            assert.equal(result.kind, 'error', input);
+            assert.equal(result.ok, false);
+        }
+        const after = await control();
+        assert.equal(original.reasoning_effort, after.reasoning_effort);
+        assert.equal(original.model_override, after.model_override);
+        assert.equal(original.permission_profile, after.permission_profile);
+        assert.equal((await execute('//compact')).prompt, '/compact');
+        const note = '第一点\n    保留缩进和  空格';
+        assert.equal((await execute('/guide ' + note)).prompt, note);
+
+        await viewport(1180, 784);
+        await cdp.navigate(baseUrl + '/?new=1');
+        await cdp.evalJson("localStorage.setItem('nola.web.locale','de')");
+        await cdp.navigate(url);
+        await fill(editor, '/');
+        await ready('document.querySelectorAll(".slash-option").length >= 33');
+        for (const theme of ['light','dark']) {
+            await appearance(theme);
+            await screenshot(cdp, 'composer-commands-de-' + theme);
+        }
+        await fill(editor, '/guide');
+        await ready(query('.slash-option.highlighted .slash-command-desc') + '?.textContent.includes("Schritt")');
+        await escape();
+        await fill(editor, '/thinking high');
+        await click(send);
+        await ready(query('.slash-result-body') + '?.textContent.includes("high")');
+        assert.equal((await control()).reasoning_effort, 'high');
+        await click('.slash-result-close');
+        await fill(editor, '/history 999');
+        await click(send);
+        await ready('document.body.innerText.includes("Verwendung")');
+        assert.equal(await cdp.evalJson(query(editor) + '.value'), '/history 999');
+        await fill(editor, '/goal ' + note);
+        await click(send);
+        await ready(query('[data-testid="goal-title"]') + '?.value === "第一点"');
+        assert.equal(await cdp.evalJson(query('[data-testid="goal-objective"]') + '.value'), note);
+        await ready(query(editor) + '.value === ""');
+        await fill(editor, '/goal Unveröffentlichter Entwurf');
+        await click(send);
+        await ready('!' + query(send) + '.disabled');
+        assert.equal(await cdp.evalJson(query('[data-testid="goal-objective"]') + '.value'), note);
+        assert.equal(await cdp.evalJson(query(editor) + '.value'), '/goal Unveröffentlichter Entwurf');
+        await screenshot(cdp, 'composer-goal-prefill-de-dark');
+    });
+});
+
+test('Real Chrome E2E for goal controls, concurrent edits and scheduling', async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { query, ready, click, fill, viewport, appearance, escape } = pageActions(cdp);
+        const post = async (url, body) => {
+            const res = await fetch(baseUrl + url, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+                body: JSON.stringify(body),
+            });
+            assert.ok(res.ok, 'POST ' + url + ' failed: ' + res.status);
+            return res.json();
+        };
+        const { conversationId: id } = await post('/api/chat/conversations', { title: '版本发布计划' });
+        const path = '/api/chat/conversations/' + encodeURIComponent(id) + '/goal';
+        const get = async () => (await fetch(baseUrl + path)).json();
+        const button = action => '[data-testid="goal-' + action + '"]';
+        const card = query('[data-testid="inspector-goal"]');
+        const status = key => ready(card + '?.dataset.status === ' + JSON.stringify(key));
+        await viewport(1286, 852);
+        await cdp.navigate(baseUrl + '/?new=1');
+        await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');localStorage.setItem('nola.appearance','light')");
+        await cdp.navigate(baseUrl + '/chat?conversation=' + encodeURIComponent(id));
+        await click('[data-testid="inspector-toggle-tasks"]');
+        await click(button('edit'));
+        await fill(button('title'), '发布准备');
+        await fill(button('objective'), '核对各平台变更并整理发布说明');
+        await fill(button('constraints'), '仅查看本机资料\n保留未完成的草稿');
+        await click(button('confirm'));
+        await status('pending');
+        await click(button('pause'));
+        await status('paused');
+        const paused = await get();
+        assert.equal(paused.goalProjection.can_resume, true);
+        assert.deepEqual(paused.goalProjection.active.constraints, ['仅查看本机资料', '保留未完成的草稿']);
+        await screenshot(cdp, 'inspector-goal-light');
+        await click(button('edit'));
+        await fill(button('title'), '我的未保存修改');
+        const other = await post(path, { title: '另一个窗口的修改', expectedRevision: paused.goalProjection.revision });
+        await click(button('confirm'));
+        await ready(card + '?.querySelector("[role=alert]")?.textContent.length');
+        assert.equal(await cdp.evalJson(query(button('title')) + '.value'), '我的未保存修改');
+        assert.equal((await get()).goal.title, other.goal.title);
+        await escape();
+        await ready('!' + query(button('title')) + ' && ' + card + '?.textContent.includes("另一个窗口的修改")');
+        await click(button('schedule'));
+        await ready(query(button('time')) + '?.value.length');
+        const future = await cdp.evalJson('new Date(' + query(button('time')) + '.value).getTime()');
+        assert.ok(future > Date.now());
+        await appearance('dark');
+        await new Promise(resolve => setTimeout(resolve, 280));
+        await screenshot(cdp, 'inspector-goal-schedule-dark');
+        await click(button('confirm'));
+        await status('scheduled');
+        assert.equal((await get()).goalProjection.active.next_wake_at_epoch_ms, future);
+        await screenshot(cdp, 'inspector-goal-dark');
+        await viewport(390, 800, true);
+        await new Promise(resolve => setTimeout(resolve, 300));
+        if (!(await cdp.evalJson('Boolean(' + card + '?.offsetWidth)'))) {
+            await click('[data-testid="inspector-toggle-tasks"]');
+        }
+        await status('scheduled');
+        assert.equal(await cdp.evalJson(card + '.scrollWidth <= ' + card + '.clientWidth + 1'), true);
+        await screenshot(cdp, 'inspector-goal-mobile-dark');
+        await click(button('cancel'));
+        await click(button('confirm'));
+        await status('cancelled');
+        await appearance('light');
+        await new Promise(resolve => setTimeout(resolve, 260));
+        await screenshot(cdp, 'inspector-goal-mobile-light');
+        await click(button('clear'));
+        assert.ok((await get()).goal, 'Clear must require confirmation');
+        await click(button('confirm'));
+        await status('idle');
+        assert.equal((await get()).goal, null);
+    });
+});
+
+test('Real Chrome E2E for conversation files, scoped previews and inspector navigation', async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { query, ready, click, viewport, appearance, escape } = pageActions(cdp);
+        await viewport(1380, 882);
+        await cdp.navigate(baseUrl + '/?new=1');
+        await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');localStorage.setItem('nola.appearance','light')");
+        const post = async (url, body) => {
+            const res = await fetch(baseUrl + url, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+                body: JSON.stringify(body),
+            });
+            assert.ok(res.ok, 'POST ' + url + ' failed: ' + res.status);
+            return res.json();
+        };
+        const newConversation = title => post('/api/chat/conversations', { title });
+        const { conversationId: id } = await newConversation('产物与审阅');
+        const { conversationId: other } = await newConversation('独立会话');
+        assert.ok(id && other && id !== other);
+        const resources = '/api/chat/conversations/' + encodeURIComponent(id) + '/resources';
+        const pdf = inspectionPdf();
+        const filenames = ['交付清单.pdf', '交付清单.pdf', '图标.png'];
+        const upload = (resourceId, index, data) => post(resources, {
+            resourceId, displayName: filenames[index], mimeType: index === 2 ? 'image/png' : 'application/pdf',
+            dataBase64: data.toString('base64'),
+        });
+        const first = await upload('review (1)!', 0, pdf);
+        const second = await upload('审阅:02', 1, pdf);
+        const picture = await upload('png-1', 2, fs.readFileSync(path.join(REPO_ROOT, 'apps/web/app/static/nola-icon.png')));
+        assert.notEqual(first.previewUrl, second.previewUrl);
+        assert.deepEqual(Buffer.from(await (await fetch(baseUrl + second.previewUrl)).arrayBuffer()), pdf);
+        await cdp.navigate(baseUrl + '/chat?conversation=' + encodeURIComponent(id));
+        const show = '[data-testid="inspector-toggle-artifacts"]';
+        const files = '.artifacts-panel .art-card';
+        const fileCount = 'document.querySelectorAll(' + JSON.stringify(files) + ').length';
+        const calls = suffix => cdp.evalJson("performance.getEntriesByType('resource').filter(e => new URL(e.name).pathname.endsWith(" + JSON.stringify(suffix) + ")).length");
+        await click(show);
+        await ready(fileCount + ' === 3');
+        await ready(query('.art-thumb') + '?.naturalWidth > 0');
+        assert.equal(await calls('/resources'), 0);
+        assert.equal(await calls('/artifacts'), 1);
+        const downloadPaths = await cdp.evalJson("[...document.querySelectorAll('.art-card a[download]')].map(link => link.pathname)");
+        assert.deepEqual(downloadPaths.sort(), [first.previewUrl, second.previewUrl, picture.previewUrl].sort());
+        assert.equal(await cdp.evalJson("document.querySelectorAll('.art-index').length"), 2);
+        await screenshot(cdp, 'inspector-files-light');
+        const openPdf = '.art-card:has(a[href="' + second.previewUrl + '"]) .art-open';
+        await cdp.evalJson(query(openPdf) + '.focus();true');
+        await click(openPdf);
+        await ready(query('.inspector-pdf-frame') + '?.getAttribute("src") === ' + JSON.stringify(second.previewUrl));
+        await new Promise(resolve => setTimeout(resolve, 780));
+        await screenshot(cdp, 'inspector-pdf-light');
+        await escape();
+        await ready('document.activeElement === ' + query(openPdf));
+        await appearance('dark');
+        await new Promise(resolve => setTimeout(resolve, 300));
+        await screenshot(cdp, 'inspector-files-dark');
+        await click('.art-thumb-btn');
+        await ready(query('.inspector-image-full') + '?.naturalWidth > 0');
+        await screenshot(cdp, 'inspector-image-dark');
+        await click('.preview-header-title button');
+        await ready(fileCount + ' === 3 && !document.querySelector(".inspector-image-full")');
+        assert.equal(await calls('/artifacts'), 1, 'Preview navigation must not remount or refetch the artifact list');
+        await click('[data-testid="inspector-toggle-context"]');
+        await ready('!document.querySelector(".art-card")?.offsetWidth');
+        const mobile = async () => {
+            await viewport(390, 844, true);
+            await click('.topbar-more summary');
+            await click(show);
+            await ready('document.querySelector(".art-card")?.offsetWidth');
+            await new Promise(resolve => setTimeout(resolve, 360));
+            const overflow = await cdp.evalJson(`
+                [...document.querySelectorAll('html,.artifacts-panel,.art-card,.art-actions,.inspector-body')]
+                    .filter(el => el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1).map(el => el.className)
+            `);
+            assert.deepEqual(overflow, []);
+            await screenshot(cdp, 'inspector-mobile-dark');
+            await appearance('light');
+            await new Promise(resolve => setTimeout(resolve, 280));
+            await screenshot(cdp, 'inspector-mobile-light');
+        };
+        await mobile();
+        await viewport(1380, 882);
+        await cdp.navigate(baseUrl + '/chat?conversation=' + encodeURIComponent(other));
+        await click(show);
+        await ready(query('.artifacts-panel .art-group .art-muted') + '?.textContent.length');
+        assert.equal(await cdp.evalJson(fileCount), 0);
+    });
+});
+
+test('Real Chrome E2E for Bot avatars, identity, concurrent memory edits and compact navigation', async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl, tmpDir }) => {
+        const { query, ready, click, fill, viewport, appearance, escape } = pageActions(cdp);
+        await viewport(1240, 884);
+        await cdp.navigate(baseUrl + '/bots');
+        await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');localStorage.setItem('nola.appearance','light')");
+        await cdp.reload();
+        const snap = async name => {
+            await new Promise(resolve => setTimeout(resolve, 330));
+            const overflow = await cdp.evalJson(`
+                [...document.querySelectorAll('html,.bot-mgr,.bot-tabs,.bot-form,.bot-form-row,.bot-detail,.bot-sidebar,.bot-header,.bot-doc-toolbar')]
+                    .filter(el => el.scrollWidth - el.clientWidth > 1).map(el => el.className || el.tagName)
+            `);
+            assert.deepEqual(overflow, [], 'Unexpected horizontal scrolling at ' + name);
+            await screenshot(cdp, 'bots-' + name);
+        };
+        const choose = async file => {
+            const doc = await cdp.send('DOM.getDocument');
+            const { nodeId } = await cdp.send('DOM.querySelector', {
+                nodeId: doc.root.nodeId, selector: '.bot-form input[type="file"]',
+            });
+            await cdp.send('DOM.setFileInputFiles', { nodeId, files: [file] });
+        };
+        await click('.bot-header-actions .primary');
+        const name = '.bot-form input[required]';
+        await fill(name, '远程验收 QA');
+        await fill('.bot-form input[maxlength="240"]', '核对跨端回执并保留失败信息。');
+        const bad = path.join(tmpDir, 'broken.png');
+        fs.writeFileSync(bad, 'incomplete file');
+        await choose(bad);
+        await ready("document.querySelector('.bot-error')?.textContent.length");
+        const icon = path.join(REPO_ROOT, 'apps/web/app/static/nola-icon.png');
+        await choose(icon);
+        await ready('document.querySelector(".bot-crop-modal[open]")');
+        await escape();
+        await ready('!document.querySelector(".bot-crop-modal[open]")');
+        await choose(icon);
+        await ready('document.querySelector(".bot-crop-modal[open]")');
+        await snap('crop');
+        await click('.bot-crop-actions .primary');
+        await ready('document.querySelector(".bot-detail-head img")?.src?.startsWith("data:image/jpeg")');
+        await click('.bot-form-actions button[type="submit"]');
+        await ready('document.querySelector(".bot-tabs")');
+        await appearance('light');
+        await snap('light');
+        const tab = i => click('.bot-tab:nth-child(' + i + ')');
+        const area = '.bot-md-area';
+        const draft = '内存编辑中的长期笔记';
+        await tab(2);
+        await fill(area, '新的角色约定');
+        await tab(4);
+        await fill(area, draft);
+        await tab(1);
+        await fill(name, '验收伙伴');
+        await click('.bot-form-actions button[type="submit"]');
+        await ready("document.querySelector('.bot-item-title-row')?.textContent.includes('验收伙伴')");
+        assert.equal(await cdp.evalJson("document.querySelectorAll('.tab-dirty-dot').length"), 2);
+        await tab(2);
+        await click('.bot-doc-actions .primary');
+        await ready("document.querySelectorAll('.tab-dirty-dot').length === 1");
+        await tab(4);
+        await ready(query(area) + '.value === ' + JSON.stringify(draft));
+
+        const pathForBot = await cdp.evalJson(`(async () => {
+            const { bots } = await (await fetch('/api/bots')).json();
+            return '/api/bots/' + encodeURIComponent(bots.find(b => b.name === '验收伙伴').id);
+        })()`);
+        const read = () => cdp.evalJson('fetch(' + JSON.stringify(pathForBot) + ').then(r => r.json())');
+        const put = (suffix, body) => cdp.evalJson(
+            '(' + (async (url, payload) => {
+                const token = document.cookie.match(/nola_web_csrf=([^;]+)/)?.[1];
+                const response = await fetch(url, {
+                    method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Nola-CSRF': token },
+                    body: JSON.stringify(payload),
+                });
+                return response.status;
+            }).toString() + ')(' + JSON.stringify(pathForBot + suffix) + ',' + JSON.stringify(body) + ')',
+        );
+        assert.equal(await put('/docs/memory.md', { content: '最新记录' }), 200);
+        await click('.bot-doc-actions .primary');
+        await ready("document.querySelector('.bot-error')?.textContent?.includes('已在别处修改')");
+        assert.equal(await cdp.evalJson(query(area) + '.value'), draft);
+        await click('.bot-header-actions .primary');
+        await click('dialog[open] .confirmation .actions button:first-child');
+        await ready(query(area) + '.value === ' + JSON.stringify(draft));
+        await appearance('dark');
+        await ready("document.querySelector('.bot-conflict pre')?.textContent === '最新记录'");
+        await snap('conflict-dark');
+        await viewport(390, 844, true);
+        await snap('conflict-narrow');
+        await tab(1);
+        await snap('overview-narrow');
+        assert.ok(await cdp.evalJson(
+            "[...document.querySelectorAll('.bot-swatch')].every(el => el.clientHeight >= 44 && el.clientWidth >= 44)",
+        ));
+        const before = await read();
+        assert.equal(before.docs.soul_md, '新的角色约定');
+        assert.equal(before.docs.memory_md, '最新记录');
+        assert.ok(before.bot.avatar_image.startsWith('data:image/jpeg'));
+        await tab(4);
+        await click('.bot-conflict .primary');
+        await ready(query(area) + '.value === ' + JSON.stringify(draft));
+        await fill(area, '最新记录 + ' + draft);
+        await click('.bot-doc-actions .primary');
+        await ready("document.querySelectorAll('.tab-dirty-dot').length === 0");
+        const after = await read();
+        assert.equal(after.docs.memory_md, '最新记录 + ' + draft);
+        assert.equal(after.docs.agents_md, before.docs.agents_md);
+        // The route owner wins even if an outdated form carries a different ID.
+        assert.equal(await put('', { id: 'unrelated', name: '验收伙伴', enabled: false }), 200);
+        assert.equal((await read()).bot.enabled, false);
+        await tab(1);
+        await fill(name, '另一台设备的草稿');
+        await click('.bot-form-actions button[type="submit"]');
+        await ready("document.querySelector('.bot-error')?.textContent?.includes('Bot 设置已更改')");
+        assert.equal(await cdp.evalJson(query(name) + '.value'), '另一台设备的草稿');
+        assert.equal((await read()).bot.enabled, false);
+        await cdp.evalJson("localStorage.setItem('nola.web.locale','de')");
+        await cdp.reload();
+        await ready('document.querySelector(".bot-tabs")');
+        await click('.bot-advanced-summary');
+        await cdp.evalJson("document.querySelector('.bot-advanced').scrollIntoView()");
+        await snap('de-narrow');
+        await click('.bot-form-actions .danger');
+        await click('dialog[open] .confirmation .actions button:last-child');
+        await ready("!document.querySelector('.bot-tabs')");
+        assert.equal(await cdp.evalJson("fetch('/api/bots').then(r => r.json()).then(x => x.bots.length)"), 0);
+    });
+});
+
+test('Real Chrome E2E for worker checks, offline recovery, and hidden-tab polling', async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl, pageTarget }) => {
+        const { click, ready, viewport, appearance, escape } = pageActions(cdp);
+        await viewport(1150, 855);
+        await cdp.navigate(baseUrl + '/workspace-review?verify=1');
+        const state = () => cdp.evalJson('(' + (() => ({
+            reads: performance.getEntriesByType('resource').filter(e => e.name.endsWith('/api/verify/nodes')).length,
+            hidden: document.hidden,
+            overflow: document.documentElement.scrollWidth - innerWidth,
+        })).toString() + ')()');
+        const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+        const snap = async name => {
+            await wait(330);
+            assert.ok((await state()).overflow <= 1, 'Unexpected horizontal scrolling at ' + name);
+            await screenshot(cdp, name);
+        };
+        const network = offline => cdp.send('Network.emulateNetworkConditions', {
+            offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+        });
+        await ready("document.querySelector('.pair-form') && document.querySelector('.host-state-pill')");
+        await appearance('light');
+        const loaded = await state();
+        assert.equal(loaded.reads, 1, 'The menu and checks panel should share the first request');
+        await snap('verify-desktop');
+        await click('.os-options input[value=windows]');
+        await ready("document.querySelector('.pair-destination')?.textContent.includes('Windows')");
+        await appearance('dark');
+        await snap('verify-windows-dark');
+        await click('.os-options input[value=linux]');
+        await ready("document.querySelector('.pair-destination')?.textContent.includes('Linux')");
+        await appearance('light');
+        await snap('verify-linux-light');
+        await click('.os-options input[value=macos]');
+        const count = "performance.getEntriesByType('resource').filter(e => e.name.endsWith('/api/verify/nodes')).length";
+        assert.equal(await cdp.waitFor(count, n => n > loaded.reads, 5200), loaded.reads + 1);
+        await click('.nodes-trigger');
+        await snap('verify-popover-light');
+        await network(true);
+        await click('.verify-header-actions button:last-child');
+        await ready("document.querySelector('.verify-alert') && !document.querySelector('.host-state-pill')");
+        await snap('verify-lost-light');
+        await appearance('dark');
+        await click('.nodes-trigger');
+        await snap('verify-lost-dark');
+        await network(false);
+        await click('.verify-header-actions button:last-child');
+        await ready("!document.querySelector('.verify-alert') && document.querySelector('.host-state-pill')");
+
+        const extra = await cdp.send('Target.createTarget', { url: 'about:blank', background: false });
+        await cdp.send('Target.activateTarget', { targetId: extra.targetId });
+        await ready('document.hidden');
+        const hidden = await state();
+        await wait(3900);
+        assert.equal((await state()).reads, hidden.reads);
+        await cdp.send('Target.activateTarget', { targetId: pageTarget.id });
+        await cdp.send('Target.closeTarget', { targetId: extra.targetId });
+        assert.equal(await cdp.waitFor(count, n => n > hidden.reads, 2000), hidden.reads + 1);
+        await viewport(390, 844, true);
+        for (const theme of ['light', 'dark']) {
+            await appearance(theme);
+            await snap('verify-mobile-' + theme);
+            await click('.nodes-trigger');
+            await snap('verify-popover-mobile-' + theme);
+            await escape();
+            await ready("!document.querySelector('.nodes-popover') && document.activeElement.classList.contains('nodes-trigger')");
+        }
+        // Exercise a real expiring invitation. Never retain its code in screenshot evidence.
+        await click('.pair-card > .pair-form .v-btn-primary');
+        await ready("document.querySelector('.worker-code') && document.querySelector('.revoke-pair')");
+        await ready("document.querySelector('.worker-pin code')?.textContent.length === 64");
+        await ready("document.querySelector('.code-clock')?.textContent.startsWith('4:')");
+        await click('.os-options input[value=windows]');
+        await ready("!document.querySelector('.worker-code') && document.querySelector('.invite-next')");
+        await click('.os-options input[value=macos]');
+        await ready("document.querySelector('.worker-code')");
+        assert.equal(await cdp.evalJson("fetch('/api/verify/tokens').then(r => r.json()).then(v => v.pairings.length)"), 1);
+        await click('.revoke-pair');
+        await ready("document.querySelector('.pair-access + .pair-note')");
+        await click('.revoke-pair');
+        await ready("!document.querySelector('.worker-code') && !document.querySelector('.revoke-pair')");
+        assert.equal(await cdp.evalJson("fetch('/api/verify/tokens').then(r => r.json()).then(v => v.pairings.length)"), 0);
+        await snap('verify-revoked');
+    });
+});
+
+test('Real Chrome E2E for OpenCode terminal takeover, IME, resize, and stop', async t => {
+    const executable = (process.env.PATH ?? '').split(path.delimiter)
+        .some(dir => fs.existsSync(path.join(dir, 'opencode')));
+    if (!executable) return t.skip('Install OpenCode on PATH to exercise a real interactive PTY');
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { click, ready, viewport, appearance } = pageActions(cdp);
+        await viewport(1260, 865);
+        await cdp.navigate(baseUrl + '/?new=1');
+        const conv = await cdp.evalJson('(' + (async () => {
+            localStorage.setItem('nola.web.locale', 'zh-Hans');
+            const token = document.cookie.match(/nola_web_csrf=([^;]+)/)?.[1];
+            const result = await fetch('/api/chat/conversations', {
+                method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Nola-CSRF': token },
+                body: JSON.stringify({ title: 'Terminal QA', executionBackend: 'opencode' }),
+            });
+            return result.json();
+        }).toString() + ')()');
+        assert.ok(conv.conversationId);
+        await cdp.navigate(baseUrl + '/?conversation=' + encodeURIComponent(conv.conversationId));
+        await click('[data-testid="external-terminal-toggle"]');
+        await ready("document.querySelector('.ext-terminal-empty')?.innerText.includes('终端')");
+        await click('.ext-terminal-empty .primary-btn');
+        await ready("document.querySelector('.ext-terminal-input input')", 15000);
+        await ready("document.querySelector('.ext-terminal-screen')?.textContent?.trim().length > 15", 15000);
+        await cdp.evalJson("document.querySelector('.ext-terminal-input input').focus()");
+        await cdp.send('Input.insertText', { text: '组合输入测试' });
+        assert.ok(await cdp.evalJson('(' + (() => {
+            const input = document.querySelector('.ext-terminal-input input');
+            const event = new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true });
+            return !input.dispatchEvent(event) && input.value === '组合输入测试';
+        }).toString() + ')()'));
+        for (const [width, theme] of [[1260, 'light'], [788, 'dark']]) {
+            await viewport(width, 865);
+            await appearance(theme);
+            await ready("document.querySelector('.ext-terminal-input input')?.clientWidth > 120 && document.body.scrollWidth <= innerWidth + 1");
+            await screenshot(cdp, 'terminal-' + theme);
+        }
+        await click('.ext-terminal-header .danger-btn');
+        await ready("document.querySelector('.ext-terminal-empty')");
+        await click('.ext-terminal-header .icon-close');
+        await ready("!document.querySelector('.ext-terminal-input')");
+    });
+});
+
+test('Real Chrome E2E against live nola web covering all pages and features', async (t) => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl, tmpDir, wsDir }) => {
         // =========================================================================
         // 1. Desktop Fullscreen (1680x1000) Chat (/):
         //    - Composer renders with maxWidth >= 960px
@@ -250,6 +1516,8 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         });
         await cdp.navigate(`${baseUrl}/`);
 
+        await cdp.evalJson("localStorage.setItem('nola.appearance','light');true");
+        await cdp.navigate(baseUrl + '/');
         const chatMetrics = await cdp.waitFor(
             `(() => {
                 const composer = document.querySelector('.composer-wrap');
@@ -503,18 +1771,8 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
 
         // Interactive Popover 1: RuntimePickerPopover in Light mode and Dark mode.
         for (const mode of ['light', 'dark']) {
-            if (mode === 'dark') {
-                await cdp.evalJson(`(() => {
-                    const btn = document.querySelector('.sidebar-top .sidebar-toggle-btn:last-of-type');
-                    if (btn) btn.click();
-                    return document.documentElement.dataset.appearance || '';
-                })()`);
-                await cdp.waitFor(
-                    `document.documentElement.dataset.appearance === 'dark'`,
-                    (v) => v === true,
-                    3000,
-                );
-            }
+            if (mode === 'dark') await pageActions(cdp).click('.sidebar-tools .appearance-toggle');
+            await cdp.waitFor("document.documentElement.dataset.appearance", v => v === mode, 3000);
             const clickedRuntime = await cdp.evalJson(`(() => {
                 const trigger = document.querySelector('.runtime-pill-trigger');
                 if (trigger) trigger.click();
@@ -529,11 +1787,8 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             await cdp.waitFor(`!document.querySelector('.runtime-popover')`, (v) => v === true, 3000);
         }
         // Restore light mode for subsequent checks.
-        await cdp.evalJson(`(() => {
-            const btn = document.querySelector('.sidebar-top .sidebar-toggle-btn:last-of-type');
-            if (btn && document.documentElement.dataset.appearance === 'dark') btn.click();
-            return document.documentElement.dataset.appearance || '';
-        })()`);
+        await pageActions(cdp).click('.sidebar-tools .appearance-toggle');
+        await cdp.waitFor("document.documentElement.dataset.appearance", v => v === 'light', 3000);
 
         // Interactive Popover 2: @Expert picker popup.
         const clickedExpert = await cdp.evalJson(`(() => {
@@ -791,7 +2046,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             await selectSource(mode);
             await cdp.waitFor("!document.querySelector('.pair-output')", Boolean);
             await cdp.evalJson("document.querySelector('.pair-form button').click(); true");
-            await cdp.waitFor(`document.querySelector('.pair-output code')?.textContent.includes('--model-source ${mode} ')`, Boolean);
+            await cdp.waitFor(`document.querySelector('.pair-output code')?.textContent.endsWith('--model-source ${mode}')`, Boolean);
         }
 
         // Use the displayed address and code with a real isolated CLI. Keep the PIN off argv.
@@ -804,16 +2059,116 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             }));
             assert.equal(preview.source, 'host');
             assert.ok(/^[0-9a-f]{64}$/.test(preview.fingerprint));
+            assert.equal(await cdp.evalJson("document.querySelector('.worker-pin code').textContent"), preview.fingerprint);
             assert.ok(!JSON.stringify(preview).includes('nola_wrk_'));
         }
-        await cdp.waitFor("document.querySelectorAll('.revoke-pair').length", n => n === 3);
+        // The listener issues one active code. Switching model sources replaces,
+        // rather than accumulates, unclaimed authorizations.
+        await cdp.waitFor("document.querySelectorAll('.revoke-pair').length", n => n === 1);
         assert.equal(await cdp.evalJson("document.querySelector('.pair-output code').textContent.includes('nola_wrk_')"), false);
         for (let click = 0; click < 2; click++) {
             await cdp.evalJson("document.querySelector('.revoke-pair').click(); true");
         }
-        await cdp.waitFor("document.querySelectorAll('.revoke-pair').length", n => n === 2);
+        await cdp.waitFor("document.querySelectorAll('.revoke-pair').length", n => n === 0);
+        assert.equal(await cdp.evalJson("!!document.querySelector('.worker-code')"), false);
 
         // =========================================================================
+        // A real models-only worker advertises itself, then exits before dispatch.
+        // Queue a read-only review on the isolated clean clone and cancel it without inference.
+        if (process.platform === 'darwin') {
+            const auth = await fetch(baseUrl + '/api/verify/tokens', {
+                method: 'POST', headers: {Origin: baseUrl, 'Content-Type': 'application/json'},
+                body: JSON.stringify({node_id: 'review-mac', os: 'macos', allowed_caps: ['default']}),
+            });
+            assert.equal(auth.status, 200);
+            const {token} = await auth.json();
+            execFileSync(findNolaBin(), ['worker', '--once', '--host', baseUrl, '--tasks', 'models',
+                '--work-dir', path.join(tmpDir, 'review-worker')], {
+                env: {...isolatedHostEnv(tmpDir), NOLA_WORKER_TOKEN: token}, stdio: 'ignore',
+            });
+            await cdp.evalJson("document.querySelector('.verify-header-actions button').click(); true");
+            assert.ok(await cdp.waitFor("document.querySelector('.node-chip')?.textContent.includes('review-mac')", Boolean));
+            await cdp.evalJson("document.querySelector('.task-types button:last-child').click(); true");
+            assert.equal(await cdp.evalJson("!!document.querySelector('.node-chip')"), false);
+            await cdp.evalJson("document.querySelector('.task-types button').click(); true");
+            await cdp.evalJson("document.querySelector('.node-chip').click(); true");
+            await cdp.evalJson("document.querySelector('.node-chip').click(); document.querySelector('.verify-header-actions button:last-child').click(); true");
+            await cdp.waitFor("!document.querySelector('.verify-header-actions button:last-child').disabled", Boolean);
+            assert.equal(await cdp.evalJson("document.querySelector('.node-chip').getAttribute('aria-pressed')"), 'false');
+            await cdp.evalJson("document.querySelector('.node-chip').click(); document.querySelectorAll('.nodes-launch-bar textarea').forEach((el,i) => { el.value=i?'demo.txt':'Review the greeting'; el.dispatchEvent(new Event('input',{bubbles:true})); }); true");
+            assert.ok(await cdp.waitFor("document.querySelector('.verify-retry')?.disabled === false", Boolean));
+            if (process.env.NOLA_E2E_EVIDENCE_DIR) {
+                for (const theme of ['light','dark']) {
+                    await cdp.evalJson("document.documentElement.dataset.appearance='" + theme + "'; document.querySelector('.verify-workbench').scrollIntoView({block:'center'}); true");
+                    await new Promise(resolve => setTimeout(resolve, 300));
+                    const shot = await cdp.send('Page.captureScreenshot', {format:'png'});
+                    fs.writeFileSync(path.join(process.env.NOLA_E2E_EVIDENCE_DIR,'web','dispatch-'+theme+'.png'),Buffer.from(shot.data,'base64'));
+                }
+            }
+            const check = pageActions(cdp);
+            const runNote = await cdp.evalJson("document.querySelector('.run-detail-card .launch-note').getBoundingClientRect().height");
+            assert.ok(runNote > 0 && runNote < 76, 'An empty run should fit its hint without reserving a full card');
+            const dispatchConfirm = 'dialog[open] .confirmation-details';
+            const confirmBody = check.query(dispatchConfirm);
+            await check.click('.verify-retry');
+            for (const detail of [verifyRepo, 'review-mac', 'demo.txt', 'Review the greeting']) {
+                await check.ready(confirmBody + '?.textContent.includes(' + JSON.stringify(detail === verifyRepo ? fs.realpathSync(detail) : detail) + ')');
+            }
+            for (const theme of ['light', 'dark']) {
+                await check.appearance(theme);
+                await screenshot(cdp, 'dispatch-confirm-' + theme);
+            }
+            await check.escape();
+            await check.ready('!' + confirmBody);
+            const configDir = path.join(verifyRepo, '本地配置');
+            fs.mkdirSync(configDir);
+            const untracked = path.join(configDir, '.env.local');
+            fs.writeFileSync(untracked, 'isolated test marker');
+            await check.click('.verify-retry');
+            await check.click('dialog[open] .actions button.primary');
+            await check.ready("document.querySelector('.verify-alert[role=alert]')?.textContent.includes('.env')");
+            assert.equal(await cdp.evalJson("document.querySelector('.task-fields textarea').value"), 'Review the greeting');
+            for (const mode of ['light', 'dark']) {
+                await check.appearance(mode);
+                await screenshot(cdp, 'dispatch-blocked-' + mode);
+            }
+            fs.unlinkSync(untracked);
+            const beforeSend = await (await fetch(baseUrl + '/api/verify/runs?conversation_id=' + encodeURIComponent(activeConversationId))).json();
+            assert.equal(beforeSend.runs[0].jobs.length, 0);
+            await check.click('.verify-retry');
+            await check.click('dialog[open] .actions button.primary');
+            assert.ok(await cdp.waitFor("!!document.querySelector('.run-meta-bar .v-btn-danger-ghost')", Boolean));
+            const queued = await (await fetch(baseUrl + '/api/verify/runs?conversation_id=' + encodeURIComponent(activeConversationId))).json();
+            const job = queued.runs[0].jobs[0];
+            assert.equal(job.mode, 'agent_loop');
+            assert.equal(job.status, 'queued');
+            assert.deepEqual(job.touch_paths, ['demo.txt']);
+            const cancelJob = '.run-meta-bar .v-btn-danger-ghost';
+            await check.click(cancelJob);
+            await check.ready(confirmBody + '?.textContent.includes(' + JSON.stringify(queued.runs[0].run.snapshot_oid) + ')');
+            await screenshot(cdp, 'dispatch-cancel-dark');
+            await check.escape();
+            await check.ready('!' + confirmBody);
+            assert.equal((await (await fetch(baseUrl + '/api/verify/runs?conversation_id=' +
+                encodeURIComponent(activeConversationId))).json()).runs[0].run.phase, 'VERIFYING');
+            await check.click(cancelJob);
+            await check.click('dialog[open] .actions button.danger');
+            assert.ok(await cdp.waitFor("!document.querySelector('.run-meta-bar .v-btn-danger-ghost')", Boolean));
+            const stopped = await (await fetch(baseUrl + '/api/verify/runs?conversation_id=' +
+                encodeURIComponent(activeConversationId))).json();
+            assert.equal(stopped.runs[0].run.phase, 'CANCELLED');
+            assert.equal(stopped.runs[0].jobs[0].status, 'cancelled');
+            const goalField = '.task-fields textarea:first-of-type';
+            await check.fill(goalField, 'New unsent task');
+            await check.click('.reuse-row button');
+            await check.click('dialog[open] .actions button:first-child');
+            assert.equal(await cdp.evalJson(check.query(goalField) + '.value'), 'New unsent task');
+            await check.click('.reuse-row button');
+            await check.click('dialog[open] .actions button.primary');
+            await check.ready(check.query(goalField) + '.value === "Review the greeting"');
+            await check.ready('document.activeElement === ' + check.query(goalField));
+        }
+
         // 3. Desktop Model Center (/models, /models?tab=local, /models?tab=external):
         //    - Remote Connections (/models): .models-content maxWidth >= 1180px
         //    - Local Models (/models?tab=local): llama.cpp runtime setup & variant selector
@@ -1102,12 +2457,29 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             );
             reasoning.value = 'high';
             reasoning.dispatchEvent(new Event('change', { bubbles: true }));
-            autoCompact.value = '85';
-            autoCompact.dispatchEvent(new Event('change', { bubbles: true }));
+            for (const value of ['55', '92', '65', '75']) {
+                autoCompact.value = value;
+                if (autoCompact.value !== value) throw new Error('Missing Core compaction preset ' + value);
+                autoCompact.dispatchEvent(new Event('change', { bubbles: true }));
+            }
             return JSON.parse(localStorage.getItem('nola.web.preferences.v1') || '{}');
         })()`);
         assert.equal(persistedPrefs.defaultReasoningEffort, 'high', 'Default reasoning effort preference must persist to web preferences');
-        assert.equal(persistedPrefs.autoCompactTriggerPercent, 85, 'Auto-compact threshold must persist to web preferences');
+        assert.equal(persistedPrefs.autoCompactTriggerPercent, 75, 'Auto-compact threshold must persist to web preferences');
+        const confirmed = await cdp.waitFor(
+            "fetch('/api/settings/compaction').then(r => r.json()).then(v => v.autoCompactTriggerPercent)",
+            value => value === 75,
+        );
+        assert.equal(confirmed, 75, 'The final selection must be applied by Core');
+        const previousAppearance = await cdp.evalJson('document.documentElement.dataset.appearance');
+        for (const theme of ['light', 'dark']) {
+            await cdp.evalJson('document.documentElement.dataset.appearance=' + JSON.stringify(theme));
+            await screenshot(cdp, 'settings-agent-' + theme);
+        }
+        await cdp.evalJson(previousAppearance ? 'document.documentElement.dataset.appearance=' + JSON.stringify(previousAppearance)
+            : 'delete document.documentElement.dataset.appearance');
+        assert.equal(await cdp.evalJson("JSON.parse(localStorage.getItem('nola.web.preferences.v1')).autoCompactTriggerPercent"), 75);
+
 
         // Switch to Permissions & Data tab and verify all 3 sub-tabs render cleanly.
         await cdp.evalJson(`(() => {
@@ -1668,21 +3040,8 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             );
         }
 
-        // =========================================================================
-        // 9. Zero uncaught Runtime.exceptionThrown & zero HTTP 5xx across session
-        // =========================================================================
-        assert.deepEqual(cdp.exceptions, [], `Uncaught runtime exceptions in Chrome: ${cdp.exceptions.join('; ')}`);
-        assert.deepEqual(cdp.http5xx, [], `HTTP 5xx responses observed in Chrome: ${cdp.http5xx.join('; ')}`);
-    } finally {
-        if (cdp) cdp.close();
-        nolaProc.kill('SIGKILL');
-        chromeProc.kill('SIGKILL');
-        try {
-            fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-        } catch {
-            // Chrome helper processes may still be flushing profile files briefly after SIGKILL.
-        }
-    }
+    });
+
 });
 
 async function startLoopbackOpenAiSseServer(replyText, options = {}) {
@@ -1819,8 +3178,7 @@ test('Real Chrome E2E: populated Core contracts, live SSE chat turn, queue reloa
         ['web', '--host', '127.0.0.1', '--port', String(webPort), '--web-root', path.join(REPO_ROOT, 'apps/web')],
         {
             env: {
-                ...process.env,
-                HOME: tmpDir,
+                ...isolatedHostEnv(tmpDir),
                 NOLA_DB_PATH: dbPath,
                 NOLA_PROJECT_ROOT: wsDir,
                 NOLA_CLI_PROJECT_ROOT: wsDir,
@@ -2426,7 +3784,7 @@ test('Real nola server 0.0.0.0 handshake & mobile pairing API roundtrip E2E', { 
         '--port', '0',
         '--json',
     ], {
-        env: { ...process.env, HOME: homeDir, XDG_CONFIG_HOME: path.join(homeDir, '.config'), XDG_DATA_HOME: path.join(homeDir, '.local/share') },
+        env: isolatedHostEnv(homeDir),
         stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -2579,7 +3937,7 @@ test('Real Chrome E2E: nola-ui streaming, all 7 native primitives, reactive prev
         ['web', '--host', '127.0.0.1', '--port', String(webPort), '--web-root', path.join(REPO_ROOT, 'apps/web')],
         {
             env: {
-                ...process.env,
+                ...isolatedHostEnv(tmpDir),
                 NOLA_DB_PATH: dbPath,
                 NOLA_PROJECT_ROOT: wsDir,
                 NOLA_CLI_PROJECT_ROOT: wsDir,
@@ -2901,7 +4259,7 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
         ['web', '--host', '127.0.0.1', '--port', String(webPort), '--web-root', path.join(REPO_ROOT, 'apps/web')],
         {
             env: {
-                ...process.env,
+                ...isolatedHostEnv(tmpDir),
                 NOLA_DB_PATH: dbPath,
                 NOLA_PROJECT_ROOT: wsDir,
                 NOLA_CLI_PROJECT_ROOT: wsDir,

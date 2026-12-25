@@ -10,13 +10,13 @@ typealias MacUnknownEffectRecoveryDecision = AppleUnknownEffectRecoveryDecision
 typealias MacUnknownEffectRecoveryReply = AppleUnknownEffectRecoveryReply
 
 extension AppleUnknownEffectRecoveryDecision {
-    func validate() throws {
+    nonisolated func validate() throws {
         guard isValid() else { throw MacApplicationServiceError.invalidResponse }
     }
 }
 
 extension AppleUnknownEffectRecoveryReply {
-    func validate(for decision: AppleUnknownEffectRecoveryDecision) throws {
+    nonisolated func validate(for decision: AppleUnknownEffectRecoveryDecision) throws {
         guard isValid(for: decision) else { throw MacApplicationServiceError.invalidResponse }
     }
 }

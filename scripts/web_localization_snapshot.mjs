@@ -8,7 +8,9 @@ import { createRequire } from 'node:module';
 const sourceRoot = join(resolve(process.argv[2]), 'apps/web/frontend/src');
 const require = createRequire(pathToFileURL(join(sourceRoot, '../package.json')));
 const ts = require('typescript');
-const { supportedLocales, messageCatalogs } = await import(pathToFileURL(join(sourceRoot, 'lib/i18n.ts')).href);
+const { supportedLocales } = await import(pathToFileURL(join(sourceRoot, 'lib/i18n.ts')).href);
+const { loadLocaleCatalogs } = await import(pathToFileURL(join(sourceRoot, 'lib/localeBundlesPlugin.ts')).href);
+const messageCatalogs = await loadLocaleCatalogs();
 const sourceKeys = [];
 const duplicateKeys = [];
 let sourceFiles = 0;
@@ -37,7 +39,7 @@ function visit(directory) {
             }
             inspect(syntax);
         }
-        for (const match of source.matchAll(/\bt\(\s*(?:\$?locale|language|get\(locale\))\s*,\s*(['"])([^'"\\]+)\1/g)) {
+        for (const match of source.matchAll(/\bt\(\s*(?:\$?locale|language|get\(locale\))\s*,\s*(['"])([^'"\\]+)\1(?=\s*[,)])/g)) {
             sourceKeys.push({ key: match[2], file: relative(sourceRoot, path) });
         }
     }

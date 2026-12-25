@@ -33,6 +33,7 @@ pub(crate) fn conversation_engine(
     store: Store, registry: Arc<nola_tools::ToolRegistry>, caller: Arc<dyn nola_engine::ModelCaller>,
 ) -> nola_engine::AgentEngine {
     nola_engine::AgentEngine::new(store, registry, caller)
+        .with_conversation_runtime(crate::shared_conversation_runtime())
         .with_source_delivery_check(crate::check_source_delivery)
         .with_bot_context(crate::bot_conversation::engine_bot_context)
 }
@@ -418,25 +419,29 @@ where
         .unwrap_or(backend)
         .to_string();
     let now = nola_types::now_ms();
-    let mut sess = store.get_session(conv_id).ok().flatten().unwrap_or_else(|| {
-        let title_src = prompt.trim();
-        let title = if title_src.is_empty() {
-            "New Chat".to_string()
-        } else {
-            title_src.chars().take(60).collect()
-        };
-        nola_types::Session {
-            id: conv_id.to_string(),
-            title,
-            workspace_root: workspace.to_string_lossy().to_string(),
-            model_connection: None,
-            model_id: Some(initial_model.clone()),
-            created_at_ms: now,
-            updated_at_ms: now,
+    let admitted = store.with_write_tx(|tx| {
+        if cancel.load(std::sync::atomic::Ordering::Acquire)
+            || tx.conversation_deleted(conv_id)?
+        {
+            return Ok(false);
         }
-    });
-    sess.updated_at_ms = now;
-    let _ = store.upsert_session(&sess);
+        let mut sess = tx.get_session(conv_id)?.unwrap_or_else(|| {
+            let title_src = prompt.trim();
+            nola_types::Session {
+                id: conv_id.to_owned(),
+                title: if title_src.is_empty() { "New Chat".to_owned() } else { title_src.chars().take(60).collect() },
+                workspace_root: workspace.to_string_lossy().to_string(),
+                model_connection: None,
+                model_id: Some(initial_model.clone()),
+                created_at_ms: now,
+                updated_at_ms: now,
+            }
+        });
+        sess.updated_at_ms = now;
+        tx.upsert_session(&sess)?;
+        Ok(true)
+    })?;
+    if !admitted { return Err(AgentError::Cancelled); }
     on_event(AgentEvent::SessionStarted {
         session_id: conv_id.to_string(),
         model: initial_model,
@@ -481,13 +486,14 @@ where
         effective_prompt = format!("{NOLA_MCP_HOST_GUIDANCE}{effective_prompt}");
     }
     let db_path = store.database_path().ok().flatten();
-    crate::external_pty::record_external_turn_start(
+    use crate::external_pty::Channel;
+    let recorder = crate::external_pty::record_external_turn_start(
+        store,
         conv_id,
         backend,
         workspace,
         &format!("{backend} ({})", model.unwrap_or("default")),
         effective_sid.as_deref(),
-        None,
     );
     let res = crate::execution_backends::run_external_agent_turn(
         backend,
@@ -502,18 +508,18 @@ where
         |ev| match ev {
             crate::execution_backends::ExternalAgentStreamEvent::TextDelta(delta) => {
                 if !delta.is_empty() {
-                    crate::external_pty::record_external_raw_line(conv_id, "stdout", &delta);
+                    recorder.delta(Channel::Output, &delta);
                     on_event(AgentEvent::TextDelta { delta });
                 }
             }
             crate::execution_backends::ExternalAgentStreamEvent::ReasoningDelta(delta) => {
                 if !delta.is_empty() {
-                    crate::external_pty::record_external_raw_line(conv_id, "stderr", &delta);
+                    recorder.delta(Channel::Reasoning, &delta);
                     on_event(AgentEvent::ReasoningDelta { delta });
                 }
             }
             crate::execution_backends::ExternalAgentStreamEvent::SessionStarted(sid) => {
-                crate::external_pty::record_external_session_id(conv_id, &sid);
+                recorder.session(&sid);
                 crate::execution_backends::save_persisted_external_session_state(
                     store,
                     conv_id,
@@ -529,19 +535,18 @@ where
                 }
             }
             crate::execution_backends::ExternalAgentStreamEvent::Error(err) => {
-                crate::external_pty::record_external_raw_line(conv_id, "stderr", &err);
+                recorder.delta(Channel::Error, &err);
             }
             crate::execution_backends::ExternalAgentStreamEvent::Usage(_)
             | crate::execution_backends::ExternalAgentStreamEvent::FinalFallback(_) => {}
         },
     )
     .map_err(|msg| {
-        crate::external_pty::record_external_turn_finish(conv_id, Some(1), &msg);
+        recorder.finish(1, &msg);
         AgentError::Llm(nola_llm::LlmError::Wire(msg))
     })?;
-    crate::external_pty::record_external_turn_finish(
-        conv_id,
-        Some(if res.cancelled { 130 } else { 0 }),
+    recorder.finish(
+        if res.cancelled { 130 } else { 0 },
         if res.cancelled { "cancelled" } else { "completed" },
     );
 
@@ -619,7 +624,6 @@ pub(crate) fn build_hub_approval_callback<FReq, FRes>(
     conversation_id: String,
     run_id: Option<String>,
     workspace: PathBuf,
-    refresh_session_workspace: bool,
     request_prefix: String,
     timeout: Duration,
     cancel: Arc<AtomicBool>,
@@ -644,11 +648,7 @@ where
             return false;
         }
         let tool_name = &spec.schema.name;
-        let live_ws = if refresh_session_workspace {
-            resolve_session_workspace(&store, &conversation_id, &workspace)
-        } else {
-            workspace.clone()
-        };
+        let Ok(live_ws) = approval_workspace(&workspace) else { return false };
         let target_key =
             nola_engine::approval_target_key_for_workspace(tool_name, args, &live_ws);
         let active_profile =
@@ -658,7 +658,8 @@ where
         let req_id = format!("{request_prefix}{}", nola_types::new_id());
         let expires_at_ms = nola_types::now_ms() + timeout_ms;
         let mut review_args = args.clone();
-        nola_llm::PrivacyRedactor::redact_json_value(&mut review_args);
+        let redacted = nola_llm::PrivacyRedactor::redact_json_value(&mut review_args);
+        let review_reason = nola_llm::PrivacyRedactor::redact_text(reason);
 
         let rx = {
             let _guard = admission.lock().unwrap();
@@ -670,7 +671,7 @@ where
             {
                 return true;
             }
-            let rx = hub.register_approval_for_run_with_profile(
+            let rx = hub.register_scoped_approval_for_run(
                 req_id.clone(),
                 conversation_id.clone(),
                 run_id.clone(),
@@ -693,7 +694,7 @@ where
                 tool_name,
                 target_key: &target_key,
                 review_args: &review_args,
-                reason,
+                reason: &review_reason,
                 meta: &meta,
                 expires_at_ms,
             };
@@ -706,31 +707,41 @@ where
 
         let deadline = Instant::now() + timeout;
         let mut timed_out_or_cancelled = false;
-        let decision = loop {
+        use nola_engine::ApprovalResolution;
+        let resolution = loop {
             if is_aborted() {
                 timed_out_or_cancelled = true;
-                break false;
+                break ApprovalResolution::Deny;
             }
             match rx.recv_timeout(Duration::from_millis(60)) {
-                Ok(allow) => break allow && !is_aborted(),
+                Ok(value) => break value,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if Instant::now() >= deadline {
                         timed_out_or_cancelled = true;
-                        break false;
+                        break ApprovalResolution::Deny;
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     timed_out_or_cancelled = true;
-                    break false;
+                    break ApprovalResolution::Deny;
                 }
             }
         };
         hub.remove_interaction(&conversation_id, &req_id);
-        on_resolved(&req_id, tool_name, decision, timed_out_or_cancelled);
-        if decision
+        let decision = resolution.is_allowed() && !is_aborted();
+        // A late reply cannot retarget a grant to a newly selected workspace.
+        // Recheck path resolution in case a symlink changed during review.
+        if decision && resolution.grants_session()
+            && !redacted
+            && nola_engine::approval_target_key_for_workspace(tool_name, args, &live_ws) == target_key
             && meta.allow_session_grant
             && hub.has_session_grant(&conversation_id, tool_name, &target_key)
         {
+            if resolution == ApprovalResolution::AllowAlways {
+                crate::web_api::persist_always_allow_rule_with_context(
+                    &store, &live_ws, tool_name, args, reason, active_profile,
+                );
+            }
             let _ = nola_engine::policy::persist_session_target_approval(
                 &store,
                 &conversation_id,
@@ -739,6 +750,7 @@ where
                 args,
             );
         }
+        on_resolved(&req_id, tool_name, decision, timed_out_or_cancelled);
         decision
     })
 }
@@ -809,44 +821,44 @@ where
     })
 }
 
-/// Resolve a conversation's live workspace directory from `Store`, falling back to `fallback`.
-pub(crate) fn resolve_session_workspace(store: &Store, conv_id: &str, fallback: &Path) -> PathBuf {
-    store
-        .get_session(conv_id)
+/// A missing or moved project must never redirect a scoped action into the Host's cwd.
+pub(crate) fn checked_workspace(path: &Path) -> Result<PathBuf, (&'static str, String)> {
+    path.canonicalize()
         .ok()
-        .flatten()
-        .map(|s| PathBuf::from(&s.workspace_root))
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| fallback.to_path_buf())
+        .filter(|root| root.is_dir())
+        .ok_or_else(|| ("not_found", "workspace_unavailable".into()))
 }
 
-/// Persist durable always-allow and/or session-target approval grants for an approved tool call.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn persist_approval_grants(
-    store: &Store,
-    conv_id: &str,
-    fallback_ws: &Path,
-    tool_name: &str,
-    args: &Value,
-    reason: &str,
-    persist_always: bool,
-    persist_session: bool,
-) {
-    let ws = resolve_session_workspace(store, conv_id, fallback_ws);
-    if persist_always {
-        let active_profile = crate::web_api::effective_conversation_permission_profile(store, conv_id);
-        crate::web_api::persist_always_allow_rule_with_context(
-            store,
-            &ws,
-            tool_name,
-            args,
-            reason,
-            active_profile,
-        );
-    }
-    if persist_session {
-        let _ = nola_engine::policy::persist_session_target_approval(store, conv_id, &ws, tool_name, args);
-    }
+pub(crate) fn session_workspace(store: &Store, id: &str) -> Result<PathBuf, (&'static str, String)> {
+    let session = crate::runtime_state::get_session_case_insensitive(store, id)
+        .map_err(|e| ("storage_error", e.to_string()))?
+        .ok_or_else(|| ("not_found", "conversation_not_found".to_owned()))?;
+    checked_workspace(Path::new(&session.workspace_root))
+}
+
+/// Unbound / newly-created conversations inherit the admitted workspace. An explicit
+/// binding remains authoritative even after the original directory goes away.
+pub(crate) fn turn_workspace(
+    session: Option<&nola_types::Session>, admitted: &Path,
+) -> Result<PathBuf, (&'static str, String)> {
+    let root = session.map(|s| Path::new(&s.workspace_root))
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(admitted);
+    checked_workspace(root)
+}
+
+pub(crate) fn live_turn_workspace(
+    store: &Store, id: &str, admitted: &Path,
+) -> Result<PathBuf, (&'static str, String)> {
+    let session = crate::runtime_state::get_session_case_insensitive(store, id)
+        .map_err(|e| ("storage_error", e.to_string()))?;
+    turn_workspace(session.as_ref(), admitted)
+}
+
+/// Prefer the actual tool's workspace, including nested and switched workspaces.
+/// Callbacks outside middleware inherit only their original turn's admitted root.
+pub(crate) fn approval_workspace(admitted: &Path) -> Result<PathBuf, (&'static str, String)> {
+    checked_workspace(nola_engine::middleware::approval_workspace().as_deref().unwrap_or(admitted))
 }
 
 /// Attach canonical `model_id`, `execution_backend`, `expert_id`, `expert_name`, and

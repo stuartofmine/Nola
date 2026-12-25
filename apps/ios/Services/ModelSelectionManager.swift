@@ -12,7 +12,7 @@ nonisolated enum RemoteModelEndpointURL {
     }
 }
 
-nonisolated public struct ModelInfo: Codable, Identifiable, Hashable {
+nonisolated public struct ModelInfo: Codable, Identifiable, Hashable, Sendable {
     public let id: String
     public let name: String
     public let source: String
@@ -104,6 +104,36 @@ public final class ModelSelectionManager {
     nonisolated private static let sessionCredentialLock = NSLock()
     nonisolated(unsafe) private static var sessionWebHostTokens: [String: String] = [:]
     nonisolated(unsafe) private static var sessionWebHostIdentities: [String: String] = [:]
+    nonisolated(unsafe) private static var credentialRevision: UInt64 = 0
+    nonisolated static let webHostCredentialsChanged = Notification.Name("nola.web-host.credentials.changed")
+
+    /// A slow Keychain read must not refill the cache after unpairing or token rotation.
+    nonisolated private static func updateCredentials(for account: String? = nil, _ update: () -> Void) {
+        sessionCredentialLock.withLock {
+            update()
+            credentialRevision &+= 1
+        }
+        NotificationCenter.default.post(name: webHostCredentialsChanged, object: account)
+    }
+
+    nonisolated private static func cachedCredential(for account: String, identity: Bool) -> String? {
+        let (cached, revision) = sessionCredentialLock.withLock {
+            (identity ? sessionWebHostIdentities[account] : sessionWebHostTokens[account], credentialRevision)
+        }
+        if let cached { return cached }
+        let service = identity ? pairedWebHostIdentityService : webHostTokenService
+        guard let data = activeKeychain.read(service, account),
+              let value = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else { return nil }
+        return sessionCredentialLock.withLock {
+            if revision == credentialRevision {
+                if identity { sessionWebHostIdentities[account] = value }
+                else { sessionWebHostTokens[account] = value }
+            }
+            return identity ? sessionWebHostIdentities[account] : sessionWebHostTokens[account]
+        }
+    }
+
     nonisolated(unsafe) private static var keychainBacking: WebHostKeychainBacking = .live
 
     nonisolated private static var activeKeychain: WebHostKeychainBacking {
@@ -239,7 +269,22 @@ public final class ModelSelectionManager {
     }
 
     nonisolated static func availableModels(using store: IOSApplicationRuntime) throws -> [ModelInfo] {
-        try store.listModelProfiles().filter { $0.enabled && $0.deletedAtMs == nil }.compactMap(modelInfo(from:))
+        try store.listModelProfiles().compactMap(modelInfo(from:))
+    }
+
+    /// A Bot model is only an initial preference. A paired host runs its own
+    /// catalog, even if a local model happens to have the same display name.
+    nonisolated static func initialBotModel(_ override: String?, from catalog: [ModelInfo], using runtime: IOSApplicationRuntime) -> ModelInfo? {
+        let direct = catalog.filter { !$0.isWebBackend }
+        guard let override, !override.isEmpty else {
+            if let selected = try? lastSelectedModel(using: runtime),
+               let current = direct.first(where: { $0.id == selected.id }) { return current }
+            return direct.first
+        }
+        if let exact = direct.first(where: { $0.id == override }) { return exact }
+        if let keyed = direct.first(where: { IOSConversationGenerationOverride.modelKey(for: $0) == override }) { return keyed }
+        let named = direct.filter { $0.name == override }
+        return named.count == 1 ? named.first : nil
     }
 
     nonisolated static func lastSelectedModel(using store: IOSApplicationRuntime) throws -> ModelInfo? {
@@ -401,7 +446,7 @@ public final class ModelSelectionManager {
     }
 
     nonisolated public static func clearSessionCredentials() {
-        sessionCredentialLock.withLock {
+        updateCredentials {
             sessionWebHostTokens.removeAll()
             sessionWebHostIdentities.removeAll()
         }
@@ -418,12 +463,7 @@ public final class ModelSelectionManager {
 
     nonisolated public static func pairedWebHostIdentity(for baseURL: URL) -> String? {
         let account = webHostIdentityKey(baseURL)
-        if let sessionIdentity = sessionCredentialLock.withLock({ sessionWebHostIdentities[account] }) { return sessionIdentity }
-        guard let data = activeKeychain.read(pairedWebHostIdentityService, account),
-              let identity = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !identity.isEmpty else { return nil }
-        sessionCredentialLock.withLock { sessionWebHostIdentities[account] = identity }
-        return identity
+        return cachedCredential(for: account, identity: true)
     }
 
     public static func hasPairedWebHost(for model: ModelInfo) -> Bool {
@@ -442,7 +482,7 @@ public final class ModelSelectionManager {
         let key = webHostIdentityKey(baseURL)
         if let existing = pairedWebHostIdentity(for: baseURL), !existing.isEmpty { return existing == normalized }
         let saved = activeKeychain.save(pairedWebHostIdentityService, key, Data(normalized.utf8))
-        if saved { sessionCredentialLock.withLock { sessionWebHostIdentities[key] = normalized } }
+        if saved { updateCredentials(for: key) { sessionWebHostIdentities[key] = normalized } }
         return saved
     }
 
@@ -467,7 +507,7 @@ public final class ModelSelectionManager {
     private static func removeWebHostIdentity(for baseURL: URL) -> Bool {
         let key = webHostIdentityKey(baseURL)
         guard activeKeychain.delete(pairedWebHostIdentityService, key) else { return false }
-        sessionCredentialLock.withLock { _ = sessionWebHostIdentities.removeValue(forKey: key) }
+        updateCredentials(for: key) { sessionWebHostIdentities.removeValue(forKey: key) }
         return true
     }
 
@@ -478,7 +518,7 @@ public final class ModelSelectionManager {
         let normalizedIdentity = hostID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedToken.isEmpty, isValidHostIdentity(normalizedIdentity) else { return false }
         let account = webHostIdentityKey(baseURL)
-        sessionCredentialLock.withLock {
+        updateCredentials(for: account) {
             sessionWebHostTokens[account] = normalizedToken
             sessionWebHostIdentities[account] = normalizedIdentity
         }
@@ -499,11 +539,7 @@ public final class ModelSelectionManager {
 
     nonisolated public static func webHostToken(for baseURL: String) -> String? {
         let account = normalizedWebHostURL(baseURL)
-        if let sessionToken = sessionCredentialLock.withLock({ sessionWebHostTokens[account] }) { return sessionToken }
-        guard let data = activeKeychain.read(webHostTokenService, account),
-              let token = String(data: data, encoding: .utf8), !token.isEmpty else { return nil }
-        sessionCredentialLock.withLock { sessionWebHostTokens[account] = token }
-        return token
+        return cachedCredential(for: account, identity: false)
     }
 
     @discardableResult
@@ -512,7 +548,9 @@ public final class ModelSelectionManager {
         guard !token.isEmpty else { return false }
         let account = normalizedWebHostURL(baseURL)
         let saved = activeKeychain.save(webHostTokenService, account, Data(token.utf8))
-        if saved { sessionCredentialLock.withLock { sessionWebHostTokens[account] = token } }
+        if saved, sessionCredentialLock.withLock({ sessionWebHostTokens[account] != token }) {
+            updateCredentials(for: account) { sessionWebHostTokens[account] = token }
+        }
         return saved
     }
 
@@ -520,8 +558,9 @@ public final class ModelSelectionManager {
     public static func deleteWebHostToken(for baseURL: String) -> Bool {
         if let url = URL(string: baseURL) { NolaTailcatTransport.unregister(baseURL: url) }
         let account = normalizedWebHostURL(baseURL)
-        sessionCredentialLock.withLock { _ = sessionWebHostTokens.removeValue(forKey: account) }
-        return activeKeychain.delete(webHostTokenService, account)
+        let removed = activeKeychain.delete(webHostTokenService, account)
+        updateCredentials(for: account) { sessionWebHostTokens.removeValue(forKey: account) }
+        return removed
     }
 
     nonisolated static func normalizedWebHostURL(_ raw: String) -> String {

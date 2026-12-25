@@ -18,7 +18,7 @@ enum MacAgentActivityPresentationPolicy {
     }
 }
 
-enum MacToolPresentationPolicy {
+nonisolated enum MacToolPresentationPolicy {
     /// Localize presentation only: canonical IDs and declared extension titles
     /// remain untouched in the journal and permission contract.
     static func displayTitle(for trace: MacAssistantTrace) -> String {

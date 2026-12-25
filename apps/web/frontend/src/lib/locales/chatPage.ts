@@ -2,6 +2,7 @@ import type { Locale } from '../i18n';
 
 const languages: Locale[] = ['zh-Hans', 'en', 'de', 'es', 'fr', 'ja', 'ru', 'zh-Hant', 'ko'];
 const entries: Record<string, readonly [string, string, string, string, string, string, string, string, string]> = {
+    editTopBot: ['编辑 {name} 的设置、模型和工作区文档', 'Edit settings, model and workspace documents for {name}', 'Einstellungen, Modell und Arbeitsbereichsdokumente für {name} bearbeiten', 'Editar ajustes, modelo y documentos del espacio de trabajo de {name}', 'Modifier les réglages, le modèle et les documents de l’espace de travail de {name}', '{name} の設定、モデル、ワークスペースの文書を編集', 'Изменить настройки, модель и документы рабочего пространства для {name}', '編輯 {name} 的設定、模型和工作區文件', '{name} 설정, 모델 및 작업 공간 문서 편집'],
     surfaceBusy: ['当前操作完成后可再次提交。', 'Try submitting again when the current operation finishes.', 'Nach Abschluss des aktuellen Vorgangs erneut absenden.', 'Vuelve a enviar cuando termine la operación actual.', 'Réessayez une fois l’opération en cours terminée.', '現在の処理が完了してから再度送信してください。', 'Повторите отправку после завершения текущей операции.', '目前操作完成後可再次提交。', '현재 작업이 끝난 후 다시 제출해 주세요.'],
     sourcesTitle: ["来源", "Sources", "Quellen", "Fuentes", "Sources", "出典", "Источники", "來源", "출처"],
     allSources: ["展开全部来源", "Show all sources", "Alle Quellen anzeigen", "Mostrar todas las fuentes", "Afficher toutes les sources", "すべての出典を表示", "Все источники", "顯示全部來源", "모든 출처 보기"],

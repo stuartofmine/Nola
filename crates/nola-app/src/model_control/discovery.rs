@@ -12,11 +12,11 @@ use url::Url;
 
 use super::endpoint::{http_client, is_local_or_lan_url, Scope};
 
-pub(crate) fn request(
+fn request(
     endpoint: &str,
     protocol: nola_types::ModelProtocol,
     key: &str,
-) -> Result<(String, reqwest::blocking::RequestBuilder), String> {
+) -> Result<(String, reqwest::blocking::Client, reqwest::blocking::RequestBuilder), String> {
     let base = endpoint.trim().trim_end_matches('/');
     if base.is_empty() {
         return Err("endpoint URL is empty".to_string());
@@ -76,7 +76,7 @@ pub(crate) fn request(
         rb = rb.header("anthropic-version", "2023-06-01");
     }
 
-    Ok((url, rb))
+    Ok((url, client, rb))
 }
 
 pub(crate) fn connection_request(
@@ -86,7 +86,7 @@ pub(crate) fn connection_request(
         &conn.endpoint,
         conn.model_protocol(),
         &resolve_connection_api_key(conn).unwrap_or_default(),
-    )
+    ).map(|(url, _, request)| (url, request))
 }
 
 pub(crate) fn fetch(
@@ -95,7 +95,7 @@ pub(crate) fn fetch(
     key: &str,
 ) -> Result<(String, Vec<Value>), String> {
     const MAX: u64 = 8 * 1024 * 1024;
-    let (url, req) = request(
+    let (url, client, req) = request(
         endpoint,
         crate::model_catalog::model_protocol(protocol),
         key,
@@ -129,7 +129,7 @@ pub(crate) fn fetch(
             nola_types::ModelProtocol::AnthropicMessages | nola_types::ModelProtocol::Gemini
         )
     {
-        if let Some(bytes) = local_props(&url, key) {
+        if let Some(bytes) = local_props(&client, &url, key) {
             crate::model_catalog::enrich_catalog_with_props(&mut rows, &bytes);
         }
     }
@@ -153,10 +153,12 @@ pub(crate) fn discover(
 /// Only the catalog changes. Never persist the runtime's hydrated credentials or
 /// overwrite edits made while the provider was responding.
 pub(crate) fn save_discovered(store: &nola_store::Store, original: &ConnectionConfig, rows: &[Value]) -> Result<(), String> {
-    use crate::config::{load_active_config, prepare_applied_config, validate_config, KV_APPLIED_CONFIG};
+    use crate::config::{load_active_config, open_vault_for_store, prepare_config_with_vault, validate_config, KV_APPLIED_CONFIG};
     use super::connections::{config_connection_to_canonical_record, write_record};
     if rows.is_empty() { return Ok(()); }
     let before = store.get_kv(KV_APPLIED_CONFIG).map_err(|e| e.to_string())?;
+    let key = super::edit::credential_key(&original.id);
+    let credential = store.get_kv(&key).map_err(|e| e.to_string())?;
     let mut cfg = load_active_config(store);
     let index = cfg.llm.connections.iter().position(|c| c.id == original.id).ok_or("revision_conflict")?;
     let conn = cfg.llm.connections.get_mut(index)
@@ -192,20 +194,26 @@ pub(crate) fn save_discovered(store: &nola_store::Store, original: &ConnectionCo
                 }
             }
             saved["models"] = Value::Array(models);
-            next
+            Some(next)
         }
-        None => prepare_applied_config(store, &cfg)?,
+        None => None,
     };
+    let vault = next.is_none().then(|| open_vault_for_store(store)).transpose()?;
     let mut record = config_connection_to_canonical_record(store, &cfg, conn);
     record["source"] = "discover".into();
     record["catalog"]["source"] = "discover".into();
     record["updated_at_ms"] = nola_types::now_ms().into();
     store.with_write_tx(|tx| {
-        if tx.get_kv(KV_APPLIED_CONFIG)? != before || tx.get_kv("web_model_profiles")? != profiles {
+        if tx.get_kv(KV_APPLIED_CONFIG)? != before || tx.get_kv("web_model_profiles")? != profiles || tx.get_kv(&key)? != credential {
             return Err(nola_store::StoreError::Other("revision_conflict".into()));
         }
-        tx.set_kv(KV_APPLIED_CONFIG, &next)?;
-        write_record(tx, &original.id, record)
+        write_record(tx, &original.id, record)?;
+        let saved = match (next, vault) {
+            (Some(next), _) => next,
+            (None, Some(vault)) => prepare_config_with_vault(&vault, &cfg).map_err(nola_store::StoreError::Other)?,
+            _ => return Err(nola_store::StoreError::Other("missing configuration".to_owned())),
+        };
+        tx.set_kv(KV_APPLIED_CONFIG, &saved)
     }).map_err(|e| e.to_string())?;
     crate::web_api::sync_web_model_profiles_cache(store);
     Ok(())
@@ -247,7 +255,7 @@ fn catalog_client(url: &str) -> Result<reqwest::blocking::Client, String> {
         .build().map_err(|e| format!("failed to build HTTP client: {e}"))
 }
 
-fn local_props(models: &str, key: &str) -> Option<Vec<u8>> {
+fn local_props(client: &reqwest::blocking::Client, models: &str, key: &str) -> Option<Vec<u8>> {
     const LIMIT: u64 = 2 * 1024 * 1024;
     let mut url = Url::parse(models).ok()?;
     let base = url.path().strip_suffix("/models")?;
@@ -255,10 +263,9 @@ fn local_props(models: &str, key: &str) -> Option<Vec<u8>> {
         "{}/props",
         base.strip_suffix("/v1").unwrap_or(base)
     ));
-    let mut request = catalog_client(url.as_str())
-        .ok()?
-        .get(url)
-        .timeout(Duration::from_secs(3));
+    // Only the path changed. Reuse this discovery's pinned host, TLS and
+    // connection pool without sharing credentials or DNS pins across refreshes.
+    let mut request = client.get(url).timeout(Duration::from_secs(3));
     if !key.is_empty() {
         request = request.bearer_auth(key);
     }

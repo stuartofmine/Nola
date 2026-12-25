@@ -98,10 +98,10 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = C00000000000000000000020 /* Build configuration list for PBXNativeTarget "NolaCore" */;
 			buildPhases = (
+				C0000000000000000000000A /* Headers */,
 				C0000000000000000000000D /* Build Rust Core */,
 				C0000000000000000000000B /* Sources */,
 				C00000000000000000000007 /* Frameworks */,
-				C0000000000000000000000A /* Headers */,
 			);
 			buildRules = (
 			);

@@ -6,11 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nola_modules::automations_messaging::{
-    channel_secret_vault_keys, resolve_channel_secret, spawn_messaging_channel_worker_with_tools,
+    resolve_channel_secret, spawn_messaging_channel_worker_with_tools,
     CANONICAL_CHANNEL_SECRET_PREFIX, KIND_MESSAGING,
 };
 use nola_modules::im_gateway::{
-    approve_pairing_or_sender, list_pending_pairings, load_im_channel_config,
+    approve_pairing_or_sender, channel_access_snapshot, remove_messaging_channel,
     save_im_channel_config, weixin_ilink_poll_qr_status, weixin_ilink_start_qr_login,
     ImChannelConfig, DEFAULT_FEISHU_DOMAIN, DEFAULT_LARK_DOMAIN, DEFAULT_WEIXIN_ILINK_BASE,
 };
@@ -31,16 +31,15 @@ pub(super) fn handle_channel_cmd(
         Some("list") | None => {
             let channels: Vec<MessagingChannel> = suite
                 .list_records(KIND_MESSAGING)
-                .unwrap_or_default();
+                .map_err(|e| e.to_string())?;
             let vault = Vault::open(default_vault_path(db_path)).ok().map(Arc::new);
             let items: Vec<Value> = channels
                 .into_iter()
                 .map(|ch| {
-                    let cfg = load_im_channel_config(store, &ch.id);
-                    let pending = list_pending_pairings(store, &ch.id);
+                    let (cfg, pending) = channel_access_snapshot(store, &ch.id)?;
                     let has_secret =
                         resolve_channel_secret(store, vault.as_ref(), &ch.id).is_some();
-                    json!({
+                    Ok(json!({
                         "id": ch.id,
                         "kind": ch.kind,
                         "name": ch.name,
@@ -52,9 +51,10 @@ pub(super) fn handle_channel_cmd(
                         "feishu_domain": cfg.feishu_domain,
                         "weixin_account_id": cfg.weixin_account_id,
                         "pending_pairings": pending,
-                    })
+                    }))
                 })
-                .collect();
+                .collect::<Result<_, nola_store::StoreError>>()
+                .map_err(|e| e.to_string())?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({ "channels": items }))
@@ -92,14 +92,8 @@ pub(super) fn handle_channel_cmd(
                 .map(String::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .ok_or("usage: nola channel remove <channel_id>")?;
-            if let Ok(vault) = Vault::open(default_vault_path(db_path)) {
-                for key in channel_secret_vault_keys(channel_id) {
-                    let _ = vault.delete_secret(&key);
-                }
-            }
-            let deleted = suite
-                .delete_record(KIND_MESSAGING, channel_id)
-                .map_err(|e| e.to_string())?;
+            let vault = Vault::open(default_vault_path(db_path)).map_err(|e| e.to_string())?;
+            let deleted = remove_messaging_channel(store, &vault, channel_id).map_err(|e| e.to_string())?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
@@ -123,15 +117,10 @@ pub(super) fn handle_channel_cmd(
                 signal_hook::consts::SIGTERM,
                 Arc::clone(&shutdown),
             );
-            let mut worker_cfg = store
-                .get_kv("messaging_channel_worker")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| json!({}));
-            if let Some(obj) = worker_cfg.as_object_mut() {
-                obj.insert("enabled".into(), json!(true));
-            }
-            let _ = store.set_kv("messaging_channel_worker", &worker_cfg);
+            nola_modules::automations_messaging::update_messaging_worker(store, |fields| {
+                fields.insert("enabled".into(), json!(true));
+                Ok(())
+            }).map_err(|e| e.to_string())?;
 
             let store_for_route = store.clone();
             let db_dir = db_path.parent().map(Path::to_path_buf);

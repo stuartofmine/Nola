@@ -120,16 +120,7 @@ pub(crate) fn config_connection_to_canonical_record(
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .unwrap_or(cid);
-    // The configuration service and the model process can have different environments.
-    // Describe only the declared binding, regardless of which process can resolve it.
-    let credential_configured = [
-        connection.api_key.as_deref(),
-        connection.api_key_env.as_deref(),
-        extras.and_then(|e| e.credential_ref.as_deref()),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|value| !value.trim().is_empty());
+    let credential_configured = connection.credential_is_bound(extras);
     let canonical_proto = connection.model_protocol().as_str();
     let selection = store.get_kv(&format!("model_conn_selections:{cid}")).ok().flatten().unwrap_or(Value::Null);
     let inactive: Vec<_> = selection["inactive_models"].as_array().into_iter().flatten()
@@ -184,17 +175,6 @@ pub(crate) fn connection_record(store: &Store, cfg: &crate::config::AppliedConfi
 {
     Ok(store.get_module_record::<Value>("model_connection", id)?
         .or_else(|| configured_connection_record(store, cfg, id)))
-}
-
-/// Project an edited config without replacing independently managed connection state.
-pub(crate) fn persist_config_connection(
-    store: &Store, cfg: &crate::config::AppliedConfig, id: &str, source: &str,
-) -> Result<(), String> {
-    let mut record = configured_connection_record(store, cfg, id).ok_or("missing connection")?;
-    record["source"] = json!(source);
-    record["catalog"]["source"] = json!(source);
-    record["updated_at_ms"] = json!(now_ms());
-    store.with_write_tx(|tx| write_record(tx, id, record)).map_err(|e| e.to_string())
 }
 
 pub(super) fn write_record(tx: &nola_store::StoreTx<'_>, id: &str, mut record: Value) -> Result<(), StoreError> {
@@ -290,9 +270,10 @@ fn check_expected(scope: &str, actual: u64, payload: &Value, args: &Value) -> Ou
     Ok(())
 }
 
-/// Compare all three persisted projections, including changes made while a discovery request was in flight.
+/// Compare persistent projections, including credential-only edits while a discovery request was in flight.
 pub(super) struct ConnectionVersion {
     pub config: Option<Value>,
+    credential: Option<Value>,
     pub stored: Option<Value>,
     pub selection: Option<Value>,
     pub revision: u64,
@@ -308,11 +289,13 @@ impl ConnectionVersion {
         let revision = stored.as_ref().or(selection.as_ref()).and_then(|v| v["revision"].as_u64())
             .unwrap_or(u64::from(configured || stored.is_some() || selection.is_some()));
         check_expected(&format!("model_connection:{id}"), revision, payload, args)?;
-        Ok(Self { config, stored, selection, revision })
+        let credential = store.get_kv(&super::edit::credential_key(id)).storage_err()?;
+        Ok(Self { config, stored, selection, revision, credential })
     }
 
     pub fn unchanged(&self, tx: &nola_store::StoreTx<'_>, id: &str) -> Result<bool, StoreError> {
         Ok(tx.get_kv(crate::config::KV_APPLIED_CONFIG)? == self.config
+            && tx.get_kv(&super::edit::credential_key(id))? == self.credential
             && tx.get_module_record::<Value>("model_connection", id)? == self.stored
             && tx.get_kv(&format!("model_conn_selections:{id}"))? == self.selection)
     }
@@ -370,6 +353,55 @@ fn entry(m: &Value) -> crate::config::ModelEntry {
     }
 }
 
+/// Account and route revisions are independent. Publish both together so an
+/// outdated editor cannot rebind a live account before its route is rejected.
+struct AccountEdit {
+    id: String,
+    previous: Option<Value>,
+    row: Value,
+}
+
+impl AccountEdit {
+    fn read(store: &Store, payload: &Value, old: &Value) -> Outcome<Option<Self>> {
+        let Some(row) = payload.get("account").filter(|row| row.is_object()) else { return Ok(None) };
+        let id = row.str_non_empty(&["id", "account_id"]).map(str::to_owned).unwrap_or_else(nola_types::new_id);
+        let previous = store.get_module_record::<Value>("model_account", &id).storage_err()?;
+        let actual = previous.as_ref().and_then(|r| r["revision"].as_u64()).unwrap_or(0);
+        if let Some(expected) = payload.get("expected_account_revision").filter(|v| !v.is_null()) {
+            if expected.as_u64() != Some(actual) {
+                return Err(("revision_conflict", json!({"scope_id": format!("model_account:{id}"),
+                    "expected_revision":expected, "actual_revision":actual}).to_string()));
+            }
+        }
+        if previous.is_some() && old["account_id"] != id {
+            return Err(("conflict", "account already belongs to another connection".into()));
+        }
+        Ok(Some(Self { id, previous, row: row.clone() }))
+    }
+
+    fn reference(&self) -> Option<&str> {
+        self.row.str_non_empty(&["credential_ref"])
+    }
+
+    fn changes_reference(&self) -> bool {
+        self.reference() != self.previous.as_ref().and_then(|r| r.str_non_empty(&["credential_ref"]))
+    }
+
+    fn commit(self, tx: &nola_store::StoreTx<'_>, connection: &str, ts: i64) -> Result<(), StoreError> {
+        if tx.get_module_record::<Value>("model_account", &self.id)? != self.previous {
+            return Err(StoreError::Conflict("account changed".into()));
+        }
+        if self.previous.is_some() && self.changes_reference() &&
+            tx.list_module_records::<Value>("model_connection")?.iter()
+                .any(|c| c["id"] != connection && c["account_id"] == self.id)
+        {
+            return Err(StoreError::Conflict("account is shared with another connection".into()));
+        }
+        write_account(tx, &self.id, self.row, ts)?;
+        Ok(())
+    }
+}
+
 /// Only a server-held preview may supply an environment variable binding.
 fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: bool) -> Outcome<Value> {
     use crate::config::{self, KV_APPLIED_CONFIG};
@@ -408,7 +440,7 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
     let rows = payload.arr_any(&["models"]).or_else(|| input.arr_any(&["models"]));
     let models = rows.map(|rows| catalog_models(rows, default)).unwrap_or_default();
     let mut fields = fields.clone();
-    for field in ["clear_catalog", "account", "update_existing", "enable_models"] {
+    for field in ["clear_catalog", "account", "update_existing", "enable_models", "clear_api_key", "clearApiKey"] {
         fields.remove(field);
     }
     let mut record = Value::Object(fields);
@@ -421,8 +453,9 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
     if record["protocols"][0].as_str().is_none() && (protocol.is_some() || import) {
         record["protocols"] = json!([default]);
     }
+    let clear_catalog = pick_bool(&[input, payload], &["clear_catalog"]) == Some(true);
     for key in ["catalog", "capability_assessments"] {
-        if pick_bool(&[input, payload], &["clear_catalog"]) == Some(true) {
+        if clear_catalog {
             record.as_object_mut().unwrap().remove(key);
         } else if record[key].is_null() && !old[key].is_null() {
             record[key] = old[key].clone();
@@ -431,17 +464,42 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
     if import && !models.is_empty() {
         record["catalog"] = json!({"observed_at_ms":ts,"source":input.str_or(&["source"],"manual"),"models":models});
     }
-    let account = payload.get("account").filter(|a| import && a.is_object()).map(|a| {
-        let aid = a.str_non_empty(&["id", "account_id"]).map(str::to_owned).unwrap_or_else(new_id);
-        record["account_id"] = json!(aid);
-        (aid, a.clone())
-    });
-    if import && record.get("account_id").is_none() && !old["account_id"].is_null() {
+    let account = AccountEdit::read(store, payload, old)?;
+    let clear_key = pick_bool(&[input, payload], &["clear_api_key", "clearApiKey"]) == Some(true);
+    let reference = account.as_ref().and_then(AccountEdit::reference);
+    let key = pick_str_non_empty(&[input, payload], &["api_key", "apiKey"]);
+    let env = if preview { payload.str_non_empty(&["api_key_env"]) } else { None };
+    if clear_key && (key.is_some() || env.is_some() || reference.is_some()) {
+        return Err(("invalid_argument", "conflicting credential edit".into()));
+    }
+    if let Some(edit) = &account {
+        if clear_key {
+            if old["account_id"] != edit.id || edit.row["state"] != "disconnected" {
+                return Err(("invalid_argument", "invalid account release".into()));
+            }
+            record["account_id"] = Value::Null;
+        } else {
+            record["account_id"] = json!(edit.id);
+        }
+    } else if record.get("account_id").is_none() && !old["account_id"].is_null() {
         record["account_id"] = old["account_id"].clone();
+    }
+    let replacing = clear_key || key.is_some() || env.is_some()
+        || account.as_ref().is_some_and(|edit| edit.changes_reference() && edit.reference().is_some());
+    if !replacing && old["account_id"].is_string() && old["account_id"] == record["account_id"]
+        && endpoint.is_some_and(|url| old.str_non_empty(&["base_url", "endpoint"]).is_some_and(|old| url != old))
+    {
+        return Err(("invalid_credential_binding", "connection address changed".into()));
     }
     strip_credentials(&mut record);
     let activate = import && payload["enable_models"] == true;
-    let mut enabled = if activate && !models.is_empty() {
+    // Clearing the catalog is a single revision change. Never publish the new
+    // endpoint with an old selection while a client makes a second write.
+    let reset_route = !import && clear_catalog && endpoint.is_some();
+    let mut inactive = Vec::new();
+    let mut enabled = if reset_route {
+        Some(Vec::new())
+    } else if activate && !models.is_empty() {
         Some(
             models
                 .iter()
@@ -460,6 +518,8 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
             routes.len() - 1
         });
         let conn = &mut routes[index];
+        conn.validate_endpoint_edit(endpoint, cfg.connection_extras.get(&id), replacing)
+            .map_err(|code| (code, "connection address changed".to_owned()))?;
         conn.endpoint = endpoint.to_owned();
         if import || protocol.is_some() {
             conn.protocol = Some(default.to_owned());
@@ -467,34 +527,35 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
         if let Some(provider) = input.str_non_empty(&["provider"]) {
             conn.provider = Some(provider.into());
         }
-        if let Some(key) = pick_str_non_empty(&[input, payload], &["api_key", "apiKey"]) {
-            conn.api_key = Some(key.into());
-            conn.api_key_env = None;
-            if let Some(extra) = cfg.connection_extras.get_mut(&id) {
-                extra.credential_ref = None;
+        if replacing {
+            conn.api_key = key.map(str::to_owned);
+            conn.api_key_env = env.map(str::to_owned);
+            if reference.is_some() || cfg.connection_extras.contains_key(&id) {
+                cfg.connection_extras.entry(id.clone()).or_default().credential_ref = reference.map(str::to_owned);
             }
         }
-        if preview {
-            if let Some(var) = payload.str_non_empty(&["api_key_env"]) {
-                conn.api_key_env = Some(var.into());
+        record["credential_configured"] = json!(conn.credential_is_bound(cfg.connection_extras.get(&id))
+            || record.str_non_empty(&["account_id"]).is_some());
+        if reset_route {
+            inactive = super::profiles::partition_route_models(
+                conn, version.selection.as_ref(), &std::collections::HashSet::new(),
+            )?;
+            if cfg.llm.default_model.as_ref().is_some_and(|d| d.connection == id) {
+                cfg.llm.default_model = None;
             }
-        }
-        if let Some(keys) = &mut enabled {
+        } else if let Some(keys) = &mut enabled {
             // Import merges into the active route. Keep pre-existing models in the picker too.
             let incoming: std::collections::HashSet<_> = models.iter().filter_map(|m| m["model_id"].as_str()).collect();
             keys.extend(
                 conn.models.iter().filter(|m| !incoming.contains(m.id.as_str())).map(|m| format!("{default}:{}", m.id)),
             );
         }
-        if !import || activate {
+        if !reset_route && (!import || activate) {
             let mut seen: std::collections::HashSet<_> = conn.models.iter().map(|m| m.id.clone()).collect();
             conn.models.extend(models.iter().map(entry).filter(|m| seen.insert(m.id.clone())));
         }
         if let Some(name) = input.str_non_empty(&["display_name", "name"]).filter(|s| *s != id) {
             cfg.connection_extras.entry(id.clone()).or_default().name = Some(name.into());
-        }
-        if let Some(reference) = account.as_ref().and_then(|(_, a)| a.str_non_empty(&["credential_ref"])) {
-            cfg.connection_extras.entry(id.clone()).or_default().credential_ref = Some(reference.into());
         }
         if preview && activate && cfg.llm.default_model.is_none() {
             cfg.llm.default_model =
@@ -507,12 +568,11 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
     };
     store
         .with_write_tx(|tx| {
-            if !version.unchanged(tx, &id)?
-            {
+            if !version.unchanged(tx, &id)? {
                 return Err(StoreError::Conflict("connection changed during save".into()));
             }
-            if let Some((aid, row)) = account {
-                write_account(tx, &aid, row, ts)?;
+            if let Some(edit) = account {
+                edit.commit(tx, &id, ts)?;
             }
             tx.put_module_record("model_connection", &id, &record)?;
             let selected = route
@@ -526,7 +586,10 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
                 let mut selection = tx.get_kv(&key)?.unwrap_or_else(|| json!({}));
                 let active: std::collections::HashSet<_> =
                     keys.iter().map(|k| super::remote::split_model_key(k, &id).1).collect();
-                if let Some(rows) = selection["inactive_models"].as_array_mut() {
+                if reset_route {
+                    selection["inactive_models"] = json!(inactive);
+                    super::profiles::invalidate_web_drafts(tx, &id)?;
+                } else if let Some(rows) = selection["inactive_models"].as_array_mut() {
                     rows.retain(|r| !active.contains(r.str_or(&["id"], "")));
                 }
                 selection["selected_model_id"] = json!(selected.map(|m| format!("{default}:{m}")));
@@ -538,7 +601,10 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
             }
             // Resolve the vault before entering SQLite, but defer secret writes until after conflict checks.
             if let Some((cfg, vault)) = route {
-                let saved = config::prepare_config_with_vault(&vault, &cfg).map_err(StoreError::Other)?;
+                if replacing { super::edit::bump_credential_revision(tx, &id)?; }
+                let saved = config::prepare_model_edit(
+                    &vault, &cfg, version.config.as_ref(), replacing.then_some(id.as_str()),
+                ).map_err(StoreError::Other)?;
                 tx.set_kv(KV_APPLIED_CONFIG, &saved)?;
             }
             Ok(())

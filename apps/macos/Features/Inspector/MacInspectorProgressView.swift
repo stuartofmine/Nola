@@ -33,60 +33,7 @@ nonisolated struct MacInspectorRefreshState {
     }
 }
 
-nonisolated struct MacInspectorProgressSnapshot: Decodable, Equatable, Sendable {
-    struct Todo: Decodable, Equatable, Identifiable, Sendable { let id, content, status: String }
-    struct Tasks: Decodable, Equatable, Sendable {
-        struct Lineage: Decodable, Equatable, Sendable { let parent_task_id, child_session_id: String? }
-        struct Item: Decodable, Equatable, Identifiable, Sendable {
-            let id, owner_session_id, state: String
-            let current_step, kind, title, expert_id, expert_name, execution_backend, resolved_model, reasoning_effort: String?
-            let progress: Double?
-            let lineage: Lineage?
-
-            init(
-                id: String, owner_session_id: String, state: String, current_step: String?,
-                kind: String? = nil, title: String? = nil, expert_id: String? = nil, expert_name: String? = nil,
-                execution_backend: String? = nil, resolved_model: String? = nil, reasoning_effort: String? = nil,
-                progress: Double? = nil, lineage: Lineage? = nil
-            ) {
-                self.id = id; self.owner_session_id = owner_session_id; self.state = state; self.current_step = current_step
-                self.kind = kind; self.title = title; self.expert_id = expert_id; self.expert_name = expert_name
-                self.execution_backend = execution_backend; self.resolved_model = resolved_model
-                self.reasoning_effort = reasoning_effort; self.progress = progress; self.lineage = lineage
-            }
-
-            var isActive: Bool { ["running", "in_progress", "executing", "queued", "waiting", "pending"].contains(state.lowercased()) }
-            var routingPillText: String? { appleTaskRoutingPillText(executionBackend: execution_backend, resolvedModel: resolved_model) }
-        }
-        let order: [String]
-        let tasks: [String: Item]
-    }
-    struct Requirement: Decodable, Equatable, Identifiable, Sendable { let id, description, status: String }
-    struct Work: Decodable, Equatable, Sendable {
-        struct Entry: Decodable, Equatable, Identifiable, Sendable { let id, content: String; let progress, supersedes: String? }
-        let entries: [Entry]
-        var current: [Entry] {
-            let replaced = Set(entries.compactMap(\.supersedes))
-            return entries.filter { !replaced.contains($0.id) }
-        }
-    }
-    struct Goal: Decodable, Equatable, Sendable {
-        let id, objective, status: String
-        let constraints: [String]?
-        let next_wake_at_epoch_ms: Int64?
-        let requirements: [String: Requirement]
-        let work: Work
-        var constraintsOutsideRequirements: [String] {
-            let descriptions = Set(requirements.values.map(\.description))
-            return (constraints ?? []).filter { !descriptions.contains($0) }
-        }
-    }
-    let active: Goal?
-    let can_submit: Bool?
-    let can_pause, can_resume, can_cancel: Bool
-    let control_token: String?
-    let applied_operations: [String: AppleGoalOperation]?
-}
+typealias MacInspectorProgressSnapshot = AppleInspectorGoalProjection
 
 @MainActor @Observable
 final class MacInspectorGoalDraft {
@@ -108,30 +55,18 @@ final class MacInspectorGoalDraftStore {
     }
 }
 
-nonisolated enum MacInspectorGoalControlPolicy {
-    static func canStart(_ snapshot: MacInspectorProgressSnapshot?) -> Bool {
-        guard snapshot?.can_submit != false else { return false }
-        guard let active = snapshot?.active else { return true }
-        return ["completed", "cancelled"].contains(active.status)
-    }
-
-    static func canControl(_ snapshot: MacInspectorProgressSnapshot?) -> Bool {
-        guard let active = snapshot?.active, !["completed", "cancelled"].contains(active.status),
-              let token = snapshot?.control_token, !token.isEmpty else { return false }
-        return true
-    }
-}
-
 enum MacInspectorProgressMode { case progress, goal, combined }
 
-@MainActor
-private enum MacInspectorProgressCache {
-    struct Entry {
-        let snapshot: MacInspectorProgressSnapshot?
-        let todos: [MacInspectorProgressSnapshot.Todo]
-        let tasks: [MacInspectorProgressSnapshot.Tasks.Item]
+nonisolated struct MacInspectorDisplayEntry: Equatable, Sendable {
+    let snapshot: MacInspectorProgressSnapshot?
+    let todos: [MacInspectorProgressSnapshot.Todo]
+    let tasks: [AppleInspectorTaskList.Item]
+
+    init(owner: String, projection: AppleInspectorProgress) {
+        snapshot = projection.goal_projection
+        todos = projection.plan?.todos ?? []
+        tasks = projection.task_projection?.items(for: owner) ?? []
     }
-    static var byConversationID: [String: Entry] = [:]
 }
 
 struct MacInspectorProgressView: View {
@@ -145,12 +80,14 @@ struct MacInspectorProgressView: View {
     @State private var localDrafts = MacInspectorGoalDraftStore()
     @State private var goalToCancel: AppleGoalControl?
     @State private var isGoalComposerExpanded = false
+    @State private var isScheduleExpanded = false
     @State private var controlPending = false
+    @Environment(\.scenePhase) private var scenePhase
     var draftStore: MacInspectorGoalDraftStore? = nil
 
     init(model: MacWorkspaceModel, mode: MacInspectorProgressMode = .progress, draftStore: MacInspectorGoalDraftStore? = nil) {
         self.model = model; self.mode = mode; self.draftStore = draftStore
-        if let owner = model.selectedConversationID, let cached = MacInspectorProgressCache.byConversationID[owner] {
+        if let owner = model.selectedConversationID, let cached = model.inspectorDisplayCache[owner] {
             _refresh = State(initialValue: .seeded(owner: owner))
             _snapshot = State(initialValue: cached.snapshot)
             _todos = State(initialValue: cached.todos)
@@ -180,27 +117,38 @@ struct MacInspectorProgressView: View {
                     Text("inspector.failed", tableName: "ConversationInspector").font(.callout).foregroundStyle(.secondary)
                     Button(String(localized: "Retry")) { retry += 1 }.buttonStyle(MacActionButtonStyle())
                 }
-            if refresh.loaded {
-                if mode == .goal {
-                    goalControls.disabled(!refresh.controlsConfirmed || refresh.owner != model.selectedConversationID)
+                if refresh.loaded {
+                    if mode != .progress, let goal = snapshot?.active {
+                        goalCard(goal)
+                    }
+                    if mode != .goal || snapshot?.active != nil {
+                        MacInspectorProgressContent(
+                            snapshot: mode == .progress ? nil : snapshot,
+                            todos: mode == .goal ? [] : todos, tasks: mode == .goal ? [] : tasks,
+                            mainSessionTitle: model.selectedConversationDisplayTitle,
+                            mainSessionRunning: model.inspectorSelectedConversationIsRunning
+                        ).equatable().id(refresh.owner)
+                    }
+                    if mode != .progress && snapshot?.active == nil {
+                        if mode == .combined { Divider() }
+                        goalControls.disabled(!refresh.controlsConfirmed)
+                    }
                 }
-                if mode != .goal || snapshot?.active != nil {
-                    MacInspectorProgressContent(
-                        snapshot: mode == .progress ? nil : snapshot,
-                        todos: mode == .goal ? [] : todos, tasks: mode == .goal ? [] : tasks,
-                        mainSessionTitle: model.selectedConversationDisplayTitle,
-                        mainSessionRunning: model.inspectorSelectedConversationIsRunning
-                    ).equatable()
-                }
-                if mode == .combined {
-                    Rectangle().fill(MacDesignColor.borderSubtle).frame(height: 1)
-                    goalControls.disabled(!refresh.controlsConfirmed || refresh.owner != model.selectedConversationID)
-                }
-            }
             }
         }
+        .onChange(of: model.selectedConversationID) { _, _ in
+            goalToCancel = nil
+            isGoalComposerExpanded = false
+            isScheduleExpanded = false
+        }
+        .onChange(of: snapshot?.control_token) { _, _ in
+            goalToCancel = nil
+            isScheduleExpanded = false
+        }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: "\(model.selectedConversationID ?? ""):\(model.inspectorSelectedConversationIsRunning):\(model.selectedStoredMessageCount):\(retry)") {
+        .task(id: "\(model.selectedConversationID ?? ""):\(model.inspectorSelectedConversationIsRunning):\(model.selectedStoredMessageCount):\(controlBusy):\(scenePhase):\(retry)") {
+            guard !controlBusy else { return }
+            if scenePhase == .background && refresh.controlsConfirmed && refresh.owner == model.selectedConversationID { return }
             await pollProgress()
         }
     }
@@ -208,7 +156,7 @@ struct MacInspectorProgressView: View {
     private func pollProgress() async {
         let requestedOwner = model.selectedConversationID
         if refresh.begin(owner: requestedOwner) {
-            if let requestedOwner, let cached = MacInspectorProgressCache.byConversationID[requestedOwner] {
+            if let requestedOwner, let cached = model.inspectorDisplayCache[requestedOwner] {
                 snapshot = cached.snapshot; todos = cached.todos; tasks = cached.tasks; refresh.seedLoaded(owner: requestedOwner)
             } else { snapshot = nil; todos = []; tasks = [] }
             controlPending = false
@@ -216,40 +164,59 @@ struct MacInspectorProgressView: View {
         guard let requestedOwner else { refresh.finish(succeeded: true); return }
         repeat {
             do {
-                let projection = try await model.inspectorSessionProjection(owner: requestedOwner)
-                let plan = try await model.inspectorConversationPlan(owner: requestedOwner)
-                guard projection.map({ $0.conversationID == requestedOwner }) ?? true,
-                      plan.map({ $0.conversationID == requestedOwner }) ?? true else { throw MacApplicationPortError.invalidResponse }
-                let decodedTodos = try plan.map { try AppleJSONCodec.decoder.decode([MacInspectorProgressSnapshot.Todo].self, from: AppleJSONCodec.encoder.encode($0.todos)) } ?? []
-                let taskProjection = try projection.map { try AppleJSONCodec.decoder.decode(MacInspectorProgressSnapshot.Tasks.self, from: $0.taskProjection) }
-                let previousPending = try await model.pendingGoalControl(conversationID: requestedOwner)
-                let decoded = try await model.inspectorGoalSnapshot(conversationID: requestedOwner)
-                let pending = try await model.pendingGoalControl(conversationID: requestedOwner)
+                let (entry, pending, reconciled) = try await model.inspectorProgress(conversationID: requestedOwner)
                 guard !Task.isCancelled, model.selectedConversationID == requestedOwner else { return }
-                if let previousPending, pending == nil, decoded?.applied_operations?[previousPending.control.operationId]?.rejection == nil { controlError = nil }
+                if reconciled { controlError = nil }
                 controlPending = pending != nil
                 if let pending, pending.control.action == .start, objective.isEmpty {
                     objective = pending.control.objective ?? ""
                     constraints = pending.control.constraints?.joined(separator: "\n") ?? ""
                 }
                 guard !Task.isCancelled, model.selectedConversationID == requestedOwner else { return }
-                let decodedTasks = taskProjection.map { value in
-                    value.order.compactMap { value.tasks[$0] }.filter {
-                        $0.owner_session_id == requestedOwner || $0.owner_session_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || $0.kind?.lowercased() == "agent"
-                    }
-                } ?? []
-                if snapshot != decoded { snapshot = decoded }
-                if todos != decodedTodos { todos = decodedTodos }
-                if tasks != decodedTasks { tasks = decodedTasks }
-                MacInspectorProgressCache.byConversationID[requestedOwner] = .init(snapshot: decoded, todos: decodedTodos, tasks: decodedTasks)
+                if snapshot != entry.snapshot { snapshot = entry.snapshot }
+                if todos != entry.todos { todos = entry.todos }
+                if tasks != entry.tasks { tasks = entry.tasks }
+                model.inspectorDisplayCache[requestedOwner] = entry
                 refresh.finish(succeeded: true)
             } catch {
                 guard !Task.isCancelled, model.selectedConversationID == requestedOwner else { return }
                 refresh.finish(succeeded: false); return
             }
-            let pollSeconds = tasks.contains(where: \.isActive) ? 2 : (model.inspectorSelectedConversationIsRunning ? 3 : 15)
+            guard scenePhase != .background else { return }
+            let activeGoal = ["pending", "running"].contains(snapshot?.active?.status ?? "")
+            let active = model.inspectorSelectedConversationIsRunning || activeGoal || controlPending
+            let pollSeconds = tasks.contains(where: \.isActive) ? 2 : (active ? 3 : 15)
             do { try await Task.sleep(for: .seconds(pollSeconds)) } catch { return }
         } while !Task.isCancelled && model.selectedConversationID == requestedOwner
+    }
+
+    private func goalCard(_ goal: MacInspectorProgressSnapshot.Goal) -> some View {
+        let shape = RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Label(String(localized: "inspector.section.goal", table: "ConversationInspector"), systemImage: "target")
+                    .font(.subheadline.weight(.medium)).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 6)
+                MacProgressStatus(value: goal.status)
+            }
+            Text(goal.objective).font(.system(size: 13.5, weight: .semibold))
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            if let wakeMs = goal.next_wake_at_epoch_ms, wakeMs > 0 {
+                let wake = Date(timeIntervalSince1970: TimeInterval(wakeMs) / 1_000)
+                Label(String(format: String(localized: "Scheduled resume: %@"), wake.formatted(date: .abbreviated, time: .shortened)), systemImage: "clock")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if goal.status == "paused", snapshot?.can_resume == true, !controlPending {
+                Text("goal.feedback.paused", tableName: "ConversationInspector")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            goalControls.disabled(!refresh.controlsConfirmed)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(MacDesignColor.panel, in: shape)
+        .overlay(shape.strokeBorder(MacDesignColor.glassRim))
+        .accessibilityIdentifier("mac-goal-card")
     }
 
     @ViewBuilder private var goalControls: some View {
@@ -266,7 +233,7 @@ struct MacInspectorProgressView: View {
                     Button("Discard", role: .destructive) { discardPending() }
                         .buttonStyle(MacActionButtonStyle()).disabled(controlBusy).accessibilityIdentifier("mac-goal-discard")
                 }
-            } else if MacInspectorGoalControlPolicy.canControl(snapshot), let goal = snapshot?.active, let token = snapshot?.control_token {
+            } else if snapshot?.hasControls == true, let goal = snapshot?.active, let token = snapshot?.control_token {
                 HStack(spacing: 8) {
                     if snapshot?.can_pause == true {
                         Button("Pause") { submit(.init(action: .pause, expectedGoalId: goal.id, expectedControlToken: token)) }
@@ -281,14 +248,27 @@ struct MacInspectorProgressView: View {
                             .buttonStyle(MacActionButtonStyle()).accessibilityIdentifier("mac-goal-cancel")
                     }
                 }.disabled(controlBusy)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Resume at").font(.caption).foregroundStyle(.secondary)
-                    DatePicker("Resume at", selection: Binding(get: { wakeAt }, set: { wakeAt = $0 }), in: Date()...).labelsHidden()
+                if snapshot?.can_cancel == true {
+                    DisclosureGroup(isExpanded: $isScheduleExpanded) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            DatePicker("Resume at", selection: Binding(get: { wakeAt }, set: { wakeAt = $0 }), in: Date()...)
+                                .labelsHidden().accessibilityIdentifier("mac-goal-schedule-time")
+                            Button("Schedule resume") {
+                                submit(.init(action: .schedule, expectedGoalId: goal.id, expectedControlToken: token, wakeAtEpochMs: Int64(wakeAt.timeIntervalSince1970 * 1000)))
+                            }.buttonStyle(MacActionButtonStyle()).disabled(wakeAt <= Date())
+                                .accessibilityIdentifier("mac-goal-schedule")
+                        }.padding(.top, 6)
+                    } label: {
+                        Label(String(localized: "goal.feedback.schedule", table: "ConversationInspector"), systemImage: "calendar")
+                            .font(.callout.weight(.medium))
+                    }
+                    .disclosureGroupStyle(MacRowDisclosureStyle(toggleIdentifier: "mac-goal-schedule-toggle"))
+                    .disabled(controlBusy)
+                    .onChange(of: isScheduleExpanded) { _, expanded in
+                        if expanded, wakeAt <= Date() { wakeAt = Date().addingTimeInterval(3600) }
+                    }
                 }
-                Button("Schedule resume") {
-                    submit(.init(action: .schedule, expectedGoalId: goal.id, expectedControlToken: token, wakeAtEpochMs: Int64(wakeAt.timeIntervalSince1970 * 1000)))
-                }.buttonStyle(MacActionButtonStyle()).disabled(controlBusy)
-            } else if MacInspectorGoalControlPolicy.canStart(snapshot) {
+            } else if snapshot?.canStart ?? true {
                 if mode == .goal {
                     newGoalComposerContent
                 } else {
@@ -304,7 +284,6 @@ struct MacInspectorProgressView: View {
                 Button(String(localized: "Refresh")) { retry += 1 }.buttonStyle(MacPressFeedbackButtonStyle())
             }
         }
-        .onChange(of: model.selectedConversationID) { _, _ in goalToCancel = nil }
         .confirmationDialog(String(localized: "goal.cancel_title", table: "ConversationInspector"),
                             isPresented: Binding(get: { goalToCancel != nil }, set: { if !$0 { goalToCancel = nil } })) {
             Button(String(localized: "Cancel"), role: .destructive) {
@@ -350,6 +329,7 @@ struct MacInspectorProgressView: View {
                 let pending = try await operation(owner, submittedDraft)
                 guard model.selectedConversationID == owner else { return }
                 controlPending = pending
+                if !pending { isScheduleExpanded = false }
             } catch { submittedDraft.error = error.localizedDescription }
         }
     }
@@ -395,28 +375,42 @@ struct MacInspectorProgressContent: View, Equatable {
     private var focusedTask: MacInspectorProgressSnapshot.Tasks.Item? {
         selectedFocusTaskID.flatMap { id in tasks.first(where: { $0.id == id }) } ?? tasks.first(where: \.isActive)
     }
-    private var activeTask: MacInspectorProgressSnapshot.Tasks.Item? { focusedTask ?? tasks.last }
     private var activeTodo: MacInspectorProgressSnapshot.Todo? {
         todos.first(where: { $0.status == "in_progress" || $0.status == "running" }) ?? todos.first(where: { $0.status == "pending" })
     }
     private var completedTodoCount: Int { todos.filter { $0.status == "completed" || $0.status == "done" }.count }
 
-    private var rootTasks: [MacInspectorProgressSnapshot.Tasks.Item] {
-        let ids = Set(tasks.map(\.id))
-        return tasks.filter { task in
-            guard let parent = task.lineage?.parent_task_id, !parent.isEmpty else { return true }
-            return !ids.contains(parent)
-        }
-    }
-
     private var delegationNodes: [DelegationTreeNode] {
-        var result: [DelegationTreeNode] = [], visited: Set<String> = []
-        func visit(_ task: MacInspectorProgressSnapshot.Tasks.Item, depth: Int) {
-            guard depth <= 4, visited.insert(task.id).inserted else { return }
-            result.append(DelegationTreeNode(task: task, depth: depth))
-            for child in tasks where child.lineage?.parent_task_id == task.id { visit(child, depth: depth + 1) }
+        let ids = Set(tasks.map(\.id))
+        var roots: [DelegationTreeNode] = []
+        var children: [String: [MacInspectorProgressSnapshot.Tasks.Item]] = [:]
+        for task in tasks {
+            if let parent = task.lineage?.parent_task_id, !parent.isEmpty, ids.contains(parent) {
+                children[parent, default: []].append(task)
+            } else {
+                roots.append(.init(task: task, depth: 0))
+            }
         }
-        rootTasks.forEach { visit($0, depth: 0) }
+        var result: [DelegationTreeNode] = []
+        var visited = Set<String>()
+        var stack = Array(roots.reversed())
+        func drainStack() {
+            while let node = stack.popLast() {
+                guard visited.insert(node.id).inserted else { continue }
+                result.append(node)
+                if let nested = children[node.id] {
+                    for task in nested.reversed() {
+                        stack.append(.init(task: task, depth: min(node.depth + 1, 4)))
+                    }
+                }
+            }
+        }
+        drainStack()
+        // A cycle in recovered lineage must not hide real tasks.
+        for task in tasks where !visited.contains(task.id) {
+            stack.append(.init(task: task, depth: 0))
+            drainStack()
+        }
         return result
     }
 
@@ -429,13 +423,10 @@ struct MacInspectorProgressContent: View, Equatable {
                     focused.state, expertLabel.flatMap { $0.isEmpty ? nil : "@\($0)" })
         }
         if let todo = activeTodo {
-            return (String(localized: "Focus · Plan Step"), todo.content, snapshot?.active?.objective,
+            return (String(localized: "Focus · Plan Step"), todo.content, nil,
                     todo.status, todos.isEmpty ? nil : "\(completedTodoCount)/\(todos.count)")
         }
-        if let goal = snapshot?.active {
-            return (String(localized: "Focus · Goal"), goal.objective, goal.work.current.last?.content, goal.status, nil)
-        }
-        if mainSessionRunning {
+        if mainSessionRunning, snapshot?.active == nil {
             return (String(localized: "Focus · Main Session"), mainSessionTitle.isEmpty ? "Nola" : mainSessionTitle,
                     String(localized: "Main assistant is handling the current request…"), "running", nil)
         }
@@ -446,24 +437,6 @@ struct MacInspectorProgressContent: View, Equatable {
         VStack(alignment: .leading, spacing: 14) {
             if let focus = focusSummary { focusSpotlightCard(focus) }
             if !tasks.isEmpty || mainSessionRunning { delegationTopologySection }
-            if let goal = snapshot?.active {
-                VStack(alignment: .leading, spacing: 8) {
-                    heading("inspector.section.goal")
-                    panelCard {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(goal.objective).font(.system(size: 13.5, weight: .semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                            status(goal.status)
-                            if let wakeMs = goal.next_wake_at_epoch_ms {
-                                let wakeText = Date(timeIntervalSince1970: TimeInterval(wakeMs) / 1_000).formatted(date: .abbreviated, time: .shortened)
-                                Label(String(format: String(localized: "Scheduled resume: %@"), wakeText), systemImage: "clock").font(.caption).foregroundStyle(.secondary)
-                            }
-                            if goal.status == "needs_user" || goal.status == "paused" {
-                                Text(String(localized: "Reply in chat to continue this goal.")).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
             if !todos.isEmpty {
                 section("inspector.section.plan") {
                     panelCard {
@@ -533,7 +506,7 @@ struct MacInspectorProgressContent: View, Equatable {
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 Capsule().fill(Color.primary.opacity(0.08))
-                                Capsule().fill(MacDesignColor.primaryAction).frame(width: max(6, geo.size.width * ratio))
+                                Capsule().fill(MacDesignColor.primaryAction).frame(width: geo.size.width * ratio)
                             }
                         }.frame(height: 4)
                         HStack {
@@ -581,9 +554,10 @@ struct MacInspectorProgressContent: View, Equatable {
                         Spacer(minLength: 0)
                     }
                 }
-                if !delegationNodes.isEmpty {
+                let nodes = delegationNodes
+                if !nodes.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(delegationNodes) { delegatedSubagentNode($0.task, depth: $0.depth) }
+                        ForEach(nodes) { delegatedSubagentNode($0.task, depth: $0.depth) }
                     }
                     .padding(.leading, 12).padding(.top, 6)
                     .overlay(alignment: .leading) {
@@ -696,7 +670,7 @@ struct MacInspectorProgressContent: View, Equatable {
 
     static func symbol(_ state: String?) -> String {
         switch state {
-        case "completed": "checkmark.circle"
+        case "completed", "verified", "done": "checkmark.circle"
         case "in_progress", "running": "circle.inset.filled"
         case "blocked", "failed": "exclamationmark.circle"
         case "cancelled": "minus.circle"
@@ -704,10 +678,17 @@ struct MacInspectorProgressContent: View, Equatable {
         }
     }
 
-    private func status(_ value: String) -> some View {
+    private func status(_ value: String) -> some View { MacProgressStatus(value: value) }
+}
+
+private struct MacProgressStatus: View {
+    let value: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
         let key = "inspector.state." + value
         let localized = NSLocalizedString(key, tableName: "ConversationInspector", comment: "Canonical progress state")
-        return Text(localized == key ? String(localized: "inspector.state.unknown", table: "ConversationInspector") + " · " + value : localized)
+        return Text(localized == key ? String(localized: "inspector.state.unknown", table: "ConversationInspector") : localized)
             .font(.caption).foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.68) : Color.secondary)
     }
 }

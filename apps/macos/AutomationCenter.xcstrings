@@ -1,6 +1,11 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "automation.access.files" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "读写文件", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "讀寫檔案", "state": "translated"}}, "en": {"stringUnit": {"value": "Read and write files", "state": "translated"}}, "ja": {"stringUnit": {"value": "ファイルの読み書き", "state": "translated"}}, "ko": {"stringUnit": {"value": "파일 읽기 및 쓰기", "state": "translated"}}, "de": {"stringUnit": {"value": "Dateien lesen und schreiben", "state": "translated"}}, "es": {"stringUnit": {"value": "Leer y escribir archivos", "state": "translated"}}, "fr": {"stringUnit": {"value": "Lire et écrire des fichiers", "state": "translated"}}, "ru": {"stringUnit": {"value": "Чтение и запись файлов", "state": "translated"}}}},
+    "automation.access.shell" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "执行终端命令", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "執行終端機指令", "state": "translated"}}, "en": {"stringUnit": {"value": "Run shell commands", "state": "translated"}}, "ja": {"stringUnit": {"value": "シェルコマンドの実行", "state": "translated"}}, "ko": {"stringUnit": {"value": "셸 명령 실행", "state": "translated"}}, "de": {"stringUnit": {"value": "Shell-Befehle ausführen", "state": "translated"}}, "es": {"stringUnit": {"value": "Ejecutar comandos de shell", "state": "translated"}}, "fr": {"stringUnit": {"value": "Exécuter des commandes shell", "state": "translated"}}, "ru": {"stringUnit": {"value": "Выполнение команд в терминале", "state": "translated"}}}},
+    "automation.access.network" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "联网搜索和访问网页", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "連網搜尋及存取網頁", "state": "translated"}}, "en": {"stringUnit": {"value": "Search and access the web", "state": "translated"}}, "ja": {"stringUnit": {"value": "ウェブの検索と閲覧", "state": "translated"}}, "ko": {"stringUnit": {"value": "웹 검색 및 접속", "state": "translated"}}, "de": {"stringUnit": {"value": "Im Web suchen und Seiten aufrufen", "state": "translated"}}, "es": {"stringUnit": {"value": "Buscar y acceder a la web", "state": "translated"}}, "fr": {"stringUnit": {"value": "Rechercher et consulter des pages web", "state": "translated"}}, "ru": {"stringUnit": {"value": "Поиск и просмотр веб-страниц", "state": "translated"}}}},
+    "automation.access.mcp" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "调用 MCP 和外部服务", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "呼叫 MCP 和外部服務", "state": "translated"}}, "en": {"stringUnit": {"value": "Use MCP and external services", "state": "translated"}}, "ja": {"stringUnit": {"value": "MCP と外部サービスの利用", "state": "translated"}}, "ko": {"stringUnit": {"value": "MCP 및 외부 서비스 사용", "state": "translated"}}, "de": {"stringUnit": {"value": "MCP und externe Dienste nutzen", "state": "translated"}}, "es": {"stringUnit": {"value": "Usar MCP y servicios externos", "state": "translated"}}, "fr": {"stringUnit": {"value": "Utiliser MCP et des services externes", "state": "translated"}}, "ru": {"stringUnit": {"value": "Использование MCP и внешних сервисов", "state": "translated"}}}},
+    "automation.access.browser" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "操作浏览器和桌面", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "操作瀏覽器和桌面", "state": "translated"}}, "en": {"stringUnit": {"value": "Control the browser and desktop", "state": "translated"}}, "ja": {"stringUnit": {"value": "ブラウザとデスクトップの操作", "state": "translated"}}, "ko": {"stringUnit": {"value": "브라우저 및 데스크톱 제어", "state": "translated"}}, "de": {"stringUnit": {"value": "Browser und Desktop steuern", "state": "translated"}}, "es": {"stringUnit": {"value": "Controlar el navegador y el escritorio", "state": "translated"}}, "fr": {"stringUnit": {"value": "Contrôler le navigateur et le bureau", "state": "translated"}}, "ru": {"stringUnit": {"value": "Управление браузером и рабочим столом", "state": "translated"}}}},
     "%d of %d automations" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -701,65 +706,6 @@
         }
       }
     },
-    "Browser & Desktop" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Browser & Desktop"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Browser & Desktop"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Navegador y escritorio"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Navigateur et bureau"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ブラウザー・デスクトップ制御"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "브라우저 및 데스크톱 제어"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Браузер и рабочий стол"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "浏览器与桌面控制"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "瀏覽器與桌面控制"
-          }
-        }
-      }
-    },
     "Cancel" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1305,7 +1251,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Quotidien"
+            "value" : "Tous les jours"
           }
         },
         "ja" : {
@@ -2268,65 +2214,6 @@
         }
       }
     },
-    "Files" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dateien"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Files"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Archivos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fichiers"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ファイル操作"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "파일 읽기/쓰기"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Файлы"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "文件读写"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "檔案讀寫"
-          }
-        }
-      }
-    },
     "Frequency" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -2854,65 +2741,6 @@
         }
       }
     },
-    "MCP" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "MCP"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "MCP"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "MCP y servicios externos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "MCP et services externes"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "MCP・外部サービス"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "MCP 및 외부 서비스"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "MCP и внешние сервисы"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "MCP 与外部服务"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "MCP 與外部服務"
-          }
-        }
-      }
-    },
     "minutes" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -3202,65 +3030,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "名稱"
-          }
-        }
-      }
-    },
-    "Network" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Netzwerk"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Network"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Red e internet"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Réseau"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ネットワーク・検索"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "네트워크 및 검색"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сеть"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "联网搜索与访问"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "聯網搜尋與存取"
           }
         }
       }
@@ -3970,7 +3739,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Prompt"
+            "value" : "Anweisung"
           }
         },
         "en" : {
@@ -3982,13 +3751,13 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Instrucción"
+            "value" : "Inmediato"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Prompt"
+            "value" : "Instruction"
           }
         },
         "ja" : {
@@ -5024,65 +4793,6 @@
         }
       }
     },
-    "Shell" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Shell"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Shell"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Terminal y comandos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Shell et commandes"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "シェル・コマンド実行"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "셸 및 명령 실행"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Оболочка и команды"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "终端与命令执行"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "終端與命令執行"
-          }
-        }
-      }
-    },
     "Skill" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -5982,7 +5692,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hebdomadaire"
+            "value" : "Chaque semaine"
           }
         },
         "ja" : {

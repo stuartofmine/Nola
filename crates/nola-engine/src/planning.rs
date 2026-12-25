@@ -113,14 +113,107 @@ pub fn register_planning_tools(
     }));
 }
 
-/// Load the persisted structured todos for a specific session.
+/// The editable plan has its own CAS revision. Progress can change independently
+/// through update_agent_todos without incrementing that revision.
+pub struct SessionChecklist {
+    pub raw: Value,
+    revision: u64,
+    updated_at_ms: i64,
+}
+
+impl SessionChecklist {
+    pub fn progress(&self, conversation_id: &str) -> Value {
+        let todos: Vec<_> = session_todo_items(&self.raw)
+            .into_iter()
+            .map(|todo| json!({"id":todo.id, "content":todo.title, "status":todo.status}))
+            .collect();
+        json!({
+            "conversation_id": conversation_id, "todos": todos,
+            "revision": self.revision, "updated_at_ms": self.updated_at_ms
+        })
+    }
+}
+
+/// Read both v2 forms from one WAL snapshot. An explicitly empty list clears
+/// older rows. A markdown proposal has no checklist and cannot replace one.
+pub fn session_todos_snapshot(
+    view: &nola_store::db::StoreSnapshot<'_>,
+    session_id: &str,
+) -> Result<SessionChecklist, nola_store::StoreError> {
+    let live = view.get_kv_with_timestamp(&format!("todos:{session_id}"))?
+        .filter(|(value, _)| value.get("todos").unwrap_or(value).is_array());
+    let (mut plan, saved_at) = view.get_kv_with_timestamp(&format!("plan:{session_id}"))?
+        .unwrap_or((Value::Null, 0));
+    let revision = plan["revision"].as_u64().unwrap_or(0);
+    let (raw, updated_at_ms) = match live {
+        Some((value, at)) if at >= saved_at || !plan["todos"].is_array() => (value, at),
+        _ if plan["todos"].is_array() => {
+            let todos = plan["todos"].take();
+            (json!({"session_id": session_id, "todos": todos, "updated_at_ms": saved_at}), saved_at)
+        }
+        _ => (json!({"session_id": session_id, "todos": []}), saved_at),
+    };
+    Ok(SessionChecklist { raw, revision, updated_at_ms })
+}
+
 pub fn load_session_todos(store: &Store, session_id: &str) -> Value {
-    let key = format!("todos:{session_id}");
-    store
-        .get_kv(&key)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| json!({"session_id": session_id, "todos": []}))
+    store.with_read_snapshot(|view| session_todos_snapshot(view, session_id))
+        .map(|checklist| checklist.raw)
+        .unwrap_or_else(|_| json!({"session_id": session_id, "todos": []}))
+}
+
+/// v2 exposes the persisted object on the wire. Consumers that need a
+/// checklist should also recognize the array returned by v2 list commands.
+pub fn session_todo_items(raw: &Value) -> Vec<TodoItem> {
+    let Some(rows) = raw.get("todos").unwrap_or(raw).as_array() else { return Vec::new(); };
+    let mut items = decode_todo_items(rows);
+    // Models occasionally reuse an id. Keep the first and preserve every
+    // other row under a deterministic key without rewriting stored data.
+    let mut seen = std::collections::HashSet::with_capacity(items.len());
+    for (index, item) in items.iter_mut().enumerate() {
+        if seen.insert(item.id.clone()) { continue; }
+        let original = item.id.clone();
+        let mut suffix = index + 1;
+        loop {
+            item.id = format!("{original}-{suffix}");
+            if seen.insert(item.id.clone()) { break; }
+            suffix += 1;
+        }
+    }
+    items
+}
+
+fn decode_todo_items(arr: &[Value]) -> Vec<TodoItem> {
+    arr
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            if let Some(s) = v.as_str() {
+                return TodoItem {
+                    id: format!("t{}", i + 1),
+                    title: s.trim().to_string(),
+                    status: "pending".to_string(),
+                };
+            }
+            let id = match v.get("id") {
+                Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_string(),
+                Some(Value::Number(n)) => n.to_string(),
+                _ => format!("t{}", i + 1),
+            };
+            let title = first_non_empty_str(
+                v,
+                &["title", "content", "text", "task", "description", "label"],
+            )
+            .unwrap_or("")
+            .to_string();
+            let status = v
+                .get("status")
+                .and_then(|s| s.as_str())
+                .map(normalize_todo_status)
+                .unwrap_or_else(|| "pending".to_string());
+            TodoItem { id, title, status }
+        })
+        .collect()
 }
 
 /// Load the persisted proposed plan for a specific session.
@@ -161,10 +254,7 @@ pub fn commit_session_plan(
 ) -> Result<Value, (&'static str, String)> {
     store
         .with_write_tx(|tx| {
-            if tx
-                .get_kv(&format!("conversation_tombstone:{id}"))?
-                .is_some()
-            {
+            if tx.conversation_deleted(id)? {
                 return Ok(Err((
                     "conversation_not_found",
                     "Conversation no longer exists".into(),
@@ -386,36 +476,7 @@ impl ToolHandler for UpdateTodosTool {
         else {
             return ToolExecutionResult::err_structured("missing_param", "missing 'todos' array", None);
         };
-        let items: Vec<TodoItem> = arr
-            .iter()
-            .enumerate()
-            .map(|(i, v)| {
-                if let Some(s) = v.as_str() {
-                    return TodoItem {
-                        id: format!("t{}", i + 1),
-                        title: s.trim().to_string(),
-                        status: "pending".to_string(),
-                    };
-                }
-                let id = match v.get("id") {
-                    Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_string(),
-                    Some(Value::Number(n)) => n.to_string(),
-                    _ => format!("t{}", i + 1),
-                };
-                let title = first_non_empty_str(
-                    v,
-                    &["title", "content", "text", "task", "description", "label"],
-                )
-                .unwrap_or("")
-                .to_string();
-                let status = v
-                    .get("status")
-                    .and_then(|s| s.as_str())
-                    .map(normalize_todo_status)
-                    .unwrap_or_else(|| "pending".to_string());
-                TodoItem { id, title, status }
-            })
-            .collect();
+        let items = decode_todo_items(arr);
         let val = match commit_session_plan(
             &self.store,
             &ctx.session_id,

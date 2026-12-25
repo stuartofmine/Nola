@@ -9,7 +9,7 @@ const pageTitles: Record<string, string> = {
     '/plugin-page': 'plugin.pages',
     '/conversations': 'chatConversations.listTitle',
     '/workspace-review': 'chatInspector.review',
-    '/bots': 'Bots',
+    '/bots': 'botEditor.title',
     '/experts': 'rooms.manageExperts',
     '/models': 'shell.nav.models', '/model-test': 'modelTest.title', '/capabilities': 'shell.quickNav.expertsSkills',
     '/activity': 'chatInspector.list.activity', '/data-sources': 'shell.information',

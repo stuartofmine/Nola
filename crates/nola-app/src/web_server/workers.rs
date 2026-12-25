@@ -12,13 +12,14 @@ use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, StatusCode};
 
 use crate::verify_runtime::{
-    pairing,
-    apply_audited_worker_patch, authenticate_worker_token, cancel_verify_run, complete_worker_job,
-    create_verify_run, decide_verify_approval, dispatch_verify_jobs, get_verify_run_snapshot,
-    issue_scoped_worker_token, list_verify_runs_json, parse_dispatch_specs, pull_worker_job_scoped,
-    record_worker_blob, renew_worker_job, resolve_run_blob_path, summarize_nodes_json,
+    DEFAULT_VERIFY_BATCH_BUDGET_USD,
+    pairing, pair_code::Invite, prepare_scoped_worker_token,
+    apply_audited_worker_patch, authenticate_worker_token, cancel_selected_run, complete_worker_job,
+    create_verify_run, decide_verify_approval, dispatch_selected_run, get_verify_run_snapshot,
+    issue_scoped_worker_token, try_list_verify_runs_json, parse_dispatch_specs, pull_worker_job_scoped,
+    record_worker_blob, renew_worker_job, resolve_run_blob_path, try_summarize_nodes_json,
     upsert_worker_heartbeat_scoped, WorkerScope, verify_worker_bundle_access, CreateVerifyRunInput,
-    VerifyWorkerTokenRecord, WORKER_TOKEN_PREFIX,
+    VerifySelection, VerifyWorkerTokenRecord, WORKER_TOKEN_PREFIX,
 };
 
 use super::auth::{header_value, respond_api_json};
@@ -308,16 +309,25 @@ pub(super) fn handle_verify_control_route(
     crypto_tok: Option<&str>,
 ) {
     match (method, path) {
-        (Method::Get,"/api/verify/tokens")=>respond_verify_result_api(req,pairing::list(store),crypto_tok),
-        (Method::Post,p) if p.starts_with("/api/verify/tokens/") && p.ends_with("/revoke")=>{
-            let id=p.trim_start_matches("/api/verify/tokens/").trim_end_matches("/revoke");
-            let result=pairing::revoke(store,id);
-            if result.is_ok() {
-                if let Ok(mut pending)=tls.invite.lock() {
-                    if pending.as_ref().is_some_and(|i|i.id()==id){*pending=None;}
+        (Method::Get, "/api/verify/tokens") => {
+            let result = tls.invite.lock()
+                .map_err(|_| ("internal_error", "Pairing unavailable".into()))
+                .and_then(|slot| pairing::list(store, slot.as_ref()));
+            respond_verify_result_api(req, result, crypto_tok);
+        }
+        (Method::Post, p) if p.starts_with("/api/verify/tokens/") && p.ends_with("/revoke") => {
+            let id = p.trim_start_matches("/api/verify/tokens/").trim_end_matches("/revoke");
+            let result = (|| {
+                let mut slot = tls.invite.lock().map_err(|_| ("internal_error", "Pairing unavailable".to_string()))?;
+                if let Some(pending) = slot.as_ref().filter(|item| item.id() == id) {
+                    pending.retire(store)?;
+                    *slot = None;
+                    return Ok(json!({"ok": true}));
                 }
-            }
-            respond_verify_result_api(req,result,crypto_tok);
+                drop(slot);
+                pairing::revoke(store, id)
+            })();
+            respond_verify_result_api(req, result, crypto_tok);
         }
         (Method::Post, "/api/verify/tokens") => {
             let node_id = body["node_id"].as_str().unwrap_or("");
@@ -335,21 +345,28 @@ pub(super) fn handle_verify_control_route(
                     }
                     tls.start(store).map_err(|_|("internal_error","Worker TLS unavailable".into()))?
                 }else{Value::Null};
-                let (token, record)=issue_scoped_worker_token(store,node_id,os,caps,source.map(str::to_owned))?;
-                let mut data=if secure && body["pairing_method"]=="code_v1" {
-                    let invite=crate::verify_runtime::pair_code::Invite::new(token,info["certificate"].as_str().unwrap_or_default(),&record.token_id)
-                        .ok_or(("internal_error","Pairing unavailable".into()))?;
-                    let data=json!({"ok":true,"code":invite.code(),"record":record});
-                    *tls.invite.lock().map_err(|_|("internal_error","Pairing unavailable".into()))?=Some(invite);
+                let mut data = if secure && body["pairing_method"] == "code_v1" {
+                    let (token, record) = prepare_scoped_worker_token(node_id, os, caps, source.map(str::to_owned))?;
+                    let invite = Invite::new(token, info["certificate"].as_str().unwrap_or_default(), record.clone())
+                        .ok_or(("internal_error", "Pairing unavailable".to_string()))?;
+                    let data = json!({"ok": true, "code": invite.code(), "record": record});
+                    let mut slot = tls.invite.lock().map_err(|_| ("internal_error", "Pairing unavailable".to_string()))?;
+                    if let Some(old) = slot.as_ref() {
+                        old.retire(store)?;
+                    }
+                    *slot = Some(invite);
                     data
-                } else {json!({"ok":true,"token":token,"record":record})};
+                } else {
+                    let (token, record) = issue_scoped_worker_token(store, node_id, os, caps, source.map(str::to_owned))?;
+                    json!({"ok": true, "token": token, "record": record})
+                };
                 if secure{data["tls"]=info;}
                 Ok(data)
             })();
             respond_verify_result_api(req, res, crypto_tok);
         }
         (Method::Get, "/api/verify/nodes") => {
-            let _ = respond_api_json(req, 200, &summarize_nodes_json(store), crypto_tok);
+            respond_verify_result_api(req, try_summarize_nodes_json(store), crypto_tok);
         }
         (Method::Get, "/api/verify/runs") => {
             let conv = req
@@ -357,11 +374,11 @@ pub(super) fn handle_verify_control_route(
                 .split_once('?')
                 .and_then(|(_, q)| {
                     q.split('&').find_map(|pair| {
-                        let (k, v) = pair.split_once('=')?;
+                        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
                         (k == "conversation_id").then(|| percent_decode_path(v))
                     })
                 });
-            let _ = respond_api_json(req, 200, &list_verify_runs_json(store, conv.as_deref()), crypto_tok);
+            respond_verify_result_api(req, try_list_verify_runs_json(store, conv.as_deref()), crypto_tok);
         }
         (Method::Post, "/api/verify/runs") => {
             let specs = match parse_dispatch_specs(&body["specs"]) {
@@ -386,7 +403,7 @@ pub(super) fn handle_verify_control_route(
                 specs,
                 current_depth: body["current_depth"].as_u64().unwrap_or(0) as u8,
                 max_depth: body["max_depth"].as_u64().unwrap_or(1) as u8,
-                remaining_budget_usd: body["remaining_budget_usd"].as_f64().unwrap_or(1.0),
+                remaining_budget_usd: body["remaining_budget_usd"].as_f64().unwrap_or(DEFAULT_VERIFY_BATCH_BUDGET_USD),
                 lockfile_hash: body["lockfile_hash"].as_str().map(ToString::to_string),
             };
             let res = create_verify_run(store, input)
@@ -410,13 +427,13 @@ pub(super) fn handle_verify_control_route(
                     return;
                 }
             };
-            let res = dispatch_verify_jobs(
+            let res = dispatch_selected_run(
                 store,
-                &run_id,
+                VerifySelection { id: &run_id, fields: &body },
                 specs,
                 body["current_depth"].as_u64().unwrap_or(0) as u8,
                 body["max_depth"].as_u64().unwrap_or(1) as u8,
-                body["remaining_budget_usd"].as_f64().unwrap_or(1.0),
+                body["remaining_budget_usd"].as_f64().unwrap_or(DEFAULT_VERIFY_BATCH_BUDGET_USD),
                 body["lockfile_hash"].as_str().map(ToString::to_string),
             )
             .map(|(run, jobs)| json!({ "ok": true, "run": run, "jobs": jobs }));
@@ -428,7 +445,7 @@ pub(super) fn handle_verify_control_route(
                     .trim_end_matches("/cancel")
                     .trim_matches('/'),
             );
-            let res = cancel_verify_run(store, &run_id)
+            let res = cancel_selected_run(store, VerifySelection { id: &run_id, fields: &body })
                 .map(|(run, cancelled_jobs)| json!({ "ok": true, "run": run, "cancelled_jobs": cancelled_jobs }));
             respond_verify_result_api(req, res, crypto_tok);
         }

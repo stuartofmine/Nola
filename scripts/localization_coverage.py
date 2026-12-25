@@ -31,7 +31,7 @@ MAC_LOCALES = (
     "zh-Hans",
     "zh-Hant",
 )
-IOS_LOCALES = ("de", "es", "fr", "ja", "ru", "zh-Hans")
+IOS_LOCALES = MAC_LOCALES
 CLI_LOCALES = ("en", "zh-Hans", "zh-Hant", "de", "es", "fr", "ja", "ko", "ru")
 WEB_LOCALES = ("zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "ru")
 WINDOWS_LOCALES = ("en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "es", "fr", "ru")
@@ -154,12 +154,10 @@ def apple_catalog_tables(root: Path) -> dict[str, dict]:
         locale = path.parent.name.removesuffix(".lproj")
         source = path.read_text(encoding="utf-8")
         for raw_key, raw_value in strings_entry.findall(source):
-            key = bytes(raw_key, "utf-8").decode("unicode_escape") if "\\" in raw_key else raw_key
-            value = (
-                bytes(raw_value, "utf-8").decode("unicode_escape")
-                if "\\" in raw_value and raw_value.isascii()
-                else raw_value.replace(r'\"', '"').replace(r"\\", "\\")
-            )
+            # Decode escapes without reinterpreting non-ASCII UTF-8 as Latin-1.
+            # All project .strings files use JSON-compatible quotes and escapes.
+            key = json.loads(f'"{raw_key}"')
+            value = json.loads(f'"{raw_value}"')
             entry = entries.setdefault(key, {})
             entry.setdefault("localizations", {})[locale] = {
                 "stringUnit": {"state": "translated", "value": value}
@@ -315,11 +313,31 @@ def apple_placeholders(value: str) -> list[tuple[int, str]]:
 
 STABLE_UI_TERMS = {
     "64K",
+    "A2UI",
+    "Anthropic Messages",
+    "Apple Silicon (Metal)",
+    "App ID",
     "Chat Completions",
     "Chrome",
+    "DSH",
+    "Feishu (WebSocket)",
+    "Flash Attention",
+    "Git",
     "Hugging Face",
+    "Lark",
+    "Lark (WebSocket)",
+    "Min P",
     "ModelFit · CC BY 4.0",
     "Playwright",
+    "QuickJS",
+    "SQLite",
+    "Shell",
+    "Telegram",
+    "WeChat iLink",
+    "WebSocket",
+    "Webhook",
+    "WhatsApp",
+    "iLink QR",
     "JSON",
     "MLX",
     "MCP",
@@ -351,6 +369,7 @@ STABLE_UI_TERMS = {
     "kcal",
     "km",
     "min",
+    "ms",
     "nola",
 }
 
@@ -359,6 +378,9 @@ def obviously_untranslated(source: str, localized: str, locale: str) -> bool:
     if source.casefold() != localized.casefold():
         return False
     if re.search(r"https?://|^[%0-9$@./:_ -]+$", source):
+        return False
+    # Literal example paths, mailbox addresses, and host:port endpoints.
+    if re.fullmatch(r"~?/(?:[\w.-]+/)+[\w.-]+|(?:[\w.-]+@)?[\w.-]+\.\w+:\d+|[\w.-]+@[\w.-]+\.\w+", source):
         return False
     without_formats = APPLE_FORMAT_PATTERN.sub("", source)
     if not re.search(r"[A-Za-z]", without_formats):
@@ -584,7 +606,7 @@ def audit_cli(quality: bool) -> list[str]:
 
 
 PLACEHOLDER_PATTERN = re.compile(
-    r"https?://[^\s|)]+|%\([^)]+\)[A-Za-z]|%[A-Za-z]|\{[^{}]+\}"
+    r"https?://[^\s|)]*|%\([^)]+\)[A-Za-z]|%[A-Za-z]|\{[^{}]+\}"
 )
 
 
@@ -605,6 +627,91 @@ def web_runtime_snapshot() -> dict:
     return json.loads(result.stdout)
 
 
+def audit_runtime_catalog(catalog: dict, source_name: str, quality: bool, known: set[str]) -> list[str]:
+    failures = []
+    if not isinstance(catalog, dict) or not isinstance(catalog.get("en"), dict) or not catalog["en"]:
+        failures.append(f"{source_name}: missing nonempty English source")
+        return failures
+    english = catalog["en"]
+    if set(catalog) != set(WEB_LOCALES):
+        failures.append(f"{source_name}: locale set differs from supportedLocales")
+    for key in english:
+        if key in known:
+            failures.append(f"{source_name}: duplicate registered key: {key}")
+        if not key.strip():
+            failures.append(f"{source_name}: empty localization key")
+    known.update(english)
+    for locale in WEB_LOCALES:
+        values = catalog.get(locale)
+        if not isinstance(values, dict):
+            failures.append(f"{source_name}: missing {locale}")
+            continue
+        for key in sorted(english.keys() - values.keys()):
+            failures.append(f"{source_name}: {key}: missing {locale}")
+        for key in sorted(values.keys() - english.keys()):
+            failures.append(f"{source_name}: {key}: unexpected key in {locale}")
+        for key in sorted(english.keys() & values.keys()):
+            source, localized = english[key], values[key]
+            if not isinstance(source, str) or not source.strip() or not isinstance(localized, str) or not localized.strip():
+                failures.append(f"{source_name}: {key}: empty or invalid {locale}")
+                continue
+            if web_placeholders(source) != web_placeholders(localized):
+                failures.append(f"{source_name}: {key}: placeholder mismatch in {locale}")
+            if quality and locale != "en" and not key.endswith(".placeholder") and obviously_untranslated(source, localized, locale):
+                failures.append(f"{source_name}: {key}: untranslated {locale}")
+    return failures
+
+
+def audit_bot_editor(quality: bool) -> list[str]:
+    """Check native call sites in addition to the shipped Web registry."""
+    source_name = "shared/localization/bot-editor.json"
+    catalog = json.loads((ROOT / source_name).read_text(encoding="utf-8"))
+    known: set[str] = set()
+    failures = audit_runtime_catalog(catalog, source_name, quality, known)
+    # The native clients use the short keys. Dynamic color names are the only
+    # runtime suffixes, so check the full palette even without literal calls.
+    keys = {"color." + name for name in "red orange yellow green teal blue purple pink".split()}
+    call = re.compile(
+        r'(?:\bbotCopy|\b(?:AppleBotText|BotEditorStrings|rememberBotEditorStrings)\([^()\n]*\))'
+        r'\(\s*(?:[^"\n]*\?\s*)?"([\w.]+)"'
+    )
+    for folder, glob in (("apps/macos", "*.swift"), ("apps/ios", "*.swift"),
+                         ("apps/android/app/src/main/java", "*.kt"), ("shared/apple", "*.swift")):
+        for path in (ROOT / folder).rglob(glob):
+            if any(part in {"build", ".build", "DerivedData"} for part in path.parts):
+                continue
+            content = path.read_text(encoding="utf-8")
+            if not any(tag in content for tag in ("botCopy", "BotEditorStrings", "AppleBotText", "BotEditorViewModel")):
+                continue
+            keys.update(call.findall(content))
+            if path.name == "BotEditorViewModel.kt":
+                keys.update(re.findall(r'\berrorKey\s*=\s*"(\w+)"', content))
+    for name in sorted(keys):
+        if f"botEditor.{name}" not in known:
+            failures.append(f"{source_name}: unregistered native key {name}")
+    return failures
+
+
+def audit_worker_pairing(quality: bool) -> list[str]:
+    """Pairing instructions and permissions must match on the host and on the receiving device."""
+    source = "shared/localization/worker-pairing.json"
+    known: set[str] = set()
+    failures = audit_runtime_catalog(json.loads((ROOT / source).read_text(encoding="utf-8")), source, quality, known)
+    # Model and capability pickers build labels from the host's validated enum values.
+    keys = {f"{name}{suffix}" for name in ("host", "worker", "delegated") for suffix in ("Note", "Model")}
+    keys.update(("defaultCap", "headlessCap", "guiCap", "pairGuideWindows", "pairGuideLinux", "pairGuideMac"))
+    call = re.compile(r'\b(?:workerLabel|AppleWorkerText\(locale\)|workerCopy)\(\s*"([\w.]+)"')
+    for folder, glob in (("apps/macos", "*.swift"), ("apps/ios", "*.swift"),
+                         ("apps/android/app/src/main/java", "*.kt"), ("shared/apple", "*.swift")):
+        for path in (ROOT / folder).rglob(glob):
+            if not any(part in {"build", ".build", "DerivedData"} for part in path.parts):
+                keys.update(call.findall(path.read_text(encoding="utf-8")))
+    for name in sorted(keys):
+        if f"verifyRuntime.{name}" not in known:
+            failures.append(f"{source}: unregistered native key {name}")
+    return failures
+
+
 def audit_web_snapshot(snapshot: dict, quality: bool) -> list[str]:
     """Audit the actual runtime registry and current Svelte/TypeScript source."""
     failures: list[str] = []
@@ -617,36 +724,7 @@ def audit_web_snapshot(snapshot: dict, quality: bool) -> list[str]:
         return failures + ["web: runtime messageCatalogs is empty or invalid"]
     known: set[str] = set()
     for index, catalog in enumerate(catalogs):
-        if not isinstance(catalog, dict) or not isinstance(catalog.get("en"), dict) or not catalog["en"]:
-            failures.append(f"web: catalog {index}: missing nonempty English source")
-            continue
-        english = catalog["en"]
-        if set(catalog) != set(WEB_LOCALES):
-            failures.append(f"web: catalog {index}: locale set differs from supportedLocales")
-        for key in english:
-            if key in known:
-                failures.append(f"web: duplicate registered key: {key}")
-            if not key.strip():
-                failures.append(f"web: catalog {index}: empty localization key")
-        known.update(english)
-        for locale in WEB_LOCALES:
-            values = catalog.get(locale)
-            if not isinstance(values, dict):
-                failures.append(f"web: catalog {index}: missing {locale}")
-                continue
-            for key in sorted(english.keys() - values.keys()):
-                failures.append(f"web: {key}: missing {locale}")
-            for key in sorted(values.keys() - english.keys()):
-                failures.append(f"web: {key}: unexpected key in {locale}")
-            for key in sorted(english.keys() & values.keys()):
-                source, localized = english[key], values[key]
-                if not isinstance(source, str) or not source.strip() or not isinstance(localized, str) or not localized.strip():
-                    failures.append(f"web: {key}: empty or invalid {locale}")
-                    continue
-                if web_placeholders(source) != web_placeholders(localized):
-                    failures.append(f"web: {key}: placeholder mismatch in {locale}")
-                if quality and locale != "en" and not key.endswith(".placeholder") and obviously_untranslated(source, localized, locale):
-                    failures.append(f"web: {key}: untranslated {locale}")
+        failures.extend(audit_runtime_catalog(catalog, f"web: catalog {index}", quality, known))
     source_keys = snapshot.get("sourceKeys")
     if not isinstance(source_keys, list) or not source_keys or not snapshot.get("sourceFiles"):
         failures.append("web: current Svelte/TypeScript source key audit is empty")
@@ -782,7 +860,7 @@ def audit_tool_names(catalog: dict, required: set[str], device_pairs: list[tuple
 def audit_shipped_tool_names() -> list[str]:
     catalog = json.loads((ROOT / "shared/localization/tool-names.json").read_text(encoding="utf-8"))
     host_ids: set[str] = set()
-    for tools_dir in (ROOT / "crates/nola-tools/src", ROOT / "crates/nola-modules/src"):
+    for tools_dir in (ROOT / "crates/nola-tools/src", ROOT / "crates/nola-modules/src", ROOT / "crates/nola-app/src"):
         if not tools_dir.is_dir():
             return [f"tool names: missing v2 tools directory {tools_dir.relative_to(ROOT)}"]
         for path in sorted(tools_dir.rglob("*.rs")):
@@ -822,6 +900,9 @@ def main() -> int:
     args = parser.parse_args()
 
     failures = audit_shipped_tool_names()
+    if args.platform in {"all", "mac", "ios", "android", "web", "windows"}:
+        failures.extend(audit_bot_editor(args.quality))
+        failures.extend(audit_worker_pairing(args.quality))
     if args.platform in {"all", "mac"}:
         failures.extend(
             audit_apple("mac", ROOT / "apps/macos", ROOT / "apps/macos", MAC_LOCALES, args.quality)

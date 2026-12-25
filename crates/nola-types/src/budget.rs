@@ -6,6 +6,16 @@ use serde_json::Value;
 
 use crate::{HistoryMessage, StructuredModelRequest};
 
+/// Shared by the runtime budget and generated native/Web preference controls.
+pub const AUTO_COMPACT_DEFAULT_PERCENT: u8 = 85;
+pub const AUTO_COMPACT_PRESETS: &[u8] = &[50, 55, 60, 65, 70, 75, 80, 85, 90, 92];
+pub const AUTO_COMPACT_MIN_PERCENT: u8 = AUTO_COMPACT_PRESETS[0];
+pub const AUTO_COMPACT_MAX_PERCENT: u8 = AUTO_COMPACT_PRESETS[AUTO_COMPACT_PRESETS.len() - 1];
+
+pub fn effective_auto_compact_percent(percent: u64) -> u8 {
+    percent.clamp(AUTO_COMPACT_MIN_PERCENT as u64, AUTO_COMPACT_MAX_PERCENT as u64) as u8
+}
+
 /// Estimate tokens accurately for both ASCII code/JSON and non-ASCII CJK text.
 /// ASCII averages ~4 bytes/token; CJK/non-ASCII averages ~1 token per scalar.
 pub fn estimate_text_tokens(text: &str) -> usize {
@@ -466,7 +476,7 @@ impl ContextBudget {
         Self {
             context_window_tokens: window,
             reserved_output_tokens,
-            auto_compact_percent: 85,
+            auto_compact_percent: AUTO_COMPACT_DEFAULT_PERCENT,
             explicit_compact_threshold_tokens: None,
             compact_target_percent: 45,
         }
@@ -490,7 +500,7 @@ impl ContextBudget {
     /// Apply an optional auto-compaction trigger percentage (`50..=92`).
     pub fn with_auto_compact_percent(mut self, percent: Option<u8>) -> Self {
         if let Some(p) = percent {
-            self.auto_compact_percent = p.clamp(50, 92);
+            self.auto_compact_percent = effective_auto_compact_percent(p as u64);
         }
         self
     }
@@ -570,7 +580,7 @@ impl ContextBudget {
             let min_safe = 1_024.min(max_safe.max(1));
             explicit.clamp(min_safe, max_safe.max(min_safe))
         } else {
-            let pct = self.auto_compact_percent.clamp(50, 92) as usize;
+            let pct = effective_auto_compact_percent(self.auto_compact_percent as u64) as usize;
             limit.saturating_mul(pct) / 100
         }
     }
@@ -583,7 +593,7 @@ impl ContextBudget {
 
     pub fn compact_target_for_limit(&self, limit: usize) -> usize {
         let auto_thresh = self.auto_compact_threshold_for_limit(limit);
-        let clamped_auto = self.auto_compact_percent.clamp(50, 92);
+        let clamped_auto = effective_auto_compact_percent(self.auto_compact_percent as u64);
         let pct = self
             .compact_target_percent
             .clamp(20, clamped_auto.saturating_sub(5).max(20)) as usize;

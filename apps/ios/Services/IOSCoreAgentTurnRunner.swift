@@ -156,7 +156,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
     static func run(
         runtime: IOSApplicationRuntime, conversationID: String, runID: String,
         userMessageID: String, assistantMessageID: String, prompt: String,
-        userContentJSON: String? = nil, systemPrompt: String,
+        userContentJSON: String? = nil, goalInstruction: AgentCoreJSONValue? = nil, systemPrompt: String,
         media: [[String: Any]] = [], documents: [[String: String]] = [], systemBlocks: [[String: Any]] = [],
         route: [String: Any], deviceTools: [[String: Any]],
         healthTool: IOSHealthTool? = nil, dataTools: IOSDataSourceTools? = nil,
@@ -174,6 +174,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
             "permission_profile": permissionProfile, "stream": true, "route": route, "device_tools": tools,
         ]
         if let userContentJSON { req["user_content_json"] = userContentJSON }
+        if let goalInstruction { req["goal_instruction"] = try goalInstruction.foundationValue() }
         if !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { req["system_prompt"] = systemPrompt }
         if !documents.isEmpty { req["attachments"] = documents }
         if !media.isEmpty { req["media"] = media }
@@ -336,7 +337,8 @@ nonisolated enum IOSCoreAgentTurnRunner {
             if (event["stream"] as? Bool) ?? true {
                 let modelInput = ModelInput(dateRange: .init(start: "", end: ""), candidates: [], userPrefs: ["message": prompt, "custom_system_prompt": systemPrompt])
                 var accumulated = ""
-                for try await chunk in localModelClient.generateSummaryStream(input: modelInput) {
+                let stream = await localModelClient.generateSummaryStream(input: modelInput)
+                for try await chunk in stream {
                     if Task.isCancelled { throw CancellationError() }
                     guard !chunk.isEmpty else { continue }
                     accumulated += chunk

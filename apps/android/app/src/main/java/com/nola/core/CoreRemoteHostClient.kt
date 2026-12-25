@@ -9,6 +9,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -166,7 +167,7 @@ object CoreRemoteHostClient {
             AgentCoreNative.nativeRemoteHostStreamCancel(handle)
             AgentCoreNative.nativeRemoteHostStreamFree(handle)
         }
-    }.flowOn(Dispatchers.IO)
+    }.buffer(1).flowOn(Dispatchers.IO)
 
     fun discoverLanHosts(timeoutMs: Int = 900, targetAddr: String? = null): List<DiscoveredLanHost> {
         if (!isAvailable) return emptyList()

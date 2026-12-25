@@ -56,7 +56,7 @@ extension EnvironmentValues {
     @Entry var iosChatImageRemoteHostContext: ChatRemoteHostImageContext? = nil
     @Entry var iosExpertReplyAvailableWidth: CGFloat? = nil
     @Entry var iosCompactExpertReply = false
-    @Entry var iosOpenAttachmentPreview: ((URL) -> Void)? = nil
+    @Entry var iosOpenAttachmentPreview: Binding<URL?>? = nil
 }
 
 struct ChatBubble: View {
@@ -215,6 +215,8 @@ struct ChatBubble: View {
         if let cursorConv = message.canonicalJournalCursor?.identity.conversation_id.trimmingCharacters(in: .whitespacesAndNewlines), !cursorConv.isEmpty {
             return cursorConv
         }
+        if let conversationID, conversationID == container.chatManager.currentConversationId,
+           let remote = container.chatManager.v2SessionID, !remote.isEmpty { return remote }
         return conversationID?.uuidString
     }
 
@@ -223,12 +225,14 @@ struct ChatBubble: View {
     }
 
     private var conversationRemoteHostImageContext: ChatRemoteHostImageContext {
-        let activeModel = conversationID.flatMap { container.chatManager.executionForConversation($0)?.selectedModelInfo }
-        let webModel = (activeModel?.isWebBackend == true ? activeModel : nil) ?? (container.chatManager.selectedModelInfo?.isWebBackend == true ? container.chatManager.selectedModelInfo : nil)
+        let manager = container.chatManager
+        let activeModel = conversationID.flatMap { manager?.executionForConversation($0)?.selectedModelInfo }
+            ?? (conversationID == nil || conversationID == manager?.currentConversationId ? manager?.selectedModelInfo : nil)
+        let webModel = activeModel?.isWebBackend == true ? activeModel : nil
         return ChatRemoteHostImageContext(
             baseURL: webModel?.baseURL.flatMap(URL.init(string:)),
             token: nil,
-            pinnedCertificateSHA256: conversationHostPinnedSHA256 ?? webModel?.tlsCertificateSHA256,
+            pinnedCertificateSHA256: webModel?.tlsCertificateSHA256 ?? conversationHostPinnedSHA256,
             conversationID: effectiveConversationIDString
         )
     }
@@ -710,7 +714,7 @@ struct ChatBubble: View {
     }
 
     private func openAttachmentPreview(_ url: URL) {
-        if let openAttachmentInInspector { openAttachmentInInspector(url) }
+        if let openAttachmentInInspector { openAttachmentInInspector.wrappedValue = url }
         else { previewAttachment = ChatAttachmentPreviewItem(url: url) }
     }
 

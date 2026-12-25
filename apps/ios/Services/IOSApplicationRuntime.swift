@@ -1193,7 +1193,7 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     }
 
     func executeSlashCommand(conversationID: String?, input: String) throws -> CoreSlashCommandResult {
-        let locale = Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en"
+        let locale = ComposerCommand.locale
         return try executeMutation(AppleDynamicRPCCommand(type: "slash_command_execute", ["conversation_id": conversationID, "input": input, "locale": locale]))
     }
 

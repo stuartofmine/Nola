@@ -115,7 +115,8 @@ nonisolated enum AppleRemoteHostRuntimeURL {
     static func conversationEndpoint(base: URL, conversationID: String, endpoint: String) -> URL? {
         let trimmed = conversationID.trimmingCharacters(in: .whitespacesAndNewlines)
         let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
-        guard !trimmed.isEmpty, let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: allowed),
+        guard !trimmed.isEmpty, trimmed != ".", trimmed != "..",
+              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: allowed),
               var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
         components.percentEncodedPath += "/\(encoded)/\(endpoint)"
         return components.url

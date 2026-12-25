@@ -18,7 +18,7 @@ fn remove_non_symlink_path(p: &Path) {
     }
 }
 
-pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String]) -> Result<u8, String> {
+pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String], locale: TuiLocale) -> Result<u8, String> {
     match args.first().map(String::as_str) {
         Some("apply-config") => {
             let path = args.get(1).map(PathBuf::from).unwrap_or_else(|| resolve_default_config_path(workspace));
@@ -46,7 +46,8 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
                 let set_default = args.iter().any(|a| a == "--default");
                 let probe = nola_llm::discover_agy_models(None);
                 if let Some(err) = &probe.error { return Err(err.clone()); }
-                let mut cfg = load_active_config(store);
+                let mut edit = crate::model_control::edit::ModelConfigEdit::load(store, "antigravity").map_err(|(_, msg)| msg)?;
+                let cfg = &mut edit.cfg;
                 let default_model = probe.current_model.clone()
                     .or_else(|| probe.models.first().map(|m| m.model_id.clone()))
                     .unwrap_or_else(|| nola_llm::DEFAULT_AGY_MODEL.to_string());
@@ -71,7 +72,7 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
                 if set_default || cfg.llm.default_model.is_none() {
                     cfg.llm.default_model = Some(DefaultModelSelection { connection: conn_id.clone(), model: default_model.clone() });
                 }
-                save_applied_config(store, &cfg)?;
+                edit.commit(store, false, None).map_err(|(_, msg)| msg)?;
                 print_pretty(&json!({
                     "connected": true, "connection_id": conn_id, "protocol": "antigravity_acp",
                     "binary_path": probe.binary_path, "server_version": probe.server_version,
@@ -146,8 +147,37 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
                 }
             }
             let cid = conn_id.ok_or("usage: nola model configure --id <conn_id> [--endpoint <url>] [--model <id>] [--protocol <proto>] [--name <name>] [--api-key-env <VAR>] [--credential-ref <key>] [--default]")?;
-            let mut cfg = load_active_config(store);
-            let conn = cfg.llm.edit_connection(&cid, endpoint, protocol, model_id.as_deref(), api_key, false)?;
+            let mut edit = crate::model_control::edit::ModelConfigEdit::load(store, &cid).map_err(|(_, msg)| msg)?;
+            let cfg = &mut edit.cfg;
+            api_key = api_key.filter(|s| !s.trim().is_empty());
+            api_key_env = api_key_env.filter(|s| !s.trim().is_empty());
+            credential_ref = credential_ref.filter(|s| !s.trim().is_empty());
+            let changes_key = api_key.is_some() || api_key_env.is_some() || credential_ref.is_some();
+            let replace_binding = api_key.is_none() && (api_key_env.is_some() || credential_ref.is_some());
+            let conn = cfg.edit_connection(&cid, endpoint, protocol, model_id.as_deref(), api_key, replace_binding)
+                .map_err(|code| match code {
+                    "missing_endpoint" => locale.pick([
+                        "Use --endpoint to specify the address of the new connection.",
+                        "请使用 --endpoint 指定新连接的地址。", "請使用 --endpoint 指定新連線的位址。",
+                        "--endpoint で新しい接続先を指定してください。", "--endpoint로 새 연결의 주소를 지정하세요.",
+                        "Gib die Adresse der neuen Verbindung mit --endpoint an.",
+                        "Indica la dirección de la nueva conexión con --endpoint.",
+                        "Précisez l’adresse de la nouvelle connexion avec --endpoint.",
+                        "Укажите адрес нового подключения с помощью --endpoint.",
+                    ]),
+                    "invalid_credential_binding" => locale.pick([
+                        "This address has bound credentials or custom headers. Create a separate connection with a new --id, or provide a new --api-key-env or --credential-ref if no custom headers are used.",
+                        "当前地址已绑定凭据或自定义请求头。请用新的 --id 创建连接。未使用自定义请求头时，也可以指定新的 --api-key-env 或 --credential-ref。",
+                        "目前位址已綁定憑證或自訂標頭。請用新的 --id 建立連線。若未使用自訂標頭，也可指定新的 --api-key-env 或 --credential-ref。",
+                        "このアドレスには認証情報またはカスタムヘッダーが設定されています。新しい --id で接続を作成してください。カスタムヘッダーがなければ、新しい --api-key-env または --credential-ref も指定できます。",
+                        "이 주소에는 자격 증명 또는 사용자 지정 헤더가 연결되어 있습니다. 새 --id로 연결을 만드세요. 사용자 지정 헤더가 없으면 새 --api-key-env 또는 --credential-ref를 지정할 수도 있습니다.",
+                        "Für diese Adresse sind Zugangsdaten oder eigene Header hinterlegt. Erstelle eine Verbindung mit einer neuen --id. Ohne eigene Header kannst du auch --api-key-env oder --credential-ref neu angeben.",
+                        "La dirección tiene credenciales o cabeceras personalizadas. Crea una conexión con un nuevo --id. Si no usas cabeceras personalizadas, también puedes indicar un nuevo --api-key-env o --credential-ref.",
+                        "Des identifiants ou des en-têtes personnalisés sont liés à cette adresse. Créez une connexion avec un nouvel --id. Sans en-têtes personnalisés, vous pouvez aussi modifier --api-key-env ou --credential-ref.",
+                        "К адресу привязаны учётные данные или свои заголовки. Создайте подключение с новым --id. Если своих заголовков нет, можно указать новый --api-key-env или --credential-ref.",
+                    ]),
+                    other => other,
+                })?;
             if provider.is_some() { conn.provider = provider; }
             if api_key_env.is_some() { conn.api_key_env = api_key_env; }
             if conn_name.is_some() || credential_ref.is_some() || model_name.is_some() {
@@ -161,8 +191,7 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
                     cfg.llm.default_model = Some(DefaultModelSelection { connection: cid.clone(), model: mid });
                 }
             }
-            save_applied_config(store, &cfg)?;
-            crate::model_control::connections::persist_config_connection(store, &cfg, &cid, "manual")?;
+            edit.commit(store, changes_key, Some("manual")).map_err(|(_, msg)| msg)?;
             print_pretty(&json!({ "ok": true, "configured": cid, "llm": redacted_llm_json(&load_active_config(store)) }));
             Ok(0)
         }

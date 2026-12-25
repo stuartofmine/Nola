@@ -105,7 +105,7 @@ pub(crate) fn recover_embedded_turns(store: &Store) -> Result<(), nola_store::St
                 return Ok(());
             }
             if tx.get_session(conv)?.is_some()
-                && tx.get_kv(&format!("conversation_tombstone:{conv}"))?.is_none()
+                && !tx.conversation_deleted(conv)?
                 && tx.is_unanswered_message(conv, seq, user)?
                 && !(text.is_empty() && reasoning.is_empty() && tools.is_empty())
             {
@@ -220,7 +220,7 @@ pub(super) fn finish_dead_host_worker(
         }
         Ok(())
     })?;
-    build_and_store_terminal_seal(store, &stopped, &format!("{assistant}:text"));
+    build_and_store_terminal_seal(store, &stopped, &format!("{assistant}:text"))?;
     store
         .get_kv(&format!("run_terminal:{run}"))?
         .ok_or_else(|| nola_store::StoreError::Other("Missing terminal receipt".into()))

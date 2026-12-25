@@ -21,11 +21,7 @@ internal object BuiltinToolNames {
         if (declared.isNotEmpty() && declared != "Tool" &&
             (aliases[titleKey]?.jsonPrimitive?.content ?: titleKey) != canonical &&
             labels.values.none { it.jsonPrimitive.content == declared }) return null
-        val language = when {
-            locale.language != "zh" -> locale.language
-            locale.script == "Hant" || locale.country in setOf("TW", "HK", "MO") -> "zh-Hant"
-            else -> "zh-Hans"
-        }
+        val language = locale.nolaLanguageCode()
         return (labels[language] ?: labels.getValue("en")).jsonPrimitive.content
     }
 }

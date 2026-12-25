@@ -65,10 +65,6 @@ pub fn builtin_skills() -> Vec<SkillDescriptor> {
     }).collect()
 }
 
-fn read_skill_manifest(skill_file: &Path) -> Option<Value> {
-    serde_json::from_str(&fs::read_to_string(skill_file.parent()?.join("NOLA_MANIFEST.json")).ok()?).ok()
-}
-
 pub fn skill_records(store: &Store) -> Result<Vec<Value>, StoreError> {
     let all_persisted: Vec<Value> = store.list_module_records("skill")?;
     let mut known_keys = HashSet::new();
@@ -101,34 +97,71 @@ pub fn skill_catalog(store: &Store) -> Result<Vec<Value>, StoreError> {
     Ok(skill_records(store)?.into_iter().filter(|r| r["deleted_at_ms"].is_null()).collect())
 }
 
-fn filesystem_skills(store: &Store, workspace_root: &Path, user_home: Option<&Path>) -> Vec<SkillDescriptor> {
-    let mut roots = vec![workspace_root.join(".nola/skills")];
-    if let Some(home) = user_home { roots.push(home.join(".nola/skills")); }
-    roots.extend(crate::local_models_plugins::installed_skill_dirs(store, workspace_root));
+/// Ignore links, devices and pipes before opening them. Re-check the handle to
+/// keep a racing replacement from turning discovery into an unbounded read.
+fn read_skill_text(root: &Path, path: &Path, max: u64) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max || !path_within_workspace(root, path) {
+        return None;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(max + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= max).then_some(text)
+}
+
+fn filesystem_skills(
+    store: &Store, workspace_root: &Path, user_home: Option<&Path>, include_body: bool,
+) -> Result<Vec<(SkillDescriptor, Option<Value>)>, StoreError> {
+    let mut roots = Vec::new();
+    for parent in std::iter::once(workspace_root).chain(user_home) {
+        let dir = parent.join(".nola/skills");
+        if dir.is_dir() && path_within_workspace(parent, &dir) {
+            roots.push(dir);
+        }
+    }
+    roots.extend(crate::local_models_plugins::installed_skill_dirs(store, workspace_root)?);
+    let mut seen_roots = HashSet::new();
+    let mut seen_names = HashSet::new();
     let mut out = Vec::new();
     for root in roots {
+        let Ok(resolved) = root.canonicalize() else { continue };
+        if !seen_roots.insert(resolved) { continue; }
         let Ok(entries) = fs::read_dir(&root) else { continue };
         for entry in entries.flatten() {
             let p = entry.path();
             let skill_file = if p.is_dir() { p.join("SKILL.md") }
                 else if p.file_name().and_then(|s| s.to_str()) == Some("SKILL.md") { p }
                 else { continue };
-            if !fs::symlink_metadata(&skill_file).is_ok_and(|m| m.is_file()) || !path_within_workspace(&root, &skill_file) { continue; }
-            if let Ok(raw) = fs::read_to_string(&skill_file) {
-                if let Some(mut desc) = parse_skill_md(&skill_file, &raw) {
-                    if let Some(manifest) = read_skill_manifest(&skill_file) {
-                        if let Some(m_name) = manifest["name"].as_str().filter(|s| !s.trim().is_empty()) { desc.name = m_name.to_string(); }
-                        if desc.description.is_empty() {
-                            if let Some(m_desc) = manifest["description"].as_str() { desc.description = m_desc.to_string(); }
-                        }
-                    }
-                    if !out.iter().any(|s: &SkillDescriptor| s.name.eq_ignore_ascii_case(&desc.name)) { out.push(desc); }
+            let Some(raw) = read_skill_text(&root, &skill_file, 4 * 1024 * 1024) else { continue };
+            let mut desc = parse_skill_md(&skill_file, &raw, include_body);
+            let manifest = skill_file.parent()
+                .and_then(|dir| read_skill_text(&root, &dir.join("NOLA_MANIFEST.json"), MAX_SKILL_DOWNLOAD_BYTES))
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+            if let Some(info) = &manifest {
+                if let Some(name) = info["name"].as_str().filter(|s| !s.trim().is_empty()) { desc.name = name.to_owned(); }
+                if desc.description.is_empty() {
+                    if let Some(text) = info["description"].as_str() { desc.description = text.to_owned(); }
                 }
+            }
+            if seen_names.insert(desc.name.to_ascii_lowercase()) {
+                out.push((desc, manifest));
             }
         }
     }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    out
+    out.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+    Ok(out)
 }
 
 fn catalog_id(record: &Value) -> &str {
@@ -136,42 +169,62 @@ fn catalog_id(record: &Value) -> &str {
 }
 
 pub fn discover_skills_detailed(store: &Store, workspace_root: &Path, user_home: Option<&Path>) -> Vec<Value> {
-    let Ok(records) = skill_catalog(store) else { return Vec::new() };
+    try_discover_skills(store, workspace_root, user_home, true).unwrap_or_default()
+}
+
+/// The composer needs identifiers, display text and enabled state only. Keep
+/// the same overlay precedence and disable switches as the full skill loader.
+pub fn try_discover_skills(
+    store: &Store, workspace_root: &Path, user_home: Option<&Path>, detailed: bool,
+) -> Result<Vec<Value>, StoreError> {
     let mut catalog = BTreeMap::new();
-    for record in records {
-        let id = catalog_id(&record);
-        let derived_base_dir = record["instructions_ref"].as_str().unwrap_or("")
-            .strip_prefix("file://").and_then(|p| Path::new(p).parent()).map(|p| p.to_string_lossy().into_owned());
-        catalog.insert(id.to_owned(), json!({
-            "id": id, "name": record["display_name"], "description": record["summary"],
-            "body": record["instructions_text"], "enabled": record["enabled"],
-            "source": if record["source"] == "built_in" { "builtin" } else { "custom" },
-            "path": builtin_key(&record).map(|key| format!("builtin://{key}")),
-            "base_directory": derived_base_dir, "manifest": null
-        }));
+    for mut record in skill_catalog(store)? {
+        let id = catalog_id(&record).to_owned();
+        let mut item = json!({
+            "id": id, "name": record["display_name"], "description": record["summary"], "enabled": record["enabled"]
+        });
+        if detailed {
+            let base_dir = record["instructions_ref"].as_str().unwrap_or("")
+                .strip_prefix("file://").and_then(|p| Path::new(p).parent()).map(|p| p.to_string_lossy().into_owned());
+            item["source"] = json!(if record["source"] == "built_in" { "builtin" } else { "custom" });
+            item["path"] = json!(builtin_key(&record).map(|key| format!("builtin://{key}")));
+            item["base_directory"] = json!(base_dir);
+            item["manifest"] = Value::Null;
+            item["body"] = record.get_mut("instructions_text").map(Value::take).unwrap_or_default();
+        }
+        catalog.insert(id, item);
     }
-    let Ok(settings) = store.get_kv("agent_settings") else { return Vec::new() };
-    let settings = settings.unwrap_or_default();
-    let overrides: HashMap<_, _> = settings["skills"].as_array().into_iter().flatten()
-        .filter_map(|e| Some((e["id"].as_str()?, e))).collect();
-    for skill in filesystem_skills(store, workspace_root, user_home) {
-        let edit = overrides.get(skill.name.as_str()).copied().unwrap_or(&Value::Null);
-        if edit["source"] == "hidden" { continue; }
-        let name = edit["name"].as_str().unwrap_or(&skill.name);
-        let path = Path::new(&skill.path);
-        let is_on = |k: &str| matches!(store.get_kv(&skill_disabled_kv_key(k)), Ok(None | Some(Value::Bool(false))));
-        let enabled = is_on(&skill.name) && (name == skill.name || is_on(name));
-        let plugin_id = path.ancestors().find(|p| p.parent().is_some_and(|d| d.ends_with(".nola/plugins")))
-            .and_then(Path::file_name).and_then(|n| n.to_str());
-        catalog.insert(skill.name.clone(), json!({
-            "plugin_id":plugin_id,
-            "id": skill.name, "name": name, "description": edit["description"].as_str().unwrap_or(&skill.description),
-            "body": edit["content"].as_str().unwrap_or(&skill.body), "path": skill.path,
-            "base_directory": path.parent(), "manifest": read_skill_manifest(path),
-            "source": "discovered", "enabled": enabled
-        }));
-    }
-    catalog.into_values().collect()
+    let files = filesystem_skills(store, workspace_root, user_home, detailed)?;
+    if files.is_empty() { return Ok(catalog.into_values().collect()); }
+    store.with_kv_snapshot(|read| {
+        let settings = read("agent_settings")?.unwrap_or_default();
+        let overrides: HashMap<_, _> = settings["skills"].as_array().into_iter().flatten()
+            .filter_map(|row| Some((row["id"].as_str()?, row))).collect();
+        let is_on = |key: &str| read(&skill_disabled_kv_key(key)).map(|value| matches!(value, None | Some(Value::Bool(false))));
+        for (skill, manifest) in files {
+            let edit = overrides.get(skill.name.as_str()).copied().unwrap_or(&Value::Null);
+            if edit["source"] == "hidden" { continue; }
+            let name = edit["name"].as_str().unwrap_or(&skill.name);
+            let enabled = is_on(&skill.name)? && (name == skill.name || is_on(name)?);
+            let mut item = json!({
+                "id": skill.name, "name": name,
+                "description": edit["description"].as_str().unwrap_or(&skill.description), "enabled": enabled
+            });
+            if detailed {
+                let path = Path::new(&skill.path);
+                let plugin_id = path.ancestors().find(|p| p.parent().is_some_and(|d| d.ends_with(".nola/plugins")))
+                    .and_then(Path::file_name).and_then(|n| n.to_str());
+                item["plugin_id"] = json!(plugin_id);
+                item["base_directory"] = json!(path.parent());
+                item["path"] = Value::String(skill.path);
+                item["manifest"] = manifest.unwrap_or_default();
+                item["source"] = json!("discovered");
+                item["body"] = Value::String(edit["content"].as_str().map(str::to_owned).unwrap_or(skill.body));
+            }
+            catalog.insert(skill.name, item);
+        }
+        Ok(catalog.into_values().collect())
+    })
 }
 
 pub struct SkillChanges {
@@ -191,8 +244,8 @@ impl SkillChanges {
         }
         let mut records: HashMap<_, _> = skill_catalog(store).map_err(|_| "storage_error")?
             .into_iter().map(|row| (catalog_id(&row).to_owned(), row)).collect();
-        let files: HashMap<_, _> = filesystem_skills(store, &suite.workspace_root, suite.user_home.as_deref())
-            .into_iter().map(|s| (s.name.clone(), s)).collect();
+        let files: HashMap<_, _> = filesystem_skills(store, &suite.workspace_root, suite.user_home.as_deref(), true)
+            .map_err(|_| "storage_error")?.into_iter().map(|(s, _)| (s.name.clone(), s)).collect();
         let settings = store.get_kv("agent_settings").map_err(|_| "storage_error")?.unwrap_or_default();
         let mut overlays: BTreeMap<String, Value> = settings["skills"].as_array().into_iter().flatten()
             .filter_map(|e| Some((e["id"].as_str()?.to_owned(), e.clone()))).collect();
@@ -454,10 +507,10 @@ pub fn download_github_skill_files(
     fetch_and_install_skill(skills_dir, name, raw_url, fetch)
 }
 
-fn parse_skill_md(path: &Path, raw: &str) -> Option<SkillDescriptor> {
+fn parse_skill_md(path: &Path, raw: &str, include_body: bool) -> SkillDescriptor {
     let mut name = path.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or("skill").to_string();
-    let normalized = raw.replace("\r\n", "\n");
-    let (mut description, mut body) = (String::new(), normalized.trim().to_string());
+    let normalized = if raw.contains('\r') { std::borrow::Cow::Owned(raw.replace("\r\n", "\n")) } else { std::borrow::Cow::Borrowed(raw) };
+    let (mut description, mut body) = (String::new(), normalized.trim());
 
     if let Some(rest) = normalized.strip_prefix("---\n") {
         if let Some((fm, tail)) = rest.split_once("\n---\n").or_else(|| rest.strip_suffix("\n---").map(|fm| (fm, ""))) {
@@ -481,10 +534,10 @@ fn parse_skill_md(path: &Path, raw: &str) -> Option<SkillDescriptor> {
                     }
                 }
             }
-            body = tail.trim().to_string();
+            body = tail.trim();
         }
     }
-    Some(SkillDescriptor { name, description, path: path.display().to_string(), body })
+    SkillDescriptor { name, description, path: path.display().to_string(), body: if include_body { body.to_owned() } else { String::new() } }
 }
 
 pub fn validate_skill_relative_file_path(rel: &str) -> Result<PathBuf, String> {
@@ -623,7 +676,9 @@ impl ToolHandler for SkillLoadTool {
         let Ok(limits) = nola_store::conversation_access::bot_capabilities(&self.suite.store, &ctx.session_id) else {
             return err_tool("conversation_access_unavailable", "Skill access unavailable");
         };
-        let mut detailed = discover_skills_detailed(&self.suite.store, &self.suite.workspace_root, self.suite.user_home.as_deref());
+        let Ok(mut detailed) = try_discover_skills(&self.suite.store, &self.suite.workspace_root, self.suite.user_home.as_deref(), true) else {
+            return err_tool("storage_error", "Skill catalog unavailable");
+        };
         detailed.retain(|s| s["id"].as_str().is_some_and(|id| limits.allows_skill(id)));
         let Some(name) = Args(&args).str_trimmed("name") else {
             let list: Vec<Value> = detailed.into_iter().map(|s| json!({

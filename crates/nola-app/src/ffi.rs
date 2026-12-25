@@ -23,12 +23,11 @@ use nola_tools::ToolContext;
 use nola_types::{
     estimate_continuation_item_tokens, sha256_hex, estimate_text_tokens, new_id, now_ms,
     FrozenSystemBlock, HostCapabilities,
-    ToolSpec,
 };
 use serde_json::{json, Value};
 
 
-use crate::daemon::{clear_active_run, handle_envelope, register_active_run};
+use crate::daemon::handle_envelope;
 
 const ABI_V1: u32 = 1;
 
@@ -47,6 +46,11 @@ fn set_last_open_error(err: Option<String>) {
 }
 
 struct AppInner { store: Store, suite: ModulesSuite, mcp: Arc<McpManager> }
+impl Drop for AppInner {
+    fn drop(&mut self) {
+        crate::external_pty::close_store(&self.store);
+    }
+}
 
 /// Reference-counted opaque handle representing an opened Nola v2 Store + ModulesSuite across C-ABI.
 pub struct NolaCoreApplication { inner: Arc<AppInner> }
@@ -74,15 +78,91 @@ unsafe fn parse_utf8_slice<'a>(ptr: *const u8, len: usize) -> &'a str {
     if ptr.is_null() || len == 0 { "" } else { std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len) }).unwrap_or("") }
 }
 
+enum ChildTicket {
+    Model(mpsc::Sender<Value>),
+    Approval(String),
+}
+
+type ChildTickets = Arc<Mutex<BTreeMap<u64, ChildTicket>>>;
+
+/// A failed admission must never replace or clear another invocation. The durable
+/// marker and in-process cancellation slot share a lifetime even on early returns.
+struct ChildTurnGuard<'a> {
+    runtime: Arc<nola_engine::ConversationRuntime>,
+    store: &'a Store,
+    conversation_id: &'a str,
+    run_id: &'a str,
+    assistant_id: &'a str,
+    cancel: &'a Arc<AtomicBool>,
+    claimed: bool,
+}
+
+impl<'a> ChildTurnGuard<'a> {
+    fn reserve(
+        store: &'a Store, conversation_id: &'a str, run_id: &'a str, assistant_id: &'a str,
+        cancel: &'a Arc<AtomicBool>,
+    ) -> Result<Self, String> {
+        let runtime = crate::shared_conversation_runtime();
+        if !runtime.try_reserve_turn_wait_if_cancelling(conversation_id, Arc::clone(cancel), Duration::from_secs(3)) {
+            return Err("conversation_busy".into());
+        }
+        let mut guard = Self { runtime, store, conversation_id, run_id, assistant_id, cancel, claimed: false };
+        if cancel.load(Ordering::Acquire) { return Err("cancelled".into()); }
+        let key = format!("current_run:{conversation_id}");
+        let claimed = store.with_write_tx(|tx| {
+            if tx.conversation_deleted(conversation_id)? { return Err(nola_store::StoreError::Other("conversation_deleted".into())); }
+            if tx.get_kv(&key)?.is_some_and(|owner| !owner.is_null()) { return Ok(false); }
+            tx.set_kv(&key, &json!({
+                "conversation_id": conversation_id, "run_id": run_id, "assistant_message_id": assistant_id,
+                "status": "running", "started_at_ms": now_ms(),
+            }))?;
+            Ok(true)
+        }).map_err(|e| e.to_string())?;
+        if !claimed { return Err("conversation_busy".into()); }
+        guard.claimed = true;
+        Ok(guard)
+    }
+
+    fn persist_message(&self, message: Value) -> Result<(), String> {
+        self.store.with_write_tx(|tx| {
+            let key = format!("current_run:{}", self.conversation_id);
+            if tx.conversation_deleted(self.conversation_id)? || tx.get_kv(&key)?.is_none_or(|owner| {
+                owner["run_id"] != self.run_id || owner["assistant_message_id"] != self.assistant_id
+            }) { return Err(nola_store::StoreError::Other("inactive_request_owner".into())); }
+            tx.append_event(self.conversation_id, "assistant_message", message, 50_000)?;
+            Ok(())
+        }).map_err(|e| e.to_string())
+    }
+}
+
+impl Drop for ChildTurnGuard<'_> {
+    fn drop(&mut self) {
+        if self.claimed {
+            let key = format!("current_run:{}", self.conversation_id);
+            let _ = self.store.with_write_tx(|tx| {
+                if let Some(owner) = tx.get_kv(&key)? {
+                    if owner["run_id"] == self.run_id && owner["assistant_message_id"] == self.assistant_id {
+                        tx.set_kv(&key, &Value::Null)?;
+                    }
+                }
+                Ok(())
+            });
+        }
+        self.runtime.release_turn_slot(self.conversation_id, self.cancel);
+    }
+}
+
 /// Opaque handle for a real background embedded mobile child execution pump.
 pub struct NolaCoreChildPump {
     pump_id: String,
+    conversation_id: String,
+    run_id: String,
     cancel: Arc<AtomicBool>,
     closed: AtomicBool,
     event_rx: Mutex<mpsc::Receiver<ChildPumpEvent>>,
     event_tx: Mutex<Option<mpsc::Sender<ChildPumpEvent>>>,
     response_tx: Mutex<Option<mpsc::Sender<Value>>>,
-    pending_tickets: Arc<Mutex<BTreeMap<u64, mpsc::Sender<Value>>>>,
+    pending_tickets: ChildTickets,
     finished: Arc<AtomicBool>,
     terminal_error: Arc<Mutex<Option<String>>>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -1045,17 +1125,24 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
             if app.is_null() {
                 return Err("null application handle".into());
             }
-            let req = parse_json_slice(json_ptr, json_len).unwrap_or_else(|| json!({}));
+            let req = parse_json_slice(json_ptr, json_len).filter(Value::is_object)
+                .ok_or_else(|| "invalid_argument".to_owned())?;
             let app_ref = &*app;
             let store = app_ref.inner.store.clone();
-            let workspace_root = app_ref.inner.suite.workspace_root.clone();
+            let raw_id = req.str_non_empty(&["conversation_id"]).map(str::to_owned).unwrap_or_else(new_id);
+            let session = crate::runtime_state::get_session_case_insensitive(&store, &raw_id)
+                .map_err(|e| e.to_string())?;
+            let conv_id = session.as_ref().map(|s| s.id.clone()).unwrap_or(raw_id);
+            let run_id = req.str_non_empty(&["run_id", "task_id"]).map(str::to_owned).unwrap_or_else(new_id);
+            let (conversation_id, owner_run_id) = (conv_id.clone(), run_id.clone());
             let suite = Arc::new(app_ref.inner.suite.clone());
 
             let pump_id = new_id();
             let cancel = Arc::new(AtomicBool::new(false));
             let finished = Arc::new(AtomicBool::new(false));
             let terminal_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-            let pending_tickets: Arc<Mutex<BTreeMap<u64, mpsc::Sender<Value>>>> = Arc::new(Mutex::new(BTreeMap::new()));
+            let approval_prefix = format!("perm-{pump_id}-");
+            let pending_tickets: ChildTickets = Arc::new(Mutex::new(BTreeMap::new()));
             let next_ticket = Arc::new(AtomicU64::new(1));
             let (ev_tx, ev_rx) = mpsc::channel::<ChildPumpEvent>();
             let (resp_tx, resp_rx) = mpsc::channel::<Value>();
@@ -1066,16 +1153,6 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
             );
             let worker_name = format!("nola-child-pump-{}", &pump_id[..pump_id.len().min(8)]);
             let handle = std::thread::Builder::new().name(worker_name).spawn(move || {
-                let raw_conv_id = req.str_non_empty(&["conversation_id"]).map(ToString::to_string).unwrap_or_else(new_id);
-                let conv_id = store.get_session(&raw_conv_id).ok().flatten()
-                    .map(|s| s.id)
-                    .or_else(|| {
-                        store.list_sessions(2000).ok().and_then(|list| {
-                            list.into_iter().find(|s| s.id.eq_ignore_ascii_case(&raw_conv_id)).map(|s| s.id)
-                        })
-                    })
-                    .unwrap_or(raw_conv_id);
-                let run_id = req.str_non_empty(&["run_id", "task_id"]).map(ToString::to_string).unwrap_or_else(new_id);
                 let assistant_message_id = req.str_non_empty(&["assistant_message_id"]).map(ToString::to_string)
                     .unwrap_or_else(|| format!("{run_id}:assistant"));
                 let task_id = req.str_non_empty(&["task_id", "child_task_id"]).map(ToString::to_string);
@@ -1110,155 +1187,123 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                     return;
                 }
 
-                register_active_run(&store, &conv_id, json!({
-                    "conversation_id": conv_id, "run_id": run_id,
-                    "assistant_message_id": assistant_message_id, "status": "running", "started_at_ms": now_ms()
-                }));
-
-                let outcome: Result<(), String> = if let Some(user_prompt) = prompt {
-                    let active_cfg = crate::config::load_active_config(&store);
-                    let resolved_route = crate::config::resolve_model_route(&active_cfg).ok();
-                    let force_host_exchange = req.bool_any(&["host_driven"]).unwrap_or(loaded_from_mobile_task || req.get("worker").is_some());
-
-                    if let (Some(route), false) = (resolved_route, force_host_exchange) {
-                        match crate::config::http_model_caller(120) {
-                            Ok(caller) => {
-                                let engine = crate::turn_context::conversation_engine(store.clone(), Arc::new(suite.tool_registry()), Arc::new(caller));
-                                let sys_prompt = req.str_or(&["system_prompt"], "You are a helpful Nola child assistant.");
-                                let max_steps = req.u64_any(&["max_steps"]).unwrap_or(12) as usize;
-                                let (ev_a, pend_a, tick_a, cancel_a) = (ev_tx_w.clone(), Arc::clone(&pending_w), Arc::clone(&ticket_c), Arc::clone(&cancel_w));
-                                let (conv_a, csid_a, run_a, turn_a, store_a, ws_a) = (
-                                    conv_id.clone(), core_session_id.clone(), run_id.clone(), turn_id.clone(), store.clone(), workspace_root.clone(),
-                                );
-                                let approval_cb: nola_engine::ApprovalCallback = Arc::new(move |spec: &ToolSpec, args: &Value, reason: &str| {
-                                    if cancel_a.load(Ordering::Acquire) { return false; }
-                                    let active_profile = crate::web_api::effective_conversation_permission_profile(&store_a, &conv_a);
-                                    let meta = nola_engine::classify_approval_metadata_for_profile(&spec.schema.name, args, reason, active_profile);
-                                    let live_ws = store_a.get_session(&conv_a).ok().flatten()
-                                        .map(|s| PathBuf::from(&s.workspace_root)).filter(|p| p.is_dir())
-                                        .unwrap_or_else(|| ws_a.clone());
-                                    let target_key = nola_engine::approval_target_key_for_workspace(&spec.schema.name, args, &live_ws);
-                                    let hub = crate::shared_conversation_runtime().interactions();
-                                    if meta.allow_session_grant && hub.has_session_grant(&conv_a, &spec.schema.name, &target_key) {
-                                        return true;
-                                    }
-                                    let ticket = tick_a.fetch_add(1, Ordering::AcqRel);
-                                    let effect_id = format!("perm-{ticket}");
-                                    let (tx, rx) = mpsc::channel::<Value>();
-                                    if let Ok(mut map) = pend_a.lock() { map.insert(ticket, tx); }
-                                    let envelope = json!({
-                                        "effect_id": effect_id, "session_id": csid_a, "conversation_id": conv_a,
-                                        "run_id": run_a, "turn_id": turn_a,
-                                        "delivery": {"ticket": ticket, "attempt": attempt, "sequence": 1},
-                                        "payload": {
-                                            "type": "request_permission", "permission_request_id": effect_id,
-                                            "capability_id": spec.schema.name, "tool": spec.schema.name,
-                                            "arguments": args, "input": args, "reason": reason,
-                                            "risk_level": meta.risk_level, "allow_session_grant": meta.allow_session_grant,
-                                            "suggested_prefix": meta.suggested_prefix, "allow_conversation": meta.allow_session_grant
-                                        }
-                                    });
-                                    let _ = ev_a.send(ChildPumpEvent::req("request_permission", json!({"ticket": ticket, "envelope": envelope})));
-                                    let deadline = std::time::Instant::now() + Duration::from_secs(300);
-                                    let resolution = loop {
-                                        if cancel_a.load(Ordering::Acquire) || std::time::Instant::now() >= deadline {
-                                            break nola_engine::runtime::ApprovalResolution::Deny;
-                                        }
-                                        match rx.recv_timeout(Duration::from_millis(50)) {
-                                            Ok(reply) if is_intermediate_child_pump_response(&reply) => continue,
-                                            Ok(reply) => break parse_child_permission_resolution(&reply),
-                                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                                            Err(mpsc::RecvTimeoutError::Disconnected) => break nola_engine::runtime::ApprovalResolution::Deny,
-                                        }
-                                    };
-                                    if let Ok(mut map) = pend_a.lock() { map.remove(&ticket); }
-                                    if matches!(resolution, nola_engine::runtime::ApprovalResolution::AllowSession | nola_engine::runtime::ApprovalResolution::AllowAlways) && meta.allow_session_grant {
-                                        let live_ws = store_a.get_session(&conv_a).ok().flatten()
-                                            .map(|s| PathBuf::from(&s.workspace_root)).filter(|p| p.is_dir())
-                                            .unwrap_or_else(|| ws_a.clone());
-                                        let latest_target_key = nola_engine::approval_target_key_for_workspace(&spec.schema.name, args, &live_ws);
-                                        hub.grant_session(&conv_a, &spec.schema.name, &target_key);
-                                        if latest_target_key != target_key {
-                                            hub.grant_session(&conv_a, &spec.schema.name, &latest_target_key);
-                                        }
-                                        if resolution == nola_engine::runtime::ApprovalResolution::AllowAlways {
-                                            crate::web_api::persist_always_allow_rule_with_context(&store_a, &live_ws, &spec.schema.name, args, reason, active_profile);
-                                        }
-                                        let _ = nola_engine::policy::persist_session_target_approval(&store_a, &conv_a, &live_ws, &spec.schema.name, args);
-                                    }
-                                    resolution.is_allowed()
-                                });
-
-                                let control_state = crate::runtime_state::load_conversation_control_state(&store, &conv_id);
-                                let turn_policy = crate::turn_context::resolve_turn_policy(&store, &active_cfg, Some(&conv_id), None, None);
-                                let perm_profile = turn_policy.effective_permission_profile;
-                                let child_policy = crate::turn_context::hydrate_effective_policy(
-                                    &store,
-                                    &workspace_root,
-                                    suite.user_home.as_deref(),
-                                    &turn_policy,
-                                    turn_policy.network_allowed,
-                                    control_state.plan_mode,
-                                );
-                                let frozen_blocks = vec![FrozenSystemBlock { id: "child_system".into(), text: sys_prompt.into() }];
-                                let run_cfg = AgentRunConfig {
-                                    session_id: Some(conv_id.clone()), resume: true, route,
-                                    frozen_system_blocks: frozen_blocks,
-                                    host_capabilities: HostCapabilities::default(), policy: child_policy, hooks: HookRunner::default(),
-                                    approval: Some(approval_cb), max_steps, force_tool_set: ForceToolSet::default(),
-                                    stream: true, json_schema: None, cancel: Arc::clone(&cancel_w), auto_recall_memory: false, inbox: None,
-                                };
-                                let mut ctx = ToolContext::new(&workspace_root).with_session_id(conv_id.clone());
-                                ctx.permission_profile = perm_profile;
-                                ctx.network_allowed = turn_policy.network_allowed;
-                                let runtime = crate::shared_conversation_runtime();
-                                if !runtime.try_reserve_turn_wait_if_cancelling(&conv_id, Arc::clone(&cancel_w), Duration::from_secs(3)) {
-                                    Err("conversation_busy: Conversation already has an active turn".into())
-                                } else {
-                                    struct FfiTurnSlotGuard { runtime: Arc<nola_engine::ConversationRuntime>, conversation_id: String, cancel_flag: Arc<AtomicBool> }
-                                    impl Drop for FfiTurnSlotGuard {
-                                        fn drop(&mut self) { self.runtime.release_turn_slot(&self.conversation_id, &self.cancel_flag); }
-                                    }
-                                    let _turn_guard = FfiTurnSlotGuard { runtime: Arc::clone(&runtime), conversation_id: conv_id.clone(), cancel_flag: Arc::clone(&cancel_w) };
-                                    runtime.set_control_state(&conv_id, control_state);
-                                    runtime.begin_turn(&conv_id, run_id.clone(), run_cfg.route.model.clone(), Arc::clone(&cancel_w));
-                                    let ev_s = ev_tx_w.clone();
-                                    let mut deferred_completed: Option<Value> = None;
-                                    match engine.run(&ctx, &user_prompt, run_cfg, |agent_ev| {
-                                        runtime.apply_event(&conv_id, &agent_ev);
-                                        if matches!(&agent_ev, AgentEvent::TurnCompleted { .. }) {
-                                            deferred_completed = serde_json::to_value(&agent_ev).ok();
-                                            return;
-                                        }
-                                        let kind = match &agent_ev {
-                                            AgentEvent::SessionStarted { .. } => "session_started",
-                                            AgentEvent::TextDelta { .. } => "text_delta",
-                                            AgentEvent::ReasoningDelta { .. } => "reasoning_delta",
-                                            AgentEvent::StreamReset => "stream_reset",
-                                            AgentEvent::ToolStarted { .. } => "tool_started",
-                                            AgentEvent::ToolFinished { .. } => "tool_finished",
-                                            AgentEvent::Compacted { .. } => "compacted",
-                                            AgentEvent::TurnCompleted { .. } => unreachable!(),
-                                        };
-                                        let _ = ev_s.send(ChildPumpEvent::ev(kind, serde_json::to_value(&agent_ev).ok()));
-                                    }) {
-                                        Ok(res) => {
-                                            runtime.finish_turn_ok(&conv_id, &res.final_text, res.usage.clone(), cancel_w.load(Ordering::Relaxed));
-                                            if let Some(payload) = deferred_completed {
-                                                let _ = ev_tx_w.send(ChildPumpEvent::ev("turn_completed", Some(payload)));
-                                            }
-                                            Ok(())
-                                        }
-                                        Err(e) => { let msg = e.user_friendly_message(); runtime.finish_turn_error(&conv_id, msg.clone()); Err(msg) }
-                                    }
-                                }
+                let outcome = (|| -> Result<(), String> {
+                    let turn = ChildTurnGuard::reserve(&store, &conv_id, &run_id, &assistant_message_id, &cancel_w)?;
+                    let runtime = &turn.runtime;
+                    let Some(user_prompt) = prompt else {
+                        while !cancel_w.load(Ordering::Acquire) {
+                            match resp_rx.recv_timeout(Duration::from_millis(50)) {
+                                Ok(msg) if msg.bool_any(&["finish"]) == Some(true) => break,
+                                Ok(msg) => { let _ = ev_tx_w.send(ChildPumpEvent::ev("response_ack", Some(msg))); }
+                                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
                             }
-                            Err(e) => Err(format!("failed initializing model caller: {e}")),
+                        }
+                        return Ok(());
+                    };
+                    let active_cfg = crate::config::load_active_config(&store);
+                    let force_host_exchange = req.bool_any(&["host_driven"]).unwrap_or(loaded_from_mobile_task || req.get("worker").is_some());
+                    let route = (!force_host_exchange).then(|| crate::config::resolve_model_route(&active_cfg).ok()).flatten();
+                    let control_state = crate::runtime_state::load_conversation_control_state(&store, &conv_id);
+                    runtime.set_control_state(&conv_id, control_state.clone());
+                    if let Some(route) = route {
+                        let workspace_root = crate::turn_context::turn_workspace(session.as_ref(), &suite.workspace_root)
+                            .map_err(|(_, message)| message)?;
+                        let suite = Arc::new(ModulesSuite::new(store.clone(), workspace_root.clone(), suite.user_home.clone()));
+                        let caller = crate::config::http_model_caller(120).map_err(|e| e.to_string())?;
+                        let engine = crate::turn_context::conversation_engine(store.clone(), Arc::new(suite.tool_registry()), Arc::new(caller));
+                        let sys_prompt = req.str_or(&["system_prompt"], "You are a helpful Nola child assistant.");
+                        let max_steps = req.u64_any(&["max_steps"]).unwrap_or(12) as usize;
+                        let (ev_a, pend_a, tick_a) = (ev_tx_w.clone(), Arc::clone(&pending_w), Arc::clone(&ticket_c));
+                        let (conv_a, run_a) = (conv_id.clone(), run_id.clone());
+                        let retire = Arc::clone(&pending_w);
+                        let approval_cb = crate::turn_context::build_hub_approval_callback(
+                            store.clone(), runtime.interactions(), conv_id.clone(), Some(run_id.clone()),
+                            workspace_root.clone(), approval_prefix, Duration::from_secs(300), Arc::clone(&cancel_w), None,
+                            move |p| {
+                                let ticket = tick_a.fetch_add(1, Ordering::AcqRel);
+                                let Ok(mut map) = pend_a.lock() else { return false };
+                                map.insert(ticket, ChildTicket::Approval(p.request_id.to_owned()));
+                                let envelope = json!({
+                                    "effect_id": p.request_id, "session_id": core_session_id, "conversation_id": conv_a,
+                                    "run_id": run_a, "turn_id": turn_id,
+                                    "delivery": {"ticket": ticket, "attempt": attempt, "sequence": 1},
+                                    "payload": {
+                                        "type": "request_permission", "permission_request_id": p.request_id,
+                                        "capability_id": p.tool_name, "tool": p.tool_name,
+                                        "arguments": p.review_args, "input": p.review_args, "reason": p.reason,
+                                        "risk_level": p.meta.risk_level, "allow_session_grant": p.meta.allow_session_grant,
+                                        "suggested_prefix": p.meta.suggested_prefix, "allow_conversation": p.meta.allow_session_grant
+                                    }
+                                });
+                                let sent = ev_a.send(ChildPumpEvent::req("request_permission", json!({"ticket": ticket, "envelope": envelope}))).is_ok();
+                                if !sent { map.remove(&ticket); }
+                                sent
+                            },
+                            move |request, _, _, _| {
+                                if let Ok(mut map) = retire.lock() {
+                                    map.retain(|_, entry| !matches!(entry, ChildTicket::Approval(id) if id == request));
+                                }
+                            },
+                        );
+
+                        let turn_policy = crate::turn_context::resolve_turn_policy(&store, &active_cfg, Some(&conv_id), None, None);
+                        let perm_profile = turn_policy.effective_permission_profile;
+                        let child_policy = crate::turn_context::hydrate_effective_policy(
+                            &store,
+                            &workspace_root,
+                            suite.user_home.as_deref(),
+                            &turn_policy,
+                            turn_policy.network_allowed,
+                            control_state.plan_mode,
+                        );
+                        let frozen_blocks = vec![FrozenSystemBlock { id: "child_system".into(), text: sys_prompt.into() }];
+                        let run_cfg = AgentRunConfig {
+                            session_id: Some(conv_id.clone()), resume: true, route,
+                            frozen_system_blocks: frozen_blocks,
+                            host_capabilities: HostCapabilities::default(), policy: child_policy, hooks: HookRunner::default(),
+                            approval: Some(approval_cb), max_steps, force_tool_set: ForceToolSet::default(),
+                            stream: true, json_schema: None, cancel: Arc::clone(&cancel_w), auto_recall_memory: false, inbox: None,
+                        };
+                        let mut ctx = ToolContext::new(&workspace_root).with_session_id(conv_id.clone());
+                        ctx.permission_profile = perm_profile;
+                        ctx.network_allowed = turn_policy.network_allowed;
+                        runtime.begin_turn(&conv_id, run_id.clone(), run_cfg.route.model.clone(), Arc::clone(&cancel_w));
+                        let ev_s = ev_tx_w.clone();
+                        let mut deferred_completed: Option<Value> = None;
+                        match engine.run(&ctx, &user_prompt, run_cfg, |agent_ev| {
+                            runtime.apply_event(&conv_id, &agent_ev);
+                            if matches!(&agent_ev, AgentEvent::TurnCompleted { .. }) {
+                                deferred_completed = serde_json::to_value(&agent_ev).ok();
+                                return;
+                            }
+                            let kind = match &agent_ev {
+                                AgentEvent::SessionStarted { .. } => "session_started",
+                                AgentEvent::TextDelta { .. } => "text_delta",
+                                AgentEvent::ReasoningDelta { .. } => "reasoning_delta",
+                                AgentEvent::StreamReset => "stream_reset",
+                                AgentEvent::ToolStarted { .. } => "tool_started",
+                                AgentEvent::ToolFinished { .. } => "tool_finished",
+                                AgentEvent::Compacted { .. } => "compacted",
+                                AgentEvent::TurnCompleted { .. } => unreachable!(),
+                            };
+                            let _ = ev_s.send(ChildPumpEvent::ev(kind, serde_json::to_value(&agent_ev).ok()));
+                        }) {
+                            Ok(res) => {
+                                runtime.finish_turn_ok(&conv_id, &res.final_text, res.usage.clone(), cancel_w.load(Ordering::Relaxed));
+                                if let Some(payload) = deferred_completed {
+                                    let _ = ev_tx_w.send(ChildPumpEvent::ev("turn_completed", Some(payload)));
+                                }
+                                Ok(())
+                            }
+                            Err(e) => { let msg = e.user_friendly_message(); runtime.finish_turn_error(&conv_id, msg.clone()); Err(msg) }
                         }
                     } else {
+                        let model = req.str_or(&["model_id", "model"], "").to_owned();
+                        runtime.begin_turn(&conv_id, run_id.clone(), model, Arc::clone(&cancel_w));
                         let ticket = ticket_c.fetch_add(1, Ordering::AcqRel);
                         let (t_tx, t_rx) = mpsc::channel::<Value>();
-                        if let Ok(mut map) = pending_w.lock() { map.insert(ticket, t_tx); }
+                        if let Ok(mut map) = pending_w.lock() { map.insert(ticket, ChildTicket::Model(t_tx)); }
                         let envelope = json!({
                             "effect_id": format!("effect-{ticket}"), "session_id": core_session_id,
                             "conversation_id": conv_id, "run_id": run_id, "turn_id": turn_id,
@@ -1281,63 +1326,70 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                             }
                         });
                         let _ = ev_tx_w.send(ChildPumpEvent::req("host_request", json!({"ticket": ticket, "envelope": envelope})));
-                        let (mut streamed_text, mut streamed_reasoning) = (String::new(), String::new());
-                        let run_result = loop {
-                            if cancel_w.load(Ordering::Acquire) { break Err("child pump cancelled".into()); }
-                            match t_rx.recv_timeout(Duration::from_millis(50)) {
-                                Ok(reply) => {
-                                    let resp_type = reply.ptr_str(&["/response/type", "/type"]).unwrap_or("");
-                                    if is_intermediate_child_pump_response(&reply) {
-                                        if resp_type == "model_stream_reset" {
-                                            streamed_text.clear();
-                                            streamed_reasoning.clear();
-                                            let _ = ev_tx_w.send(ChildPumpEvent::ev("stream_reset", Some(json!({"type": "stream_reset"}))));
-                                        } else if resp_type == "model_delta" {
-                                            let channel = reply.ptr_str(&["/response/channel", "/channel"]).unwrap_or("text");
-                                            let delta = reply.ptr_str(&["/response/delta", "/delta"]).unwrap_or("");
-                                            let kind = if channel == "reasoning" { streamed_reasoning.push_str(delta); "reasoning_delta" }
-                                                else { streamed_text.push_str(delta); "text_delta" };
-                                            let _ = ev_tx_w.send(ChildPumpEvent::ev(kind, Some(json!({"type": kind, "delta": delta}))));
-                                        }
-                                        continue;
-                                    }
-                                    if matches!(resp_type, "failed" | "cancelled") {
-                                        let fallback = if resp_type == "cancelled" { "child execution cancelled" } else { "child execution failed" };
-                                        let err_msg = reply.ptr_str(&["/response/error/message", "/response/error", "/error"]).unwrap_or(fallback).to_string();
-                                        update_mobile_delegated_task(&suite, task_id.as_deref(), resp_type, "error", &err_msg);
-                                        break Err(err_msg);
-                                    }
-                                    let explicit = reply.ptr_str(&["/response/content", "/response/text", "/response/output/text", "/content"]).unwrap_or("");
-                                    let final_text = if !explicit.is_empty() { explicit.to_string() } else { streamed_text.clone() };
-                                    let mut msg_event = json!({"id": assistant_message_id, "run_id": run_id, "role": "assistant", "content": final_text});
-                                    if !streamed_reasoning.is_empty() { msg_event["reasoning"] = json!(streamed_reasoning); }
-                                    let _ = store.append_event(&conv_id, "assistant_message", msg_event, 50_000);
-                                    update_mobile_delegated_task(&suite, task_id.as_deref(), "completed", "result", &final_text);
-                                    let _ = ev_tx_w.send(ChildPumpEvent::ev("turn_completed", Some(json!({
-                                        "type": "turn_completed", "session_id": conv_id, "run_id": run_id, "final_text": final_text
-                                    }))));
-                                    break Ok(());
-                                }
+                        let result: Result<String, String> = loop {
+                            if cancel_w.load(Ordering::Acquire) { break Err("cancelled".into()); }
+                            let reply = match t_rx.recv_timeout(Duration::from_millis(50)) {
+                                Ok(value) => value,
                                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                                Err(mpsc::RecvTimeoutError::Disconnected) => break Err("child pump closed before response".into()),
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break Err("ticket_closed".into()),
+                            };
+                            let resp_type = reply.ptr_str(&["/response/type", "/type"]).unwrap_or("");
+                            if is_intermediate_child_pump_response(&reply) {
+                                let (kind, event) = match resp_type {
+                                    "model_stream_reset" => ("stream_reset", AgentEvent::StreamReset),
+                                    "model_delta" => {
+                                        let delta = reply.ptr_str(&["/response/delta", "/delta"]).unwrap_or("").to_owned();
+                                        if reply.ptr_str(&["/response/channel", "/channel"]) == Some("reasoning") {
+                                            ("reasoning_delta", AgentEvent::ReasoningDelta { delta })
+                                        } else {
+                                            ("text_delta", AgentEvent::TextDelta { delta })
+                                        }
+                                    }
+                                    _ => continue,
+                                };
+                                runtime.apply_event(&conv_id, &event);
+                                let _ = ev_tx_w.send(ChildPumpEvent::ev(kind, serde_json::to_value(event).ok()));
+                                continue;
                             }
+                            if matches!(resp_type, "failed" | "cancelled") {
+                                if resp_type == "cancelled" { cancel_w.store(true, Ordering::Release); }
+                                let error = reply.ptr_str(&["/response/error/message", "/response/error", "/error"]).unwrap_or(resp_type);
+                                break Err(PrivacyRedactor::redact_text(error));
+                            }
+                            let text = reply.ptr_str(&["/response/content", "/response/text", "/response/output/text", "/content"]).unwrap_or("");
+                            break Ok(text.to_string());
                         };
                         if let Ok(mut map) = pending_w.lock() { map.remove(&ticket); }
-                        run_result
-                    }
-                } else {
-                    while !cancel_w.load(Ordering::Acquire) {
-                        match resp_rx.recv_timeout(Duration::from_millis(50)) {
-                            Ok(msg) if msg.bool_any(&["finish"]) == Some(true) => break,
-                            Ok(msg) => { let _ = ev_tx_w.send(ChildPumpEvent::ev("response_ack", Some(msg))); }
-                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        let cancelled = cancel_w.load(Ordering::Acquire);
+                        let artifact = match &result {
+                            Ok(text) if !cancelled => runtime.finish_turn_ok(&conv_id, text, Default::default(), false),
+                            _ if cancelled => runtime.finish_turn_ok(&conv_id, "", Default::default(), true),
+                            Err(error) => runtime.finish_turn_error(&conv_id, error.clone()),
+                            _ => unreachable!(),
+                        }.ok_or_else(|| "inactive_request_owner".to_owned())?;
+                        if !artifact.text.is_empty() || !artifact.reasoning.is_empty() || (!cancelled && result.is_ok()) {
+                            let mut msg = artifact.to_canonical_meta();
+                            msg["id"] = json!(assistant_message_id);
+                            msg["run_id"] = json!(run_id);
+                            msg["role"] = json!("assistant");
+                            msg["content"] = json!(artifact.text);
+                            turn.persist_message(msg)?;
+                        }
+                        if cancelled || result.is_err() {
+                            let error = result.err().unwrap_or_else(|| "cancelled".into());
+                            let status = if cancelled { "cancelled" } else { "failed" };
+                            update_mobile_delegated_task(&suite, task_id.as_deref(), status, "error", &error);
+                            Err(error)
+                        } else {
+                            update_mobile_delegated_task(&suite, task_id.as_deref(), "completed", "result", &artifact.text);
+                            let _ = ev_tx_w.send(ChildPumpEvent::ev("turn_completed", Some(json!({
+                                "type": "turn_completed", "session_id": conv_id, "run_id": run_id, "final_text": artifact.text
+                            }))));
+                            Ok(())
                         }
                     }
-                    Ok(())
-                };
+                })();
 
-                clear_active_run(&store, &conv_id);
                 let err_msg = outcome.err();
                 if let Ok(mut slot) = err_w.lock() { *slot = err_msg.clone(); }
                 finished_w.store(true, Ordering::Release);
@@ -1346,7 +1398,7 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
             }).map_err(|e| format!("failed spawning child pump: {e}"))?;
 
             Ok(NolaCoreChildPump {
-                pump_id, cancel, closed: AtomicBool::new(false), event_rx: Mutex::new(ev_rx),
+                pump_id, conversation_id, run_id: owner_run_id, cancel, closed: AtomicBool::new(false), event_rx: Mutex::new(ev_rx),
                 event_tx: Mutex::new(Some(ev_tx)), response_tx: Mutex::new(Some(resp_tx)),
                 pending_tickets, finished, terminal_error, worker: Mutex::new(Some(handle)),
             })
@@ -1382,18 +1434,45 @@ pub unsafe extern "C" fn nola_core_child_pump_respond(pump: *mut NolaCoreChildPu
     ffi_catch_cstr(|| {
         if pump.is_null() { return ffi_err("closed", "child pump is unavailable"); }
         let pump = unsafe { &*pump };
-        if pump.closed.load(Ordering::Acquire) { return ffi_err("closed", "child pump is closed"); }
-        let payload = unsafe { parse_json_slice(json_ptr, json_len) }.unwrap_or_else(|| json!({}));
-        if payload.str_any(&["pump_id"]).is_some_and(|pid| !pid.is_empty() && pid != pump.pump_id) {
+        if pump.closed.load(Ordering::Acquire) || pump.finished.load(Ordering::Acquire) || pump.cancel.load(Ordering::Acquire) {
+            return ffi_err("closed", "child pump is closed");
+        }
+        let Some(payload) = (unsafe { parse_json_slice(json_ptr, json_len) }).filter(Value::is_object) else {
+            return ffi_err("invalid_argument", "invalid child pump response");
+        };
+        if payload.get("pump_id").is_some_and(|pid| pid != &pump.pump_id) {
             return ffi_err("foreign_pump_id", "foreign child pump ticket");
         }
-        if let Some(ticket) = payload.u64_any(&["ticket"]) {
-            let is_intermediate = is_intermediate_child_pump_response(&payload);
-            let sender = pump.pending_tickets.lock().ok().and_then(|mut map| if is_intermediate { map.get(&ticket).cloned() } else { map.remove(&ticket) });
-            let Some(tx) = sender else { return ffi_err("unknown_ticket", format!("unknown child pump ticket {ticket}")) };
-            if tx.send(payload).is_ok() { return ffi_ok(json!({"committed": true, "pump_id": pump.pump_id, "ticket": ticket})); }
-            if is_intermediate { if let Ok(mut map) = pump.pending_tickets.lock() { map.remove(&ticket); } }
-            return ffi_err("ticket_closed", "child ticket waiter closed");
+        for body in std::iter::once(&payload).chain(payload.get("response")) {
+            if body.get("conversation_id").is_some_and(|s| s.as_str().is_none_or(|id| !nola_types::same_session_id(&pump.conversation_id, id)))
+                || body.get("run_id").is_some_and(|s| s != &pump.run_id)
+            { return ffi_err("inactive_request_owner", "inactive_request_owner"); }
+        }
+        if payload.get("ticket").is_some() {
+            let Some(ticket) = payload.u64_any(&["ticket"]) else { return ffi_err("unknown_ticket", "unknown_ticket") };
+            let intermediate = is_intermediate_child_pump_response(&payload);
+            let Ok(mut map) = pump.pending_tickets.lock() else { return ffi_err("poisoned", "child pump lock poisoned") };
+            match map.get(&ticket) {
+                Some(ChildTicket::Model(tx)) => {
+                    if tx.send(payload).is_err() {
+                        map.remove(&ticket);
+                        return ffi_err("ticket_closed", "child ticket waiter closed");
+                    }
+                }
+                Some(ChildTicket::Approval(request_id)) => {
+                    for body in std::iter::once(&payload).chain(payload.get("response")) {
+                        if ["request_id", "permission_request_id", "effect_id"].iter()
+                            .any(|key| body.get(*key).is_some_and(|id| id != request_id))
+                        { return ffi_err("inactive_request_owner", "inactive_request_owner"); }
+                    }
+                    if !intermediate && !crate::shared_conversation_runtime().interactions().resolve_approval(
+                        &pump.conversation_id, request_id, parse_child_permission_resolution(&payload),
+                    ) { return ffi_err("inactive_request_owner", "inactive_request_owner"); }
+                }
+                None => return ffi_err("unknown_ticket", format!("unknown child pump ticket {ticket}")),
+            }
+            if !intermediate { map.remove(&ticket); }
+            return ffi_ok(json!({"committed": true, "pump_id": pump.pump_id, "ticket": ticket}));
         }
         if let Some(tx) = pump.response_tx.lock().ok().and_then(|g| g.as_ref().cloned()) { let _ = tx.send(payload); }
         ffi_ok(json!({"committed": true, "pump_id": pump.pump_id}))

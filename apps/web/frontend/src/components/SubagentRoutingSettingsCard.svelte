@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onMount } from 'svelte';
-    import { api as unscopedApi, errorMessage } from '../lib/api';
+    import { api as unscopedApi, type LlmModelConfig, type ModelsConfigResponse } from '../lib/api';
     import { workspacePageApi } from '../lib/workspacePageLocation';
     import { locale, t } from '../lib/i18n';
     import { pushToast } from '../lib/toast';
@@ -17,27 +17,18 @@
         label: string;
         isLocal?: boolean;
     }
-    interface LlmModelConfig {
-        default_subagent_model?: string | null;
-        defaultSubagentModel?: string | null;
-        fast_model?: string | null;
-        fastModel?: string | null;
-        strong_model?: string | null;
-        strongModel?: string | null;
-    }
-    interface ModelsConfigResponse {
-        profiles?: unknown[];
-        llm?: LlmModelConfig | null;
-    }
+    type LocalChoice = { id?: string; displayName?: string; name?: string; running?: boolean };
 
     const routingSlots = [
-        { field: 'default_subagent_model' as const, labelKey: 'models.routingDefaultSubagent', hintKey: 'models.routingDefaultSubagentHint' },
-        { field: 'fast_model' as const, labelKey: 'models.routingFastModel', hintKey: 'models.routingFastModelHint' },
-        { field: 'strong_model' as const, labelKey: 'models.routingStrongModel', hintKey: 'models.routingStrongModelHint' },
+        { field: 'default_subagent_model' as const, labelKey: 'models.defaultSubagentModel', hintKey: 'models.defaultSubagentModelHint' },
+        { field: 'fast_model' as const, labelKey: 'models.fastModel', hintKey: 'models.fastModelHint' },
+        { field: 'strong_model' as const, labelKey: 'models.strongModel', hintKey: 'models.strongModelHint' },
     ];
 
     let routingConfig = $state<SubagentRoutingConfig>({ default_subagent_model: '', fast_model: '', strong_model: '' });
     let routingOptions = $state<RoutingModelOption[]>([]);
+    let routingReady = $state(false);
+    let routingLoading = $state(false);
     let routingSaving = $state(false);
     let routingSaved = $state(false);
     let routingError = $state('');
@@ -60,7 +51,7 @@
 
     function buildRoutingModelOptions(
         profiles: unknown[] | undefined,
-        localModels: Array<{ id?: string; displayName?: string; name?: string; running?: boolean }> | undefined,
+        localModels: LocalChoice[] | undefined,
     ): RoutingModelOption[] {
         const options: RoutingModelOption[] = [];
         const seen = new Set<string>();
@@ -102,21 +93,30 @@
     }
 
     async function load() {
-        const [profilesRes, localRes] = await Promise.allSettled([
-            api<ModelsConfigResponse>('/api/model-profiles'),
-            api<{ models?: Array<{ id?: string; displayName?: string; name?: string; running?: boolean }> }>('/api/local-models'),
-        ]);
-        if (disposed) return;
-        const profilesPayload = profilesRes.status === 'fulfilled' ? profilesRes.value : undefined;
-        const localModels = localRes.status === 'fulfilled' ? localRes.value.models : undefined;
-        routingOptions = buildRoutingModelOptions(profilesPayload?.profiles, localModels);
-        if (profilesPayload?.llm) {
-            routingConfig = extractRoutingConfig(profilesPayload.llm);
+        if (disposed || routingLoading || routingSaving) return;
+        routingLoading = true;
+        routingError = '';
+        // A local inference engine may take longer to answer than the catalog.
+        // Populate the configured routes as soon as Core returns them.
+        const local = api<{ models?: LocalChoice[] }>('/api/local-models').catch(() => undefined);
+        try {
+            const catalog = await api<ModelsConfigResponse>('/api/model-profiles');
+            if (disposed) return;
+            if (!catalog.llm) throw new Error('invalid_settings_response');
+            routingConfig = extractRoutingConfig(catalog.llm);
+            routingOptions = buildRoutingModelOptions(catalog.profiles, undefined);
+            routingReady = true;
+            const models = (await local)?.models;
+            if (!disposed && models?.length) routingOptions = buildRoutingModelOptions(catalog.profiles, models);
+        } catch {
+            if (!disposed) routingError = t($locale, 'settings.readFailed');
+        } finally {
+            if (!disposed) routingLoading = false;
         }
     }
 
     async function updateSlot(field: keyof SubagentRoutingConfig, value: string) {
-        if (routingSaving) return;
+        if (disposed || !routingReady || routingSaving || value === routingConfig[field]) return;
         const previous: SubagentRoutingConfig = { ...routingConfig };
         const next: SubagentRoutingConfig = { ...routingConfig, [field]: value.trim() };
         routingConfig = next;
@@ -127,20 +127,18 @@
         try {
             const res = await api<ModelsConfigResponse>('/api/models/config', {
                 method: 'POST',
-                body: JSON.stringify({
-                    default_subagent_model: next.default_subagent_model || null,
-                    fast_model: next.fast_model || null,
-                    strong_model: next.strong_model || null,
-                }),
+                // Other devices can change a different slot while this page stays open.
+                body: JSON.stringify({ [field]: next[field] || null }),
             });
             if (disposed) return;
-            routingConfig = res?.llm ? extractRoutingConfig(res.llm) : next;
+            if (!res?.llm) throw new Error('invalid_settings_response');
+            routingConfig = extractRoutingConfig(res.llm);
             routingSaved = true;
             savedTimer = setTimeout(() => { if (!disposed) routingSaved = false; }, 2200);
-        } catch (cause) {
+        } catch {
             if (!disposed) {
                 routingConfig = previous;
-                const msg = errorMessage(cause) || t($locale, 'models.routingSaveFailed');
+                const msg = t($locale, 'models.routingSaveFailed');
                 routingError = msg;
                 pushToast(msg, 'error');
             }
@@ -172,12 +170,15 @@
     <p class="muted">{t($locale, 'models.subagentRoutingSubtitle')}</p>
     {#if routingError}
         <p role="alert" class="error">{routingError}</p>
+        {#if !routingReady}
+            <button type="button" disabled={routingLoading} onclick={() => void load()}>{t($locale, 'settings.retryRead')}</button>
+        {/if}
     {/if}
     <div class="routing-grid">
         {#each routingSlots as slot (slot.field)}
             <label class="routing-field">
                 <span>{t($locale, slot.labelKey)}</span>
-                <select value={routingConfig[slot.field]} disabled={routingSaving} onchange={e => void updateSlot(slot.field, e.currentTarget.value)}>
+                <select value={routingConfig[slot.field]} data-route={slot.field} disabled={!routingReady || routingSaving} onchange={e => void updateSlot(slot.field, e.currentTarget.value)}>
                     <option value="">{t($locale, 'models.routingInheritAuto')}</option>
                     {#each routingOptionsWithFallback(routingConfig[slot.field]) as opt (opt.value)}
                         <option value={opt.value}>{opt.isLocal ? `${opt.label} · ${t($locale, 'models.local')}` : opt.label}</option>
@@ -196,6 +197,7 @@
     .routing-pill { padding: 2px 8px; border-radius: 999px; background: var(--choice-bg); color: var(--muted); font-variant-numeric: tabular-nums; }
     .routing-saved { color: var(--success, #16a34a); font-weight: 550; }
     .routing-grid { display: grid; gap: 12px; margin-top: 8px; }
-    .routing-field { display: grid; gap: 4px; }
+    .routing-field { display: grid; gap: 4px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+    .routing-field select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
     .routing-field small { font-size: 12px; }
 </style>

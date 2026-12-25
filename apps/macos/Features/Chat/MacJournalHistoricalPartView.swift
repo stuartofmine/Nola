@@ -69,7 +69,7 @@ struct MacJournalHistoricalPartView: View {
                         }
                     }
                 } else if projection.canonicalKind != "text", let selection {
-                    MacHistoricalPartDetailsButton(selections: [selection], reader: reader)
+                    MacHistoricalPartDetailsButton(selections: [selection], reader: { [reader] in try await reader($0) })
                 }
             } }
         }

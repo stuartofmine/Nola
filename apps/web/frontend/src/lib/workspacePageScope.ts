@@ -9,32 +9,62 @@ export function createWorkspacePageScope(owner: string) {
     let dialogOrder = 0;
     const dialogs = new Set<{sync: () => void; destroy: () => void; order: () => number}>();
     const id = (value: string) => value.startsWith(prefix) ? value : prefix + value;
-    function associate(node: HTMLElement) {
-        for (const element of [node, ...node.querySelectorAll<HTMLElement>('[id],[for],[aria-labelledby],[aria-describedby],[aria-controls],[aria-owns],[aria-activedescendant],a[href^="#"]')]) {
-            if (element.id && !element.id.startsWith(prefix)) {
-                element.dataset.workspaceId = element.id;
-                element.id = id(element.id);
-            }
-            for (const attribute of ['for', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-activedescendant']) {
-                const value = element.getAttribute(attribute);
-                if (value) {
-                    const scoped = value.split(/\s+/).map(id).join(' ');
-                    if (scoped !== value) element.setAttribute(attribute, scoped);
-                }
-            }
-            const href = element.getAttribute('href');
-            if (href?.startsWith('#') && href.length > 1) {
-                let fragment = href.slice(1);
-                try { fragment = decodeURIComponent(fragment); } catch { /* Invalid URI stays literal. */ }
-                if (!fragment.startsWith(prefix)) element.setAttribute('href', '#' + encodeURIComponent(id(fragment)));
-            }
+    const references = [
+        'for', 'form', 'list', 'headers', 'popovertarget', 'aria-labelledby', 'aria-describedby',
+        'aria-controls', 'aria-owns', 'aria-activedescendant', 'aria-details', 'aria-errormessage',
+    ];
+    const attributes = ['id', 'href', ...references];
+    const selector = ['[id]', 'a[href^="#"]', ...references.map(key => '[' + key + ']')].join(',');
+    function associate(element: Element) {
+        if (element.id && !element.id.startsWith(prefix)) {
+            element.setAttribute('data-workspace-id', element.id);
+            element.id = id(element.id);
+        }
+        for (const attribute of references) {
+            const value = element.getAttribute(attribute);
+            if (!value?.trim()) continue;
+            const scoped = value.trim().split(/\s+/).map(id).join(' ');
+            if (scoped !== value) element.setAttribute(attribute, scoped);
+        }
+        const href = element.getAttribute('href');
+        if (href?.startsWith('#') && href.length > 1) {
+            let fragment = href.slice(1);
+            try { fragment = decodeURIComponent(fragment); } catch { /* Invalid URI stays literal. */ }
+            if (!fragment.startsWith(prefix)) element.setAttribute('href', '#' + encodeURIComponent(id(fragment)));
         }
     }
+    function associateSubtree(node: Element) {
+        if (node.matches(selector)) associate(node);
+        for (const element of node.querySelectorAll(selector)) associate(element);
+    }
     function dom(node: HTMLElement) {
-        associate(node);
-        const observer = new MutationObserver(() => associate(node));
-        observer.observe(node, {subtree: true, childList: true, attributes: true,
-            attributeFilter: ['id', 'for', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-activedescendant', 'href']});
+        associateSubtree(node);
+        const observer = new MutationObserver(records => {
+            // A mounted page already owns dialogs in its subtree. Keep the dialog
+            // observer for portals, where a dialog can be mounted outside that page.
+            if (node !== root && root?.contains(node)) return;
+            const additions = new Set<Element>();
+            const changes = new Set<Element>();
+            for (const record of records) {
+                if (record.type === 'attributes') {
+                    if (record.target instanceof Element) changes.add(record.target);
+                } else {
+                    for (const child of record.addedNodes) if (child instanceof Element) additions.add(child);
+                }
+            }
+            // Text streaming and removals don't create ID references. Inspect only
+            // inserted branches and the individual elements whose attributes changed.
+            for (const child of additions) {
+                if (!node.contains(child)) continue;
+                let parent = child.parentElement;
+                while (parent && parent !== node && !additions.has(parent)) parent = parent.parentElement;
+                if (parent === node) associateSubtree(child);
+            }
+            for (const element of changes) {
+                if (!additions.has(element) && node.contains(element)) associate(element);
+            }
+        });
+        observer.observe(node, { subtree: true, childList: true, attributes: true, attributeFilter: attributes });
         return {destroy() { observer.disconnect(); }};
     }
     function mount(node: HTMLElement) {

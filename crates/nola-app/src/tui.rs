@@ -1166,8 +1166,9 @@ enum WorkerMsg {
     AgentEvent(AgentEvent),
     ApprovalRequest {
         session_id: String, tool_name: String, target_key: String, summary: String, reason: String,
-        reply: mpsc::Sender<ApprovalChoice>,
+        reply: TerminalApproval,
     },
+    ApprovalClosed(String),
     UserQuestion {
         session_id: String, id: String, question: String, options: Vec<String>,
         reply: mpsc::Sender<Option<String>>,
@@ -1256,7 +1257,7 @@ impl PickerState {
 enum ActiveModal {
     Approval {
         tool_name: String, target_key: String, summary: String, reason: String, selected: usize,
-        reply: mpsc::Sender<ApprovalChoice>,
+        reply: TerminalApproval,
     },
     AskUser {
         id: String, question: String, options: Vec<String>, input: ComposerState,
@@ -1336,7 +1337,6 @@ struct TuiApp {
     active_turn_session_id: Arc<Mutex<String>>,
     first_turn: bool,
     cancel: Arc<AtomicBool>,
-    session_grants: Arc<Mutex<BTreeSet<(String, String)>>>,
     pending_questions: Arc<Mutex<Vec<PendingQuestionRecord>>>,
     session_inbox: Arc<Mutex<Vec<String>>>,
     active_expert: Option<ActiveExpert>,
@@ -1398,34 +1398,10 @@ impl TuiApp {
     }
 
     fn build_approval_callback(&self) -> ApprovalCallback {
-        let (grants, store, ws, sid, cancel, tx, interactive, locale) = (
-            Arc::clone(&self.session_grants), self.store.clone(), self.workspace.clone(),
-            self.session_id.clone(), Arc::clone(&self.cancel), self.worker_tx.clone(),
-            self.interactive, self.locale,
-        );
-        Arc::new(move |spec: &nola_types::ToolSpec, args: &Value, reason: &str| {
-            let meta = nola_engine::classify_approval_metadata(&spec.schema.name, args, reason);
-            let exact_key = (spec.schema.name.clone(), extract_target_key(&spec.schema.name, args));
-            let prefix_key = (spec.schema.name.clone(), extract_session_grant_key(&spec.schema.name, args));
-            if meta.allow_session_grant && has_session_grant(&grants, &exact_key, &prefix_key) { return true; }
-            let display_target = format_approval_target(&spec.schema.name, args);
-            let summary = format_permission_summary(&spec.schema.name, &display_target, args);
-            let choice = if interactive {
-                let (reply_tx, reply_rx) = mpsc::channel();
-                if tx.send(WorkerMsg::ApprovalRequest {
-                    session_id: sid.clone(), tool_name: spec.schema.name.clone(),
-                    target_key: display_target.clone(), summary, reason: reason.to_string(), reply: reply_tx,
-                }).is_err() { return false; }
-                reply_rx.recv().unwrap_or(ApprovalChoice::Deny)
-            } else {
-                prompt_approval_line_mode(&spec.schema.name, &display_target, &summary, reason, locale)
-            };
-            apply_approval_choice(
-                choice, meta.allow_session_grant, &grants, exact_key, prefix_key,
-                &store, &sid, &ws, &spec.schema.name, args, reason, &cancel, false,
-                Some((&tx, locale, &display_target)),
-            )
-        })
+        terminal_approval_callback(
+            self.store.clone(), self.session_id.clone(), self.workspace.clone(), Arc::clone(&self.cancel),
+            self.interactive.then(|| self.worker_tx.clone()), self.locale,
+        )
     }
 
     fn drain_next_queued_turn(&mut self) {
@@ -1524,15 +1500,11 @@ impl TuiApp {
         names.into_iter().collect()
     }
 
-    fn parse_session_todos(raw: Value) -> Vec<TodoItem> {
-        serde_json::from_value::<Vec<TodoItem>>(raw).unwrap_or_default()
-    }
-
     fn refresh_cached_runtime_state(&mut self) {
         self.sync_workspace_from_store();
         self.cached_plan_mode = is_plan_mode(&self.store, &self.session_id);
         self.cached_subagents = self.subagents.list_for_parent(&self.session_id);
-        self.cached_todos = Self::parse_session_todos(load_session_todos(&self.store, &self.session_id));
+        self.cached_todos = nola_engine::planning::session_todo_items(&load_session_todos(&self.store, &self.session_id));
         self.last_runtime_sync = Instant::now();
     }
 
@@ -1757,7 +1729,7 @@ impl TuiApp {
     }
 
     fn save_composer_draft(&mut self, id: &str, text: &str) {
-        if let Err((_, error)) = crate::runtime_state::patch_conversation_control_state(
+        if let Err((_, error)) = crate::runtime_state::patch_control_ack(
             &self.store, &crate::shared_conversation_runtime(), id, &json!({"draft_text": text}),
         ) { self.push_error(error); }
     }
@@ -1772,7 +1744,6 @@ impl TuiApp {
         };
         self.session_drafts.insert(self.session_id.clone(), previous);
         self.subagents.set_parent_inbox_for(next, self.session_inbox.clone());
-        self.session_grants = Arc::new(Mutex::new(BTreeSet::new()));
         self.active_expert = None;
         self.pending_subagent_wakeup = false;
         self.last_frame_rows.clear();
@@ -1805,7 +1776,6 @@ impl TuiApp {
         self.session_title = Some(sess.title.clone()).filter(|t| !t.trim().is_empty());
         self.ctx.session_id = self.session_id.clone();
         self.first_turn = false;
-        self.session_grants.lock().unwrap().clear();
         self.last_usage = None;
         self.last_reply_usage = None;
         self.session_usage = load_session_usage(&self.store, &self.session_id);
@@ -2267,7 +2237,7 @@ impl TuiApp {
                             kind: TranscriptKind::Tool { is_error, arguments: active.map(|c| c.arguments) }, title: name, body,
                         });
                         if refresh_plan {
-                            self.cached_todos = Self::parse_session_todos(load_session_todos(&self.store, &self.session_id));
+                            self.cached_todos = nola_engine::planning::session_todo_items(&load_session_todos(&self.store, &self.session_id));
                             self.cached_plan_mode = is_plan_mode(&self.store, &self.session_id);
                         }
                     }
@@ -2279,6 +2249,14 @@ impl TuiApp {
                 WorkerMsg::ApprovalRequest { session_id, tool_name, target_key, summary, reason, reply } => {
                     if session_id != self.session_id { let _ = reply.send(ApprovalChoice::Deny); }
                     else { self.open_or_queue_modal(ActiveModal::Approval { tool_name, target_key, summary, reason, selected: 0, reply }); }
+                }
+                WorkerMsg::ApprovalClosed(id) => {
+                    let retired = |modal: &ActiveModal| matches!(modal, ActiveModal::Approval { reply, .. } if reply.request_id == id);
+                    self.pending_modals.retain(|modal| !retired(modal));
+                    if self.active_modal.as_ref().is_some_and(retired) {
+                        self.active_modal = None;
+                        self.advance_modal_queue();
+                    }
                 }
                 WorkerMsg::UserQuestion { session_id, id, question, options, reply } => {
                     if session_id != self.session_id { let _ = reply.send(None); }
@@ -2373,7 +2351,6 @@ impl TuiApp {
                 self.first_turn = true;
                 self.permission_profile = self.default_permission;
                 self.ctx.permission_profile = self.default_permission;
-                self.session_grants.lock().unwrap().clear();
                 self.reload_base_policy(self.default_permission, false);
                 self.last_usage = None;
                 self.last_reply_usage = None;
@@ -2953,9 +2930,10 @@ impl TuiApp {
                         plan["revision"].as_u64().unwrap_or(1), plan["status"].as_str().unwrap_or("proposed"),
                         plan["title"].as_str().unwrap_or("Plan"), plan["content"].as_str().unwrap_or("")));
                 }
-                if let Some(arr) = todos.arr_any(&["todos"]).filter(|a| !a.is_empty()) {
+                let items = nola_engine::planning::session_todo_items(&todos);
+                if !items.is_empty() {
                     out.push_str(self.locale.t("\n\nTodos:", "\n\n待办清单："));
-                    for t in arr { out.push_str(&format!("\n  [{}] {}", t["status"].as_str().unwrap_or("pending"), t["title"].as_str().unwrap_or(""))); }
+                    for t in items { out.push_str(&format!("\n  [{}] {}", t.status, t.title)); }
                 }
                 self.push_system(out);
             }
@@ -3697,11 +3675,11 @@ impl TuiApp {
         if rest.is_empty() {
             return self.push_error(self.locale.t("Usage: /guide <steering message>", "用法：/guide <实时引导内容>"));
         }
-        let pushed = self.running && self.session_inbox.lock().map(|mut q| {
-            q.push(format!("[Live user guidance]: {rest}"));
-        }).is_ok();
-        if pushed {
-            self.push_system(format!("{}: {rest}", self.locale.t("Queued live guidance into active turn", "已将实时引导注入当前轮次")));
+        if self.running {
+            let id = crate::shared_conversation_runtime().active_run_id(&self.session_id).unwrap_or_default();
+            let receipt = crate::slash_commands::guide_run(&self.store, &self.session_id, &id, rest, self.locale);
+            let output = receipt["output"].as_str().unwrap_or_default().to_string();
+            if receipt["ok"] == true { self.push_system(output); } else { self.push_error(output); }
             return;
         }
         self.push_system(self.locale.t("No turn currently running — starting turn with your guidance.", "当前无运行中轮次，将直接发送该引导消息。"));
@@ -4339,10 +4317,11 @@ impl TuiApp {
         let Some(modal) = self.active_modal.as_ref() else { return Vec::new(); };
         let (box_w, inner_w) = (modal_box_width(cols), modal_box_width(cols).saturating_sub(4));
         let raw_box = match modal {
-            ActiveModal::Approval { tool_name, target_key, summary, reason, selected, .. } => {
+            ActiveModal::Approval { tool_name, target_key, summary, reason, selected, reply } => {
                 let base_title = self.locale.t("Permission Approval", "权限审批");
                 let title = if self.pending_modals.is_empty() { base_title.to_string() } else { format!("{base_title} (1/{})", self.pending_modals.len() + 1) };
                 let prompt = self.locale.t("↑↓ Select · Enter Confirm · PgUp/PgDn Scroll · 1/y 2/a 3/r/Esc 4/n 5/s", "↑↓ 选择 · Enter 确认 · PgUp/PgDn 滚动 · 快捷键 1/y 2/a 3/r/Esc 4/n 5/s");
+                let prompt = if reply.can_grant { prompt.to_owned() } else { prompt.replace(" 2/a", "") };
                 let localized_tool = localized_tool_title(self.locale, tool_name);
                 let localized_reason = self.locale.localize_approval_reason(reason);
                 let mut body = Vec::new();
@@ -4360,14 +4339,14 @@ impl TuiApp {
                     ("4", "Deny", "拒绝", "Reject this tool call", "拒绝本次工具执行"),
                     ("5", "Allow all in session", "本会话全部自动放行", "Switch this session to allow_all (no more prompts)", "将本会话切至全部允许模式（不再重复弹窗）"),
                 ];
-                let sel_idx = (*selected).min(options.len() - 1);
-                for (idx, (num, l_en, l_zh, d_en, d_zh)) in options.iter().enumerate() {
+                let sel_idx = *selected;
+                for (idx, (num, l_en, l_zh, d_en, d_zh)) in options.iter().filter(|row| reply.can_grant || row.0 != "2").enumerate() {
                     let row_text = format!("{num}. {}", self.locale.t(l_en, l_zh));
                     let detail_budget = inner_w.saturating_sub(6 + str_display_width(&row_text));
                     let detail = if detail_budget >= 8 { format!("  {}", truncate_with_ellipsis(self.locale.t(d_en, d_zh), detail_budget.saturating_sub(2))) } else { String::new() };
                     body.push(render_selectable_row(idx == sel_idx, "\x1b[48;5;238m", "\x1b[1;38;5;110m› ", "  ", &row_text, &detail, "\x1b[38;5;248m", "\x1b[38;5;242m", inner_w));
                 }
-                render_rounded_box("\x1b[38;5;215m", &title, &body, Some(prompt), box_w)
+                render_rounded_box("\x1b[38;5;215m", &title, &body, Some(&prompt), box_w)
             }
             ActiveModal::AskUser { question, options, .. } => {
                 let mut body = wrap_modal_paragraph(question, inner_w, 6);
@@ -4468,26 +4447,27 @@ impl TuiApp {
         if let Some(modal) = self.active_modal.take() {
             match modal {
                 ActiveModal::Approval { tool_name, target_key, summary, reason, mut selected, reply } => {
+                    let count = if reply.can_grant { 5 } else { 4 };
                     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                     let choice = if let Some(c) = approval_shortcut_choice(key, false) {
                         Some(c)
                     } else if self.handle_modal_scroll(key) {
                         None
                     } else if ctrl && matches!(key.code, KeyCode::Char('p' | 'P')) {
-                        selected = cycle_index(selected, 5, false); None
+                        selected = cycle_index(selected, count, false); None
                     } else if ctrl && matches!(key.code, KeyCode::Char('n' | 'N')) {
-                        selected = cycle_index(selected, 5, true); None
+                        selected = cycle_index(selected, count, true); None
                     } else if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT {
                         match key.code {
-                            KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k' | 'K') => { selected = cycle_index(selected, 5, false); None }
-                            KeyCode::Down | KeyCode::Tab | KeyCode::Char('j' | 'J') => { selected = cycle_index(selected, 5, true); None }
+                            KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k' | 'K') => { selected = cycle_index(selected, count, false); None }
+                            KeyCode::Down | KeyCode::Tab | KeyCode::Char('j' | 'J') => { selected = cycle_index(selected, count, true); None }
                             KeyCode::Home => { selected = 0; None }
-                            KeyCode::End => { selected = 4; None }
-                            KeyCode::Enter => Some(approval_choice_at(selected)),
+                            KeyCode::End => { selected = count - 1; None }
+                            KeyCode::Enter => Some(approval_choice_at(selected + usize::from(!reply.can_grant && selected > 0))),
                             _ => None,
                         }
                     } else { None };
-                    if let Some(c) = choice {
+                    if let Some(c) = choice.filter(|c| *c != ApprovalChoice::AllowForTargetInSession || reply.can_grant) {
                         if c == ApprovalChoice::AllowAllInSession {
                             if let Err(error) = persist_session_profile(&self.store, &self.session_id, PermissionProfile::AllowAll) {
                                 self.push_error(error);
@@ -4496,12 +4476,15 @@ impl TuiApp {
                                 return;
                             }
                             self.sync_permission_profile(PermissionProfile::AllowAll, true);
-                            self.pending_modals.retain(|queued| match queued {
-                                ActiveModal::Approval { reply: qreply, .. } => { let _ = qreply.send(ApprovalChoice::AllowOnce); false }
-                                _ => true,
-                            });
+                            crate::shared_conversation_runtime().interactions().approve_all_pending(&self.session_id);
+                            self.pending_modals.retain(|q| !matches!(q, ActiveModal::Approval { .. }));
+                        } else if reply.send(c) {
+                            match c {
+                                ApprovalChoice::ReturnToInput => self.push_system(self.locale.format_paused_before(&tool_name, &target_key)),
+                                ApprovalChoice::Deny => self.push_system(self.locale.format_denied_tool(&tool_name, &target_key)),
+                                _ => {}
+                            }
                         }
-                        let _ = reply.send(if c == ApprovalChoice::AllowAllInSession { ApprovalChoice::AllowOnce } else { c });
                         self.advance_modal_queue();
                     } else {
                         self.active_modal = Some(ActiveModal::Approval { tool_name, target_key, summary, reason, selected, reply });
@@ -4907,7 +4890,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     subagents.set_parent_inbox_for(&session_id, Arc::clone(&session_inbox));
     subagents.configure_parent(live_route.lock().unwrap().clone(), base_policy.clone());
     let initial_subagents = subagents.list_for_parent(&session_id);
-    let initial_todos = TuiApp::parse_session_todos(load_session_todos(&store, &session_id));
+    let initial_todos = nola_engine::planning::session_todo_items(&load_session_todos(&store, &session_id));
     let initial_session_usage = if first_turn { TokenUsage::default() } else { load_session_usage(&store, &session_id) };
     let default_sidebar_visible = initial_subagents.iter().any(|s| s.status == TaskStatus::Running);
     if let Ok(mut sid) = active_turn_session_id.lock() { *sid = session_id.clone(); }
@@ -4917,7 +4900,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
         live_route, last_step_usage, caller, planning, default_permission: permission_profile, raw_caller, llm_client,
         registry, engine, subagents, ctx, permission_profile, base_policy, network_allowed, workspace_trusted,
         session_id: session_id.clone(), session_title: resumed_session.as_ref().map(|s| s.title.clone()).filter(|t| !t.trim().is_empty()),
-        active_turn_session_id, first_turn, cancel, session_grants: Arc::new(Mutex::new(BTreeSet::new())),
+        active_turn_session_id, first_turn, cancel,
         pending_questions, session_inbox, active_expert: None, pending_attachments: Vec::new(), session_drafts: HashMap::new(),
         verbose_tools: false, locale, running: false, turn_started_at: None, active_tools: Vec::new(), spinner_idx: 0,
         transcript: Vec::new(), entry_render_cache: Vec::new(), streaming_render_cache: None, streaming_text: String::new(), streaming_reasoning: String::new(),
@@ -5131,14 +5114,15 @@ pub(crate) fn prompt_question_line_mode(question: &str, options: &[String]) -> O
     else { Some(t.to_string()) }
 }
 
-fn prompt_approval_line_mode(tool_name: &str, target_key: &str, summary: &str, reason: &str, locale: TuiLocale) -> ApprovalChoice {
+fn prompt_approval_line_mode(tool_name: &str, target_key: &str, summary: &str, reason: &str, locale: TuiLocale, can_grant: bool) -> ApprovalChoice {
     eprintln!("\n┌─ {} ─────────────────────────", locale.t("Permission Approval", "权限审批"));
     eprintln!("│ {}:    {}", locale.t("Tool", "工具"), localized_tool_title(locale, tool_name));
     eprintln!("│ {}:  {target_key}", locale.t("Target", "目标"));
     eprintln!("│ {}: {summary}", locale.t("Summary", "摘要"));
     eprintln!("│ {}:  {}", locale.t("Reason", "原因"), locale.localize_approval_reason(reason));
-    eprint!("└─ [1] {} / [2] {} / [3] {} / [n] {} / [5/s] {} > ",
-        locale.t("Allow once", "允许一次"), locale.t("Allow in session", "本会话始终允许"),
+    eprint!("└─ [1] {}", locale.t("Allow once", "允许一次"));
+    if can_grant { eprint!(" / [2] {}", locale.t("Allow in session", "本会话始终允许")); }
+    eprint!(" / [3] {} / [n] {} / [5/s] {} > ",
         locale.t("Return", "返回"), locale.t("Deny", "拒绝"), locale.t("Allow all in session", "本会话全部自动放行"));
     let _ = io::stderr().flush();
 
@@ -5146,7 +5130,7 @@ fn prompt_approval_line_mode(tool_name: &str, target_key: &str, summary: &str, r
         let choice = loop {
             match event::read() {
                 Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => {
-                    if let Some(c) = approval_shortcut_choice(k, true) { break c; }
+                    if let Some(c) = approval_shortcut_choice(k, true).filter(|c| can_grant || *c != ApprovalChoice::AllowForTargetInSession) { break c; }
                 }
                 Ok(_) => {}
                 Err(_) => break ApprovalChoice::Deny,
@@ -5168,79 +5152,75 @@ fn prompt_approval_line_mode(tool_name: &str, target_key: &str, summary: &str, r
     }
 }
 
-fn has_session_grant(grants: &Mutex<BTreeSet<(String, String)>>, exact_key: &(String, String), prefix_key: &(String, String)) -> bool {
-    let guard = grants.lock().unwrap();
-    guard.contains(exact_key) || guard.contains(prefix_key)
+/// The terminal owns presentation only. The interaction queue owns the request and
+/// the full target, so cropped display strings never participate in permission checks.
+struct TerminalApproval {
+    session_id: String,
+    request_id: String,
+    can_grant: bool,
+    cancel: Arc<AtomicBool>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_approval_choice(
-    choice: ApprovalChoice, allow_session_grant: bool, grants: &Mutex<BTreeSet<(String, String)>>,
-    exact_key: (String, String), prefix_key: (String, String), store: &Store, session_id: &str,
-    workspace: &Path, tool_name: &str, args: &Value, reason: &str, cancel: &AtomicBool,
-    use_context_always_rule: bool, notice: Option<(&mpsc::Sender<WorkerMsg>, TuiLocale, &str)>,
-) -> bool {
-    match choice {
-        ApprovalChoice::AllowOnce => true,
-        ApprovalChoice::AllowForTargetInSession | ApprovalChoice::AllowAlways => {
-            if allow_session_grant {
-                { let mut g = grants.lock().unwrap(); g.insert(exact_key); g.insert(prefix_key); }
-                if choice == ApprovalChoice::AllowAlways {
-                    if use_context_always_rule {
-                        let profile = crate::web_api::effective_conversation_permission_profile(store, session_id);
-                        crate::web_api::persist_always_allow_rule_with_context(store, workspace, tool_name, args, reason, profile);
-                    } else {
-                        crate::web_api::persist_always_allow_rule(store, workspace, tool_name, args);
-                    }
-                }
-                let _ = nola_engine::policy::persist_session_target_approval(store, session_id, workspace, tool_name, args);
-            }
-            true
-        }
-        ApprovalChoice::AllowAllInSession => persist_session_profile(store, session_id, PermissionProfile::AllowAll).is_ok(),
-        ApprovalChoice::ReturnToInput => {
-            cancel.store(true, Ordering::SeqCst);
-            if let Some((tx, locale, target)) = notice {
-                let _ = tx.send(WorkerMsg::Notice { is_error: false, text: locale.format_paused_before(tool_name, target) });
-            }
-            false
-        }
-        ApprovalChoice::Deny => {
-            if let Some((tx, locale, target)) = notice {
-                let _ = tx.send(WorkerMsg::Notice { is_error: false, text: locale.format_denied_tool(tool_name, target) });
-            }
-            false
-        }
+impl TerminalApproval {
+    fn send(&self, choice: ApprovalChoice) -> bool {
+        use nola_engine::ApprovalResolution;
+        let resolution = match choice {
+            ApprovalChoice::Deny | ApprovalChoice::ReturnToInput => ApprovalResolution::Deny,
+            ApprovalChoice::AllowForTargetInSession if self.can_grant => ApprovalResolution::AllowSession,
+            ApprovalChoice::AllowAlways if self.can_grant => ApprovalResolution::AllowAlways,
+            ApprovalChoice::AllowAlways | ApprovalChoice::AllowForTargetInSession => return false,
+            _ => ApprovalResolution::AllowOnce,
+        };
+        if !crate::shared_conversation_runtime().interactions()
+            .resolve_approval(&self.session_id, &self.request_id, resolution) { return false; }
+        if choice == ApprovalChoice::ReturnToInput { self.cancel.store(true, Ordering::SeqCst); }
+        true
     }
+}
+
+fn terminal_approval_callback(
+    store: Store, session_id: String, workspace: PathBuf, cancel: Arc<AtomicBool>,
+    tx: Option<mpsc::Sender<WorkerMsg>>, locale: TuiLocale,
+) -> ApprovalCallback {
+    let closed = tx.clone();
+    let hub = crate::shared_conversation_runtime().interactions();
+    crate::turn_context::build_hub_approval_callback(
+        store.clone(), hub, session_id.clone(), None, workspace, "terminal-".into(), Duration::from_secs(300),
+        Arc::clone(&cancel), None,
+        move |request| {
+            let tool = request.tool_name;
+            let target = format_approval_target(tool, request.review_args);
+            let summary = format_permission_summary(tool, &target, request.review_args);
+            let reply = TerminalApproval {
+                session_id: session_id.clone(), request_id: request.request_id.to_owned(),
+                can_grant: request.meta.allow_session_grant, cancel: Arc::clone(&cancel),
+            };
+            if let Some(tx) = tx.as_ref() {
+                return tx.send(WorkerMsg::ApprovalRequest {
+                    session_id: session_id.clone(), tool_name: tool.to_owned(), target_key: target,
+                    summary, reason: request.reason.to_owned(), reply,
+                }).is_ok();
+            }
+            if stored_permission_profile(&store, &session_id).ok().flatten() == Some(PermissionProfile::AllowAll) {
+                return reply.send(ApprovalChoice::AllowOnce);
+            }
+            let choice = prompt_approval_line_mode(tool, &target, &summary, request.reason, locale, reply.can_grant);
+            if choice == ApprovalChoice::AllowAllInSession
+                && persist_session_profile(&store, &session_id, PermissionProfile::AllowAll).is_err() {
+                return false;
+            }
+            reply.send(choice)
+        },
+        move |id, _, _, _| {
+            if let Some(tx) = &closed { let _ = tx.send(WorkerMsg::ApprovalClosed(id.to_owned())); }
+        },
+    )
 }
 
 pub(crate) fn build_line_mode_approval_callback(
     store: Store, session_id: String, workspace: PathBuf, cancel: Arc<AtomicBool>,
 ) -> ApprovalCallback {
-    let (grants, prompt_lock) = (Arc::new(Mutex::new(BTreeSet::new())), Arc::new(Mutex::new(())));
-    Arc::new(move |spec: &nola_types::ToolSpec, args: &Value, reason: &str| {
-        if cancel.load(Ordering::SeqCst) { return false; }
-        let meta = nola_engine::classify_approval_metadata(&spec.schema.name, args, reason);
-        let exact_key = (spec.schema.name.clone(), extract_target_key(&spec.schema.name, args));
-        let prefix_key = (spec.schema.name.clone(), extract_session_grant_key(&spec.schema.name, args));
-        if meta.allow_session_grant && has_session_grant(&grants, &exact_key, &prefix_key) { return true; }
-        let _prompt_guard = prompt_lock.lock().unwrap();
-        if cancel.load(Ordering::SeqCst) { return false; }
-        if stored_permission_profile(&store, &session_id).ok().flatten() == Some(PermissionProfile::AllowAll)
-            || (meta.allow_session_grant && has_session_grant(&grants, &exact_key, &prefix_key))
-        {
-            return true;
-        }
-        let live_ws = store.get_session(&session_id).ok().flatten().map(|s| PathBuf::from(&s.workspace_root))
-            .filter(|p| p.is_dir()).unwrap_or_else(|| workspace.clone());
-        let display_target = format_approval_target(&spec.schema.name, args);
-        let summary = format_permission_summary(&spec.schema.name, &display_target, args);
-        let choice = prompt_approval_line_mode(&spec.schema.name, &display_target, &summary, reason, TuiLocale::detect());
-        apply_approval_choice(
-            choice, meta.allow_session_grant, &grants, exact_key, prefix_key,
-            &store, &session_id, &live_ws, &spec.schema.name, args, reason, &cancel, true, None,
-        )
-    })
+    terminal_approval_callback(store, session_id, workspace, cancel, None, TuiLocale::detect())
 }
 
 fn find_git_metadata_dirs(workspace: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -5655,21 +5635,6 @@ pub(crate) fn pick_best_resume_session(store: &Store, workspace: &Path, git_root
         .cloned()
 }
 
-fn strip_leading_cd_prefix(cmd: &str) -> &str {
-    let trimmed = cmd.trim();
-    if let Some(after_cd) = trimmed.strip_prefix("cd ") {
-        if let Some(idx) = after_cd.find("&&") {
-            let dir = after_cd[..idx].trim();
-            if !dir.is_empty() && !dir.starts_with('-')
-                && !dir.contains(|c: char| matches!(c, ';' | '|' | '&' | '<' | '>' | '(' | ')' | '`' | '$' | '\n' | '\r' | '\0'))
-            {
-                return after_cd[idx + 2..].trim();
-            }
-        }
-    }
-    trimmed
-}
-
 fn summarize_file_change_badge(tool_name: &str, args: &Value) -> Option<String> {
     match tool_name {
         "edit_file" => {
@@ -5719,22 +5684,6 @@ fn format_approval_target(tool_name: &str, args: &Value) -> String {
         if let Some(cmd) = args.str_any(&["command"]).map(str::trim).filter(|s| !s.is_empty()) {
             let norm = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
             return truncate_to_width(&PrivacyRedactor::redact_text(&norm), 120);
-        }
-    }
-    extract_target_key(tool_name, args)
-}
-
-fn extract_session_grant_key(tool_name: &str, args: &Value) -> String {
-    if matches!(tool_name, "bash" | "pty_exec") {
-        if let Some(cmd) = args.str_any(&["command"]).map(strip_leading_cd_prefix).filter(|s| !s.is_empty()) {
-            let has_meta = cmd.contains("&&") || cmd.contains("||") || cmd.contains("$(") || cmd.contains("${")
-                || cmd.contains(|c: char| matches!(c, ';' | '|' | '>' | '<' | '`' | '&' | '\n' | '\r' | '\0'));
-            if !has_meta {
-                let tokens: Vec<&str> = cmd.split_whitespace().collect();
-                if tokens.len() >= 2 && matches!(tokens[0], "git" | "cargo" | "npm" | "npx" | "pytest") && !tokens[1].starts_with('-') {
-                    return format!("prefix:{} {}", tokens[0], tokens[1]);
-                }
-            }
         }
     }
     extract_target_key(tool_name, args)
@@ -5819,7 +5768,7 @@ fn stored_permission_profile(store: &Store, sid: &str) -> Result<Option<Permissi
 }
 
 fn persist_session_profile(store: &Store, session_id: &str, profile: PermissionProfile) -> Result<(), String> {
-    crate::runtime_state::patch_conversation_control_state(store, &crate::shared_conversation_runtime(),
+    crate::runtime_state::patch_control_ack(store, &crate::shared_conversation_runtime(),
         session_id, &json!({"permission_profile": profile.as_canonical_str()})).map(|_| ()).map_err(|(_, message)| message)
 }
 

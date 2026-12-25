@@ -23,103 +23,42 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import com.nola.R
-import com.nola.core.NolaJson
 import com.nola.data.local.*
 import com.nola.domain.model.*
 import com.nola.ui.components.*
 import com.nola.ui.theme.nolaSurface
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.*
-import kotlinx.serialization.json.*
 import java.text.DateFormat
 import java.util.*
 
-internal object AndroidConversationOrganizationPrefs {
-    private const val PREFS_NAME = "nola_conversation_org_prefs"
-    private const val KEY_GROUP_BY_WORKSPACE = "group_by_workspace"
-    private const val KEY_AUTO_ARCHIVE_DAYS = "auto_archive_days"
-    const val CORE_KEY_GROUP_BY_WORKSPACE = "conversations.group_by_workspace"
-    const val CORE_KEY_AUTO_ARCHIVE_DAYS = "conversations.auto_archive_days"
-
-    private fun prefs(context: Context): SharedPreferences =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-
-    private fun runtimeOrNull(context: Context): AndroidApplicationRuntime? = runCatching {
-        EntryPointAccessors.fromApplication(context.applicationContext, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
-    }.getOrNull()
-
-    private fun parseSettingPrimitive(rawJson: String): JsonPrimitive? = runCatching {
-        val trimmed = rawJson.trim()
-        if (trimmed.isEmpty() || trimmed == "null") return null
-        val element = NolaJson.Default.parseToJsonElement(trimmed)
-        ((element as? JsonObject)?.get("value") ?: element) as? JsonPrimitive
-    }.getOrNull()
-
-    fun isGroupByWorkspace(context: Context): Boolean = prefs(context).getBoolean(KEY_GROUP_BY_WORKSPACE, true)
-    fun setGroupByWorkspace(context: Context, enabled: Boolean) = prefs(context).edit().putBoolean(KEY_GROUP_BY_WORKSPACE, enabled).apply()
-    fun autoArchiveDays(context: Context): Int = prefs(context).getInt(KEY_AUTO_ARCHIVE_DAYS, 7).coerceIn(0, 365)
-    fun setAutoArchiveDays(context: Context, days: Int) = prefs(context).edit().putInt(KEY_AUTO_ARCHIVE_DAYS, days.coerceIn(0, 365)).apply()
-
-    suspend fun syncFromCore(context: Context): Pair<Boolean, Int> = withContext(Dispatchers.IO) {
-        val runtime = runtimeOrNull(context)
-        var group = isGroupByWorkspace(context)
-        var days = autoArchiveDays(context)
-        if (runtime != null) {
-            runCatching { runtime.productSetting(CORE_KEY_GROUP_BY_WORKSPACE)?.let { parseSettingPrimitive(it.valueJson)?.booleanOrNull } }
-                .getOrNull()?.let { group = it; setGroupByWorkspace(context, it) }
-            runCatching { runtime.productSetting(CORE_KEY_AUTO_ARCHIVE_DAYS)?.let { parseSettingPrimitive(it.valueJson)?.intOrNull } }
-                .getOrNull()?.let { days = it.coerceIn(0, 365); setAutoArchiveDays(context, days) }
-        }
-        group to days
-    }
-
-    private suspend fun <T> persistCoreSetting(context: Context, key: String, desired: T, valueJson: String, decode: (JsonPrimitive) -> T?) {
-        withContext(Dispatchers.IO) {
-            val runtime = runtimeOrNull(context) ?: return@withContext
-            runCatching {
-                val existing = runtime.productSetting(key)?.let { parseSettingPrimitive(it.valueJson)?.let(decode) }
-                if (existing != desired) runtime.putProductSetting(key = key, valueJson = valueJson, updatedAtMs = System.currentTimeMillis())
-            }
-        }
-    }
-
-    suspend fun persistGroupByWorkspaceToCore(context: Context, enabled: Boolean) {
-        setGroupByWorkspace(context, enabled)
-        persistCoreSetting(context, CORE_KEY_GROUP_BY_WORKSPACE, enabled, if (enabled) "true" else "false") { it.booleanOrNull }
-    }
-
-    suspend fun persistAutoArchiveDaysToCore(context: Context, days: Int) {
-        val clamped = days.coerceIn(0, 365)
-        setAutoArchiveDays(context, clamped)
-        persistCoreSetting(context, CORE_KEY_AUTO_ARCHIVE_DAYS, clamped, clamped.toString()) { it.intOrNull }
-    }
-
-    fun workspaceDisplayName(workspaceRoot: String?, defaultLabel: String): String {
-        val cleaned = workspaceRoot?.trim()?.trimEnd('/', '\\').orEmpty()
-        if (cleaned.isEmpty()) return defaultLabel
-        return cleaned.substringAfterLast('/').substringAfterLast('\\').ifBlank { cleaned }
+@Composable
+internal fun rememberConversationDirectoryPreferences(context: Context): ConversationDirectoryPreferences {
+    val app = context.applicationContext
+    return remember(app) {
+        EntryPointAccessors.fromApplication(app, HistoricalPartRuntimeEntryPoint::class.java)
+            .applicationRuntime().directoryPreferences
     }
 }
 
-internal data class WorkspaceConversationGroup(val key: String, val label: String, val items: List<Conversation>)
 internal data class PartitionedConversations(val pinned: List<Conversation>, val active: List<Conversation>, val archived: List<Conversation>)
 
 internal fun partitionConversations(
     conversations: List<Conversation>,
     pinnedIds: Set<String>,
     archivedIds: Set<String>,
-    autoArchiveDays: Int = 7,
+    autoArchiveDays: Int = CorePresentationPolicy.autoArchiveDefault,
     currentConversationId: String? = null,
     nowMs: Long = System.currentTimeMillis(),
 ): PartitionedConversations {
     val pinned = mutableListOf<Conversation>()
     val active = mutableListOf<Conversation>()
     val archived = mutableListOf<Conversation>()
-    val cutoffMs = if (autoArchiveDays > 0) nowMs - autoArchiveDays.toLong() * 86_400_000L else Long.MIN_VALUE
     for (conversation in conversations) {
-        val refMs = conversation.lastUserMessageAt ?: conversation.lastActiveAt
-        val autoArchived = autoArchiveDays > 0 && conversation.id !in pinnedIds &&
-            conversation.id != currentConversationId && refMs > 0L && refMs <= cutoffMs
+        val autoArchived = CorePresentationPolicy.isAutoArchived(
+            days = autoArchiveDays, pinned = conversation.id in pinnedIds, active = conversation.id == currentConversationId,
+            referenceMs = conversation.lastUserMessageAt ?: conversation.createdAt, nowMs = nowMs,
+        )
         when {
             conversation.id in archivedIds || autoArchived -> archived += conversation
             conversation.id in pinnedIds -> pinned += conversation
@@ -166,18 +105,17 @@ fun ConversationListScreen(
     val waitingCount = conversations.count { activity[it.id]?.isWaitingForUser == true }
     var archivedExpanded by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
-    var autoArchiveDays by remember { mutableStateOf(AndroidConversationOrganizationPrefs.autoArchiveDays(context)) }
-    DisposableEffect(context) {
-        val prefs = context.getSharedPreferences("nola_conversation_org_prefs", Context.MODE_PRIVATE)
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-            autoArchiveDays = AndroidConversationOrganizationPrefs.autoArchiveDays(context)
-        }
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-    LaunchedEffect(context) {
-        val (_, coreDays) = AndroidConversationOrganizationPrefs.syncFromCore(context)
-        autoArchiveDays = coreDays
+    val directory = rememberConversationDirectoryPreferences(context)
+    val snapshot by directory.settings.collectAsState()
+    val autoArchiveDays = snapshot?.days ?: CorePresentationPolicy.autoArchiveDefault
+    var archiveFailed by remember { mutableStateOf(false) }
+    var archiveRetry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(directory, archiveRetry) {
+        try {
+            directory.refresh()
+            archiveFailed = false
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { archiveFailed = true }
     }
     val deleteTarget = deleteTargetId?.let { id -> conversations.firstOrNull { it.id == id } }
     val timeFmt = remember(Locale.getDefault()) { DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()) }
@@ -250,6 +188,11 @@ fun ConversationListScreen(
                 onSearch = { focusManager.clearFocus(); keyboard?.hide() }, onClear = { onSearchChange("") },
                 modifier = Modifier.widthIn(max = 720.dp).padding(horizontal = nolaPageGutter()).testTag("chat.conversations.search"),
             )
+            if (archiveFailed) {
+                Text(stringResource(R.string.settings_preference_read_failed),
+                    Modifier.padding(horizontal = nolaPageGutter(), vertical = 8.dp), color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = { archiveRetry++ }) { Text(stringResource(R.string.common_retry)) }
+            }
             if (error != null) {
                 Text(error, Modifier.padding(horizontal = nolaPageGutter(), vertical = 8.dp), color = MaterialTheme.colorScheme.error)
                 TextButton(onClick = onRetry) { Text(stringResource(R.string.common_retry)) }

@@ -265,7 +265,7 @@ struct AppleSafeSvgDiagramView: View {
             let fullHeight = max(200, min(920, item.height + 36))
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    Label("SVG", systemImage: "sparkles.rectangle.stack")
+                    Label { Text(verbatim: "SVG") } icon: { Image(systemName: "sparkles.rectangle.stack") }
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
@@ -360,7 +360,7 @@ struct AppleSafeSvgDiagramView: View {
             .sheet(isPresented: $isExpanded) {
                 VStack(spacing: 0) {
                     HStack(spacing: 10) {
-                        Label("SVG", systemImage: "sparkles.rectangle.stack")
+                        Label { Text(verbatim: "SVG") } icon: { Image(systemName: "sparkles.rectangle.stack") }
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.secondary)
                         Spacer(minLength: 0)

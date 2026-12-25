@@ -63,12 +63,13 @@ final class MacWorkspaceModel {
     private func uiRemoteTarget(conversationID: String) throws -> MacRemoteSubmissionTarget? {
         guard let repository = canonicalRepository else { throw MacApplicationPortError.invalidResponse }
         let owner = try repository.conversationSourceOwner(conversationID: conversationID)
-        let intent = try repository.remoteSubmissionIntent(conversationID: conversationID)
         let hostID: String
         let epoch: String
         switch owner {
         case .remote(let sourceHost, let sourceEpoch):
-            guard intent == nil || intent?.identity.source_host_id == sourceHost else {
+            let intent = try repository.remoteSubmissionIntent(conversationID: conversationID)
+            guard intent == nil || intent?.phase == .cancelled || intent?.phase == .rejected
+                || intent?.identity.source_host_id == sourceHost else {
                 throw MacApplicationPortError.invalidResponse
             }
             hostID = sourceHost
@@ -79,7 +80,7 @@ final class MacWorkspaceModel {
             return nil
         case .unavailable: throw MacApplicationPortError.rejected(String(localized: "Unable to verify the source Host for this conversation."))
         }
-        let target = try remoteConversationTargets[conversationID] ?? remoteHost.captureSubmissionTarget()
+        let target = try remoteConversationTargets[conversationID] ?? remoteHost.captureSubmissionTarget(hostID: hostID)
         guard target.configuration.expectedHostID == hostID else {
             throw MacApplicationPortError.rejected(String(localized: "Please reconnect to the Host bound to this conversation."))
         }
@@ -404,8 +405,7 @@ final class MacWorkspaceModel {
         } catch { submissionResourceWaits[conversationID] = error.localizedDescription }
     }
 
-    @ObservationIgnored private let modelApplication: MacApplicationPort
-    var composerToolsetRuntime: MacApplicationPort { modelApplication }
+    @ObservationIgnored let modelApplication: MacApplicationPort
     @ObservationIgnored private var localModelCatalogCache: (revision: Int, catalog: MacChatModelCatalog?, defaultJSON: String?, failed: Bool)?
     @ObservationIgnored private var localModelResolutionCache: (revision: Int, intent: MacChatModelIntent, resolution: MacChatModelResolution)?
     @ObservationIgnored private var remoteDisplayConfigurationCache: (revision: Int, profileID: String, configuration: MacAppleChatConfiguration?)?
@@ -742,12 +742,10 @@ final class MacWorkspaceModel {
     @ObservationIgnored private let remoteTaskObservationCoordinator:
         MacRemoteTaskObservationCoordinator
     @ObservationIgnored private let bookmarkStore: MacSecurityScopedBookmarkStore
+    let conversationPreferences: MacConversationPreferences
     @ObservationIgnored private var canonicalRepository: MacCanonicalConversationRepository?
 
-    func inspectorSessionProjection(owner: String) async throws -> MacCanonicalSessionProjection? {
-        guard let canonicalRepository else { return nil }
-        return try await canonicalRepository.sessionProjectionAsync(conversationID: owner)
-    }
+    @ObservationIgnored let inspectorDisplayCache = AppleInspectorDisplayCache<MacInspectorDisplayEntry>()
 
     @ObservationIgnored private var goalTasks: [String: Task<Void, Never>] = [:]
     var goalControlError: String?
@@ -759,13 +757,14 @@ final class MacWorkspaceModel {
         let isDraft = conversations.first(where: { $0.id == conversationID })?.isPersisted == false
         if !isDraft, let target = try uiRemoteTarget(conversationID: conversationID) { return target }
         guard let repository = canonicalRepository else { throw MacApplicationPortError.serviceUnavailable }
-        guard try repository.remoteSubmissionIntent(conversationID: conversationID) == nil else {
+        if let intent = try repository.remoteSubmissionIntent(conversationID: conversationID),
+           intent.phase != .rejected && intent.phase != .cancelled {
             throw MacApplicationPortError.rejected(String(localized: "Please resolve the pending remote submission for this conversation first."))
         }
-        guard try repository.sessionProjection(conversationID: conversationID) == nil,
-              let conversation = conversations.first(where: { $0.id == conversationID }),
+        guard let conversation = conversations.first(where: { $0.id == conversationID }),
               let selection = MacChatModelOption.parse(conversation.modelSelectionID),
-              selection.source == .connectedHost else { return nil }
+              selection.source == .connectedHost,
+              try repository.sessionProjection(conversationID: conversationID) == nil else { return nil }
         let target = try remoteConversationTargets[conversationID] ?? remoteHost.captureSubmissionTarget()
         guard let host = selection.hostID, !host.isEmpty,
               target.configuration.expectedHostID == host else { throw MacRemoteHostError.invalidResponse }
@@ -783,36 +782,37 @@ final class MacWorkspaceModel {
         return "local-store:" + repository.databaseURL.standardizedFileURL.path
     }
 
-    func inspectorGoalSnapshot(conversationID: String) async throws -> MacInspectorProgressSnapshot? {
-        let data: Data
-        if let target = try goalRemoteTarget(conversationID: conversationID) {
-            data = try JSONEncoder().encode(await remoteHost.conversationProgress(conversationID: conversationID, target: target).goal_projection)
+    func inspectorProgress(conversationID: String) async throws -> (MacInspectorDisplayEntry, AppleGoalControlIntent?, Bool) {
+        guard let repository = canonicalRepository else { throw MacApplicationPortError.serviceUnavailable }
+        let target = try goalRemoteTarget(conversationID: conversationID)
+        let host: String
+        let remote: MacRemoteConversationProgress?
+        if let target {
+            guard let hostID = target.configuration.expectedHostID else { throw MacRemoteHostError.invalidResponse }
+            host = hostID
+            remote = try await remoteHost.conversationProgress(conversationID: conversationID, target: target)
         } else {
-            guard let repository = canonicalRepository,
-                  let projection = try await repository.sessionProjectionAsync(conversationID: conversationID) else { return nil }
-            let port = repository.databaseURL.standardizedFileURL == modelApplication.databaseURL.standardizedFileURL
-                ? modelApplication : try MacApplicationPort.pooled(databaseURL: repository.databaseURL)
-            var object = try JSONSerialization.jsonObject(with: projection.goalProjection) as? [String: Any] ?? [:]
-            let observation = try await Task.detached(priority: .utility) {
-                try port.goalControlObservation(conversationID: conversationID)
-            }.value
-            object["control_token"] = observation?.controlToken as Any? ?? NSNull()
-            object["can_submit"] = observation?.canSubmit as Any? ?? true
-            if let observation, let active = object["active"] as? [String: Any],
-               active["id"] as? String != observation.goalID { throw MacApplicationPortError.invalidResponse }
-            object["can_pause"] = observation?.canPause ?? false
-            object["can_resume"] = observation?.canResume ?? false
-            object["can_cancel"] = observation?.canCancel ?? false
-            data = try JSONSerialization.data(withJSONObject: object)
+            host = "local-store:" + repository.databaseURL.standardizedFileURL.path
+            remote = nil
         }
-        let decoded = try JSONDecoder().decode(MacInspectorProgressSnapshot?.self, from: data)
-        let nextAdmission = decoded?.can_submit ?? (decoded?.active == nil)
+        try Task.checkCancellation()
+        let entry = try await repository.inspectorEntry(conversationID: conversationID, remote: remote)
+        try Task.checkCancellation()
+        let outbox = AppleGoalControlOutbox.shared
+        var reconciled = false
+        if let operations = entry.snapshot?.applied_operations, !operations.isEmpty {
+            reconciled = try await outbox.reconcile(hostID: host, conversationID: conversationID, appliedOperations: operations,
+                expectedSourceStoreEpoch: target?.expectedSourceStoreEpoch)
+        }
+        let pending = try await outbox.pending(hostID: host, conversationID: conversationID)
+        try Task.checkCancellation()
+        let nextAdmission = entry.snapshot?.can_submit ?? (entry.snapshot?.active == nil)
         if goalSubmissionAdmission[conversationID] != nextAdmission { goalSubmissionAdmission[conversationID] = nextAdmission }
-        if let operations = decoded?.applied_operations {
-            _ = try await AppleGoalControlOutbox.shared.reconcile(hostID: goalTransportHostID(conversationID: conversationID),
-                conversationID: conversationID, appliedOperations: operations)
-        }
-        return decoded
+        return (entry, pending, reconciled)
+    }
+
+    func inspectorGoalSnapshot(conversationID: String) async throws -> MacInspectorProgressSnapshot? {
+        try await inspectorProgress(conversationID: conversationID).0.snapshot
     }
 
     func pendingGoalControl(conversationID: String) async throws -> AppleGoalControlIntent? {
@@ -823,7 +823,10 @@ final class MacWorkspaceModel {
     func controlGoal(conversationID: String, control: AppleGoalControl?) async throws -> Bool {
         let host = try goalTransportHostID(conversationID: conversationID)
         let intent: AppleGoalControlIntent
-        if let control { intent = .init(hostID: host, conversationID: conversationID, control: control) }
+        if let control {
+            let epoch = try goalRemoteTarget(conversationID: conversationID)?.expectedSourceStoreEpoch
+            intent = .init(hostID: host, conversationID: conversationID, control: control, expectedSourceStoreEpoch: epoch)
+        }
         else {
             guard let pending = try await pendingGoalControl(conversationID: conversationID) else {
                 throw AppleGoalControlOutbox.Failure.invalidIntent
@@ -846,56 +849,40 @@ final class MacWorkspaceModel {
         let owner = intent.conversation_id
         if let target = try goalRemoteTarget(conversationID: owner) {
             guard intent.expected_host_id == target.configuration.expectedHostID else { throw MacRemoteHostError.invalidResponse }
-            return try await remoteHost.goalControl(intent, target: target)
+            return try await remoteHost.goalControl(intent.bound(to: target.expectedSourceStoreEpoch), target: target)
         }
         guard intent.expected_host_id == (try goalTransportHostID(conversationID: owner)),
               let repository = canonicalRepository else { throw MacApplicationPortError.invalidResponse }
         // Reconcile first; a lost acknowledgement must not touch a later Run.
-        let before = try await repository.sessionProjectionAsync(conversationID: owner)
-        let projection = try before.map { try JSONSerialization.jsonObject(with: $0.goalProjection) as? [String: Any] } ?? nil
-        let ledger = projection?["applied_operations"] as? [String: Any] ?? [:]
-        var authoritative = ledger[intent.control.operationId] != nil
-        if !authoritative {
-            let sent = try await MacAgentHostRuntime.shared.sendGoalControl(conversationID: owner, control: intent.control)
-            if sent {
-                authoritative = true
+        let before = try await repository.inspectorEntry(conversationID: owner, remote: nil)
+        var operations = before.snapshot?.applied_operations ?? [:]
+        if operations[intent.control.operationId] == nil {
+            if intent.control.action != .start && intent.control.action != .resume {
+                let sent = try await localAgentRuntime.sendGoalControl(conversationID: owner, control: intent.control)
+                if !sent { try await repository.controlIdleGoal(owner: owner, control: intent.control) }
             } else if goalTasks[owner] == nil {
                 guard !isRunning && (activeConversationID == nil || runCoordinator.isFinalized(generationID: activeGenerationID)) else {
                     throw MacApplicationPortError.rejected(String(localized: "Another run is already active."))
                 }
                 guard let conversation = conversations.first(where: { $0.id == owner }) else { throw MacApplicationPortError.invalidResponse }
-                let start = intent.control.action == .start
-                let needsModel = start || intent.control.action == .resume
-                let selection: MacChatModelOption?
-                if needsModel {
-                    let explicit = MacChatModelOption.parse(conversation.modelSelectionID)
-                    if start {
-                        guard conversation.modelSelectionID == nil || explicit != nil else {
-                            throw MacLocalAgentResumeError.credentialUnavailable
-                        }
-                    }
-                    if explicit != nil {
-                        let catalog = try MacChatModelCatalog.load(application: modelApplication)
-                        let resolution = try modelApplication.resolveChatModel(
-                            intent: explicit.map { .explicit($0.configurationID ?? $0.modelID) } ?? .inherit,
-                            defaultValueJSON: try modelApplication.productSetting(key: MacDefaultChatModelStore.key)?.valueJSON,
-                            candidates: catalog.candidates)
-                        selection = catalog.entries.first { $0.candidate.profileID == resolution.profileID }?.option
-                    } else if let catalog = try? MacChatModelCatalog.load(application: modelApplication),
-                              let resolution = try? modelApplication.resolveChatModel(intent: .inherit,
-                                  defaultValueJSON: try modelApplication.productSetting(key: MacDefaultChatModelStore.key)?.valueJSON,
-                                  candidates: catalog.candidates) {
-                        selection = catalog.entries.first { $0.candidate.profileID == resolution.profileID }?.option
-                    } else if start {
-                        throw MacLocalAgentResumeError.credentialUnavailable
-                    } else { selection = nil }
-                } else { selection = nil }
+                let explicit = MacChatModelOption.parse(conversation.modelSelectionID)
+                guard conversation.modelSelectionID == nil || explicit != nil else {
+                    throw MacLocalAgentResumeError.credentialUnavailable
+                }
+                let catalog = try MacChatModelCatalog.load(application: modelApplication)
+                let resolution = try modelApplication.resolveChatModel(
+                    intent: explicit.map { .explicit($0.configurationID ?? $0.modelID) } ?? .inherit,
+                    defaultValueJSON: try modelApplication.productSetting(key: MacDefaultChatModelStore.key)?.valueJSON,
+                    candidates: catalog.candidates)
+                let selection = catalog.entries.first { $0.candidate.profileID == resolution.profileID }?.option
+                guard selection != nil, selection?.source != .connectedHost else {
+                    throw MacLocalAgentResumeError.credentialUnavailable
+                }
                 let model = selection?.modelID
-                let provider = selection?.source == .configured ? (start
-                        ? try MacAppleChatConfigurationStore.shared.loadThrowing(model: selection?.configurationID)
-                        : (try? MacAppleChatConfigurationStore.shared.loadThrowing(model: selection?.configurationID)))
+                let provider = selection?.source == .configured
+                    ? try MacAppleChatConfigurationStore.shared.loadThrowing(model: selection?.configurationID)
                     : nil
-                if start, (selection == nil || (selection?.source == .configured && provider == nil)) {
+                if selection?.source == .configured && provider == nil {
                     throw MacLocalAgentResumeError.credentialUnavailable
                 }
                 let localEndpoint = selection?.source == .local ? try MacLocalModelEndpointSelection.resolve(modelID: model) {
@@ -924,7 +911,7 @@ final class MacWorkspaceModel {
                     }
                 }
                 let ack = GoalStartAck()
-                authoritative = await withCheckedContinuation { continuation in
+                _ = await withCheckedContinuation { continuation in
                     ack.continuation = continuation
                     goalTasks[owner] = Task { @MainActor [weak self, request] in
                         guard let self else {
@@ -950,7 +937,7 @@ final class MacWorkspaceModel {
                             var response = ""
                             var assembler = MacSemanticStreamAssembler()
                             var succeeded = true
-                            for try await event in await MacAgentHostRuntime.shared.run(request) {
+                            for try await event in await self.localAgentRuntime.run(request) {
                                 ack.settle(true)
                                 // Host commits stay with the Goal owner while this UI observation retires.
                                 guard self.activeGenerationID == generation, self.selectedConversationID == owner else { continue }
@@ -979,22 +966,15 @@ final class MacWorkspaceModel {
                     }
                 }
             }
+            let latest = try await repository.inspectorEntry(conversationID: owner, remote: nil)
+            operations = latest.snapshot?.applied_operations ?? [:]
         }
-        let latest = try await repository.sessionProjectionAsync(conversationID: owner)
-        let current = try latest.map { try JSONSerialization.jsonObject(with: $0.goalProjection) } ?? NSNull()
-        let latestLedger = (current as? [String: Any])?["applied_operations"] as? [String: Any] ?? [:]
-        let isAuthoritative = authoritative || latestLedger[intent.control.operationId] != nil
-        let body: [String: Any] = ["source_host_id": intent.expected_host_id, "conversationId": owner,
-            "operationId": intent.control.operationId, "authoritative": isAuthoritative, "goalProjection": current]
-        return try JSONDecoder().decode(AppleGoalControlResponse.self, from: JSONSerialization.data(withJSONObject: body))
+        let confirmed = operations[intent.control.operationId]?.isValid == true
+        return AppleGoalControlResponse(source_host_id: intent.expected_host_id, conversationId: owner,
+            operationId: intent.control.operationId, controlPending: !confirmed, authoritative: confirmed,
+            goalProjection: .init(applied_operations: operations), error: nil)
     }
 
-    func inspectorConversationPlan(owner: String) async throws -> MacCanonicalConversationPlan? {
-        if let target = try goalRemoteTarget(conversationID: owner) {
-            return try await remoteHost.conversationProgress(conversationID: owner, target: target).plan
-        }
-        return try await canonicalRepository?.conversationPlanAsync(conversationID: owner)
-    }
     @ObservationIgnored private let logger = Logger.shared
     @ObservationIgnored let promptTemplateService = MacPromptLibrary.service
     @ObservationIgnored lazy var webSourceStore = MacWebSourceStore.shared
@@ -1236,6 +1216,7 @@ final class MacWorkspaceModel {
             }
         )
         self.canonicalRepository = canonicalRepository
+        self.conversationPreferences = canonicalRepository.makeConversationPreferences()
         self.draftRepository = canonicalRepository.makeDraftRepository()
         self.conversationWindowCache = MacConversationWindowCache(repository: canonicalRepository)
         self.knowledgeByConversation = [:]
@@ -1649,6 +1630,8 @@ final class MacWorkspaceModel {
     }
 
     private var modelConfigurationPendingOwners: Set<String> = []
+    @ObservationIgnored private var latestWorkspaceWrite: [String: UUID] = [:]
+    private var unsavedWorkspaceOwners: Set<String> = []
     private var metadataConfigurationPendingWrites: [String: Set<UUID>] = [:]
     private var scheduledConfigurationOwners: Set<String> = []
     @ObservationIgnored private var modelConfigurationWaiters: [String: [CheckedContinuation<Void, Error>]] = [:]
@@ -1684,7 +1667,7 @@ final class MacWorkspaceModel {
             }
         }
         guard !configurationCommitIsPending(owner) else { return }
-        let error = modelConfigurationErrors[owner] ?? permissionConfigurationErrors[owner] ?? (permissionModeDrafts[owner] != nil &&
+        let error = workspaceSaveError(for: owner) ?? modelConfigurationErrors[owner] ?? permissionConfigurationErrors[owner] ?? (permissionModeDrafts[owner] != nil &&
             conversations.first(where: { $0.id == owner })?.isPersisted == true
                 ? MacApplicationPortError.rejected(String(localized: "Permission changes are not saved. Retry your selection before sending.")) : nil)
         let result: Result<Void, Error> = error.map { .failure($0) } ?? .success(())
@@ -1695,7 +1678,7 @@ final class MacWorkspaceModel {
         guard let owner = conversationID ?? selectedConversationID else { return }
         if scheduledConfigurationOwners.contains(owner) { persistArchiveNow(conversationID: owner) }
         if !configurationCommitIsPending(owner) {
-            if let error = modelConfigurationErrors[owner] ?? permissionConfigurationErrors[owner] { throw error }
+            if let error = workspaceSaveError(for: owner) ?? modelConfigurationErrors[owner] ?? permissionConfigurationErrors[owner] { throw error }
             if permissionModeDrafts[owner] != nil, conversations.first(where: { $0.id == owner })?.isPersisted == true {
                 throw MacApplicationPortError.rejected(String(localized: "Permission changes are not saved. Retry your selection before sending."))
             }
@@ -2331,6 +2314,18 @@ final class MacWorkspaceModel {
             remoteRunRecovery.flatMap { $0.conversationID == conversationID ? $0.expectedRunID : nil },
             parkedRemoteRecoveries[conversationID]?.owner.expectedRunID
         ].compactMap { $0 }
+    }
+
+    func sendGuidance(conversationID: String, runID: String, input: String) async throws -> CoreSlashCommandResult {
+        guard selectedConversationID == conversationID, selectedComposerRunID == runID else {
+            throw ComposerCommand.GuidanceUnavailable()
+        }
+        return try await localAgentRuntime.sendGuidance(conversationID: conversationID, runID: runID, input: input)
+    }
+
+    var selectedComposerRunID: String? {
+        guard let id = selectedConversationID, isSelectedConversationVisiblyRunning else { return nil }
+        return unresolvedRunIDs(for: id).first
     }
 
     var composerQueueIsRemote: Bool {
@@ -3179,7 +3174,7 @@ final class MacWorkspaceModel {
             || remoteRunRecovery?.conversationID == selectedConversationID && remoteRunRecovery != nil
             || remoteObservationBlocksSubmission && remoteObservationOwnerID == selectedConversationID
             || isSelectedConversationDeleting || (isRunning && ownsRun)
-            || selectedModelConfigurationPending || selectedPermissionHasUncommittedChanges
+            || selectedModelConfigurationPending || selectedPermissionHasUncommittedChanges || selectedWorkspaceSaveFailed
             || goalSubmissionAdmission[selectedConversationID ?? ""] == false
         let availableReasoningOptions = executionHost == .local ? reasoningConfiguration.options : []
         let rawReasoningPreference = effectiveModelParameters.reasoningPreference ?? "automatic"
@@ -3439,7 +3434,12 @@ final class MacWorkspaceModel {
             guard let canonicalRepository else { throw MacApplicationPortError.invalidResponse }
             conversation = try canonicalRepository.createEmptyConversation()
         } catch {
-            logger.log(.error, "MacConversation", "Create failed", metadata: ["errorCode": String((error as NSError).code)])
+            let failure = error as NSError
+            logger.log(.error, "MacConversation", "Create failed", metadata: [
+                "errorDomain": failure.domain,
+                "errorCode": String(failure.code),
+                "durationMs": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
+            ])
             conversationOperationError = error.localizedDescription
             return
         }
@@ -3646,6 +3646,8 @@ final class MacWorkspaceModel {
         parkedRemoteRecoveries[conversation.id] = nil
         editedBrowserSnapshotIDs.remove(conversation.id)
         remoteTaskObservationCoordinator.cancel(conversationID: conversation.id)
+        inspectorDisplayCache[conversation.id] = nil
+        goalSubmissionAdmission[conversation.id] = nil
         conversations.removeAll { $0.id == conversation.id }
         messagesByConversation[conversation.id] = nil
         v2SessionIDByConversation.removeValue(forKey: conversation.id)
@@ -4321,7 +4323,7 @@ final class MacWorkspaceModel {
     }
 
     private func send(preassignedSubmissionID: String?, queuedUserCommandID: String? = nil, canonicalUserMessageID: String? = nil, preassignedText: String? = nil, isInPlaceResend: Bool = false, defersSubmissionOverlay: Bool = false, editedMentions: AppleExpertMentions? = nil, selectedExperts: [AppleMainExpertSelectionEntry] = [], expertSelectionSourceEpoch: String? = nil) {
-        guard !selectedModelConfigurationPending else { return }
+        guard !selectedModelConfigurationPending, !selectedWorkspaceSaveFailed else { return }
         parkUnselectedLocalRecovery()
         parkUnselectedRemoteRecovery()
         restoreSelectedLocalRecovery()
@@ -4720,6 +4722,8 @@ final class MacWorkspaceModel {
         }
     }
 
+    func draftRevision(for owner: String) -> UInt64 { draftEditRevisions[owner] ?? 0 }
+
     func setDraft(_ value: String, conversationID: String, mentions: [AppleDraftMention] = []) {
         guard conversations.contains(where: { $0.id == conversationID }) else { return }
         if (mentionsByConversation[conversationID] ?? []) != mentions { mentionsByConversation[conversationID] = mentions }
@@ -5060,46 +5064,49 @@ final class MacWorkspaceModel {
         Self.hydrateBookmarkedWorkspaceRoots(in: &list, bookmarkStore: bookmarkStore)
     }
 
+    private func workspaceSaveError(for owner: String) -> Error? {
+        guard executionHost == .local, unsavedWorkspaceOwners.contains(owner) else { return nil }
+        return MacApplicationPortError.rejected(String(localized: "mac.workspace.save_failed"))
+    }
+
+    var selectedWorkspaceSaveFailed: Bool {
+        executionHost == .local && selectedConversationID.map(unsavedWorkspaceOwners.contains) == true
+    }
+
+    func retryWorkspaceSave() {
+        guard let id = selectedConversationID, selectedWorkspaceSaveFailed else { return }
+        syncConversationWorkspaceRoot(workspaceURL?.path, conversationID: id, persistToCore: true)
+    }
+
     func syncConversationWorkspaceRoot(_ path: String?, conversationID: String, persistToCore: Bool) {
+        guard let index = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
         let normalized = Self.normalizedConversationWorkspaceRoot(path)
-        var shouldPersist = false
-        var expectedRevision: Int64 = 1
-        if let index = conversations.firstIndex(where: { $0.id == conversationID }) {
-            conversations[index].workspaceRoot = normalized
-            shouldPersist = persistToCore && executionHost == .local && conversations[index].isPersisted
-            expectedRevision = max(conversations[index].configurationRevision ?? 1, 1)
-        }
-        guard shouldPersist, let databaseURL = canonicalRepository?.databaseURL else { return }
-        let patchObject: [String: String] = ["workspace_root": normalized ?? ""]
-        guard let patchData = try? JSONSerialization.data(withJSONObject: patchObject),
-              let patchJSON = String(data: patchData, encoding: .utf8) else { return }
-        let updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
-        Task.detached(priority: .utility) { [weak self] in
-            do {
-                let port = try MacApplicationPort(databaseURL: databaseURL)
-                let result = try port.patchConversationConfiguration(MacCanonicalPatchConversationMetadataInput(
-                        conversationID: conversationID, expectedRevision: expectedRevision, patchJSON: patchJSON,
-                        updatedAtMs: updatedAtMs))
-                let committedResult: MacConfigurationCommitResult
-                if result.status == .conflict,
-                   let retryRevision = result.actual_revision ?? (try? port.loadConversationMetadata(conversationID))?.configurationRevision {
-                    committedResult = try port.patchConversationConfiguration(MacCanonicalPatchConversationMetadataInput(
-                            conversationID: conversationID, expectedRevision: max(retryRevision, 1), patchJSON: patchJSON,
-                            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)))
-                } else { committedResult = result }
-                if committedResult.status == .committed, let snapshot = committedResult.snapshot,
-                   let revisionValue = snapshot["configurationRevision"],
-                   let encoded = try? JSONEncoder().encode(["v": revisionValue]),
-                   let decoded = try? JSONSerialization.jsonObject(with: encoded) as? [String: NSNumber],
-                   let committedRevision = decoded["v"]?.int64Value {
-                    await MainActor.run { [weak self] in
-                        guard let self,
-                              let index = self.conversations.firstIndex(where: { $0.id == conversationID }) else { return }
-                        self.conversations[index].configurationRevision = committedRevision
-                    }
-                }
-            } catch {
-                // Best-effort Core persistence; local bookmark store already holds the user selection.
+        conversations[index].workspaceRoot = normalized
+        guard persistToCore, executionHost == .local, conversations[index].isPersisted,
+              let repository = canonicalRepository else { return }
+        let ticket = UUID()
+        latestWorkspaceWrite[conversationID] = ticket
+        unsavedWorkspaceOwners.remove(conversationID)
+        metadataConfigurationPendingWrites[conversationID, default: []].insert(ticket)
+        repository.enqueueWorkspaceConfiguration(conversationID: conversationID, root: normalized ?? "") { [weak self] result in
+            guard let self else { return }
+            self.metadataConfigurationPendingWrites[conversationID]?.remove(ticket)
+            if self.metadataConfigurationPendingWrites[conversationID]?.isEmpty == true {
+                self.metadataConfigurationPendingWrites.removeValue(forKey: conversationID)
+            }
+            defer { self.resumeConfigurationWaitersIfSettled(conversationID) }
+            guard self.latestWorkspaceWrite[conversationID] == ticket else { return }
+            self.latestWorkspaceWrite.removeValue(forKey: conversationID)
+            guard let current = self.conversations.firstIndex(where: { $0.id == conversationID }) else { return }
+            switch result {
+            case let .success(revision):
+                self.conversations[current].configurationRevision = max(
+                    revision, self.conversations[current].configurationRevision ?? 0)
+                self.conversations[current].workspaceRoot = normalized
+            case let .failure(error):
+                self.unsavedWorkspaceOwners.insert(conversationID)
+                self.logger.log("Workspace update failed", level: .error, category: "MacConversation",
+                                metadata: ["errorCode": String((error as NSError).code)])
             }
         }
     }
@@ -5392,7 +5399,7 @@ final class MacWorkspaceModel {
     func sendTaskGuidance(conversationID: String, parentRunID: String, taskID: String, message: String) {
         performTaskControl(conversationID: conversationID, parentRunID: parentRunID, taskID: taskID,
             activityTitle: String(localized: "Task guidance", table: "Chat"),
-            remote: { try await self.remoteHost.sendTaskGuidance(conversationID: conversationID, parentRunID: parentRunID, taskID: taskID, message: message, target: $0) },
+            remote: { _ = try await self.remoteHost.sendTaskGuidance(conversationID: conversationID, parentRunID: parentRunID, taskID: taskID, message: message, target: $0) },
             local: { databaseURL in
                 let host = "local-store:" + databaseURL.standardizedFileURL.path
                 _ = try await AppleTaskGuidanceOutbox.shared.submit(hostId: host, conversationId: conversationID, parentRunId: parentRunID, taskId: taskID, message: message) { path, payload in
@@ -5407,7 +5414,7 @@ final class MacWorkspaceModel {
     func requestTaskCancellation(conversationID: String, parentRunID: String, taskID: String) {
         performTaskControl(conversationID: conversationID, parentRunID: parentRunID, taskID: taskID,
             activityTitle: String(localized: "Cancel task", table: "Chat"),
-            remote: { try await self.remoteHost.requestTaskCancellation(conversationID: conversationID, parentRunID: parentRunID, taskID: taskID, target: $0) },
+            remote: { _ = try await self.remoteHost.requestTaskCancellation(conversationID: conversationID, parentRunID: parentRunID, taskID: taskID, target: $0) },
             local: { databaseURL in
                 try await Task.detached {
                     try MacApplicationPort.pooled(databaseURL: databaseURL).requestOwnedTaskCancellation(conversationID: conversationID, parentRunID: parentRunID, taskID: taskID)

@@ -330,6 +330,145 @@ nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendabl
     var pendingDeviceTools: [AppleRuntimePendingInteraction] { pendingInteractions.filter { $0.kind == "device_tool" } }
 }
 
+nonisolated struct AppleInspectorGoalProjection: Decodable, Equatable, Sendable {
+    struct Todo: Decodable, Equatable, Identifiable, Sendable { let id, content, status: String }
+    typealias Tasks = AppleInspectorTaskList
+    struct Requirement: Decodable, Equatable, Identifiable, Sendable { let id, description, status: String }
+    struct Work: Decodable, Equatable, Sendable {
+        struct Entry: Decodable, Equatable, Identifiable, Sendable { let id, content: String; let progress, supersedes: String? }
+        let entries: [Entry]
+        var current: [Entry] {
+            let replaced = Set(entries.compactMap(\.supersedes))
+            return entries.filter { !replaced.contains($0.id) }
+        }
+    }
+    struct Goal: Decodable, Equatable, Sendable {
+        let id, objective, status: String
+        let constraints: [String]?
+        let next_wake_at_epoch_ms: Int64?
+        let requirements: [String: Requirement]
+        let work: Work
+        var constraintsOutsideRequirements: [String] {
+            var shown = Set(requirements.values.map { $0.description.trimmingCharacters(in: .whitespacesAndNewlines) })
+            return (constraints ?? []).filter {
+                let text = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !text.isEmpty && shown.insert(text).inserted
+            }
+        }
+    }
+    let active: Goal?
+    let can_submit: Bool?
+    let can_pause, can_resume, can_cancel: Bool
+    let control_token: String?
+    let applied_operations: [String: AppleGoalOperation]?
+
+    var canStart: Bool {
+        if let can_submit { return can_submit }
+        guard let active else { return true }
+        return ["completed", "failed", "cancelled"].contains(active.status)
+    }
+
+    var hasControls: Bool {
+        active != nil && control_token?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            && (can_pause || can_resume || can_cancel)
+    }
+}
+
+nonisolated struct AppleInspectorProgress: Decodable, Equatable, Sendable {
+    struct Plan: Decodable, Equatable, Sendable {
+        let conversation_id: String
+        let todos: [AppleInspectorGoalProjection.Todo]
+        let revision, updatedAtMs: UInt64
+
+        enum CodingKeys: String, CodingKey {
+            case conversation_id, todos, revision, updatedAtMs = "updated_at_ms"
+        }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            conversation_id = try fields.decode(String.self, forKey: .conversation_id)
+            todos = try fields.decode([AppleInspectorGoalProjection.Todo].self, forKey: .todos)
+            // Earlier v2 paired hosts omitted these two fields.
+            revision = try fields.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
+            updatedAtMs = try fields.decodeIfPresent(UInt64.self, forKey: .updatedAtMs) ?? 0
+        }
+    }
+
+    let source_host_id: String?
+    let conversation_id: String
+    let goal_projection: AppleInspectorGoalProjection?
+    let task_projection: AppleInspectorTaskList?
+    let plan: Plan?
+
+    func matches(owner: String, host: String?) -> Bool {
+        !owner.isEmpty && conversation_id.utf8.elementsEqual(owner.utf8)
+            && source_host_id == host && plan.map { $0.conversation_id.utf8.elementsEqual(owner.utf8) } != false
+    }
+}
+
+/// Short-lived display data only. Each application runtime owns its cache.
+/// Controls and outstanding commands always require a fresh Core observation.
+@MainActor
+final class AppleInspectorDisplayCache<Entry> {
+    private var entries: [String: (at: ContinuousClock.Instant, value: Entry)] = [:]
+
+    subscript(owner: String) -> Entry? {
+        get {
+            guard let row = entries[owner], row.at.duration(to: .now) < .seconds(45) else { return nil }
+            return row.value
+        }
+        set {
+            guard let newValue else { entries.removeValue(forKey: owner); return }
+            if entries[owner] == nil, entries.count >= 12,
+               let oldest = entries.min(by: { $0.value.at < $1.value.at })?.key {
+                entries.removeValue(forKey: oldest)
+            }
+            entries[owner] = (.now, newValue)
+        }
+    }
+}
+
+nonisolated struct AppleInspectorTaskList: Decodable, Equatable, Sendable {
+    struct Lineage: Decodable, Equatable, Sendable { let parent_task_id, child_session_id, title: String? }
+    struct Item: Decodable, Equatable, Identifiable, Sendable {
+        let id, owner_session_id, state: String
+        let current_step, kind, title, expert_id, expert_name, execution_backend, resolved_model, reasoning_effort: String?
+        let progress: Double?
+        let lineage: Lineage?
+
+        init(
+            id: String, owner_session_id: String, state: String, current_step: String?,
+            kind: String? = nil, title: String? = nil, expert_id: String? = nil, expert_name: String? = nil,
+            execution_backend: String? = nil, resolved_model: String? = nil, reasoning_effort: String? = nil,
+            progress: Double? = nil, lineage: Lineage? = nil
+        ) {
+            self.id = id; self.owner_session_id = owner_session_id; self.state = state; self.current_step = current_step
+            self.kind = kind; self.title = title; self.expert_id = expert_id; self.expert_name = expert_name
+            self.execution_backend = execution_backend; self.resolved_model = resolved_model
+            self.reasoning_effort = reasoning_effort; self.progress = progress; self.lineage = lineage
+        }
+
+        var isActive: Bool { ["running", "in_progress", "executing", "queued", "waiting", "pending"].contains(state.lowercased()) }
+        var routingPillText: String? { appleTaskRoutingPillText(executionBackend: execution_backend, resolvedModel: resolved_model) }
+    }
+    let order: [String]
+    let tasks: [String: Item]
+
+    /// Display-only rows are not execution handles or cancellation receipts.
+    func items(for owner: String) -> [Item] {
+        guard !owner.isEmpty else { return [] }
+        let uuid = UUID(uuidString: owner)
+        var seen = Set<String>()
+        return order.compactMap { key in
+            guard !key.isEmpty, let item = tasks[key], key.utf8.elementsEqual(item.id.utf8),
+                  item.owner_session_id.utf8.elementsEqual(owner.utf8)
+                    || (uuid != nil && UUID(uuidString: item.owner_session_id) == uuid),
+                  seen.insert(key).inserted else { return nil }
+            return item
+        }
+    }
+}
+
 nonisolated struct AppleHostTaskListItem: Decodable, Equatable, Sendable {
     let id, title, kind, status: String
     let role, summary, parent_task_id, child_session_id, execution_backend, resolved_model, reasoning_effort: String?
