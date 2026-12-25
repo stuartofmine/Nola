@@ -585,7 +585,7 @@ struct ChatCanonicalExecutionProcess: View {
             if isLive {
                 ProgressView().scaleEffect(0.72).tint(DesignTokens.infoColor).frame(width: 16, height: 16).accessibilityHidden(true)
             } else if containsTools {
-                Image(systemName: "list.bullet").font(.callout.weight(.medium)).foregroundStyle(.secondary).frame(width: 16, height: 16).accessibilityHidden(true)
+                Image(systemName: "list.bullet").font(.footnote.weight(.medium)).foregroundStyle(.secondary).frame(width: 16, height: 16).accessibilityHidden(true)
             }
             TimelineView(.periodic(from: .now, by: isActivelyThinking ? 1.0 : 60.0)) { context in
                 let stageTitle = stageHeadingText
@@ -594,7 +594,7 @@ struct ChatCanonicalExecutionProcess: View {
                     : nil
                 HStack(spacing: 6) {
                     Text(stageTitle).lineLimit(1).truncationMode(.tail)
-                        .font(.callout.weight(.medium).monospacedDigit())
+                        .font(.footnote.weight(.medium).monospacedDigit())
                         .foregroundStyle(isLive ? DesignTokens.contentColor : .secondary)
                         .contentTransition(.opacity)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: stageTitle)

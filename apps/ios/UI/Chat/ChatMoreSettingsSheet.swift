@@ -116,7 +116,7 @@ struct ChatMoreSettingsSheet: View {
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "circle.hexagongrid").foregroundStyle(DesignTokens.primaryColor).frame(width: 24)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
                         Text(tr("chat.more_settings.scope.current", "Context and memory", comment: "Current conversation settings entry")).foregroundStyle(.primary)
                         if let contextUsage {
                             Text("\(formattedTokenCount(contextUsage.totalTokens)) / \(formattedTokenCount(contextUsage.estimatedTokenLimit)) · \(contextUsage.percentage)%")

@@ -54,6 +54,7 @@ mod model_cmd;
 mod model_import;
 pub(crate) mod model_siwc;
 mod plugin_cmd;
+mod relay_cmd;
 mod run_turn;
 mod worker_cmd;
 
@@ -111,7 +112,7 @@ fn is_known_subcommand(cmd: &str) -> bool {
     matches!(
         cmd,
         "help" | "version" | "config" | "sessions" | "update" | "web" | "tui"
-            | "session" | "server" | "daemon" | "run" | "model" | "worker"
+            | "session" | "server" | "daemon" | "run" | "model" | "worker" | "relay"
             | "model-import-bridge" | "model-siwc-bridge" | "memory" | "plugin" | "scheduler"
             | "mcp-serve"
     )
@@ -284,6 +285,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             "model-import-bridge" => handle_model_import_bridge_cmd(&store, &suite, rest),
             "model-siwc-bridge" => handle_model_siwc_bridge_cmd(&store, &db_path, rest),
             "memory" => handle_memory_cmd(&store, rest, opts.lang.as_deref()),
+            "relay" => relay_cmd::handle_relay_cmd(&store, rest, opts.json_mode),
             "mcp-serve" => mcp_serve_cmd::handle_mcp_serve_cmd(&suite, &workspace),
             "plugin" => handle_plugin_cmd(&store, &suite, &db_path, rest),
             "scheduler" => handle_scheduler_cmd(&store, &suite, &opts, rest),
@@ -338,7 +340,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
         let in_non_agent_subcmd = matches!(
             opts.positional.first().map(String::as_str),
             Some("config" | "model" | "model-import-bridge" | "model-siwc-bridge" | "memory"
-                | "sessions" | "session" | "plugin" | "update" | "web" | "server" | "daemon")
+                | "sessions" | "session" | "plugin" | "update" | "web" | "server" | "daemon" | "relay")
         );
         let prev_takes_subcmd_value = opts.positional.last().is_some_and(|p| {
             SHARED_VALUE_FLAGS.contains(&p.as_str())

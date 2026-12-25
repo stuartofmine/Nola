@@ -1,0 +1,29 @@
+{
+    email {$ACME_EMAIL}
+}
+
+{$RELAY_DOMAIN} {
+    # 1. NATS WebSocket control plane
+    handle /ws {
+        reverse_proxy nats:8080 {
+            flush_interval -1
+        }
+    }
+
+    # 2. Companion encrypted ephemeral Blob store (lazy P2P fallback only)
+    handle /blobs/* {
+        request_body {
+            max_size 64MB
+        }
+        reverse_proxy auth-callout:8081
+    }
+
+    # 3. Lightweight health probe
+    handle /healthz {
+        respond "ok" 200
+    }
+
+    handle {
+        respond 404
+    }
+}

@@ -365,8 +365,8 @@ fun HostToolCard(
             Spacer(Modifier.width(iconGap))
             Column(Modifier.weight(1f)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(hostToolDisplayName(toolName), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(hostToolDisplayName(toolName), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     Text(hostToolStatusText(status, error), style = MaterialTheme.typography.labelSmall, color = tint, fontWeight = FontWeight.Medium)
                 }
                 if (!containsSensitiveData && visibleSummary.isNotBlank()) {

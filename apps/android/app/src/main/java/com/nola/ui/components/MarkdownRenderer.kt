@@ -46,12 +46,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.WrapText
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -221,9 +226,18 @@ private fun MarkdownTextSegments(
     }
     Column(
         modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
-        segments.forEach { segment ->
+        segments.forEachIndexed { index, segment ->
+            val prevIsHeading = index > 0 && segments[index - 1].markdown.trimStart().startsWith("#")
+            val currIsHeading = segment.markdown.trimStart().startsWith("#")
+            val topGap = when {
+                index == 0 -> 0.dp
+                prevIsHeading -> 6.dp
+                currIsHeading -> 20.dp
+                else -> 12.dp
+            }
+            if (topGap > 0.dp) Spacer(Modifier.height(topGap))
             key(segment.id) {
                 val structured = remember(segment.markdown) {
                     val source = segment.markdown.trimStart()
@@ -463,7 +477,6 @@ private fun MermaidToolbar(
     copyLabel: String,
     copiedLabel: String,
     onCopy: () -> Unit,
-    endIcon: String,
     onEndClick: () -> Unit,
     modal: Boolean,
 ) {
@@ -472,31 +485,39 @@ private fun MermaidToolbar(
     val labelStyle = if (modal) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall
     val hPad = if (modal) 10.dp else 8.dp
     val vPad = if (modal) 6.dp else 4.dp
+    val btnSize = if (modal) 44.dp else 40.dp
+    val iconSize = if (modal) 18.dp else 16.dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (modal) 0.6f else 0.45f))
-            .padding(horizontal = if (modal) 14.dp else 10.dp, vertical = if (modal) 10.dp else 4.dp),
+            .padding(horizontal = if (modal) 14.dp else 10.dp, vertical = if (modal) 6.dp else 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text("Mermaid", style = if (modal) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelSmall, color = contentColor)
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (modal) 8.dp else 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (modal) 4.dp else 2.dp),
         ) {
             DiagramToolbarChip("−", { onZoomChange((zoom - 0.2f).coerceAtLeast(0.6f)) }, iconStyle, contentColor, hPad, vPad)
             DiagramToolbarChip("${(zoom * 100).toInt()}%", { onZoomChange(1.0f) }, labelStyle, contentColor, if (modal) 8.dp else 6.dp, vPad)
             DiagramToolbarChip("+", { onZoomChange((zoom + 0.2f).coerceAtMost(maxZoom)) }, iconStyle, contentColor, hPad, vPad)
-            DiagramToolbarChip(
-                if (copied) copiedLabel else copyLabel,
-                onCopy,
-                labelStyle,
-                if (copied) MaterialTheme.colorScheme.primary else contentColor,
-                hPad,
-                vPad,
-            )
-            DiagramToolbarChip(endIcon, onEndClick, iconStyle, contentColor, hPad, vPad)
+            IconButton(onClick = onCopy, modifier = Modifier.size(btnSize)) {
+                if (copied) {
+                    Icon(Icons.Filled.Check, contentDescription = copiedLabel, modifier = Modifier.size(iconSize), tint = MaterialTheme.colorScheme.primary)
+                } else {
+                    Icon(painterResource(R.drawable.nola_copy), contentDescription = copyLabel, modifier = Modifier.size(iconSize), tint = contentColor)
+                }
+            }
+            IconButton(onClick = onEndClick, modifier = Modifier.size(btnSize)) {
+                Icon(
+                    imageVector = if (modal) Icons.Filled.Close else Icons.Filled.OpenInFull,
+                    contentDescription = stringResource(if (modal) R.string.common_close else R.string.common_expand),
+                    modifier = Modifier.size(iconSize),
+                    tint = contentColor,
+                )
+            }
         }
     }
 }
@@ -576,7 +597,7 @@ private fun MermaidDiagramView(
             MermaidToolbar(
                 zoom = zoom, maxZoom = 2.4f, onZoomChange = { zoom = it },
                 copied = copied, copyLabel = copyLabel, copiedLabel = copiedLabel, onCopy = copySource,
-                endIcon = "⤢", onEndClick = { isExpanded = true }, modal = false,
+                onEndClick = { isExpanded = true }, modal = false,
             )
             AndroidView(
                 modifier = Modifier.fillMaxWidth().height(diagramHeight).heightIn(min = 200.dp, max = 560.dp),
@@ -627,7 +648,7 @@ private fun MermaidDiagramView(
                     MermaidToolbar(
                         zoom = modalZoom, maxZoom = 2.6f, onZoomChange = { modalZoom = it },
                         copied = copied, copyLabel = copyLabel, copiedLabel = copiedLabel, onCopy = copySource,
-                        endIcon = "✕", onEndClick = { isExpanded = false }, modal = true,
+                        onEndClick = { isExpanded = false }, modal = true,
                     )
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
@@ -867,6 +888,21 @@ private fun SafeSvgDiagramView(
     }
     val systemDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     var backdropOverride by remember(source) { mutableStateOf<Boolean?>(null) }
+    var isExpanded by remember(source) { mutableStateOf(false) }
+    var copied by remember(source) { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val copyLabel = stringResource(R.string.chat_message_action_copy)
+    val copiedLabel = stringResource(R.string.chat_message_copied)
+    LaunchedEffect(copied) {
+        if (copied) {
+            kotlinx.coroutines.delay(1500)
+            copied = false
+        }
+    }
+    val copySource = {
+        clipboard.setText(AnnotatedString(source))
+        copied = true
+    }
     val dark = backdropOverride ?: systemDark
     val bg = if (dark) "#0b0f17" else "#fafcff"
     val dot = if (dark) "rgba(148,163,184,0.14)" else "rgba(15,23,42,0.08)"
@@ -899,7 +935,7 @@ private fun SafeSvgDiagramView(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                .padding(horizontal = 12.dp, vertical = 4.dp),
+                .padding(horizontal = 10.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -908,12 +944,26 @@ private fun SafeSvgDiagramView(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            DiagramToolbarChip(
-                label = if (dark) "☀" else "☾",
-                onClick = { backdropOverride = !dark },
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                IconButton(onClick = { backdropOverride = !dark }, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        imageVector = if (dark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = copySource, modifier = Modifier.size(40.dp)) {
+                    if (copied) {
+                        Icon(Icons.Filled.Check, contentDescription = copiedLabel, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                    } else {
+                        Icon(painterResource(R.drawable.nola_copy), contentDescription = copyLabel, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                IconButton(onClick = { isExpanded = true }, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Filled.OpenInFull, contentDescription = stringResource(R.string.common_expand), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
         AndroidView(
             modifier = Modifier.fillMaxWidth().height(boundedHeight),
@@ -930,6 +980,58 @@ private fun SafeSvgDiagramView(
                 webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
             }
         )
+    }
+
+    if (isExpanded) {
+        Dialog(onDismissRequest = { isExpanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("SVG", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(onClick = { backdropOverride = !dark }, modifier = Modifier.size(44.dp)) {
+                            Icon(
+                                imageVector = if (dark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        IconButton(onClick = copySource, modifier = Modifier.size(44.dp)) {
+                            if (copied) {
+                                Icon(Icons.Filled.Check, contentDescription = copiedLabel, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                            } else {
+                                Icon(painterResource(R.drawable.nola_copy), contentDescription = copyLabel, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                        IconButton(onClick = { isExpanded = false }, modifier = Modifier.size(44.dp)) {
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.common_close), modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+                        }
+                    }
+                }
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { context ->
+                        createSandboxedDiagramWebView(context, javaScriptEnabled = false, builtInZoomControls = true, useWideViewPort = false)
+                    },
+                    onRelease = { webView ->
+                        webView.stopLoading()
+                        webView.destroy()
+                    },
+                    update = { webView ->
+                        if (webView.tag == loadKey) return@AndroidView
+                        webView.tag = loadKey
+                        webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+                    }
+                )
+            }
+        }
     }
 }
 
@@ -1104,12 +1206,13 @@ private object MarkwonCache {
                         .listItemColor(key.secondaryTextColor)
                         .codeTextColor(key.textColor)
                         .codeBlockTextColor(key.textColor)
+                        .codeTextSize(kotlin.math.round(key.bodyTextSizePx * 0.865f).toInt())
                         .codeBackgroundColor(key.codeBackgroundColor)
                         .codeBlockBackgroundColor(key.codeBackgroundColor)
                         .headingBreakHeight(0)
                         .headingBreakColor(key.outlineColor)
                         .headingTextSizeMultipliers(
-                            floatArrayOf(1.55f, 1.38f, 1.24f, 1.14f, 1.08f, 1.04f)
+                            floatArrayOf(1.42f, 1.25f, 1.12f, 1.02f, 1.0f, 1.0f)
                         )
                         .thematicBreakColor(key.outlineColor)
                 }
@@ -1256,6 +1359,11 @@ private fun RichMarkdownRenderer(
                 setTextColor(textColor)
                 setLinkTextColor(linkColor)
                 includeFontPadding = false
+                breakStrategy = android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY
+                hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
+                if (textStyle.letterSpacing.isSp && textStyle.fontSize.value > 0f) {
+                    letterSpacing = textStyle.letterSpacing.value / textStyle.fontSize.value
+                }
                 maxLines = Int.MAX_VALUE
                 ellipsize = null
                 setHorizontallyScrolling(false)
@@ -2203,11 +2311,21 @@ private fun MarkdownTableCell(text: String, width: Dp, header: Boolean) {
     else RichMarkdownRenderer(if (header) "**$normalized**" else normalized, modifier = modifier, textStyle = style)
 }
 
+private fun serializeAndroidMarkdownTable(header: List<String>, rows: List<List<String>>): String {
+    fun escapeCell(cell: String) = cell.replace("\n", "<br>").replace("|", "\\|").trim()
+    val head = "| ${header.joinToString(" | ", transform = ::escapeCell)} |"
+    val sep = "| ${header.joinToString(" | ") { "---" }} |"
+    val body = rows.map { row -> "| ${header.indices.joinToString(" | ") { escapeCell(row.getOrNull(it).orEmpty()) }} |" }
+    return (listOf(head, sep) + body).joinToString("\n")
+}
+
 @Composable
 fun MarkdownTable(block: MarkdownBlock.Table) {
     val scrollState = rememberScrollState()
     val intrinsic = remember(block) { markdownTableColumnWidthsDp(block.header, block.rows) }
     if (intrinsic.isEmpty()) return
+    val markdownSource = remember(block) { serializeAndroidMarkdownTable(block.header, block.rows) }
+    var isExpanded by remember(block) { mutableStateOf(false) }
     val density = LocalDensity.current; val shape = RoundedCornerShape(14.dp)
     BoxWithConstraints(Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surface).border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f), shape)) {
         val viewport = if (constraints.hasBoundedWidth) constraints.maxWidth else 0
@@ -2219,16 +2337,79 @@ fun MarkdownTable(block: MarkdownBlock.Table) {
             }
         }
         val tableWidth = widths.fold(0.dp) { acc, w -> acc + w }
-        Column(Modifier.horizontalScroll(scrollState)) {
-            Row(Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)).padding(vertical = 10.dp)) {
-                widths.forEachIndexed { col, w -> MarkdownTableCell(block.header.getOrNull(col).orEmpty(), w, header = true) }
-            }
-            androidx.compose.material3.HorizontalDivider(Modifier.width(tableWidth), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f))
-            block.rows.forEachIndexed { i, row ->
-                Row(Modifier.padding(vertical = 9.dp)) {
-                    widths.forEachIndexed { col, w -> MarkdownTableCell(row.getOrNull(col).orEmpty(), w, header = false) }
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f))
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End,
+            ) {
+                MessageCopyAction(markdownSource, compact = true)
+                IconButton(onClick = { isExpanded = true }, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = Icons.Filled.OpenInFull,
+                        contentDescription = stringResource(R.string.common_expand),
+                        modifier = Modifier.size(17.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                if (i < block.rows.lastIndex) androidx.compose.material3.HorizontalDivider(Modifier.width(tableWidth), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            }
+            androidx.compose.material3.HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            Column(Modifier.horizontalScroll(scrollState)) {
+                Row(Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)).padding(vertical = 10.dp)) {
+                    widths.forEachIndexed { col, w -> MarkdownTableCell(block.header.getOrNull(col).orEmpty(), w, header = true) }
+                }
+                androidx.compose.material3.HorizontalDivider(Modifier.width(tableWidth), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f))
+                block.rows.forEachIndexed { i, row ->
+                    Row(Modifier.padding(vertical = 9.dp)) {
+                        widths.forEachIndexed { col, w -> MarkdownTableCell(row.getOrNull(col).orEmpty(), w, header = false) }
+                    }
+                    if (i < block.rows.lastIndex) androidx.compose.material3.HorizontalDivider(Modifier.width(tableWidth), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                }
+            }
+        }
+    }
+
+    if (isExpanded) {
+        Dialog(onDismissRequest = { isExpanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            val modalHScroll = rememberScrollState()
+            val modalVScroll = rememberScrollState()
+            val expandedWidths = remember(intrinsic) { intrinsic.map { it.dp } }
+            val expandedTableWidth = expandedWidths.fold(0.dp) { acc, w -> acc + w }
+            Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    MessageCopyAction(markdownSource, compact = true)
+                    IconButton(onClick = { isExpanded = false }, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.common_close),
+                            modifier = Modifier.size(19.dp),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                androidx.compose.material3.HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                Column(Modifier.fillMaxSize().verticalScroll(modalVScroll).horizontalScroll(modalHScroll).padding(12.dp)) {
+                    Row(Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)).padding(vertical = 10.dp)) {
+                        expandedWidths.forEachIndexed { col, w -> MarkdownTableCell(block.header.getOrNull(col).orEmpty(), w, header = true) }
+                    }
+                    androidx.compose.material3.HorizontalDivider(Modifier.width(expandedTableWidth), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f))
+                    block.rows.forEachIndexed { i, row ->
+                        Row(Modifier.padding(vertical = 9.dp)) {
+                            expandedWidths.forEachIndexed { col, w -> MarkdownTableCell(row.getOrNull(col).orEmpty(), w, header = false) }
+                        }
+                        if (i < block.rows.lastIndex) androidx.compose.material3.HorizontalDivider(Modifier.width(expandedTableWidth), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    }
+                }
             }
         }
     }

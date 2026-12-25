@@ -375,7 +375,7 @@ struct HostToolEventCard: View {
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(displayName).font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
+                        Text(displayName).font(.footnote.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
                         Spacer(minLength: 6)
                         Text(shortStatusBadgeText).font(.caption2.weight(.semibold)).foregroundColor(tint).fixedSize(horizontal: true, vertical: false)
                     }

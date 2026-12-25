@@ -55,13 +55,23 @@
         <span class="diagram-badge">{t($locale, 'a2ui.diagram')}</span>
         <div class="diagram-actions">
             {#if status === 'ready'}
-                <button type="button" class="diag-btn" onclick={() => { zoom = Math.max(0.6, +(zoom - 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomOut')}>−</button>
+                <button type="button" class="diag-btn" onclick={() => { zoom = Math.max(0.6, +(zoom - 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomOut')} title={t($locale, 'a2ui.diagramZoomOut')}>
+                    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14" /></svg>
+                </button>
                 <button type="button" class="diag-btn diag-zoom" onclick={() => { zoom = 1; }}>{Math.round(zoom * 100)}%</button>
-                <button type="button" class="diag-btn" onclick={() => { zoom = Math.min(2.4, +(zoom + 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomIn')}>+</button>
-                <button type="button" class="diag-btn" onclick={openModal} aria-label={t($locale, 'shell.markdown.expand')} title={t($locale, 'shell.markdown.expand')}>⤢</button>
+                <button type="button" class="diag-btn" onclick={() => { zoom = Math.min(2.4, +(zoom + 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomIn')} title={t($locale, 'a2ui.diagramZoomIn')}>
+                    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+                </button>
+                <button type="button" class="diag-btn" onclick={openModal} aria-label={t($locale, 'shell.markdown.expand')} title={t($locale, 'shell.markdown.expand')}>
+                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" /></svg>
+                </button>
             {/if}
-            <button type="button" class="diag-btn diag-copy" onclick={copySource}>{copied ? t($locale, 'shell.markdown.copied') : t($locale, 'shell.markdown.copy')}</button>
-            <button type="button" class="diag-btn" onclick={() => { showSource = !showSource; }}>{t($locale, 'a2ui.diagramSource')}</button>
+            <button type="button" class="diag-btn diag-copy" class:copied onclick={copySource} aria-label={t($locale, copied ? 'shell.markdown.copied' : 'shell.markdown.copy')} title={t($locale, copied ? 'shell.markdown.copied' : 'shell.markdown.copy')}>
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copied ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copied}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+            </button>
+            <button type="button" class="diag-btn" aria-pressed={showSource} aria-label={t($locale, 'a2ui.diagramSource')} title={t($locale, 'a2ui.diagramSource')} onclick={() => { showSource = !showSource; }}>
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6" /></svg>
+            </button>
         </div>
     </header>
     {#if status !== 'failed'}
@@ -84,11 +94,19 @@
     <div class="diagram-modal-head">
         <span class="diagram-badge">{t($locale, 'a2ui.diagram')}</span>
         <div class="diagram-actions">
-            <button type="button" class="diag-btn" onclick={() => { modalZoom = Math.max(0.6, +(modalZoom - 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomOut')}>−</button>
+            <button type="button" class="diag-btn" onclick={() => { modalZoom = Math.max(0.6, +(modalZoom - 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomOut')} title={t($locale, 'a2ui.diagramZoomOut')}>
+                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14" /></svg>
+            </button>
             <button type="button" class="diag-btn diag-zoom" onclick={() => { modalZoom = 1; }}>{Math.round(modalZoom * 100)}%</button>
-            <button type="button" class="diag-btn" onclick={() => { modalZoom = Math.min(2.6, +(modalZoom + 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomIn')}>+</button>
-            <button type="button" class="diag-btn diag-copy" onclick={copySource}>{copied ? t($locale, 'shell.markdown.copied') : t($locale, 'shell.markdown.copy')}</button>
-            <button type="button" class="diag-btn" onclick={closeModal}>{t($locale, 'a2ui.close')}</button>
+            <button type="button" class="diag-btn" onclick={() => { modalZoom = Math.min(2.6, +(modalZoom + 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomIn')} title={t($locale, 'a2ui.diagramZoomIn')}>
+                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+            </button>
+            <button type="button" class="diag-btn diag-copy" class:copied onclick={copySource} aria-label={t($locale, copied ? 'shell.markdown.copied' : 'shell.markdown.copy')} title={t($locale, copied ? 'shell.markdown.copied' : 'shell.markdown.copy')}>
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copied ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copied}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+            </button>
+            <button type="button" class="diag-btn" onclick={closeModal} aria-label={t($locale, 'a2ui.close')} title={t($locale, 'a2ui.close')}>
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            </button>
         </div>
     </div>
     <div class="diagram-modal-body">
@@ -102,10 +120,10 @@
     .diagram-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--canvas); }
     .diagram-badge { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
     .diagram-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-    .diag-btn { padding: 3px 8px; min-height: max(32px, var(--control-hit-size, 32px)); border-radius: 7px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 12px; cursor: pointer; }
-    .diag-btn.diag-copy { border-color: transparent; background: transparent; box-shadow: none; }
-    @media (pointer: coarse) { .diag-btn { min-height: 44px; } }
-    .diag-btn:hover { color: var(--content); border-color: var(--outline); }
+    .diag-btn { display: inline-grid; place-items: center; padding: 0 6px; min-width: 30px; min-height: max(30px, var(--control-hit-size, 30px)); border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); font-size: 12px; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
+    @media (pointer: coarse) { .diag-btn { min-width: 44px; min-height: 44px; } }
+    .diag-btn:hover, .diag-btn:focus-visible, .diag-btn[aria-pressed='true'] { color: var(--content); background: var(--composer-pill-hover-bg); }
+    .diag-btn.copied { color: var(--success); }
     .diag-zoom { min-width: 44px; font-variant-numeric: tabular-nums; }
     .diagram-stage { overflow: auto; max-height: 680px; }
     iframe { display: block; width: 100%; border: 0; background: transparent; }

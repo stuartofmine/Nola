@@ -177,10 +177,9 @@
             <div class="code-block">
                 <div class="code-header">
                     <span>{node.language || t($locale, 'shell.markdown.code')}</span>
-                    <button type="button" aria-pressed={wrapped} aria-label={t($locale, 'chatInspector.reviewWrapLines')} title={t($locale, 'chatInspector.reviewWrapLines')} onclick={() => (wrapOverrides[key] = !wrapped)}><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18M3 11h14a3.5 3.5 0 0 1 0 7h-5m3-3-3 3 3 3M3 18h4" /></svg></button>
-                    <button type="button" class="code-copy-btn" onclick={() => copy(node.text, key)}>
-                        <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedBlockKey === key ? '2.2' : '2'} stroke-linecap="round" stroke-linejoin="round">{#if copiedBlockKey === key}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
-                        <span>{t($locale, copiedBlockKey === key ? 'shell.markdown.copied' : 'shell.markdown.copy')}</span>
+                    <button type="button" aria-pressed={wrapped} aria-label={t($locale, 'chatInspector.reviewWrapLines')} title={t($locale, 'chatInspector.reviewWrapLines')} onclick={() => (wrapOverrides[key] = !wrapped)}><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18M3 11h14a3.5 3.5 0 0 1 0 7h-5m3-3-3 3 3 3M3 18h4" /></svg></button>
+                    <button type="button" class="code-copy-btn" class:copied={copiedBlockKey === key} aria-label={t($locale, copiedBlockKey === key ? 'shell.markdown.copied' : 'shell.markdown.copy')} title={t($locale, copiedBlockKey === key ? 'shell.markdown.copied' : 'shell.markdown.copy')} onclick={() => copy(node.text, key)}>
+                        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedBlockKey === key ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copiedBlockKey === key}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
                     </button>
                 </div>
                 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to focus this overflow region to scroll code.) -->
@@ -198,8 +197,12 @@
                 <div class="table-header">
                     <span>{t($locale, 'shell.markdown.table_label')}</span>
                     <div class="table-actions">
-                        <button type="button" onclick={() => copy(serializeTableToMarkdown(node.header, node.rows, node.align), tKey)}>{t($locale, copiedBlockKey === tKey ? 'shell.markdown.copied' : 'shell.markdown.copy')}</button>
-                        <button type="button" onclick={() => openTableModal(node, tKey)} aria-label={t($locale, 'shell.markdown.expand')} title={t($locale, 'shell.markdown.expand')}>⤢</button>
+                        <button type="button" class:copied={copiedBlockKey === tKey} aria-label={t($locale, copiedBlockKey === tKey ? 'shell.markdown.copied' : 'shell.markdown.copy')} title={t($locale, copiedBlockKey === tKey ? 'shell.markdown.copied' : 'shell.markdown.copy')} onclick={() => copy(serializeTableToMarkdown(node.header, node.rows, node.align), tKey)}>
+                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedBlockKey === tKey ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copiedBlockKey === tKey}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                        </button>
+                        <button type="button" onclick={() => openTableModal(node, tKey)} aria-label={t($locale, 'shell.markdown.expand')} title={t($locale, 'shell.markdown.expand')}>
+                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" /></svg>
+                        </button>
                     </div>
                 </div>
                 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to focus this overflow region to scroll wide tables.) -->
@@ -215,8 +218,12 @@
         <div class="table-modal-head">
             <span>{t($locale, 'shell.markdown.table_label')}</span>
             <div class="table-actions">
-                <button type="button" onclick={() => expandedTable && copy(serializeTableToMarkdown(expandedTable.header, expandedTable.rows, expandedTable.align), expandedTableKey)}>{t($locale, copiedBlockKey === expandedTableKey ? 'shell.markdown.copied' : 'shell.markdown.copy')}</button>
-                <button type="button" onclick={closeTableModal}>{t($locale, 'a2ui.close')}</button>
+                <button type="button" class:copied={copiedBlockKey === expandedTableKey} aria-label={t($locale, copiedBlockKey === expandedTableKey ? 'shell.markdown.copied' : 'shell.markdown.copy')} title={t($locale, copiedBlockKey === expandedTableKey ? 'shell.markdown.copied' : 'shell.markdown.copy')} onclick={() => expandedTable && copy(serializeTableToMarkdown(expandedTable.header, expandedTable.rows, expandedTable.align), expandedTableKey)}>
+                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedBlockKey === expandedTableKey ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copiedBlockKey === expandedTableKey}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                </button>
+                <button type="button" aria-label={t($locale, 'a2ui.close')} title={t($locale, 'a2ui.close')} onclick={closeTableModal}>
+                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+                </button>
             </div>
         </div>
         <div class="table-modal-body">{@render markdownTable(expandedTable, false)}</div>
@@ -232,30 +239,38 @@
     :global(:root[data-reading-font='serif']) .markdown.prose:lang(ko), :global(:root[data-reading-font='serif']) .markdown.prose :global([data-script="ko"]) { --paper-font: "Times New Roman", "Liberation Serif", Times, "AppleMyungjo", "Nanum Myeongjo", "Batang", "Noto Serif CJK KR", "Noto Serif KR", serif; }
     :global(:root[data-reading-font='mono']) .markdown.prose { --paper-font: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); }
     .markdown.prose :global(:is(p, h1, h2, h3, h4, h5, h6, li, blockquote, th, td)), .markdown.prose :global(li::marker) { font-family: var(--paper-font); }
-    .markdown.prose :global(p:not(.copy-notice)) { font-size: 0.96875rem; line-height: 1.65; }
+    .markdown.prose :global(:is(p:not(.copy-notice), li)) { font-size: var(--text-prose, 0.96875rem); line-height: var(--prose-leading, 1.65); font-weight: var(--prose-weight, 450); }
+    .markdown.prose > :global(:is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6)) { max-width: min(100%, 68ch); }
+    .markdown.prose > :global(:is(p, h1, h2, h3, h4, h5, h6)[data-script="cjk"]),
+    .markdown.prose > :global(:is(p, h1, h2, h3, h4, h5, h6)[data-script="ja"]),
+    .markdown.prose:lang(zh-Hans) > :global(:is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6)),
+    .markdown.prose:lang(zh-Hant) > :global(:is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6)),
+    .markdown.prose:lang(ja) > :global(:is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6)) { max-width: min(100%, 42ic); }
     .markdown > :global(:first-child), blockquote > :global(:first-child), .markdown :global(li > div > p:first-child) { margin-top: 0; }
     .markdown > :global(:last-child), blockquote > :global(:last-child), .markdown :global(li > div > p:last-child) { margin-bottom: 0; }
-    .markdown :global(p) { margin: 14px 0; }
-    .markdown :global(h1), .markdown :global(h2), .markdown :global(h3), .markdown :global(h4), .markdown :global(h5), .markdown :global(h6) { font-weight: 650; line-height: 1.35; margin: 1.2em 0 .5em; }
-    .markdown :global(h1) { font-size: 1.5em; } .markdown :global(h2) { font-size: 1.3em; } .markdown :global(h3) { font-size: 1.15em; }
+    .markdown :global(p) { margin: 14px 0; text-wrap: pretty; }
+    .markdown :global(h1), .markdown :global(h2), .markdown :global(h3), .markdown :global(h4), .markdown :global(h5), .markdown :global(h6) { font-weight: 650; text-wrap: balance; margin: 1.45em 0 .4em; }
+    .markdown :global(h1) { font-size: 1.48em; line-height: 1.22; letter-spacing: -0.024em; }
+    .markdown :global(h2) { font-size: 1.26em; line-height: 1.28; letter-spacing: -0.018em; }
+    .markdown :global(h3) { font-size: 1.12em; line-height: 1.34; letter-spacing: -0.012em; }
+    .markdown :global(h4), .markdown :global(h5), .markdown :global(h6) { font-size: 1em; line-height: 1.4; letter-spacing: -0.006em; }
     .markdown :global(a) { color: var(--md-link); text-decoration: underline; text-decoration-thickness: 1px; text-decoration-color: color-mix(in srgb, currentColor 32%, transparent); text-underline-offset: 3px; border-radius: 3px; transition: color 120ms ease, text-decoration-color 120ms ease, background-color 120ms ease; }
     .markdown :global(a:hover), .markdown :global(a:focus-visible) { text-decoration-color: color-mix(in srgb, currentColor 82%, transparent); background-color: color-mix(in srgb, currentColor 8%, transparent); }
     .markdown :global(a.markdown-image-link) { display: inline-block; max-width: 100%; text-decoration: none; }
     .markdown :global(img.markdown-image) { display: block; max-width: 100%; max-height: 480px; width: auto; height: auto; border-radius: 10px; border: 1px solid var(--border); margin: 6px 0; object-fit: contain; }
-    .markdown :global(ul), .markdown :global(ol) { padding-inline-start: 1.65em; margin: .65em 0; } .markdown :global(li) { margin: .3em 0; padding-inline-start: .15em; }
+    .markdown :global(ul), .markdown :global(ol) { padding-inline-start: 1.65em; margin: .65em 0; } .markdown :global(li) { margin: .3em 0; padding-inline-start: .15em; text-wrap: pretty; }
     li.task { list-style: none; display: flex; align-items: baseline; gap: .55em; } .task input { width: auto; margin: 0; }
     blockquote { position: relative; margin: 14px 0; padding: 10px 14px 10px 17px; border-radius: 8px; border: none; background: color-mix(in srgb, var(--content) 3%, transparent); color: var(--muted); }
     blockquote::before { content: ''; position: absolute; left: 4px; top: 6px; bottom: 6px; width: 3px; border-radius: 999px; background: color-mix(in srgb, var(--info) 78%, transparent); }
-    .markdown :global(code) { font-family: var(--font-code); font-size: .9em; background: color-mix(in srgb, var(--content) 6%, transparent); border: none; border-radius: 5px; padding: .12em .38em; }
+    .markdown :global(:not(pre) > code) { font-family: var(--font-code); font-size: .865em; font-weight: 450; background: color-mix(in srgb, var(--content) 6%, transparent); border: none; border-radius: 5px; padding: .12em .38em; }
     .code-block { margin: 1em 0; border: 1px solid color-mix(in srgb, var(--content) 10%, transparent); border-radius: 10px; background: var(--md-code-bg); overflow: hidden; contain: layout style paint; }
     .code-header { display: flex; justify-content: space-between; align-items: center; gap: 6px; min-height: 36px; padding: 4px 12px; background: color-mix(in srgb, var(--content) 4%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--content) 8%, transparent); font-size: .85em; color: var(--muted); }
     .code-header > span { margin-inline-end: auto; max-width: 60%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 10.5px; font-weight: 600; line-height: 1.2; text-transform: uppercase; letter-spacing: 0.05em; padding: 2.5px 7px; border-radius: 999px; background: color-mix(in srgb, var(--content) 6%, transparent); color: var(--muted); }
-    .code-header button { display: grid; place-items: center; background: transparent; border-color: transparent; box-shadow: none; color: var(--muted); padding: 3px 8px; min-width: 44px; }
-    .code-header button.code-copy-btn { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; }
+    .code-header button, .table-header button, .table-modal-head button { display: inline-grid; place-items: center; width: 30px; min-width: 30px; min-height: max(30px, var(--control-hit-size, 30px)); padding: 0; border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
     .code-header button[aria-pressed="true"] { color: var(--content); background: var(--composer-pill-hover-bg); }
-    .code-header button, .table-header button, .table-modal-head button { min-height: max(32px, var(--control-hit-size, 32px)); }
+    .code-header button.copied, .table-header button.copied, .table-modal-head button.copied { color: var(--success); }
     pre { margin: 0; padding: 12px; overflow: auto; max-height: 480px; white-space: pre; word-break: normal; overflow-wrap: normal; line-height: 1.5; tab-size: 4; background: transparent; }
-    .markdown pre code { padding: 0; background: none; border: 0; border-radius: 0; white-space: pre; word-break: normal; overflow-wrap: normal; }
+    .markdown pre code { font-family: var(--font-code); font-size: 0.8125rem; line-height: 1.55; padding: 0; background: none; border: 0; border-radius: 0; white-space: pre; word-break: normal; overflow-wrap: normal; }
     .markdown pre.wrapped, .markdown pre.wrapped code { white-space: pre-wrap; overflow-wrap: break-word; word-break: normal; }
     .markdown :global(.tok-kw) { color: var(--tok-kw); } .markdown :global(.tok-str) { color: var(--tok-str); } .markdown :global(.tok-num) { color: var(--tok-num); }
     .markdown :global(.tok-cmt) { color: var(--tok-cmt); font-style: italic; } .markdown :global(.tok-type) { color: var(--tok-type); } .markdown :global(.tok-attr) { color: var(--tok-attr); }
@@ -276,8 +291,7 @@
     .table-card { margin: 1.1em 0; border: 1px solid var(--hairline); border-radius: 14px; overflow: hidden; contain: layout style paint; background: var(--surface); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03); }
     .table-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 34px; padding: 4px 10px 4px 14px; background: transparent; border-bottom: 1px solid var(--hairline); font-size: 12px; font-weight: 500; color: var(--muted); }
     .table-actions { display: flex; align-items: center; gap: 4px; }
-    .table-header button, .table-modal-head button { padding: 3px 10px; box-shadow: none; border-radius: 999px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 12px; font-weight: 500; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
-    .code-header button:hover, .table-header button:hover, .table-modal-head button:hover { color: var(--content); }
+    .code-header button:hover, .code-header button:focus-visible, .table-header button:hover, .table-header button:focus-visible, .table-modal-head button:hover, .table-modal-head button:focus-visible { color: var(--content); background: var(--composer-pill-hover-bg); }
     .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
     table { border-collapse: collapse; min-width: 100%; font-size: 13.5px; line-height: 1.55; font-variant-numeric: tabular-nums; }
     th, td { padding: 10px 14px; border-bottom: 1px solid var(--hairline); min-width: 64px; max-width: 380px; text-align: left; vertical-align: top; overflow-wrap: break-word; }
@@ -291,6 +305,6 @@
     .table-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--canvas); font-size: .88em; font-weight: 600; color: var(--muted); }
     .table-modal-body { overflow: auto; max-height: calc(88vh - 52px); } .table-modal-body th, .table-modal-body td { max-width: 520px; }
     hr { border: 0; border-top: 1px solid var(--border); margin: 1.3em 0; } .copy-notice { margin: 0; }
-    @media (pointer: coarse) { .code-header button, .table-header button, .table-modal-head button { min-height: 44px; } }
+    @media (pointer: coarse) { .code-header button, .table-header button, .table-modal-head button { width: 44px; min-width: 44px; min-height: 44px; } }
     @media (max-width: 760px) { .markdown { line-height: 1.8; } .markdown :global(p) { margin: 0.75em 0; } .markdown :global(li) { margin-block: 0.3em; } pre { line-height: 1.6; } th, td { padding: 7px 9px; min-width: 64px; font-size: 13px; } }
 </style>

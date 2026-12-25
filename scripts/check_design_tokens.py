@@ -712,6 +712,69 @@ def check_apple_colorsets(root: Path, light: dict[str, str], dark: dict[str, str
                 )
 
 
+def check_typography_alignment(root: Path, tokens: dict, errors: list[str]) -> None:
+    typography = tokens.get("typography")
+    if not isinstance(typography, dict):
+        errors.append("tokens.json: missing typography object")
+        return
+    prose = typography.get("prose")
+    if not isinstance(prose, dict):
+        errors.append("tokens.json: missing typography.prose object")
+    else:
+        code_scale = prose.get("inlineCodeScale")
+        if not isinstance(code_scale, (int, float)) or not (0.85 <= float(code_scale) <= 0.90):
+            errors.append(f"tokens.json: typography.prose.inlineCodeScale must be in [0.85, 0.90], got {code_scale!r}")
+        top_em = prose.get("headingProximityTopEm")
+        bot_em = prose.get("headingProximityBottomEm")
+        if not (isinstance(top_em, (int, float)) and isinstance(bot_em, (int, float)) and float(bot_em) > 0 and float(top_em) >= 2.0 * float(bot_em)):
+            errors.append(f"tokens.json: heading proximity ratio must be >= 2.0x (top={top_em!r}, bottom={bot_em!r})")
+        max_ch = prose.get("maxMeasureCh")
+        max_ic = prose.get("maxMeasureIc")
+        if not isinstance(max_ch, (int, float)) or not (45 <= float(max_ch) <= 72):
+            errors.append(f"tokens.json: typography.prose.maxMeasureCh must be in [45, 72], got {max_ch!r}")
+        if not isinstance(max_ic, (int, float)) or not (36 <= float(max_ic) <= 45):
+            errors.append(f"tokens.json: typography.prose.maxMeasureIc must be in [36, 45], got {max_ic!r}")
+
+    theme_path = root / "apps/web/frontend/src/theme.css"
+    if theme_path.is_file():
+        css = theme_path.read_text(encoding="utf-8")
+        sans_match = re.search(r"--font-sans-default\s*:\s*([^;]+);", css)
+        if not sans_match:
+            errors.append("apps/web/frontend/src/theme.css: missing --font-sans-default")
+        else:
+            sans_val = sans_match.group(1)
+            inter_pos = sans_val.find("Nola Inter")
+            pingfang_pos = sans_val.find("PingFang SC")
+            if inter_pos < 0 or pingfang_pos < 0 or inter_pos > pingfang_pos:
+                errors.append("apps/web/frontend/src/theme.css: 'Nola Inter' must precede 'PingFang SC' in --font-sans-default")
+        for var_name in ("--text-micro", "--text-caption", "--text-tool", "--text-panel", "--text-prose"):
+            if var_name not in css:
+                errors.append(f"apps/web/frontend/src/theme.css: missing canonical typography token {var_name}")
+        if "text-autospace" not in css:
+            errors.append("apps/web/frontend/src/theme.css: missing text-autospace rule for CJK-Latin rhythm")
+
+    mac_chrome_path = root / "apps/macos/UI/MacPageChrome.swift"
+    if mac_chrome_path.is_file():
+        mac_swift = mac_chrome_path.read_text(encoding="utf-8")
+        prose_match = re.search(r"\bchatProseMaxWidth:\s*CGFloat\s*=\s*([0-9]+(?:\.[0-9]+)?)", mac_swift)
+        transcript_match = re.search(r"\bchatTranscriptMaxWidth:\s*CGFloat\s*=\s*([0-9]+(?:\.[0-9]+)?)", mac_swift)
+        if not prose_match or not transcript_match:
+            errors.append("apps/macos/UI/MacPageChrome.swift: missing chatProseMaxWidth or chatTranscriptMaxWidth")
+        else:
+            prose_w = float(prose_match.group(1))
+            transcript_w = float(transcript_match.group(1))
+            if not (640 <= prose_w <= 740 and prose_w < transcript_w):
+                errors.append(
+                    f"apps/macos/UI/MacPageChrome.swift: chatProseMaxWidth ({prose_w}) must be in [640, 740] and < chatTranscriptMaxWidth ({transcript_w})"
+                )
+
+    android_theme_path = root / "apps/android/app/src/main/java/com/nola/ui/theme/Theme.kt"
+    if android_theme_path.is_file():
+        kt = android_theme_path.read_text(encoding="utf-8")
+        if "LineBreak.Heading" not in kt or "LineBreak.Paragraph" not in kt:
+            errors.append("apps/android/app/src/main/java/com/nola/ui/theme/Theme.kt: must configure LineBreak.Heading and LineBreak.Paragraph")
+
+
 def run_checks(root: Path = ROOT) -> tuple[list[str], int, int]:
     tokens_path = root / "shared/design-tokens/tokens.json"
     if not tokens_path.is_file():
@@ -728,6 +791,7 @@ def run_checks(root: Path = ROOT) -> tuple[list[str], int, int]:
         check_windows_shell(root, light, dark, errors)
         check_apple_fallbacks(root, light, dark, errors)
         check_apple_colorsets(root, light, dark, errors)
+        check_typography_alignment(root, tokens, errors)
 
     schema_version = int(tokens.get("schemaVersion", 0)) if isinstance(tokens.get("schemaVersion"), int) else 0
     return errors, schema_version, contrast_checks

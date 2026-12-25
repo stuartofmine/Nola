@@ -427,9 +427,9 @@
     .capability-open:hover:not(:disabled), .capability-open:active:not(:disabled) { background: transparent; border-color: transparent; }
     .capability-open:focus-visible { outline: none; box-shadow: none; }
     .capability-title-row { display: flex; align-items: center; flex-wrap: nowrap; gap: 10px; }
-    .capability-title-row strong { flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+    .capability-title-row strong { flex: 1; min-width: 0; font-size: var(--text-panel, 0.875rem); font-weight: 600; line-height: 1.35; letter-spacing: -0.008em; overflow-wrap: anywhere; }
     .capability-category { font-size: .8125rem; } .capability-switch { display: inline-flex; align-items: center; flex: none; padding: 0; min-height: 32px; }
-    .capability .summary { font-size: 13px; font-weight: 400; line-height: 1.55; } .capability strong { font-size: 1rem; font-weight: 600; }
+    .capability .summary { font-size: 13px; font-weight: 400; line-height: 1.55; }
     .summary { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
     fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 12px; }
     textarea { width: 100%; resize: vertical; min-height: 72px; font: inherit; color: inherit; background: var(--input-bg); border: 1px solid var(--input-border); border-radius: var(--radius-control); padding: 12px; }

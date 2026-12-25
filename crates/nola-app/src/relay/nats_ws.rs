@@ -1,0 +1,578 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Pure-Rust RFC 6455 WebSocket + Official NATS Core Protocol Client for RFC-002 Relays.
+//! Supports `wss://` (OS-native TLS on macOS/Windows; rustls+webpki-roots on Linux/Android)
+//! and loopback `ws://` for local E2E, with strict `NOLA_RELAYS` full-replacement validation.
+
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, TcpStream, ToSocketAddrs};
+use std::time::Duration;
+
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine as _;
+use ring::rand::{SecureRandom, SystemRandom};
+use serde_json::json;
+use url::Url;
+
+pub const DEFAULT_PUBLIC_RELAYS: [&str; 3] = [
+    "wss://r1.relay.nola.top/ws",
+    "wss://r2.relay.nola.top/ws",
+    "wss://r3.relay.nola.top/ws",
+];
+
+const MAX_WS_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
+
+fn is_public_default_relay_host(host: &str) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    lower == "relay.nola.top" || lower.ends_with(".relay.nola.top")
+}
+
+fn is_private_or_loopback_host(host: &str) -> bool {
+    let h = host.trim().trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+    if h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => {
+                v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
+            }
+            IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || (v6.segments()[0] & 0xfe00) == 0xfc00
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
+        };
+    }
+    false
+}
+
+/// Validates a relay list under RFC-002 Section 3.1 full-replacement rules:
+/// - Must contain 1..=8 valid `wss://` (or loopback/private `ws://`) URLs without credentials.
+/// - Strictly forbids mixing private/loopback self-hosted nodes with public `*.relay.nola.top` relays.
+pub fn validate_relay_list(relays: &[String]) -> Result<Vec<String>, String> {
+    if relays.is_empty() || relays.len() > 8 {
+        return Err("relay list must contain between 1 and 8 URLs".into());
+    }
+    let mut out = Vec::with_capacity(relays.len());
+    let mut has_public_default = false;
+    let mut has_private_or_ws = false;
+    for raw in relays {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed = Url::parse(trimmed).map_err(|e| format!("invalid relay url '{trimmed}': {e}"))?;
+        if !parsed.username().is_empty() || parsed.password().is_some() || parsed.fragment().is_some() {
+            return Err(format!("relay url must not contain credentials or fragment: '{trimmed}'"));
+        }
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| format!("relay url missing host: '{trimmed}'"))?;
+        let private = is_private_or_loopback_host(host);
+        match parsed.scheme() {
+            "wss" => {}
+            "ws" if private => {}
+            other => {
+                return Err(format!(
+                    "relay url '{trimmed}' uses unsupported scheme '{other}' (wss:// required for public hosts)"
+                ));
+            }
+        }
+        if is_public_default_relay_host(host) {
+            has_public_default = true;
+        }
+        if private || parsed.scheme() == "ws" {
+            has_private_or_ws = true;
+        }
+        if !out.contains(&trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    if out.is_empty() {
+        return Err("relay list is empty".into());
+    }
+    if has_public_default && has_private_or_ws {
+        return Err(
+            "cannot mix private/self-hosted relays with public *.relay.nola.top relays (use full replacement)"
+                .into(),
+        );
+    }
+    Ok(out)
+}
+
+pub fn resolve_default_relays() -> Vec<String> {
+    if let Ok(raw) = std::env::var("NOLA_RELAYS") {
+        let items: Vec<String> = raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if let Ok(valid) = validate_relay_list(&items) {
+            return valid;
+        }
+    }
+    DEFAULT_PUBLIC_RELAYS.iter().map(|s| (*s).to_string()).collect()
+}
+
+/// Converts `wss://r1.relay.nola.top/ws` -> `https://r1.relay.nola.top` (or `ws://127.0.0.1:9001/ws` -> `http://127.0.0.1:9001`).
+pub fn relay_ws_to_http_origin(ws_url: &str) -> Result<String, String> {
+    let parsed = Url::parse(ws_url).map_err(|e| format!("invalid relay ws url: {e}"))?;
+    let scheme = match parsed.scheme() {
+        "wss" => "https",
+        "ws" => "http",
+        other => return Err(format!("unsupported ws scheme '{other}'")),
+    };
+    let host = parsed.host_str().ok_or("relay ws url missing host")?;
+    let origin = match parsed.port() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    };
+    Ok(origin)
+}
+
+enum WsTransport {
+    Plain(TcpStream),
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    NativeTls(Box<native_tls::TlsStream<TcpStream>>),
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    Rustls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+}
+
+impl WsTransport {
+    fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        match self {
+            Self::Plain(s) => s.set_read_timeout(dur),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            Self::NativeTls(s) => s.get_ref().set_read_timeout(dur),
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            Self::Rustls(s) => s.get_ref().set_read_timeout(dur),
+        }
+    }
+}
+
+impl Read for WsTransport {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.read(buf),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            Self::NativeTls(s) => s.read(buf),
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            Self::Rustls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for WsTransport {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.write(buf),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            Self::NativeTls(s) => s.write(buf),
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            Self::Rustls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(s) => s.flush(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            Self::NativeTls(s) => s.flush(),
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            Self::Rustls(s) => s.flush(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum NatsEvent {
+    Msg {
+        subject: String,
+        payload: Vec<u8>,
+    },
+    Pong,
+    Err(String),
+    Closed,
+}
+
+pub struct NatsWsClient {
+    stream: WsTransport,
+    nats_buf: Vec<u8>,
+    next_sid: u64,
+}
+
+impl NatsWsClient {
+    pub fn connect(
+        ws_url: &str,
+        auth_token: &str,
+        client_name: &str,
+        connect_timeout: Duration,
+    ) -> Result<Self, String> {
+        let parsed = Url::parse(ws_url).map_err(|e| format!("invalid ws url: {e}"))?;
+        let use_tls = match parsed.scheme() {
+            "wss" => true,
+            "ws" => false,
+            other => return Err(format!("unsupported ws scheme '{other}'")),
+        };
+        let host = parsed.host_str().ok_or("ws url missing host")?;
+        let port = parsed.port().unwrap_or(if use_tls { 443 } else { 80 });
+        let addr = format!("{host}:{port}")
+            .to_socket_addrs()
+            .map_err(|e| format!("dns resolve failed: {e}"))?
+            .next()
+            .ok_or("no socket address resolved")?;
+        let tcp = TcpStream::connect_timeout(&addr, connect_timeout)
+            .map_err(|e| format!("tcp connect failed: {e}"))?;
+        let _ = tcp.set_nodelay(true);
+        let _ = tcp.set_write_timeout(Some(connect_timeout));
+        let _ = tcp.set_read_timeout(Some(connect_timeout));
+
+        let mut stream = if use_tls {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            {
+                let connector = native_tls::TlsConnector::new()
+                    .map_err(|e| format!("tls init failed: {e}"))?;
+                WsTransport::NativeTls(Box::new(
+                    connector
+                        .connect(host, tcp)
+                        .map_err(|e| format!("tls handshake failed: {e}"))?,
+                ))
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            {
+                let mut root_store = rustls::RootCertStore::empty();
+                root_store.add_trust_anchors(webpki_roots::TLS_SERVER_ROOTS.iter().map(|ta| {
+                    rustls::OwnedTrustAnchor::from_subject_spki_name_constraints(
+                        ta.subject,
+                        ta.spki,
+                        ta.name_constraints,
+                    )
+                }));
+                let cfg = rustls::ClientConfig::builder()
+                    .with_safe_defaults()
+                    .with_root_certificates(root_store)
+                    .with_no_client_auth();
+                let server_name = rustls::ServerName::try_from(host)
+                    .map_err(|_| format!("invalid tls server name '{host}'"))?;
+                let conn = rustls::ClientConnection::new(std::sync::Arc::new(cfg), server_name)
+                    .map_err(|e| format!("rustls init failed: {e}"))?;
+                WsTransport::Rustls(Box::new(rustls::StreamOwned::new(conn, tcp)))
+            }
+        } else {
+            WsTransport::Plain(tcp)
+        };
+
+        let mut key_bytes = [0u8; 16];
+        let _ = SystemRandom::new().fill(&mut key_bytes);
+        let ws_key = BASE64_STD.encode(key_bytes);
+
+        let mut path_q = if parsed.path().is_empty() {
+            "/".to_string()
+        } else {
+            parsed.path().to_string()
+        };
+        if let Some(q) = parsed.query() {
+            path_q.push('?');
+            path_q.push_str(q);
+        }
+        let host_hdr = if (use_tls && port == 443) || (!use_tls && port == 80) {
+            host.to_string()
+        } else {
+            format!("{host}:{port}")
+        };
+        let req = format!(
+            "GET {path_q} HTTP/1.1\r\nHost: {host_hdr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {ws_key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        stream
+            .write_all(req.as_bytes())
+            .and_then(|_| stream.flush())
+            .map_err(|e| format!("ws handshake write failed: {e}"))?;
+
+        let mut header_buf = Vec::with_capacity(512);
+        let mut byte = [0u8; 1];
+        while !header_buf.ends_with(b"\r\n\r\n") {
+            if header_buf.len() > 16_384 {
+                return Err("ws handshake response header too large".into());
+            }
+            stream
+                .read_exact(&mut byte)
+                .map_err(|e| format!("ws handshake read failed: {e}"))?;
+            header_buf.push(byte[0]);
+        }
+        let header_str = String::from_utf8_lossy(&header_buf);
+        let status_line = header_str.lines().next().unwrap_or("");
+        if !status_line.contains("101") {
+            return Err(format!("ws upgrade rejected: {status_line}"));
+        }
+        let expected_accept = BASE64_STD.encode(
+            ring::digest::digest(
+                &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+                format!("{ws_key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
+            )
+            .as_ref(),
+        );
+        if !header_str.lines().any(|line| {
+            line.split_once(':').is_some_and(|(k, v)| {
+                k.eq_ignore_ascii_case("sec-websocket-accept") && v.trim() == expected_accept
+            })
+        }) {
+            return Err("ws Sec-WebSocket-Accept mismatch".into());
+        }
+
+        let mut client = Self {
+            stream,
+            nats_buf: Vec::with_capacity(4096),
+            next_sid: 1,
+        };
+
+        // 1. Read server INFO line.
+        client.wait_for_nats_info()?;
+
+        // 2. Send CONNECT + PING and wait for PONG (or -ERR from Auth Callout).
+        let connect_json = json!({
+            "verbose": false,
+            "pedantic": false,
+            "tls_required": false,
+            "name": client_name,
+            "lang": "rust",
+            "version": "2.0.0",
+            "protocol": 1,
+            "auth_token": auth_token,
+        });
+        let connect_wire = format!("CONNECT {connect_json}\r\nPING\r\n");
+        client.send_ws_frame(0x2, connect_wire.as_bytes())?;
+
+        loop {
+            match client.poll_event()? {
+                Some(NatsEvent::Pong) => break,
+                Some(NatsEvent::Err(msg)) => return Err(format!("nats auth rejected: {msg}")),
+                Some(NatsEvent::Closed) => return Err("nats connection closed during auth".into()),
+                Some(NatsEvent::Msg { .. }) => {}
+                None => return Err("nats auth handshake timed out".into()),
+            }
+        }
+        Ok(client)
+    }
+
+    pub fn set_read_timeout(&self, dur: Option<Duration>) {
+        let _ = self.stream.set_read_timeout(dur);
+    }
+
+    pub fn subscribe(&mut self, subject: &str) -> Result<u64, String> {
+        let sid = self.next_sid;
+        self.next_sid += 1;
+        let cmd = format!("SUB {subject} {sid}\r\n");
+        self.send_ws_frame(0x2, cmd.as_bytes())?;
+        Ok(sid)
+    }
+
+    pub fn publish(&mut self, subject: &str, payload: &[u8]) -> Result<(), String> {
+        let mut frame = Vec::with_capacity(subject.len() + payload.len() + 32);
+        let _ = write!(&mut frame, "PUB {subject} {}\r\n", payload.len());
+        frame.extend_from_slice(payload);
+        frame.extend_from_slice(b"\r\n");
+        self.send_ws_frame(0x2, &frame)
+    }
+
+    pub fn send_ping(&mut self) -> Result<(), String> {
+        self.send_ws_frame(0x2, b"PING\r\n")
+    }
+
+    fn wait_for_nats_info(&mut self) -> Result<(), String> {
+        loop {
+            if let Some(pos) = find_crlf(&self.nats_buf) {
+                let line = String::from_utf8_lossy(&self.nats_buf[..pos]).to_string();
+                self.nats_buf.drain(..pos + 2);
+                if line.starts_with("INFO ") {
+                    return Ok(());
+                }
+                if line.starts_with("-ERR ") {
+                    return Err(format!("nats server error before INFO: {line}"));
+                }
+                continue;
+            }
+            if !self.pump_one_ws_frame()? {
+                return Err("nats INFO timed out or closed".into());
+            }
+        }
+    }
+
+    /// Returns `Ok(None)` on socket read timeout; otherwise returns the next NATS protocol event.
+    pub fn poll_event(&mut self) -> Result<Option<NatsEvent>, String> {
+        loop {
+            if let Some(ev) = self.try_parse_buffered()? {
+                return Ok(Some(ev));
+            }
+            match self.pump_one_ws_frame() {
+                Ok(true) => continue,
+                Ok(false) => return Ok(None),
+                Err(e) if e == "ws_closed" => return Ok(Some(NatsEvent::Closed)),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn try_parse_buffered(&mut self) -> Result<Option<NatsEvent>, String> {
+        loop {
+            let Some(pos) = find_crlf(&self.nats_buf) else {
+                return Ok(None);
+            };
+            let line = String::from_utf8_lossy(&self.nats_buf[..pos]).to_string();
+            if line == "PING" {
+                self.nats_buf.drain(..pos + 2);
+                self.send_ws_frame(0x2, b"PONG\r\n")?;
+                continue;
+            }
+            if line == "PONG" {
+                self.nats_buf.drain(..pos + 2);
+                return Ok(Some(NatsEvent::Pong));
+            }
+            if line == "+OK" || line.starts_with("INFO ") {
+                self.nats_buf.drain(..pos + 2);
+                continue;
+            }
+            if let Some(err_txt) = line.strip_prefix("-ERR ") {
+                self.nats_buf.drain(..pos + 2);
+                return Ok(Some(NatsEvent::Err(err_txt.trim_matches('\'').to_string())));
+            }
+            if let Some(rest) = line.strip_prefix("MSG ") {
+                let parts: Vec<&str> = rest.split_whitespace().collect();
+                if parts.len() < 3 {
+                    self.nats_buf.drain(..pos + 2);
+                    continue;
+                }
+                let subject = parts[0].to_string();
+                let byte_len: usize = parts
+                    .last()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| format!("malformed NATS MSG length: {line}"))?;
+                let total_needed = pos + 2 + byte_len + 2;
+                if self.nats_buf.len() < total_needed {
+                    return Ok(None);
+                }
+                let payload = self.nats_buf[pos + 2..pos + 2 + byte_len].to_vec();
+                self.nats_buf.drain(..total_needed);
+                return Ok(Some(NatsEvent::Msg { subject, payload }));
+            }
+            // Skip unknown control line defensively
+            self.nats_buf.drain(..pos + 2);
+        }
+    }
+
+    fn send_ws_frame(&mut self, opcode: u8, payload: &[u8]) -> Result<(), String> {
+        let mut mask = [0u8; 4];
+        let _ = SystemRandom::new().fill(&mut mask);
+        let mut frame = Vec::with_capacity(14 + payload.len());
+        frame.push(0x80 | (opcode & 0x0F));
+        let len = payload.len();
+        if len < 126 {
+            frame.push(0x80 | (len as u8));
+        } else if len <= 65_535 {
+            frame.push(0x80 | 126);
+            frame.extend_from_slice(&(len as u16).to_be_bytes());
+        } else {
+            frame.push(0x80 | 127);
+            frame.extend_from_slice(&(len as u64).to_be_bytes());
+        }
+        frame.extend_from_slice(&mask);
+        for (i, &b) in payload.iter().enumerate() {
+            frame.push(b ^ mask[i % 4]);
+        }
+        self.stream
+            .write_all(&frame)
+            .and_then(|_| self.stream.flush())
+            .map_err(|e| format!("ws send failed: {e}"))
+    }
+
+    /// Reads one complete WebSocket message into `self.nats_buf`.
+    /// Returns `Ok(false)` on read timeout.
+    fn pump_one_ws_frame(&mut self) -> Result<bool, String> {
+        let mut assembled = Vec::new();
+        let mut started = false;
+        loop {
+            let mut hdr = [0u8; 2];
+            match self.stream.read_exact(&mut hdr) {
+                Ok(()) => {}
+                Err(e)
+                    if !started
+                        && matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) =>
+                {
+                    return Ok(false);
+                }
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                    return Err("ws_closed".into());
+                }
+                Err(e) => return Err(format!("ws read header failed: {e}")),
+            }
+            let (fin, opcode, masked) = ((hdr[0] & 0x80) != 0, hdr[0] & 0x0F, (hdr[1] & 0x80) != 0);
+            let len = match (hdr[1] & 0x7F) as u64 {
+                126 => {
+                    let mut ext = [0u8; 2];
+                    self.stream
+                        .read_exact(&mut ext)
+                        .map_err(|e| format!("ws read len16: {e}"))?;
+                    u16::from_be_bytes(ext) as u64
+                }
+                127 => {
+                    let mut ext = [0u8; 8];
+                    self.stream
+                        .read_exact(&mut ext)
+                        .map_err(|e| format!("ws read len64: {e}"))?;
+                    u64::from_be_bytes(ext)
+                }
+                n => n,
+            };
+            if len > MAX_WS_PAYLOAD_BYTES as u64 {
+                return Err(format!("ws frame exceeds limit: {len}"));
+            }
+            let mut mask = [0u8; 4];
+            if masked {
+                self.stream
+                    .read_exact(&mut mask)
+                    .map_err(|e| format!("ws read mask: {e}"))?;
+            }
+            let mut payload = vec![0u8; len as usize];
+            if len > 0 {
+                self.stream
+                    .read_exact(&mut payload)
+                    .map_err(|e| format!("ws read payload: {e}"))?;
+                if masked {
+                    for (i, b) in payload.iter_mut().enumerate() {
+                        *b ^= mask[i % 4];
+                    }
+                }
+            }
+            match opcode {
+                0x8 => return Err("ws_closed".into()),
+                0x9 => {
+                    self.send_ws_frame(0xA, &payload)?;
+                    if !started {
+                        continue;
+                    }
+                }
+                0xA => {
+                    if !started {
+                        continue;
+                    }
+                }
+                0x0 | 0x1 | 0x2 => {
+                    started = true;
+                    assembled.extend_from_slice(&payload);
+                    if assembled.len() > MAX_WS_PAYLOAD_BYTES {
+                        return Err("ws fragmented message exceeds limit".into());
+                    }
+                    if fin {
+                        self.nats_buf.extend_from_slice(&assembled);
+                        return Ok(true);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn find_crlf(buf: &[u8]) -> Option<usize> {
+    buf.windows(2).position(|w| w == b"\r\n")
+}

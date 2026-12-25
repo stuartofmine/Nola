@@ -24,6 +24,7 @@ pub(crate) mod model_import;
 pub mod orchestrator;
 mod automation_definition;
 mod automation_schedule;
+pub mod relay;
 pub mod remote_host_client;
 pub mod runtime_state;
 pub mod security_policy;

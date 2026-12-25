@@ -881,6 +881,7 @@
 "chat.markdown.code" = "Code";
 "chat.markdown.code.copied" = "Copied";
 "chat.markdown.code.copy" = "Copy";
+"chat.markdown.expand" = "Expand";
 "chat.message.copied" = "Copied";
 "chat.message.copy" = "Copy message";
 "chat.model.manage" = "Manage models and parameters";

@@ -874,6 +874,7 @@
 "chat.markdown.code" = "代码";
 "chat.markdown.code.copied" = "已复制";
 "chat.markdown.code.copy" = "复制";
+"chat.markdown.expand" = "放大查看";
 "chat.message.copied" = "已复制";
 "chat.message.copy" = "复制消息";
 "chat.model.manage" = "管理模型与参数";

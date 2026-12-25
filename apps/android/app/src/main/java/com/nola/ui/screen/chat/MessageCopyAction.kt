@@ -97,6 +97,7 @@ internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, comp
                     Icons.Filled.Check,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.primary,
                 )
             } else {
                 Icon(

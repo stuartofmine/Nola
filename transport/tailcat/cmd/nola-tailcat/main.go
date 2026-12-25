@@ -18,13 +18,15 @@ import (
 )
 
 type control struct {
-	ExpectedHostID string                `json:"expectedHostId,omitempty"`
-	Version        int                   `json:"version"`
-	Kind           string                `json:"kind"`
-	Host           *transport.HostConfig `json:"host,omitempty"`
-	Address        string                `json:"address,omitempty"`
-	Relay          string                `json:"relay,omitempty"`
-	ListenAddress  string                `json:"listenAddress,omitempty"`
+	ExpectedHostID string                       `json:"expectedHostId,omitempty"`
+	Version        int                          `json:"version"`
+	Kind           string                       `json:"kind"`
+	Host           *transport.HostConfig        `json:"host,omitempty"`
+	BundleHost     *transport.BundleHostConfig  `json:"bundleHost,omitempty"`
+	BundleFetch    *transport.BundleFetchConfig `json:"bundleFetch,omitempty"`
+	Address        string                       `json:"address,omitempty"`
+	Relay          string                       `json:"relay,omitempty"`
+	ListenAddress  string                       `json:"listenAddress,omitempty"`
 }
 
 func resolveListenAddress(raw string) (string, error) {
@@ -178,6 +180,56 @@ func run() (code int) {
 		if encoder.Encode(map[string]any{"protocolVersion": 1, "event": "ready", "origin": "http://" + listener.Addr().String()}) != nil {
 			return 1
 		}
+	} else if input.Kind == "bundle_host" && input.BundleHost != nil && input.Host == nil && input.BundleFetch == nil {
+		bh, err := transport.NewBundleHost(*input.BundleHost)
+		if err != nil {
+			return fail("bundle_host_configuration", "invalid_bundle_host_config")
+		}
+		defer func() {
+			if err := bh.Close(); err != nil {
+				code = fail("bundle_host_close", transport.ClassifyError(err))
+			}
+		}()
+		startup, end := context.WithTimeout(ctx, 30*time.Second)
+		err = bh.Start(startup)
+		end()
+		if err != nil {
+			if ctx.Err() != nil {
+				return 0
+			}
+			return fail("bundle_host_start", transport.ClassifyError(err))
+		}
+		if encoder.Encode(map[string]any{"protocolVersion": 1, "event": "ready", "address": bh.SecretAddress()}) != nil {
+			return 1
+		}
+	} else if input.Kind == "bundle_client" && input.Host == nil && input.BundleHost == nil && input.BundleFetch == nil {
+		client := transport.NewClient()
+		defer func() {
+			if err := client.Close(); err != nil {
+				code = fail("bundle_client_close", transport.ClassifyError(err))
+			}
+		}()
+		if encoder.Encode(map[string]any{"protocolVersion": 1, "event": "identity", "clientPublicKey": client.PublicKey()}) != nil {
+			return 1
+		}
+		fetchCmd, ok := next()
+		if !ok {
+			return ownerExit()
+		}
+		if fetchCmd.Version != 1 || fetchCmd.Kind != "fetch" || fetchCmd.BundleFetch == nil {
+			return fail("bundle_client_control", "invalid_fetch_frame")
+		}
+		bytes, err := client.FetchBundle(ctx, *fetchCmd.BundleFetch)
+		if err != nil {
+			if ctx.Err() != nil {
+				return 0
+			}
+			return fail("bundle_fetch", transport.ClassifyError(err))
+		}
+		if encoder.Encode(map[string]any{"protocolVersion": 1, "event": "fetched", "bytes": bytes}) != nil {
+			return 1
+		}
+		return 0
 	} else {
 		return fail("mode", "invalid_mode")
 	}

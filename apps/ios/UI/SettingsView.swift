@@ -628,7 +628,7 @@ struct NolaSettingsLinkLabel: View {
             } else {
                 NolaSettingsIconTile(icon: icon, tint: tint)
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
                 Text(title).font(.body.weight(.medium)).foregroundStyle(.primary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2).fixedSize(horizontal: false, vertical: true)
                 if let detail, !detail.isEmpty {
@@ -660,7 +660,7 @@ struct NolaSettingsToggleRow: View {
             : AnyLayout(HStackLayout(spacing: 12))
         return layout {
             NolaSettingsIconTile(icon: icon, tint: tint)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
                 Text(title).font(.body.weight(.medium))
                 if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }

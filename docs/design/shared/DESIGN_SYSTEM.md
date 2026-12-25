@@ -56,6 +56,16 @@ CLI 只呈现相同的内容、执行及权限事实，不模拟图形窗口或�
 | 主动作与焦点 | `accent` / `onAccent` | `#18181B` / `#FFFFFF` | `#F5F5F7` / `#0B0B0C` | 浅色深墨黑按钮配白字、深色纯白按钮配黑字；分段选中态与侧栏高亮采用柔和中性磨砂玻璃 |
 | 状态语义色 | `success` / `warning` / `danger` / `info` | `#147537` / `#925605` / `#C81E1E` / `#2563EB` | `#5CD68D` / `#F0B85A` / `#F28080` / `#78B4F8` | 仅表达真实状态，在浅/深表面均满足 WCAG AA `>= 4.5:1` 文本对比度 |
 
+## 字体排版、1px 密集阶梯与中英混排规范（Typography & Bilingual Rhythm）
+
+所有端共享 `shared/design-tokens/tokens.json` 中定义的 `1px` 细粒度密集界面字号体系、行宽与亲密性节律（由 `python3 -B scripts/check_design_tokens.py` 校验）：
+
+- **1px 密集 Agent 字号阶梯**：`11px`（快捷键与全大写微标，字距 `+0.06em`）→ `12px / 16px`（标签、文件名与元数据）→ `13px / 18px`（工具调用与思考过程，紧凑易扫读，配等宽数字 `tabular-nums` / `monospacedDigit()`）→ `14px / 20px`（面板标题与回复署名）→ `15.5px / 25px` 桌面正文（可变字重 `450`）与 `17px–17.5pt / 28px` 移动正文 → `20px / 26px`（设置页标题，字距 `-0.018em`）→ `28px / 34px`（页面大标题，字距 `-0.024em`）。
+- **舒适行宽与宽块解耦**：桌面正文段落、列表与标题行宽收敛在 `68ch`（西文） / `42ic`（中文，macOS `chatProseMaxWidth = 688pt`），避免宽屏阅读串行；代码块、GFM 表格、数学公式与图表保持最大 `960px` 全宽展示。
+- **内紧外松亲密性（Proximity over Dividers）**：Markdown 标题上方留白约 `1.45em`（`~22px`）、下方紧贴 `0.4em`（`~6px`），让标题自然归属下方段落；设置项内「标签 + 说明」间距收紧为 `4px`，不同分组之间留 `20–24px` 留白，移除标题下方及卡片间冗余分割线。
+- **行内代码视觉字号对齐**：等宽字体视觉偏宽偏重，行内 `code` 统一缩至正文 `0.865×` 并辅以柔和底色，与正文 x 字高及版面灰度保持一致。
+- **中英混排、断行与零 FOUT**：Web 端将 `'Nola Inter'`（配 `Nola Inter Fallback` 度量校准）置于 CJK 字体之前，在首屏前同步还原 `reading_font`/`ui_font`，正文启用 `text-autospace: normal`（代码块与输入框显式关闭 `no-autospace`），标题采用 `text-wrap: balance`（Android `LineBreak.Heading`），正文采用 `text-wrap: pretty`（Android `LineBreak.Paragraph` / `BREAK_STRATEGY_HIGH_QUALITY`）。
+
 ## 图标语义与入口归属原则（每个 Icon 为什么放这里）
 
 功能为 UI 服务：每个图标与入口必须落在用户意图自然产生的位置，避免“猜图标”与双层重复工具栏。

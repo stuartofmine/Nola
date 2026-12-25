@@ -105,7 +105,7 @@ fun rememberNolaHaptics(): NolaHaptics {
     return remember(view) { NolaHaptics(view) }
 }
 
-object NolaSpacing { val xs = 4.dp; val sm = 8.dp; val md = 12.dp; val lg = 16.dp; val xl = 24.dp; val xxl = 32.dp }
+object NolaSpacing { val xs = 4.dp; val sm = 8.dp; val md = 12.dp; val lg = 16.dp; val mxl = 20.dp; val xl = 24.dp; val xxl = 32.dp }
 
 object NolaRadius {
     val xs = 6.dp; val sm = 8.dp; val control = 10.dp; val md = 12.dp
@@ -261,7 +261,7 @@ fun NolaPage(
                 .displayCutoutPadding()
                 .padding(horizontal = nolaPageGutter())
                 .padding(top = topPadding, bottom = 20.dp),
-            verticalArrangement = if (fillViewport) Arrangement.SpaceBetween else Arrangement.spacedBy(14.dp),
+            verticalArrangement = if (fillViewport) Arrangement.SpaceBetween else Arrangement.spacedBy(NolaSpacing.mxl),
             content = content,
         )
     }
@@ -289,7 +289,7 @@ fun NolaPageHeader(
                     ) { Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface) }
                     Spacer(Modifier.width(NolaSpacing.md))
                 }
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
                     Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                     if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -440,7 +440,7 @@ fun NolaHeroCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             NolaIconBadge(icon, size = NolaSize.iconMedium, tint = tint)
             Spacer(Modifier.width(NolaSpacing.sm))
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

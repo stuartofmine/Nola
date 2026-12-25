@@ -278,7 +278,10 @@ fun ChatMoreSettingsScreen(
                 topBar = { NolaTopAppBar(stringResource(R.string.chat_more_settings_title), subtitle = selectedModel?.name ?: noModelSelected, onBack = requestBack) { } },
             ) { padding ->
                 Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
-                    Column(Modifier.fillMaxWidth().widthIn(max = 840.dp).verticalScroll(rememberScrollState()).padding(NolaSpacing.lg)) {
+                    Column(
+                        Modifier.fillMaxWidth().widthIn(max = 840.dp).verticalScroll(rememberScrollState()).padding(NolaSpacing.lg),
+                        verticalArrangement = Arrangement.spacedBy(NolaSpacing.mxl),
+                    ) {
                         NolaCard {
                             Column(Modifier.padding(vertical = 4.dp)) {
                                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -323,7 +326,6 @@ fun ChatMoreSettingsScreen(
                             }
                         }
 
-                        NolaDivider()
                         NolaSectionTitle(title = stringResource(R.string.chat_model_output))
                         NolaCard {
                             val commitResponseStyle: (String?) -> Unit = { next ->
@@ -361,7 +363,6 @@ fun ChatMoreSettingsScreen(
                             Text(stringResource(R.string.chat_model_defaults_scope), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
 
-                        NolaDivider()
                         NolaSectionTitle(title = stringResource(R.string.chat_execution_context_section))
                         NolaCard {
                             ToggleRow(stringResource(R.string.settings_agent_mode), localAgentMode) { localAgentMode = it; onAgentModeChange(it) }
@@ -412,7 +413,6 @@ fun ChatMoreSettingsScreen(
                             )
                         }
 
-                        NolaDivider()
                         NolaSectionTitle(title = stringResource(R.string.chat_global_libraries_title))
                         Text(stringResource(R.string.chat_global_libraries_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(NolaSpacing.sm))
@@ -493,7 +493,7 @@ private fun HostNativeBrowserStatusBlock(status: HostNativeBrowserStatus) = Host
 @Composable
 fun StepperRow(label: String, value: String, incrementEnabled: Boolean = true, decrementEnabled: Boolean = true, onIncrement: () -> Unit, onDecrement: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
             Text(label, style = MaterialTheme.typography.bodyMedium)
             Text(value, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

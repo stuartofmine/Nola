@@ -180,7 +180,10 @@ enum MacDesignTokens {
             Color(nsColor: fallbackNSColor(light: light, dark: dark, lightAlpha: lightAlpha, darkAlpha: darkAlpha))
         }
     }
-    enum Typography { static let inspectorBody: CGFloat = 13.5, inspectorDetail: CGFloat = 12.5, inspectorCaption: CGFloat = 11.5 }
+    enum Typography {
+        static let micro: CGFloat = 11, caption: CGFloat = 12, toolCall: CGFloat = 13, panelTitle: CGFloat = 14, proseBody: CGFloat = 15.5, sectionHeading: CGFloat = 20, pageTitle: CGFloat = 28
+        static let inspectorBody: CGFloat = 13.5, inspectorDetail: CGFloat = 12.5, inspectorCaption: CGFloat = 11.5
+    }
     enum Spacing { static let xxs: CGFloat = 4, xs: CGFloat = 6, sm: CGFloat = 8, md: CGFloat = 12, lg: CGFloat = 16, xl: CGFloat = 20, xxl: CGFloat = 24, xxxl: CGFloat = 32 }
     enum Radius { static let control: CGFloat = 10, field: CGFloat = 12, panel: CGFloat = 16, card: CGFloat = 20, message: CGFloat = 22, floating: CGFloat = 26, pill: CGFloat = 999 }
     enum Control {
@@ -189,7 +192,7 @@ enum MacDesignTokens {
     }
     enum Layout {
         static let sidebarWidth: CGFloat = 260, inspectorWidth: CGFloat = 380, contentWidth: CGFloat = 1180, pageGutter: CGFloat = 28
-        static let chatTranscriptMaxWidth: CGFloat = 960, chatProseMaxWidth: CGFloat = 960, chatTranscriptHorizontalPadding: CGFloat = 28, titlebarClearance: CGFloat = 30
+        static let chatTranscriptMaxWidth: CGFloat = 960, chatProseMaxWidth: CGFloat = 688, chatTranscriptHorizontalPadding: CGFloat = 28, titlebarClearance: CGFloat = 30
     }
     enum Motion {
         static let hover = 0.10, selection = 0.16, disclosure = 0.18, structural = 0.22, contentReveal = 0.12, maximumVisualBacklog = 0.32, statusPulse = 1.60

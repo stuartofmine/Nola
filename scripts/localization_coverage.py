@@ -712,6 +712,24 @@ def audit_worker_pairing(quality: bool) -> list[str]:
     return failures
 
 
+def audit_relay_pairing(quality: bool) -> list[str]:
+    """Distributed relay pairing labels stay synchronized across all 9 locales."""
+    source = "shared/localization/relay-pairing.json"
+    known: set[str] = set()
+    failures = audit_runtime_catalog(json.loads((ROOT / source).read_text(encoding="utf-8")), source, quality, known)
+    call = re.compile(r'\b(?:relayLabel|AppleRelayText\(locale\))\(\s*"([\w.]+)"')
+    keys: set[str] = set()
+    for folder, glob in (("apps/macos", "*.swift"), ("apps/ios", "*.swift"), ("shared/apple", "*.swift")):
+        for path in (ROOT / folder).rglob(glob):
+            if any(part in {"build", ".build", "DerivedData"} for part in path.parts):
+                continue
+            keys.update(call.findall(path.read_text(encoding="utf-8")))
+    for name in sorted(keys):
+        if f"relay.{name}" not in known:
+            failures.append(f"{source}: unregistered native key {name}")
+    return failures
+
+
 def audit_web_snapshot(snapshot: dict, quality: bool) -> list[str]:
     """Audit the actual runtime registry and current Svelte/TypeScript source."""
     failures: list[str] = []
@@ -903,6 +921,7 @@ def main() -> int:
     if args.platform in {"all", "mac", "ios", "android", "web", "windows"}:
         failures.extend(audit_bot_editor(args.quality))
         failures.extend(audit_worker_pairing(args.quality))
+        failures.extend(audit_relay_pairing(args.quality))
     if args.platform in {"all", "mac"}:
         failures.extend(
             audit_apple("mac", ROOT / "apps/macos", ROOT / "apps/macos", MAC_LOCALES, args.quality)

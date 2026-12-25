@@ -945,17 +945,23 @@ struct AppleMarkdownCodeBlockView<CodeContent: View>: View {
                     .background(Color.primary.opacity(0.06), in: Capsule())
                 Spacer(minLength: 8)
                 Button { copySource() } label: {
-                    Label(copied ? copiedLabel : copyLabel, systemImage: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 10.5, weight: .semibold))
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(copied ? Color.green : (colorScheme == .dark ? Color.white.opacity(0.82) : Color.black.opacity(0.70)))
-                        .contentTransition(.symbolEffect(.replace)).padding(.horizontal, 8)
+                        .contentTransition(.symbolEffect(.replace))
                         #if os(iOS)
-                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                        .frame(minWidth: 44, minHeight: 44)
                         #else
-                        .frame(height: 28)
+                        .frame(width: 28, height: 28)
                         #endif
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(source.isEmpty)
+                }
+                .buttonStyle(.plain)
+                .disabled(source.isEmpty)
+                .accessibilityLabel(copied ? copiedLabel : copyLabel)
+                #if os(macOS)
+                .help(copied ? copiedLabel : copyLabel)
+                #endif
             }
             .padding(.horizontal, 12).padding(.vertical, 3).frame(minHeight: 36).background(Color.primary.opacity(0.04))
             Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5)

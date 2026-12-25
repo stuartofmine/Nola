@@ -1,15 +1,16 @@
 @import './generated-button-tokens.css';
 
 @font-face { font-family: 'Nola Inter'; src: url('./assets/fonts/InterVariable.woff2') format('woff2'); font-weight: 100 900; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Nola Inter Fallback'; src: local('Arial'), local('Helvetica Neue'), local('Helvetica'); size-adjust: 107%; ascent-override: 90%; descent-override: 22%; line-gap-override: 0%; }
 @font-face { font-family: 'Nola Code'; src: url('./assets/fonts/JetBrainsMono-Regular.woff2') format('woff2'); font-weight: 400; font-style: normal; font-display: swap; }
 :root {
-    --font-sans-default: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'PingFang SC', 'Hiragino Sans GB', 'Nola Inter', system-ui, 'Segoe UI', 'Microsoft YaHei UI', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif;
+    --font-sans-default: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Nola Inter', 'Nola Inter Fallback', system-ui, 'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif;
     --font-serif-default: "Times New Roman", "Liberation Serif", Times, "Songti SC", "STSong", "SimSun", "NSimSun", "Noto Serif CJK SC", "Noto Serif SC", serif;
     --font-interface: var(--font-sans-default);
-    --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Hiragino Sans GB', 'Nola Inter', system-ui, sans-serif;
+    --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Nola Inter', 'Nola Inter Fallback', system-ui, 'PingFang SC', 'Hiragino Sans GB', sans-serif;
     --font-code: ui-monospace, 'SF Mono', 'Nola Code', Menlo, Consolas, monospace; --font-mono: var(--font-code); --font-reading: var(--font-sans-default);
     --a2ui-font-family: var(--font-interface); --a2ui-font-family-monospace: var(--font-code);
-    font-family: var(--font-interface); font-optical-sizing: auto; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
+    font-family: var(--font-interface); font-optical-sizing: auto; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-autospace: normal;
     color-scheme: light dark; --content: #111113; color: var(--content); background: var(--canvas); font-size: 100%; line-height: 1.5;
     --canvas: #F6F6F8; --surface: #FFFFFF; --surface-subtle: #EFEFF2; --surface-elevated: #FFFFFF; --rail: #EFEFF2; --panel: #EFEFF2; --border: #E5E5EA; --muted: #45454E; --ink-muted: #565660;
     --hairline: rgb(30 30 44 / .075); --dashed-border: rgba(0, 0, 0, 0.16);
@@ -43,7 +44,7 @@
     --tok-kw: #9B2393; --tok-str: #C41A16; --tok-num: #1C00CF; --tok-cmt: #248A3D; --tok-type: #3F6E74; --tok-attr: #643820; --tok-tag: #9B2393; --tok-meta: #643820; --tok-key: #5856D6; --tok-var: #326D74; --tok-add: var(--success); --tok-del: var(--danger); --tok-hunk: var(--info);
     --tone-code-fg: #4F6BED; --tone-code-bg: rgba(79, 107, 237, 0.11); --tone-research-fg: #2A9D8F; --tone-research-bg: rgba(42, 157, 143, 0.11); --tone-writing-fg: #D98A2B; --tone-writing-bg: rgba(217, 138, 43, 0.11); --tone-other-fg: #8B6CE0; --tone-other-bg: rgba(139, 108, 224, 0.11);
     --group-edge: color-mix(in srgb, var(--hairline) 68%, transparent); --focus-ring: color-mix(in srgb, var(--info) 20%, transparent); --control-hit-size: 34px;
-    --text-title: 1.5rem; --text-section: 0.9375rem; --text-body: 0.9375rem; --text-detail: .8125rem; --section-space: 20px;
+    --text-micro: 0.6875rem; --text-caption: 0.75rem; --text-tool: 0.8125rem; --text-detail: .8125rem; --text-panel: 0.875rem; --text-section: 0.9375rem; --text-body: 0.9375rem; --text-prose: 0.96875rem; --text-heading: 1.25rem; --text-title: 1.5rem; --section-space: 20px;
     --radius-control: 12px; --radius-panel: 16px; --radius-card: 20px; --radius-message: 22px; --radius-floating: 26px;
     --success: #166E43; --warning: #94540A; --info: #2563EB;
     --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted); --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-primary); --a2ui-color-accent: var(--accent);
@@ -92,13 +93,14 @@
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-thumb:hover { background: var(--outline); background-clip: content-box; }
 body { margin: 0; font-size: var(--text-body); background: var(--canvas); color: var(--content); -webkit-font-smoothing: antialiased; }
-code, pre, kbd, samp { font-family: var(--font-code); font-variant-ligatures: none; }
+code, pre, kbd, samp { font-family: var(--font-code); font-variant-ligatures: none; text-autospace: no-autospace; }
+input, textarea, select, [contenteditable] { text-autospace: no-autospace; }
 .skip-content { position: fixed; inset-block-start: 8px; inset-inline-start: 8px; z-index: 100; padding: 12px 16px; background: var(--surface); border: 2px solid var(--accent); border-radius: var(--radius-control); transform: translateY(-200%); }
 .skip-content:focus { transform: none; }
 button, input, select, textarea { font: inherit; font-size: .875rem; }
 button, .button, a, input, select, textarea, summary { -webkit-tap-highlight-color: transparent; }
 label, nav, small { font-size: .875rem; }
-button, .button { border: 1px solid var(--btn-secondary-border); background: var(--btn-secondary-fill); box-shadow: var(--control-shadow); color: var(--btn-secondary-fg); border-radius: 8px; padding: 5px 12px; min-height: 30px; min-width: 30px; font-size: 0.8125rem; font-weight: 500; cursor: pointer; overflow-wrap: anywhere; transition: background-color var(--motion-fast) ease, border-color var(--motion-selection) var(--motion-disclosure), color var(--motion-selection) var(--motion-disclosure), transform 140ms var(--motion-spring); }
+button, .button { border: 1px solid var(--btn-secondary-border); background: var(--btn-secondary-fill); box-shadow: var(--control-shadow); color: var(--btn-secondary-fg); border-radius: 8px; padding: 5px 12px; min-height: 30px; min-width: 30px; font-size: 0.8125rem; font-weight: 500; line-height: 1.35; cursor: pointer; overflow-wrap: anywhere; transition: background-color var(--motion-fast) ease, border-color var(--motion-selection) var(--motion-disclosure), color var(--motion-selection) var(--motion-disclosure), transform 140ms var(--motion-spring); }
 .tactile-press { -webkit-tap-highlight-color: transparent; transition: transform 140ms var(--motion-spring), background-color 160ms ease; }
 .tactile-press:not(:disabled):not([aria-disabled="true"]):active { transform: scale(0.94); }
 .button { display: inline-flex; align-items: center; justify-content: center; text-align: center; }
@@ -129,8 +131,9 @@ nav a:hover { background: var(--sidebar-hover-bg); }
 main { min-width: 0; }
 .page-header { width: 100%; max-width: 1180px; margin-inline: auto; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; padding: 24px 24px 16px; }
 .page-header > div:first-child { min-width: 0; overflow-wrap: anywhere; }
-h1 { font-size: var(--text-title); line-height: 1.28; margin: 0; font-weight: 650; }
-h2 { font-size: .9375rem; line-height: 1.47; margin: 0; }
+h1 { font-size: var(--text-title); line-height: 1.22; letter-spacing: -0.024em; margin: 0; font-weight: 650; text-wrap: balance; }
+h2 { font-size: .9375rem; line-height: 1.4; letter-spacing: -0.01em; margin: 0; font-weight: 600; text-wrap: balance; }
+h3 { letter-spacing: -0.008em; text-wrap: balance; }
 h1, h2, h3, legend { overflow-wrap: anywhere; }
 p { margin: 6px 0; } .muted, small { color: var(--muted); }
 .content { width: 100%; max-width: 1180px; min-width: 0; margin-inline: auto; padding: 20px 24px; display: grid; gap: 20px; }
@@ -210,7 +213,7 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 .management-content form.card { background: var(--surface); padding: 20px; border-color: transparent; border-radius: 18px; }
 .management-content :where([role='alert']) { overflow-wrap: anywhere; }
 @media (max-width: 760px) {
-    :root { --control-hit-size: 44px; --text-body: 1.0625rem; --text-title: 1.75rem; --section-space: 18px; }
+    :root { --control-hit-size: 44px; --text-body: 1.0625rem; --text-prose: 1.0625rem; --text-title: 1.75rem; --section-space: 18px; }
     .workspace { grid-template-columns: 1fr; } .sidebar { padding: 12px; border-right: 0; border-bottom: 1px solid var(--border); }
     .sidebar .brand { padding: 0 8px 8px; } nav { display: flex; overflow: auto; } nav a { white-space: nowrap; }
     .fields { grid-template-columns: 1fr; } .content, .page-header { padding: 16px; }
@@ -287,5 +290,5 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 /* Shared utility primitives */
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .nola-empty-icon { display: grid; place-items: center; flex: none; width: 48px; height: 48px; border-radius: 14px; background: color-mix(in srgb, var(--content) 5%, var(--surface)); border: 1px solid var(--hairline); color: var(--muted); box-shadow: var(--dark-card-rim-lg); }
-.nola-pill { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--panel); color: var(--muted); font-size: 11.5px; font-weight: 500; white-space: nowrap; }
+.nola-pill { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--panel); color: var(--muted); font-size: 11.5px; font-weight: 500; line-height: 1.35; white-space: nowrap; }
 .nola-chevron { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; opacity: 0.7; transform-origin: 50% 50%; transition: transform 180ms cubic-bezier(0.25, 0.1, 0.25, 1), opacity 160ms ease; }

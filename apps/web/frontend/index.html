@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <title>Nola</title>
-    <script>(function(){try{var a=localStorage.getItem('nola.appearance');if(a==='light'||a==='dark')document.documentElement.dataset.appearance=a;var fs=localStorage.getItem('nola_font_scale');var m={small:0.9,standard:1,large:1.12,xlarge:1.25}[fs];if(m){document.documentElement.style.setProperty('--font-scale',String(m));document.documentElement.style.fontSize=Math.round(m*100)+'%';}}catch(e){}})();</script>
+    <script>(function(){try{var a=localStorage.getItem('nola.appearance');if(a==='light'||a==='dark')document.documentElement.dataset.appearance=a;var rf=localStorage.getItem('nola.reading_font');if(rf==='serif'||rf==='mono')document.documentElement.dataset.readingFont=rf;var uf=localStorage.getItem('nola.ui_font');if(uf==='serif'||uf==='mono')document.documentElement.dataset.uiFont=uf;var fs=localStorage.getItem('nola_font_scale');var m={small:0.9,standard:1,large:1.12,xlarge:1.25}[fs];if(m){document.documentElement.style.setProperty('--font-scale',String(m));document.documentElement.style.fontSize=Math.round(m*100)+'%';}}catch(e){}})();</script>
   </head>
   <body>
     <div id="app"></div>

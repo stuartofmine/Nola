@@ -6,6 +6,7 @@ nonisolated private struct AppleSharedText: Sendable {
     typealias Catalog = [String: [String: String]]
     static let botEditor = load("bot-editor")
     static let workerPairing = load("worker-pairing")
+    static let relayPairing = load("relay-pairing")
 
     private static func load(_ name: String) -> Catalog {
         guard let url = Bundle.main.url(forResource: name, withExtension: "json"),
@@ -49,5 +50,13 @@ nonisolated struct AppleWorkerText: Sendable {
     init(_ locale: Locale) { text = AppleSharedText(locale, catalog: AppleSharedText.workerPairing) }
     func callAsFunction(_ name: String, _ values: [String: String] = [:]) -> String {
         text.value("verifyRuntime." + name, values)
+    }
+}
+
+nonisolated struct AppleRelayText: Sendable {
+    private let text: AppleSharedText
+    init(_ locale: Locale) { text = AppleSharedText(locale, catalog: AppleSharedText.relayPairing) }
+    func callAsFunction(_ name: String, _ values: [String: String] = [:]) -> String {
+        text.value("relay." + name, values)
     }
 }
