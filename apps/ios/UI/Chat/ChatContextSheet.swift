@@ -823,7 +823,7 @@ struct ChatContextSheet: View {
                 Text(suggestion.title).font(.caption.weight(.semibold)).foregroundColor(.primary)
                 Spacer()
                 if suggestion.estimatedSavingsTokens > 0 {
-                    Text("~\(suggestion.estimatedSavingsTokens) \(String(localized: "chat.context.tokens"))").font(.caption2).foregroundColor(.secondary)
+                    Text("~\(suggestion.estimatedSavingsTokens) \(String(localized: "chat.context.tokens"))").font(.caption).monospacedDigit().foregroundColor(.secondary)
                 }
             }
             if !suggestion.detail.isEmpty { Text(suggestion.detail).font(.caption).foregroundColor(.secondary) }
@@ -956,7 +956,7 @@ struct ChatContextSheet: View {
                 } header: {
                     HStack {
                         Text(String(localized: "chat.context.skills.instructions")); Spacer()
-                        Text("\(item.wrappedValue.content.count) \(String(localized: "chat.context.unit.characters"))").font(.caption2).foregroundStyle(.secondary)
+                        Text("\(item.wrappedValue.content.count) \(String(localized: "chat.context.unit.characters"))").font(.caption).monospacedDigit().foregroundStyle(.secondary)
                     }
                 }
                 Section {

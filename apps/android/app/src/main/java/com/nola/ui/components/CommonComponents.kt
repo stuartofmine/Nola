@@ -5,9 +5,13 @@ import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -41,6 +45,7 @@ import com.nola.R
 import com.nola.core.AgentCoreNative
 import com.nola.core.AgentPermissionInstruction
 import com.nola.core.normalizedPermissionInstruction
+import com.nola.ui.screen.chat.MessageCopyAction
 import com.nola.util.hostToolContainsSensitiveData
 import com.nola.util.httpToolUriOrNull
 import com.nola.util.redactHostToolText
@@ -250,12 +255,19 @@ fun ThinkingBlock(thinking: String, finished: Boolean, modifier: Modifier = Modi
                         trackColor = MaterialTheme.colorScheme.primary.copy(alpha = pulseAlpha))
                 }
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    text = stringResource(if (finished) R.string.thinking_process else R.string.chat_thinking),
-                    style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
-                    color = if (finished) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f) else MaterialTheme.colorScheme.onSurface,
+                AnimatedContent(
+                    targetState = finished,
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(150)) },
+                    label = "thinking-header-title",
                     modifier = Modifier.weight(1f),
-                )
+                ) { isDone ->
+                    Text(
+                        text = stringResource(if (isDone) R.string.thinking_process else R.string.chat_thinking),
+                        style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
+                        color = if (isDone) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f) else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Icon(Icons.Filled.ExpandMore, null, Modifier.size(18.dp).graphicsLayer { rotationZ = disclosureRotation },
                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -433,14 +445,32 @@ internal fun ToolPayloadPanel(output: String, input: String, failed: Boolean, on
     val labels = listOf(stringResource(R.string.chat_host_tool_result), stringResource(R.string.chat_host_tool_parameters))
     val ink = MaterialTheme.colorScheme.onSurface
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ink.copy(alpha = 0.045f)).padding(horizontal = 12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            labels.forEachIndexed { index, label ->
-                val isInput = index == 1
-                if ((if (isInput) input else output).isBlank()) return@forEachIndexed
-                val active = isInput == showInput
-                val toggle = if (input.isBlank() || output.isBlank()) Modifier else Modifier.selectable(active, role = Role.Tab) { inputSelected = isInput }
-                Box(toggle.heightIn(min = 48.dp).drawBehind { if (active) drawRect(ink, Offset(0f, size.height - 2.dp.toPx())) }, contentAlignment = Alignment.Center) {
-                    Text(label, style = MaterialTheme.typography.labelMedium, color = if (active) ink else MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                labels.forEachIndexed { index, label ->
+                    val isInput = index == 1
+                    if ((if (isInput) input else output).isBlank()) return@forEachIndexed
+                    val active = isInput == showInput
+                    val toggle = if (input.isBlank() || output.isBlank()) Modifier else Modifier.selectable(active, role = Role.Tab) { inputSelected = isInput }
+                    Box(toggle.heightIn(min = 48.dp).drawBehind { if (active) drawRect(ink, Offset(0f, size.height - 2.dp.toPx())) }, contentAlignment = Alignment.Center) {
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = if (active) ink else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            if (content.isNotBlank()) {
+                MessageCopyAction(content, compact = true)
+            }
+            if (onRead != null && content.length > 2000) {
+                IconButton(
+                    onClick = { onRead(showInput, labels[if (showInput) 1 else 0], content) },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.OpenInFull,
+                        contentDescription = stringResource(R.string.canonical_reader_open),
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -454,9 +484,6 @@ internal fun ToolPayloadPanel(output: String, input: String, failed: Boolean, on
                     color = if (failed && !showInput) MaterialTheme.colorScheme.error else ink,
                 )
             }
-        }
-        if (onRead != null && content.length > 2000) {
-            TextButton(onClick = { onRead(showInput, labels[if (showInput) 1 else 0], content) }) { Text(stringResource(R.string.canonical_reader_open)) }
         }
     }
 }
@@ -688,14 +715,7 @@ fun PermissionDialog(
                                 Text(previewText, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurface)
                             }
                         }
-                        IconButton(onClick = {
-                            context.getSystemService(ClipboardManager::class.java)?.let {
-                                it.setPrimaryClip(ClipData.newPlainText(displayName, previewText))
-                                Toast.makeText(context, context.getString(R.string.permission_preview_copied), Toast.LENGTH_SHORT).show()
-                            }
-                        }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Filled.ContentCopy, stringResource(R.string.chat_message_action_copy), Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        MessageCopyAction(previewText, compact = true)
                     }
                 }
             }

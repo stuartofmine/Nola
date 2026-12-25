@@ -91,27 +91,95 @@ struct AppleToolPayload<Output: View, Input: View>: View {
     let inputTitle: String
     let hasOutput: Bool
     let hasInput: Bool
+    var outputCopyText: String? = nil
+    var inputCopyText: String? = nil
+    var onExpandOutput: (() -> Void)? = nil
+    var onExpandInput: (() -> Void)? = nil
+    var outputExpandIdentifier: String? = nil
+    var inputExpandIdentifier: String? = nil
     @ViewBuilder var output: () -> Output
     @ViewBuilder var input: () -> Input
     @State private var selectedInput = false
+    @State private var copied = false
     @Environment(\.colorScheme) private var scheme
+
+    private var showingInput: Bool { hasInput && (selectedInput || !hasOutput) }
+    private var activeCopyText: String? {
+        let candidate = showingInput ? inputCopyText : outputCopyText
+        guard let candidate, !candidate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return candidate
+    }
+    private var activeExpandAction: (() -> Void)? { showingInput ? onExpandInput : onExpandOutput }
+    private var activeExpandIdentifier: String? { showingInput ? inputExpandIdentifier : outputExpandIdentifier }
 
     var body: some View {
         if hasInput || hasOutput {
             VStack(alignment: .leading, spacing: 0) {
-                if hasInput && hasOutput {
-                    HStack(spacing: 18) {
-                        selector(outputTitle, input: false)
-                        selector(inputTitle, input: true)
+                HStack(spacing: 12) {
+                    if hasInput && hasOutput {
+                        HStack(spacing: 18) {
+                            selector(outputTitle, input: false)
+                            selector(inputTitle, input: true)
+                        }
+                    } else {
+                        Text(verbatim: hasOutput ? outputTitle : inputTitle)
+                            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            .padding(.vertical, 8)
                     }
-                } else {
-                    Text(verbatim: hasOutput ? outputTitle : inputTitle)
-                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                        .padding(.vertical, 8)
+                    Spacer(minLength: 8)
+                    if activeCopyText != nil || activeExpandAction != nil {
+                        HStack(spacing: 4) {
+                            if let text = activeCopyText {
+                                let copyLabel = copied
+                                    ? NSLocalizedString("common.copied", value: "Copied", comment: "Copied")
+                                    : NSLocalizedString("common.copy", value: "Copy", comment: "Copy")
+                                Button {
+                                    copyToClipboard(text)
+                                    copied = true
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                                } label: {
+                                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(copied ? Color.green : Color.secondary)
+                                        #if os(iOS)
+                                        .frame(width: 36, height: 36)
+                                        #else
+                                        .frame(width: 24, height: 24)
+                                        #endif
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(copyLabel)
+                                #if os(macOS)
+                                .help(copyLabel)
+                                #endif
+                            }
+                            if let expand = activeExpandAction {
+                                let expandLabel = NSLocalizedString("chat.tool_reader.open", value: "Expand", comment: "Open text reader")
+                                Button(action: expand) {
+                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                        #if os(iOS)
+                                        .frame(width: 36, height: 36)
+                                        #else
+                                        .frame(width: 24, height: 24)
+                                        #endif
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(expandLabel)
+                                .accessibilityIdentifier(activeExpandIdentifier ?? "")
+                                #if os(macOS)
+                                .help(expandLabel)
+                                #endif
+                            }
+                        }
+                    }
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
-                    if hasInput && (selectedInput || !hasOutput) { input() } else { output() }
+                    if showingInput { input() } else { output() }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 8)
@@ -120,6 +188,15 @@ struct AppleToolPayload<Output: View, Input: View>: View {
             .background(Color.primary.opacity(scheme == .dark ? 0.065 : 0.035),
                         in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
+    }
+
+    private func copyToClipboard(_ text: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #elseif os(iOS)
+        UIPasteboard.general.string = text
+        #endif
     }
 
     private func selector(_ title: String, input: Bool) -> some View {

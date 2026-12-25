@@ -1066,9 +1066,15 @@
                                     type="button"
                                     class="secondary copy-pill"
                                     data-copied={copiedInstallId === item.id || undefined}
+                                    aria-label={t($locale, copiedInstallId === item.id ? 'shell.login.copied' : 'shell.markdown.copy')}
+                                    title={t($locale, copiedInstallId === item.id ? 'shell.login.copied' : 'shell.markdown.copy')}
                                     onclick={() => void copyInstallCommand(item.id, primaryInstall.command)}
                                 >
-                                    {t($locale, copiedInstallId === item.id ? 'shell.login.copied' : 'shell.markdown.copy')}
+                                    {#if copiedInstallId === item.id}
+                                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.25 8.5 6.5 11.75 12.75 4.75"/></svg>
+                                    {:else}
+                                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.6"/><path d="M10.5 5.5V4.1A1.6 1.6 0 0 0 8.9 2.5H4.1A1.6 1.6 0 0 0 2.5 4.1v4.8a1.6 1.6 0 0 0 1.6 1.6h1.4"/></svg>
+                                    {/if}
                                 </button>
                             </div>
                         {/if}
@@ -1211,7 +1217,7 @@
     #panel-api :global(.integrations details > summary) { padding: 12px 0; min-height: 44px; font-size: 0.9rem; font-weight: 550; color: var(--content); }
     #panel-api :global(.integrations details > summary::after) { transition: transform 180ms var(--motion-spring), color var(--motion-fast) ease; }
     #panel-api :global(.integrations details[open] > summary::after) { transform: rotate(90deg); }
-    .installed-section { display: grid; gap: 12px; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+    .installed-section { display: grid; gap: 12px; margin-bottom: 20px; }
     .active-downloads-strip { display: grid; gap: 10px; margin-bottom: 18px; }
     .downloads-list, .models { display: grid; gap: 10px; }
     .models { gap: 12px; }
@@ -1222,7 +1228,7 @@
     .download-task-title strong { font-size: .9375rem; }
     .download-task-actions { display: flex; align-items: center; gap: 8px; }
     .download-task-card progress { width: 100%; height: 6px; }
-    .section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+    .section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
     .section-heading h2 { font-size: 13px; font-weight: 600; letter-spacing: 0.01em; color: var(--muted); margin: 0; }
     .model-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .model-title h3 { font-size: .9375rem; font-weight: 600; margin: 0; }
@@ -1259,7 +1265,7 @@
     .external-agent-identity { display: grid; gap: 3px; min-width: 0; flex: 1; }
     .external-agent-title-row { display: flex; align-items: baseline; flex-wrap: nowrap; gap: 6px; min-width: 0; }
     .external-agent-identity strong { font-size: .96875rem; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-    .external-agent-identity .version-pill { flex: none; white-space: nowrap; font-size: .72rem; font-family: var(--font-mono, ui-monospace, monospace); color: var(--muted); padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--border) 45%, transparent); }
+    .external-agent-identity .version-pill { flex: none; white-space: nowrap; font-size: .72rem; font-family: var(--font-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; color: var(--muted); padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--border) 45%, transparent); }
     .external-agent-identity > span, .external-agent-install code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .external-agent-identity > span { font-size: .8125rem; }
     .agent-status-pill { display: inline-flex; align-items: center; gap: 6px; flex: none; }
@@ -1273,7 +1279,7 @@
     .external-agent-usage-bar > span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--quota-fill, var(--agent-tone, #0d9488)), color-mix(in srgb, var(--quota-fill, var(--agent-tone, #0d9488)) 76%, white)); transition: width 680ms cubic-bezier(0.22, 1, 0.36, 1); }
     .external-agent-install { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box; padding: 7px 10px; border-radius: 10px; border: 1px dashed var(--border); background: color-mix(in srgb, var(--border) 28%, transparent); }
     .external-agent-install code { flex: 1; min-width: 0; max-width: 100%; font-size: .75rem; }
-    .copy-pill { flex: none; min-height: 26px; padding: 2px 10px; border-radius: 8px; font-size: .75rem; transition: background-color 180ms ease, color 180ms ease, transform 140ms ease; }
+    .copy-pill { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; border-radius: 8px; transition: background-color 180ms ease, color 180ms ease, transform 140ms ease; }
     .copy-pill[data-copied] { background: color-mix(in srgb, var(--attr-external-accent, var(--success)) 15%, transparent); color: var(--attr-external-accent, var(--success)); border-color: color-mix(in srgb, var(--attr-external-accent, var(--success)) 35%, transparent); }
     .external-agent-footer { margin-top: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
     .external-agent-meta-pills { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 100%; min-width: 0; }
@@ -1327,5 +1333,5 @@
     @keyframes livePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.82); } }
     @media (max-width: 900px) { .model-row { grid-template-columns: minmax(0, 1fr); } .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; } }
     @media (max-width: 760px) { .models-header { padding: 14px 18px 18px; gap: 12px; } .models-header h1 { font-size: 1.5rem; } .models-content { padding: 0 18px 32px; } .models-header-actions { width: 100%; } .default-model-picker { flex: 1 1 246px; padding-inline: 10px; } .default-model-picker select { flex: 1; max-width: none; min-height: 44px; } .tabs button { padding-inline: 10px; } .model-row { padding-block: 20px; } dialog { padding: 20px 16px; } }
-    @media (pointer: coarse), (max-width: 760px) { .default-model-picker select, .copy-pill, .models-toggle-btn { min-height: 44px; } }
+    @media (pointer: coarse), (max-width: 760px) { .default-model-picker select, .models-toggle-btn { min-height: 44px; } .copy-pill { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
 </style>

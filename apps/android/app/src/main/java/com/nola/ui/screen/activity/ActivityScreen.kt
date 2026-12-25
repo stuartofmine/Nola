@@ -42,6 +42,7 @@ import com.nola.domain.model.ConversationTitlePresentationPolicy
 import com.nola.ui.components.MarkdownRenderer
 import com.nola.ui.components.NolaBadge
 import com.nola.ui.components.NolaColors
+import com.nola.ui.components.tabular
 import com.nola.ui.components.NolaDisclosureBar
 import com.nola.ui.components.NolaEmptyState
 import com.nola.ui.components.NolaListTab
@@ -209,8 +210,15 @@ internal fun ActivityScreen(
                     )
                 }
                 items(visibleRunning, key = { "run_${it.run_id}" }, contentType = { "running_card" }) { entry ->
+                    val liveNowMs by produceState(initialValue = System.currentTimeMillis(), key1 = entry.run_id) {
+                        while (true) {
+                            kotlinx.coroutines.delay(1000L)
+                            value = System.currentTimeMillis()
+                        }
+                    }
                     ActivityRunningCard(
                         entry = entry,
+                        nowMs = liveNowMs,
                         fallbackTitle = fallbackTitle,
                         onClick = {
                             if (entry.conversation_id.isNotBlank()) onOpenConversation(entry.conversation_id)
@@ -418,8 +426,8 @@ private fun activityRelativeTime(timestampMs: Long): String = DateUtils.getRelat
     DateUtils.FORMAT_ABBREV_RELATIVE,
 ).toString()
 
-private fun formatElapsedDuration(startedAtMs: Long): String {
-    val elapsedSec = ((System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L) / 1000L)
+private fun formatElapsedDuration(startedAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+    val elapsedSec = ((nowMs - startedAtMs).coerceAtLeast(0L) / 1000L)
     val mins = elapsedSec / 60L
     val secs = elapsedSec % 60L
     return if (mins >= 60L) {
@@ -537,7 +545,7 @@ private fun ActivityGlassCard(
             )
             Text(
                 text = activityRelativeTime(entry.created_at_ms),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -573,7 +581,7 @@ private fun ActivityGlassCard(
                 entry.count?.takeIf { it > 1 }?.let { cnt ->
                     Text(
                         text = "×$cnt",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.tabular,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
                             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), CircleShape)
@@ -668,6 +676,7 @@ private fun ActivityGlassCard(
 @Composable
 private fun ActivityRunningCard(
     entry: ActivityEntry,
+    nowMs: Long = System.currentTimeMillis(),
     fallbackTitle: String,
     onClick: () -> Unit,
 ) {
@@ -719,9 +728,8 @@ private fun ActivityRunningCard(
                 )
             }
             Text(
-                text = formatElapsedDuration(entry.created_at_ms),
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontFeatureSettings = "tnum",
+                text = formatElapsedDuration(entry.created_at_ms, nowMs),
+                style = MaterialTheme.typography.labelMedium.tabular.copy(
                     fontWeight = FontWeight.Medium,
                 ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

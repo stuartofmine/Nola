@@ -889,7 +889,7 @@ struct MacComposerView: View {
                             .frame(width: 30, height: 30)
                             .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
-                    Text(attachment.name).font(.system(size: 11.5, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                    Text(attachment.name).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.primary).lineLimit(1).truncationMode(.middle)
                     attachmentStatus(attachment)
                 }
                 .contentShape(Rectangle())

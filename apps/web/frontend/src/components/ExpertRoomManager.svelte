@@ -325,12 +325,12 @@
     .expert-room-dialog { box-sizing: border-box; width: min(860px, calc(100vw - 32px)); max-height: min(86dvh, 780px); padding: 20px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--dialog-bg, var(--surface)); color: var(--content); box-shadow: var(--dialog-shadow); overflow: hidden; }
     .expert-room-dialog[open] { display: flex; flex-direction: column; gap: 12px; }
     .expert-room-dialog::backdrop { background: var(--dialog-scrim); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
-    .mgr-standalone { width: 100%; min-width: 0; container-type: inline-size; margin: 0 auto; padding: 0; display: flex; flex-direction: column; gap: 14px; }
-    .mgr-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+    .mgr-standalone { box-sizing: border-box; width: 100%; max-width: 1180px; min-width: 0; container-type: inline-size; margin: 0 auto; padding: clamp(16px, 2vw, 24px); display: flex; flex-direction: column; gap: 14px; }
+    .mgr-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 4px; }
     .mgr-title-group { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; } .mgr-title-line { display: flex; align-items: center; gap: 8px; } .mgr-title-group h2 { margin: 0; font-size: 16px; }
     .mgr-subtitle { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); }
     .mgr-standalone .mgr-title-group h2 { font-size: var(--text-title); line-height: 1.25; letter-spacing: -0.02em; }
-    .mgr-count-badge { padding: 2px 10px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--canvas); color: var(--muted); font-size: 12px; font-weight: 500; }
+    .mgr-count-badge { padding: 2px 10px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--canvas); color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
     .mgr-header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
     .icon-close-btn { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); cursor: pointer; }
     .icon-close-btn:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
@@ -356,8 +356,8 @@
     .form-preview-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
     .form-preview-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 14px; }
     .dirty-indicator { display: inline-flex; align-items: center; gap: 5px; margin-inline-start: auto; font-size: 11.5px; color: var(--muted); }
-    .dirty-dot { width: 6px; height: 6px; border-radius: 999px; background: #e59326; }
-    .member-chip, .attached-pill { padding: 2px 8px; border-radius: 999px; font-size: 11px; } .member-chip { border: 1px solid var(--chip-accent, var(--border)); }
+    .dirty-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--warning); }
+    .member-chip, .attached-pill { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-variant-numeric: tabular-nums; } .member-chip { border: 1px solid var(--chip-accent, var(--border)); }
     .attached-pill { background: var(--accent-subtle); color: var(--content); font-weight: 600; }
     .compact-btn { min-height: 30px; min-width: 0; padding: 4px 12px; font-size: 12px; border-radius: 999px; }
     .mgr-notice, .mgr-error { margin: 0; padding: 10px 12px; border-radius: 14px; font-size: 12px; }
@@ -372,7 +372,7 @@
     .starter-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; } .starter-copy strong { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .starter-copy small { font-size: 11px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .mgr-search { width: 100%; margin-bottom: 8px; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--surface); color: var(--content); font-size: 12px; }
-    .tool-suite-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; } .link-btn { background: none; border: none; padding: 0; font-size: 11px; color: var(--accent); cursor: pointer; }
+    .tool-suite-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; } .link-btn { background: none; border: none; padding: 0; font-size: 11px; color: var(--accent); cursor: pointer; }
     .tool-chip { display: inline-flex; align-items: center; gap: 5px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--choice-border); background: var(--choice-bg); color: var(--content); font-size: 11.5px; cursor: pointer; }
     .chip-check-icon { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
     .tool-chip:hover:not(:disabled) { background: var(--choice-hover-bg); border-color: var(--choice-hover-border); }
@@ -383,7 +383,7 @@
     .advanced { border: 1px solid var(--glass-rim); border-radius: 14px; background: var(--canvas); overflow: hidden; }
     .advanced summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; cursor: pointer; font-size: 12.5px; font-weight: 600; padding: 10px 14px; user-select: none; }
     .advanced-meta { font-size: 11.5px; font-weight: 450; color: var(--muted); }
-    .advanced-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 14px 14px; border-top: 1px solid var(--border); }
+    .advanced-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 14px 14px; }
     .mgr-standalone .starter-rail { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 218px), 1fr)); gap: 10px; overflow: visible; }
     .mgr-standalone .starter-card { min-width: 0; border-radius: 14px; gap: 10px; } .mgr-standalone .starter-copy strong { font-size: 14px; white-space: normal; overflow-wrap: anywhere; } .mgr-standalone .starter-copy small { font-size: 13px; line-height: 1.5; }
     @container (max-width: 680px) { .mgr-grid { grid-template-columns: minmax(0, 1fr); overflow: visible; } .field { font-size: 14px; } }

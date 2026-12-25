@@ -839,7 +839,7 @@ private struct MacAutomationFilterBar: View {
                     Label(autoText("Running"), systemImage: "waveform.path").foregroundStyle(.orange)
                 }
             }
-            .font(.system(size: 9.5, weight: .medium)).foregroundStyle(.secondary).padding(.horizontal, 2)
+            .font(.system(size: 11.5, weight: .medium)).monospacedDigit().foregroundStyle(.secondary).padding(.horizontal, 2)
         }
     }
 

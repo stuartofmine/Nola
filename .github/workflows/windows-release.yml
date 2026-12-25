@@ -83,7 +83,11 @@ jobs:
 
           "installer=$setupDest" >> $env:GITHUB_OUTPUT
           Get-Item -LiteralPath $setupDest | ForEach-Object {
-            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            try {
+              $fs = [System.IO.File]::OpenRead($_.FullName)
+              try { $hash = ([System.BitConverter]::ToString($sha.ComputeHash($fs)) -replace '-', '').ToLowerInvariant() } finally { $fs.Dispose() }
+            } finally { $sha.Dispose() }
             Write-Host "$($_.Name)  size=$($_.Length)  sha256=$hash"
           }
 

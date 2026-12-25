@@ -164,13 +164,13 @@
         {@const isTail = blockIndex >= stableCount}
         {@const blockLive = live && streaming && isTail}
         {@const inlineLive = (live || settling) && isTail}
-        {#if node.kind === 'paragraph'}<p data-script={proseScript(node.children)}>{@render inlines(node.children, inlineLive)}</p>
-        {:else if node.kind === 'heading'}<svelte:element this={`h${Math.min(6, Math.max(1, node.depth))}`} data-script={proseScript(node.children)}>{@render inlines(node.children, inlineLive)}</svelte:element>
+        {#if node.kind === 'paragraph'}<p data-script={proseScript(node.children)} data-live={inlineLive ? '' : undefined}>{@render inlines(node.children, inlineLive)}</p>
+        {:else if node.kind === 'heading'}<svelte:element this={`h${Math.min(6, Math.max(1, node.depth))}`} data-script={proseScript(node.children)} data-live={inlineLive ? '' : undefined}>{@render inlines(node.children, inlineLive)}</svelte:element>
         {:else if node.kind === 'hr'}<hr />
         {:else if node.kind === 'quote'}<blockquote>{@render renderBlocks(node.children, inlineLive, `${bKey}.q`, inlineLive ? 0 : node.children.length)}</blockquote>
         {:else if node.kind === 'code'}
-            {#if node.language?.toLowerCase() === 'mermaid' && !blockLive}{#if MermaidDiagramView}<MermaidDiagramView source={node.text} />{/if}
-            {:else if node.language?.toLowerCase() === 'svg' && !blockLive}{#if SvgDiagramView}<SvgDiagramView source={node.text} />{/if}
+            {#if node.language?.toLowerCase() === 'mermaid' && !blockLive && MermaidDiagramView}<MermaidDiagramView source={node.text} />
+            {:else if node.language?.toLowerCase() === 'svg' && !blockLive && SvgDiagramView}<SvgDiagramView source={node.text} />
             {:else}
             {@const key = codeBlockKey(node, scope, blockIndex)}
             {@const wrapped = wrapOverrides[key] ?? false}
@@ -188,7 +188,7 @@
             {/if}
         {:else if node.kind === 'math'}<div class="math-block" role="math" aria-label={node.text}>{@html renderMathExpression(node.text)}</div>
         {:else if node.kind === 'list'}
-            <svelte:element this={node.ordered ? 'ol' : 'ul'} start={node.ordered ? node.start : undefined}>
+            <svelte:element this={node.ordered ? 'ol' : 'ul'} start={node.ordered ? node.start : undefined} data-live={inlineLive ? '' : undefined}>
                 {#each node.items as item, itemIndex}<li class:task={item.checked !== undefined}>{#if item.checked !== undefined}<input type="checkbox" checked={item.checked} disabled aria-label={t($locale, item.checked ? 'shell.markdown.completed' : 'shell.markdown.incomplete')} />{/if}<div>{@render renderBlocks(item.children, inlineLive, `${bKey}.l${itemIndex}`, inlineLive ? 0 : item.children.length)}</div></li>{/each}
             </svelte:element>
         {:else if node.kind === 'table'}
@@ -248,8 +248,10 @@
     .markdown.prose:lang(ja) > :global(:is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6)) { max-width: min(100%, 42ic); }
     .markdown > :global(:first-child), blockquote > :global(:first-child), .markdown :global(li > div > p:first-child) { margin-top: 0; }
     .markdown > :global(:last-child), blockquote > :global(:last-child), .markdown :global(li > div > p:last-child) { margin-bottom: 0; }
-    .markdown :global(p) { margin: 14px 0; text-wrap: pretty; }
-    .markdown :global(h1), .markdown :global(h2), .markdown :global(h3), .markdown :global(h4), .markdown :global(h5), .markdown :global(h6) { font-weight: 650; text-wrap: balance; margin: 1.45em 0 .4em; }
+    .markdown :global(p) { margin: 14px 0; }
+    .markdown :global(p:not([data-live])) { text-wrap: pretty; }
+    .markdown :global(h1), .markdown :global(h2), .markdown :global(h3), .markdown :global(h4), .markdown :global(h5), .markdown :global(h6) { font-weight: 650; margin: 1.45em 0 .4em; }
+    .markdown :global(:is(h1, h2, h3, h4, h5, h6):not([data-live])) { text-wrap: balance; }
     .markdown :global(h1) { font-size: 1.48em; line-height: 1.22; letter-spacing: -0.024em; }
     .markdown :global(h2) { font-size: 1.26em; line-height: 1.28; letter-spacing: -0.018em; }
     .markdown :global(h3) { font-size: 1.12em; line-height: 1.34; letter-spacing: -0.012em; }
@@ -258,7 +260,8 @@
     .markdown :global(a:hover), .markdown :global(a:focus-visible) { text-decoration-color: color-mix(in srgb, currentColor 82%, transparent); background-color: color-mix(in srgb, currentColor 8%, transparent); }
     .markdown :global(a.markdown-image-link) { display: inline-block; max-width: 100%; text-decoration: none; }
     .markdown :global(img.markdown-image) { display: block; max-width: 100%; max-height: 480px; width: auto; height: auto; border-radius: 10px; border: 1px solid var(--border); margin: 6px 0; object-fit: contain; }
-    .markdown :global(ul), .markdown :global(ol) { padding-inline-start: 1.65em; margin: .65em 0; } .markdown :global(li) { margin: .3em 0; padding-inline-start: .15em; text-wrap: pretty; }
+    .markdown :global(ul), .markdown :global(ol) { padding-inline-start: 1.65em; margin: .65em 0; } .markdown :global(li) { margin: .3em 0; padding-inline-start: .15em; }
+    .markdown :global(:is(ul, ol):not([data-live]) li) { text-wrap: pretty; }
     li.task { list-style: none; display: flex; align-items: baseline; gap: .55em; } .task input { width: auto; margin: 0; }
     blockquote { position: relative; margin: 14px 0; padding: 10px 14px 10px 17px; border-radius: 8px; border: none; background: color-mix(in srgb, var(--content) 3%, transparent); color: var(--muted); }
     blockquote::before { content: ''; position: absolute; left: 4px; top: 6px; bottom: 6px; width: 3px; border-radius: 999px; background: color-mix(in srgb, var(--info) 78%, transparent); }

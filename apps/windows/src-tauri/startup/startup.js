@@ -37,9 +37,9 @@ async function update() {
     }
     if (!state) return;
     if (state.theme === "dark" || state.theme === "light") {
-        document.documentElement.dataset.theme = state.theme;
+        document.documentElement.dataset.appearance = state.theme;
     } else {
-        document.documentElement.dataset.theme = "auto";
+        document.documentElement.dataset.appearance = "auto";
     }
     if (state.page) {
         // Both templates come from compiled localization resources. Runtime errors are plain text.

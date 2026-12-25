@@ -596,17 +596,20 @@ private struct MacExternalAgentCardView: View {
                 HStack(spacing: 8) {
                     Text(verbatim: installCommand).font(.system(.caption, design: .monospaced)).foregroundStyle(primaryInk)
                         .lineLimit(2).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    let copyInstallLabel = copiedInstallCommand ? copiedLabel : copyLabel
                     Button {
                         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(installCommand, forType: .string); copiedInstallCommand = true
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: copiedInstallCommand ? "checkmark" : "doc.on.doc").font(.caption2.weight(.semibold))
-                            Text(verbatim: copiedInstallCommand ? copiedLabel : copyLabel).font(.caption.weight(.medium))
-                        }
-                        .foregroundStyle(copiedInstallCommand ? .green : primaryInk).padding(.horizontal, 9).padding(.vertical, 4)
-                        .background(Color.primary.opacity(0.08), in: Capsule()).contentShape(Capsule())
+                        Image(systemName: copiedInstallCommand ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(copiedInstallCommand ? .green : primaryInk)
+                            .frame(width: 26, height: 26)
+                            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
-                    .buttonStyle(.plain).fixedSize(horizontal: true, vertical: false)
+                    .buttonStyle(.plain)
+                    .help(copyInstallLabel)
+                    .accessibilityLabel(copyInstallLabel)
                     .task(id: copiedInstallCommand) {
                         guard copiedInstallCommand else { return }
                         try? await Task.sleep(for: .seconds(1.8)); copiedInstallCommand = false

@@ -102,8 +102,11 @@
                             class="file-preview-pill"
                             href={item.imageUrl}
                             download={item.title}
+                            aria-label={t($locale, 'chatResource.downloadFile')}
+                            title={t($locale, 'chatResource.downloadFile')}
                         >
-                            {t($locale, 'chatResource.downloadFile')}
+                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>
+                            <span class="sr-only">{t($locale, 'chatResource.downloadFile')}</span>
                         </a>
                     {:else if item.kind === 'pdf' && item.pdfUrl}
                         <a
@@ -111,23 +114,33 @@
                             href={item.pdfUrl}
                             target="_blank"
                             rel="noopener noreferrer"
+                            aria-label={t($locale, 'chatResource.openSeparate')}
+                            title={t($locale, 'chatResource.openSeparate')}
                         >
-                            {t($locale, 'chatResource.openSeparate')}
+                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3" /></svg>
+                            <span class="sr-only">{t($locale, 'chatResource.openSeparate')}</span>
                         </a>
                         <a
                             class="file-preview-pill"
                             href={item.pdfUrl}
                             download={item.title}
+                            aria-label={t($locale, 'chatResource.download')}
+                            title={t($locale, 'chatResource.download')}
                         >
-                            {t($locale, 'chatResource.download')}
+                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>
+                            <span class="sr-only">{t($locale, 'chatResource.download')}</span>
                         </a>
                     {:else if item.text || item.path}
                         <button
                             type="button"
                             class="file-preview-pill"
+                            class:copied
+                            aria-label={copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
+                            title={copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
                             onclick={() => void copyContent(item)}
                         >
-                            {copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
+                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copied ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copied}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                            <span class="sr-only">{copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}</span>
                         </button>
                     {/if}
                     <button
@@ -250,24 +263,38 @@
     }
 
     .file-preview-pill {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
+        display: inline-grid;
+        place-items: center;
+        width: 30px;
+        min-width: 30px;
         height: 30px;
-        padding: 0 12px;
+        padding: 0;
         border-radius: 999px;
-        border: 1px solid var(--border);
-        background: var(--surface);
+        border: 1px solid transparent;
+        background: transparent;
+        box-shadow: none;
         color: var(--content);
-        font-size: 0.78rem;
-        font-weight: 500;
         text-decoration: none;
         cursor: pointer;
-        transition: background-color 140ms ease, border-color 140ms ease;
+        transition: background-color 140ms ease, color 140ms ease;
     }
 
-    .file-preview-pill:hover {
+    .file-preview-pill:hover,
+    .file-preview-pill:focus-visible {
         background: var(--control-hover-bg);
+    }
+
+    .file-preview-pill.copied {
+        color: var(--success);
+    }
+
+    @media (pointer: coarse) {
+        .file-preview-pill,
+        .file-preview-close-btn {
+            width: 44px;
+            min-width: 44px;
+            height: 44px;
+        }
     }
 
     .file-preview-close-btn {

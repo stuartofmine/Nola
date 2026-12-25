@@ -274,7 +274,7 @@
 </div>
 {#if full}<dialog bind:this={dialog} use:ownDialog use:dialogBackdropDismiss={close} oncancel={e => { e.preventDefault(); close(); }} onclose={() => { detailController?.abort(); selected = null; }} aria-label={t($locale, 'activity.detail')}>
     <div class="detail">
-        <div class="detail-heading"><h2>{detail?.entry.title ? displayConversationTitle(detail.entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'activity.detail')}</h2><button type="button" onclick={close}>{t($locale, 'activity.close')}</button></div>
+        <div class="detail-heading"><h2>{detail?.entry.title ? displayConversationTitle(detail.entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'activity.detail')}</h2><button type="button" class="detail-close-btn" aria-label={t($locale, 'activity.close')} title={t($locale, 'activity.close')} onclick={close}><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
         {#if detailLoading}<p role="status">{t($locale, 'activity.loading_detail')}</p>{/if}
         {#if detailError}<p role="alert" class="error">{t($locale, detailError)}</p>{#if selected}<button type="button" onclick={() => { if (selected) void showDetail(selected); }}>{t($locale, 'activity.retry')}</button>{/if}{/if}
         {#if detail}
@@ -375,9 +375,11 @@
     .detail-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
     .detail-heading h2 { min-width: 0; margin: 0; overflow-wrap: anywhere; }
     .detail-heading > button { flex: none; white-space: nowrap; }
+    .detail-close-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; min-width: 32px; min-height: 32px; padding: 0; border-radius: 999px; border: 1px solid var(--control-border); background: transparent; color: var(--muted); cursor: pointer; transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
+    .detail-close-btn:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
     .explanation { white-space: pre-wrap; overflow-wrap: anywhere; }
     dialog { width: min(760px, calc(100vw - 24px)); }
-    @media (pointer: coarse), (max-width: 760px) { .act-pill-btn, .act-refresh { min-height: 44px; } }
+    @media (pointer: coarse), (max-width: 760px) { .act-pill-btn, .act-refresh { min-height: 44px; } .detail-close-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
     @media (max-width: 760px) {
         .act-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; -webkit-overflow-scrolling: touch; background: rgba(24, 24, 27, 0.05); border-color: rgba(24, 24, 27, 0.06); }
         .act-tabs::-webkit-scrollbar { display: none; }

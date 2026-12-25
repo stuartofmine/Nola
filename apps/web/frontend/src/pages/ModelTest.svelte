@@ -180,7 +180,7 @@
 <div class="model-test-page">
     <header class="page-header">
         <div class="header-title-group">
-            <a class="button back-btn" href={backHref} data-testid="model-test-back"><span aria-hidden="true">←</span><span>{t($locale, 'modelTest.back')}</span></a>
+            <a class="button back-btn" href={backHref} data-testid="model-test-back"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6" /></svg><span>{t($locale, 'modelTest.back')}</span></a>
             <div><h1>{t($locale, 'modelTest.title')}</h1><p class="muted">{t($locale, 'modelTest.subtitle')}</p></div>
         </div>
         <div class="actions">
@@ -233,7 +233,7 @@
                 <h3>{t($locale, 'modelTest.metrics')}</h3>
                 <p>{t($locale, 'modelTest.firstToken')} <strong>{firstTokenMs === null ? '—' : `${(firstTokenMs / 1000).toFixed(2)} s`}</strong></p>
                 <p>{t($locale, 'modelTest.totalTime')} <strong>{totalMs === null ? '—' : `${(totalMs / 1000).toFixed(2)} s`}</strong></p>
-                <p>{t($locale, 'modelTest.characters')} <strong>{[...output].length}</strong></p>
+                <p>{t($locale, 'modelTest.characters')} <strong>{Array.from(output).length}</strong></p>
                 <p>{t($locale, 'chatOverview.context')} <strong>{usedTokens !== null ? `${usedTokens.toLocaleString($locale)}${contextWindowTokens ? ` / ${contextWindowTokens.toLocaleString($locale)}` : ''}` : '—'}</strong></p>
                 {#if lastUsage}
                     <p class="sub-metric"><span>{t($locale, 'chatInspector.inputTokens')} / {t($locale, 'chatInspector.outputTokens')}</span><strong>{lastUsage.input_tokens.toLocaleString($locale)} / {lastUsage.output_tokens.toLocaleString($locale)}</strong></p>
@@ -246,7 +246,9 @@
             <header class="output-header">
                 <h2 id="{componentId}-output-title">{t($locale, 'modelTest.output')}</h2>
                 <div class="output-actions">
-                    <button type="button" onclick={() => void copyOutput()} disabled={!output}>{t($locale, copiedOutput ? 'modelTest.copied' : 'modelTest.copyOutput')}</button>
+                    <button type="button" class="output-icon-btn" class:copied={copiedOutput} aria-label={t($locale, copiedOutput ? 'modelTest.copied' : 'modelTest.copyOutput')} title={t($locale, copiedOutput ? 'modelTest.copied' : 'modelTest.copyOutput')} onclick={() => void copyOutput()} disabled={!output}>
+                        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedOutput ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copiedOutput}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                    </button>
                     <button type="button" onclick={clear} disabled={busy || (!output && !error)}>{t($locale, 'modelTest.clear')}</button>
                 </div>
             </header>
@@ -276,10 +278,15 @@
     .setup-run-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .inline-run-btn { min-height: 38px; padding-inline: 18px; } .shortcut-hint { margin: 0; font-size: 12px; }
     .metrics p { display: flex; justify-content: space-between; gap: 8px; margin: 6px 0; font-size: 13px; }
+    .metrics strong { font-variant-numeric: tabular-nums; }
     .metrics .sub-metric { font-size: 12px; color: var(--muted); } .metrics progress { width: 100%; height: 6px; }
     .output { display: flex; flex-direction: column; gap: 12px; align-items: stretch; } .output .rendered-output { min-width: 0; overflow-wrap: anywhere; }
     .output-header { display: flex; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--hairline); align-items: center; justify-content: space-between; gap: 8px; }
     .output-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .output-icon-btn { display: inline-grid; place-items: center; width: 32px; min-width: 32px; min-height: 32px; padding: 0; border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
+    .output-icon-btn:hover:not(:disabled), .output-icon-btn:focus-visible:not(:disabled) { color: var(--content); background: var(--composer-pill-hover-bg); }
+    .output-icon-btn.copied { color: var(--success); }
+    @media (pointer: coarse) { .output-icon-btn { width: 44px; min-width: 44px; min-height: 44px; } }
     @container model-test (max-width: 820px) {
         .compact-panes { display: flex; gap: 4px; padding-inline: 4px; }
         .setup textarea { height: clamp(104px, 15dvh, 150px); min-height: 96px; resize: vertical; }

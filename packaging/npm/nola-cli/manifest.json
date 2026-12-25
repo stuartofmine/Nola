@@ -1,29 +1,29 @@
 {
-  "version": "0.1.2",
+  "version": "0.1.7",
   "targets": {
     "cli-macos-aarch64": {
-      "filename": "Nola-cli-macos-aarch64-0.1.2.tar.gz",
-      "url": "https://github.com/stuartofmine/Nola/releases/download/v0.1.2/Nola-cli-macos-aarch64-0.1.2.tar.gz",
-      "sha256": "5206f0a45620113e90827eadc1e8fab15df43ca13c4855969b78cc623fd085d6",
-      "size": 49038914
+      "filename": "Nola-cli-macos-aarch64-0.1.7.tar.gz",
+      "url": "https://github.com/stuartofmine/Nola/releases/download/v0.1.7/Nola-cli-macos-aarch64-0.1.7.tar.gz",
+      "sha256": "2523a3620f0553a6a4bbf47dd587db2e0020ebbee87bb51f000c19ab5619c84b",
+      "size": 50090886
     },
     "cli-macos-x86_64": {
-      "filename": "Nola-cli-macos-x86_64-0.1.2.tar.gz",
-      "url": "https://github.com/stuartofmine/Nola/releases/download/v0.1.2/Nola-cli-macos-x86_64-0.1.2.tar.gz",
-      "sha256": "671198040a1d3c02205772179e58f745c7fdfe8e9e81b280b7a2670e884850d5",
-      "size": 51445705
+      "filename": "Nola-cli-macos-x86_64-0.1.7.tar.gz",
+      "url": "https://github.com/stuartofmine/Nola/releases/download/v0.1.7/Nola-cli-macos-x86_64-0.1.7.tar.gz",
+      "sha256": "9ba791ff470bdd5468a2bda5121ec47bff25e888c25f0c3a444023d8701a7346",
+      "size": 52647113
     },
     "cli-linux-aarch64": {
-      "filename": "Nola-cli-linux-aarch64-0.1.2.tar.gz",
-      "url": "https://github.com/stuartofmine/Nola/releases/download/v0.1.2/Nola-cli-linux-aarch64-0.1.2.tar.gz",
-      "sha256": "726dbae2c310e50b28e793ea73b5180089f2f644a26ccf8f53193d4e98edceb5",
-      "size": 49115717
+      "filename": "Nola-cli-linux-aarch64-0.1.7.tar.gz",
+      "url": "https://github.com/stuartofmine/Nola/releases/download/v0.1.7/Nola-cli-linux-aarch64-0.1.7.tar.gz",
+      "sha256": "08691138e2e3bc940f5c24426f9821f331355c12d3c9af8e69db1e8d0c7ca5a7",
+      "size": 50777169
     },
     "cli-linux-x86_64": {
-      "filename": "Nola-cli-linux-x86_64-0.1.2.tar.gz",
-      "url": "https://github.com/stuartofmine/Nola/releases/download/v0.1.2/Nola-cli-linux-x86_64-0.1.2.tar.gz",
-      "sha256": "0997bd733fd05af991843ec69e29a4a0cdbcbe8fbf284b0eb6396f8546ada5c8",
-      "size": 50626753
+      "filename": "Nola-cli-linux-x86_64-0.1.7.tar.gz",
+      "url": "https://github.com/stuartofmine/Nola/releases/download/v0.1.7/Nola-cli-linux-x86_64-0.1.7.tar.gz",
+      "sha256": "393ef437fd28bdaf738196d37bf81252290b7df991d2d52b90b2ded2dbdbf750",
+      "size": 52678143
     }
   }
 }

@@ -76,7 +76,7 @@ internal fun OnboardingContent(uiState: OnboardingUiState, onComplete: (openMode
         ) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 460.dp)
+                    .widthIn(max = 720.dp)
                     .fillMaxSize()
                     .padding(horizontal = 24.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),

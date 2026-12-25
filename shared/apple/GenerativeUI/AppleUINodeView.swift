@@ -56,7 +56,9 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
                     let secondary = ["subtitle", "caption"].contains(variant?.lowercased() ?? "")
                     let lineSpacing = textLineSpacing(variant)
                     if presentationOnly {
-                        appleUIMarkdownText(rawText).font(textFont(variant)).fontWeight(fontWeight).lineSpacing(lineSpacing).tint(Color("AccentColor"))
+                        appleUIMarkdownText(rawText).font(textFont(variant)).fontWeight(fontWeight).lineSpacing(lineSpacing)
+                            .foregroundStyle(secondary ? AnyShapeStyle(.secondary) : AnyShapeStyle(colorScheme == .dark ? Color.white : Color.primary))
+                            .tint(Color("AccentColor"))
                     } else if !isStreamingActive {
                         Text(appleUIMarkdownAttributed(rawText)).font(textFont(variant)).fontWeight(fontWeight).lineSpacing(lineSpacing)
                             .foregroundStyle(secondary ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))

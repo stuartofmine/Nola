@@ -353,7 +353,7 @@ struct AppleActivityView: View {
                         Text(entry.date, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     }
                     if !entry.displaySummary.isEmpty {
-                        Text(entry.displaySummary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                        Text(entry.displaySummary).font(.subheadline).foregroundStyle(.secondary).lineSpacing(3).lineLimit(2)
                             .multilineTextAlignment(.leading).padding(.leading, 15)
                     }
                     if entry.routingPillText != nil || entry.branch != nil || (entry.count ?? 1) > 1 {

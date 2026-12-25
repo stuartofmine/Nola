@@ -1333,17 +1333,20 @@ private struct MacGitDiffDetail: View {
             Spacer(minLength: 8)
             HStack(spacing: 5) {
                 Button { wrapLines.toggle() } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "text.word.spacing").font(.system(size: 11))
-                        Text(macWorkspaceReviewText("mac.workspace.diff.wrap", "Wrap")).font(.system(size: 11, weight: .medium))
-                    }
-                    .padding(.horizontal, 7).frame(height: 24)
-                    .background(wrapLines ? MacDesignColor.brand.opacity(0.14) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
-                    .foregroundStyle(wrapLines ? MacDesignColor.brand : .secondary)
+                    Image(systemName: "arrow.turn.down.left")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 24, height: 24)
+                        .background(wrapLines ? MacDesignColor.brand.opacity(0.14) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                        .foregroundStyle(wrapLines ? MacDesignColor.brand : .secondary)
                 }
-                .buttonStyle(.plain).help(macWorkspaceReviewText("mac.workspace.diff.wrap_help", "Toggle soft line wrapping"))
+                .buttonStyle(.plain)
+                .help(macWorkspaceReviewText("mac.workspace.diff.wrap_help", "Toggle soft line wrapping"))
+                .accessibilityLabel(macWorkspaceReviewText("mac.workspace.diff.wrap", "Wrap"))
 
                 if !rawDiff.isEmpty {
+                    let copyDiffLabel = copiedFullDiff
+                        ? macWorkspaceReviewText("mac.workspace.diff.copied", "Copied")
+                        : macWorkspaceReviewText("mac.workspace.diff.copy", "Copy Diff")
                     Button {
                         copyText(rawDiff); copiedFullDiff = true
                         Task { try? await Task.sleep(for: .seconds(1.5)); copiedFullDiff = false }
@@ -1353,7 +1356,9 @@ private struct MacGitDiffDetail: View {
                             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
                             .foregroundStyle(copiedFullDiff ? MacDesignColor.success : .secondary)
                     }
-                    .buttonStyle(.plain).help(macWorkspaceReviewText("mac.workspace.diff.copy", "Copy Diff"))
+                    .buttonStyle(.plain)
+                    .help(copyDiffLabel)
+                    .accessibilityLabel(copyDiffLabel)
                 }
 
                 Divider().frame(height: 15)
@@ -1431,12 +1436,19 @@ private struct MacDiffHunkHeaderBar: View {
             if !hunk.contextHeader.isEmpty { Text(hunk.contextHeader).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail) }
             Spacer(minLength: 8)
             if isHovering || isCopied {
+                let hunkCopyLabel = isCopied
+                    ? macWorkspaceReviewText("mac.workspace.diff.copied", "Copied")
+                    : macWorkspaceReviewText("mac.workspace.diff.copy_hunk", "Copy Hunk")
                 Button(action: onCopy) {
-                    HStack(spacing: 3) {
-                        Image(systemName: isCopied ? "checkmark" : "doc.on.doc").font(.system(size: 10))
-                        Text(isCopied ? macWorkspaceReviewText("mac.workspace.diff.copied", "Copied") : macWorkspaceReviewText("mac.workspace.diff.copy_hunk", "Copy Hunk")).font(.system(size: 10, weight: .medium))
-                    }.foregroundStyle(isCopied ? MacDesignColor.success : .secondary).padding(.horizontal, 6).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
-                }.buttonStyle(.plain)
+                    Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(isCopied ? MacDesignColor.success : .secondary)
+                        .frame(width: 22, height: 22)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help(hunkCopyLabel)
+                .accessibilityLabel(hunkCopyLabel)
             }
         }
         .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 26, alignment: .leading).background(MacDesignColor.info.opacity(0.08))

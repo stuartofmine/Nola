@@ -830,7 +830,7 @@
                                         {#each formTags as tag (tag)}
                                             <span class="bot-tag-pill">
                                                 #{tag}
-                                                <button type="button" class="bot-tag-remove" aria-label={t($locale, 'chatTextAttachment.remove', { name: tag })} onclick={() => removeTag(tag)}>×</button>
+                                                <button type="button" class="bot-tag-remove" aria-label={t($locale, 'chatTextAttachment.remove', { name: tag })} onclick={() => removeTag(tag)}><svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg></button>
                                             </span>
                                         {/each}
                                         <input
@@ -1050,17 +1050,17 @@
 
 <style>
     .bot-mgr { box-sizing: border-box; padding: clamp(12px, 2vw, 24px); max-width: 1380px; margin-inline: auto; container: bots / inline-size; display: flex; flex-direction: column; gap: 14px; width: 100%; min-width: 0; }
-    .bot-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+    .bot-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 4px; }
     .bot-title-group { display: grid; gap: 2px; }
     .bot-title-line { display: flex; align-items: center; gap: 8px; }
     .bot-title-group h2 { margin: 0; font-size: var(--text-title, 18px); letter-spacing: -0.02em; }
     .bot-subtitle { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); }
-    .bot-count-badge { padding: 2px 10px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--canvas); color: var(--muted); font-size: 12px; font-weight: 500; }
+    .bot-count-badge { padding: 2px 10px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--canvas); color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
     .bot-header-actions { display: flex; gap: 8px; }
     .bot-advanced { border: 1px solid var(--glass-rim); border-radius: 14px; background: var(--canvas); overflow: hidden; }
     .bot-advanced-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; font-size: 12.5px; font-weight: 600; color: var(--content); cursor: pointer; user-select: none; }
     .bot-advanced-meta { font-size: 11.5px; font-weight: 450; color: var(--muted); }
-    .bot-advanced-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 14px 14px; border-top: 1px solid var(--border); }
+    .bot-advanced-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 14px 14px; }
     .bot-enabled-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--content); cursor: pointer; padding-top: 2px; }
     .bot-notice, .bot-error { margin: 0; padding: 10px 14px; border-radius: 12px; font-size: 12.5px; }
     .bot-notice { border: 1px solid var(--glass-rim); background: var(--canvas); color: var(--content); }
@@ -1083,9 +1083,9 @@
     .bot-detail-title { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 180px; }
     .bot-detail-title h3 { overflow-wrap: anywhere; margin: 0; font-size: 16px; }
     .bot-ws-path { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .bot-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
-    .bot-tab { padding: 6px 12px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--canvas); color: var(--muted); font-size: 12px; font-weight: 550; cursor: pointer; }
-    .bot-tab.active { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); }
+    .bot-tabs { display: inline-flex; flex-wrap: wrap; align-self: flex-start; gap: 3px; padding: 3px; border-radius: 10px; background: var(--glass-track-bg); box-shadow: inset 0 0 0 1px var(--glass-track-border); }
+    .bot-tab { padding: 5px 12px; border-radius: 7px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 12px; font-weight: 550; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
+    .bot-tab.active { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
     .bot-form { display: flex; flex-direction: column; gap: 12px; }
     .bot-form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
     .bot-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
@@ -1111,18 +1111,18 @@
     .bot-doc-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
     .bot-doc-hint { font-size: 12px; color: var(--muted); }
     .bot-doc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .bot-dirty-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, #e59326 16%, transparent); color: #e59326; font-weight: 600; }
+    .bot-dirty-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); font-weight: 600; }
     .bot-md-area { width: 100%; min-height: 320px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--input-border); background: var(--input-bg); color: var(--content); font-family: var(--font-mono, ui-monospace, monospace); font-size: 12.5px; line-height: 1.55; resize: vertical; box-sizing: border-box; }
     .bot-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 28px 16px; border: 1px dashed var(--glass-rim); border-radius: 14px; text-align: center; }
     .bot-search { width: 100%; padding: 7px 12px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--surface); color: var(--content); font-size: 12px; box-sizing: border-box; }
     .bot-detail-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .bot-scope-badge { padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600; background: var(--canvas); color: var(--muted); border: 1px solid var(--border); }
-    .bot-scope-badge.mobile { background: color-mix(in srgb, #2e8b57 16%, transparent); color: #2e8b57; border-color: color-mix(in srgb, #2e8b57 35%, transparent); }
-    .bot-meta-pill { padding: 2px 8px; border-radius: 999px; font-size: 10.5px; color: var(--muted); background: var(--canvas); border: 1px solid var(--border); }
-    .tab-dirty-dot { display: inline-block; width: 6px; height: 6px; border-radius: 999px; background: #e59326; margin-inline-start: 5px; vertical-align: middle; }
+    .bot-scope-badge.mobile { background: color-mix(in srgb, var(--success) 15%, transparent); color: var(--success); border-color: color-mix(in srgb, var(--success) 34%, transparent); }
+    .bot-meta-pill { padding: 2px 8px; border-radius: 999px; font-size: 10.5px; color: var(--muted); background: var(--canvas); border: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+    .tab-dirty-dot { display: inline-block; width: 6px; height: 6px; border-radius: 999px; background: var(--warning); margin-inline-start: 5px; vertical-align: middle; }
     .bot-doc-stats { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-    .bot-recent-chats { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
-    .bot-recent-chats h4 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+    .bot-recent-chats { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--hairline); }
+    .bot-recent-chats h4 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--muted); text-wrap: balance; }
     .bot-recent-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 6px; }
     .bot-recent-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--glass-rim); background: var(--canvas); color: var(--content); font-size: 12px; text-align: left; cursor: pointer; }
     .bot-recent-item:hover { border-color: var(--primary); }
@@ -1131,12 +1131,13 @@
     .bot-filter-pill { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--canvas); color: var(--muted); font-size: 11px; cursor: pointer; }
     .bot-filter-pill.active { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); font-weight: 600; }
     .bot-item-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-    .bot-mobile-badge { padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 600; background: color-mix(in srgb, #2e8b57 16%, transparent); color: #2e8b57; flex: none; }
+    .bot-mobile-badge { padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 600; background: color-mix(in srgb, var(--success) 15%, transparent); color: var(--success); flex: none; }
     .bot-item-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
     .bot-tag-chip { font-size: 10px; color: var(--muted); background: var(--canvas); padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); }
     .bot-tags-editor { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-radius: var(--radius-control, 10px); border: 1px solid var(--input-border); background: var(--input-bg); }
     .bot-tag-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: var(--accent-subtle); color: var(--content); font-size: 11.5px; font-weight: 550; }
-    .bot-tag-remove { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 2px; font-size: 13px; line-height: 1; }
+    .bot-tag-remove { display: inline-grid; place-items: center; width: 18px; height: 18px; min-width: 18px; min-height: 18px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer; padding: 0; line-height: 1; }
+    .bot-tag-remove:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
     .bot-tag-input { border: 0 !important; background: transparent !important; padding: 2px 4px !important; flex: 1; min-width: 110px; outline: none; }
     .bot-mobile-toggle-card { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--glass-rim); background: var(--canvas); cursor: pointer; }
     .bot-mobile-toggle-card input { margin-top: 2px; }

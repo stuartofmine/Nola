@@ -39,6 +39,8 @@ import com.nola.ui.theme.NolaContinuousShape
 import com.nola.ui.theme.nolaSurface
 
 // Design Tokens — matching iOS DesignSystem.swift
+val TextStyle.tabular: TextStyle get() = copy(fontFeatureSettings = "tnum")
+
 object NolaColors {
     val isDark: Boolean @Composable get() = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val chatBackground: Color @Composable get() = MaterialTheme.colorScheme.background
@@ -342,7 +344,7 @@ fun NolaBadge(text: String, icon: ImageVector? = null, tint: Color = MaterialThe
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) { Icon(icon, null, Modifier.size(12.dp), tint = tint); Spacer(Modifier.width(4.dp)) }
-        Text(text, style = MaterialTheme.typography.labelSmall, color = tint)
+        Text(text, style = MaterialTheme.typography.labelSmall.tabular, color = tint)
     }
 }
 
@@ -419,7 +421,7 @@ fun NolaStatCard(title: String, value: String, icon: ImageVector? = null, modifi
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (icon != null) { NolaIconBadge(icon, tint = tint, backgroundTint = tint.copy(alpha = 0.12f)); Spacer(Modifier.width(NolaSpacing.sm)) }
             Column {
-                Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = tint)
+                Text(value, style = MaterialTheme.typography.titleLarge.tabular, fontWeight = FontWeight.Bold, color = tint)
                 Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

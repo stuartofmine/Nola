@@ -444,7 +444,11 @@ struct ChatMessageTimeline: View {
         }
         if revealedConversationID == targetID { return }
         revealTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(110))
+            if initialRestoredBookmarkID == nil, #available(iOS 18.0, *) {
+                await Task.yield()
+            } else {
+                try? await Task.sleep(for: .milliseconds(110))
+            }
             guard !Task.isCancelled, conversationID == targetID, !isHydrating else { return }
             revealedConversationID = targetID
             Logger.shared.log(.debug, "ChatTimeline", "Timeline revealed", metadata: [

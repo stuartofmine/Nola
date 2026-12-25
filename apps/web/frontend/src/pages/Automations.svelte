@@ -440,7 +440,7 @@
     .script-consent input[type="checkbox"] { flex: none; width: 1em; height: 1em; margin: 0.25em 0 0; }
     .capability-pills { display: flex; flex-wrap: wrap; gap: 6px; }
     .automation-dialog :is(input:not([type='checkbox']), select, textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--input-border); }
-    .skill-picker { border-block: 1px solid var(--border); } .skill-picker summary { padding-block: 12px; font-weight: 500; }
+    .skill-picker { border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--panel); padding-inline: 12px; } .skill-picker summary { padding-block: 10px; font-weight: 500; font-variant-numeric: tabular-nums; }
     .skill-options { display: grid; gap: 4px; padding-bottom: 8px; } .skill-picker .skill-option { min-height: 40px; cursor: pointer; }
     .page-header .actions button, .embedded-header .actions button { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: 13px; }
     .embedded-header { padding: 0 0 12px; justify-content: flex-end; } .embedded-content { padding: 0; max-width: none; }
@@ -487,7 +487,8 @@
     .grid { display: flex; gap: 12px; flex-wrap: wrap; } pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; padding: 14px; background: var(--panel); border: 1px solid var(--glass-rim); border-radius: 14px; max-height: 360px; overflow: auto; } summary { cursor: pointer; font-size: 13px; }
     .automation-row { min-width: 0; display: grid; gap: 10px; background: var(--surface); box-shadow: var(--dark-card-rim, var(--surface-shadow)); border: 1px solid var(--hairline); border-radius: 14px; padding: 16px 18px 12px; overflow-wrap: anywhere; transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease; }
     .task-icon { display: grid; place-items: center; width: 32px; height: 32px; background: var(--surface-subtle); color: var(--muted); border-radius: 10px; }
-    .automation-row > .buttons { border-top: 1px solid var(--hairline); padding-top: 10px; justify-content: flex-end; gap: 6px; }
+    .automation-row > p.muted { font-variant-numeric: tabular-nums; }
+    .automation-row > .buttons { padding-top: 4px; justify-content: flex-end; gap: 6px; }
     .automation-row .buttons > :is(button:not(.primary):not(.danger), a) { background: var(--control-bg); border-radius: 8px; color: var(--content); padding: 6px 10px; text-decoration: none; font-size: 13px; }
     .automation-row .buttons > button.primary { border-radius: 8px; } .automation-row .buttons > :is(button:not(.primary):not(.danger), a):hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     @media (max-width: 520px) { .automation-row { padding: 12px; } .automation-row > .buttons { justify-content: flex-start; } }

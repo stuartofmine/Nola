@@ -67,12 +67,14 @@
                 <small class="reader-subtitle">{snapshot.subtitle}</small>
             {/if}
         </div>
-        <button type="button" disabled={copyState === 'copying'} aria-busy={copyState === 'copying'} onclick={copy}>
-            {copyState === 'copied' ? t($locale, 'chatInspector.copied') : t($locale, 'chatPage.copyText')}
-        </button>
-        <button type="button" bind:this={back} onclick={close}>
-            {t($locale, 'chatPage.closeReader')}
-        </button>
+        <div class="reader-actions">
+            <button type="button" class="reader-icon-btn" class:copied={copyState === 'copied'} disabled={copyState === 'copying'} aria-busy={copyState === 'copying'} aria-label={copyState === 'copied' ? t($locale, 'chatInspector.copied') : t($locale, 'chatPage.copyText')} title={copyState === 'copied' ? t($locale, 'chatInspector.copied') : t($locale, 'chatPage.copyText')} onclick={copy}>
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copyState === 'copied' ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copyState === 'copied'}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+            </button>
+            <button type="button" class="reader-icon-btn" bind:this={back} aria-label={t($locale, 'chatPage.closeReader')} title={t($locale, 'chatPage.closeReader')} onclick={close}>
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            </button>
+        </div>
     </header>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (Notices can scroll on short viewports.) -->
     <div class="reader-notices" role="region" aria-label={t($locale, 'chatPage.readerSnapshot')} tabindex="0">
@@ -145,10 +147,40 @@
         text-overflow: ellipsis;
         white-space: nowrap;
     }
-    header button {
-        min-height: 36px;
-        padding: 4px 14px;
-        border-radius: 999px;
+    .reader-actions {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+    }
+    .reader-icon-btn {
+        display: inline-grid;
+        place-items: center;
+        width: 32px;
+        min-width: 32px;
+        min-height: 32px;
+        padding: 0;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        background: transparent;
+        box-shadow: none;
+        color: var(--muted);
+        cursor: pointer;
+        transition: background-color 140ms ease, color 140ms ease;
+    }
+    .reader-icon-btn:hover:not(:disabled),
+    .reader-icon-btn:focus-visible:not(:disabled) {
+        color: var(--content);
+        background: var(--composer-pill-hover-bg);
+    }
+    .reader-icon-btn.copied {
+        color: var(--success);
+    }
+    @media (pointer: coarse) {
+        .reader-icon-btn {
+            width: 44px;
+            min-width: 44px;
+            min-height: 44px;
+        }
     }
     pre {
         min-height: 0;

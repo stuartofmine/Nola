@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -68,8 +70,12 @@ internal fun CanonicalPartReaderBoundary(
                 Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Text(displayed.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        TextButton(onClick = { if (latestActivation === activation && latestOwner == owner && snapshot == displayed) snapshot = null }) {
-                            Text(stringResource(R.string.common_close))
+                        MessageCopyAction(displayed.text, compact = true)
+                        IconButton(
+                            onClick = { if (latestActivation === activation && latestOwner == owner && snapshot == displayed) snapshot = null },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.common_close), modifier = Modifier.size(20.dp))
                         }
                     }
                     Text(stringResource(R.string.canonical_reader_snapshot), style = MaterialTheme.typography.bodySmall,

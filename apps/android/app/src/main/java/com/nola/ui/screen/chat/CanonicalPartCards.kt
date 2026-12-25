@@ -161,35 +161,38 @@ internal fun CanonicalActivityCards(
         animationSpec = com.nola.ui.components.disclosureTween(hasReasoning),
         label = "canonicalActivitySurfaceBorder",
     )
+    val horizontalPad by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (reasoningOnly && !expanded) 2.dp else 12.dp,
+        animationSpec = com.nola.ui.components.disclosureTween(hasReasoning),
+        label = "canonicalActivityHorizontalPad",
+    )
     val containerModifier = Modifier.fillMaxWidth().clip(cardShape)
         .background(surfaceBg, cardShape)
         .border(0.75.dp, surfaceBorder, cardShape)
-        .padding(horizontal = if (reasoningOnly && !expanded) 2.dp else 12.dp, vertical = 0.dp)
+        .padding(horizontal = horizontalPad, vertical = 0.dp)
     val shimmerAlpha by rememberInfiniteTransition(label = "thinkingShimmer").animateFloat(
         initialValue = 0.55f, targetValue = 1.0f,
         animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Reverse),
         label = "thinkingShimmerAlpha",
     )
     Column(containerModifier) {
-        Row(Modifier.fillMaxWidth().height(32.dp).clickable(role = Role.Button) { onChoicesChanged(choices.expanded(parts, !expanded)) }, verticalAlignment = Alignment.CenterVertically) {
-            if (isLive || !reasoningOnly) {
-                androidx.compose.animation.AnimatedContent(
-                    targetState = isLive,
-                    transitionSpec = { androidx.compose.animation.fadeIn(tween(180)) togetherWith androidx.compose.animation.fadeOut(tween(150)) },
-                    label = "canonicalActivityStatusIcon",
-                ) { live ->
-                    Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
-                        if (live) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f))
-                        else Icon(Icons.Filled.AutoAwesome, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
-                    }
+        Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).clickable(role = Role.Button) { onChoicesChanged(choices.expanded(parts, !expanded)) }, verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.animation.AnimatedContent(
+                targetState = isLive,
+                transitionSpec = { androidx.compose.animation.fadeIn(tween(180)) togetherWith androidx.compose.animation.fadeOut(tween(150)) using androidx.compose.animation.SizeTransform(clip = false) },
+                label = "canonicalActivityStatusIcon",
+            ) { live ->
+                Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                    if (live) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f))
+                    else Icon(Icons.Filled.AutoAwesome, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
                 }
-                Spacer(Modifier.width(8.dp))
             }
+            Spacer(Modifier.width(8.dp))
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                 androidx.compose.animation.AnimatedContent(
                     targetState = collapsedStageLabel,
                     transitionSpec = {
-                        androidx.compose.animation.fadeIn(tween(200)) togetherWith androidx.compose.animation.fadeOut(tween(150))
+                        androidx.compose.animation.fadeIn(tween(200)) togetherWith androidx.compose.animation.fadeOut(tween(150)) using androidx.compose.animation.SizeTransform(clip = false)
                     },
                     label = "canonicalActivityNarrative",
                 ) { narrative ->

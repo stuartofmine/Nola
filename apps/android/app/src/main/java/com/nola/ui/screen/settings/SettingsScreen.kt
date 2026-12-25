@@ -753,7 +753,7 @@ private fun SettingsPage(
                 }
                 stringResource(title)
             }
-            Row(Modifier.widthIn(max = 840.dp).fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = nolaPageGutter()), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.widthIn(max = 720.dp).fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = nolaPageGutter()), verticalAlignment = Alignment.CenterVertically) {
                 NolaIconButton(stringResource(R.string.common_back), onBack) { Icon(painterResource(R.drawable.nola_back), stringResource(R.string.common_back)) }
                 Text(titleText, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(start = NolaSpacing.xs))
             }

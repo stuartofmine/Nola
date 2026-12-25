@@ -80,7 +80,6 @@ internal fun NolaListSearch(
 internal fun NolaListTabs(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     Row(
         modifier
-            .widthIn(max = 600.dp)
             .fillMaxWidth()
             .padding(top = 6.dp)
             .clip(CircleShape)
@@ -131,7 +130,7 @@ internal fun RowScope.NolaListTab(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = if (selected) MaterialTheme.colorScheme.onSurface else NolaColors.inkMuted,
             )
-            if (count > 0) Text(count.toString(), style = MaterialTheme.typography.labelSmall, color = NolaColors.warning)
+            if (count > 0) Text(count.toString(), style = MaterialTheme.typography.labelSmall.tabular, color = NolaColors.warning)
         }
     }
 }

@@ -188,13 +188,10 @@ private fun ScheduleZoneDialog(zone: String, onDismiss: () -> Unit, onConfirm: (
             LazyColumn(Modifier.heightIn(max = 280.dp)) {
                 if (visible.isEmpty()) item { Text(stringResource(R.string.scheduled_zone_no_matches)) }
                 items(visible, key = { it }) { id ->
-                    FilterChip(
+                    com.nola.ui.components.NolaChoiceFilterChip(
                         selected = selected == id,
                         onClick = { selected = id },
                         label = { Text(id) },
-                        shape = androidx.compose.foundation.shape.CircleShape,
-                        colors = com.nola.ui.components.nolaChoiceChipColors(),
-                        border = com.nola.ui.components.nolaChoiceChipBorder(selected = selected == id),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

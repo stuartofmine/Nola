@@ -274,7 +274,7 @@
     }
     .inbox-item {
         padding: 12px 14px;
-        border: 1px solid var(--border);
+        border: 1px solid var(--hairline);
         border-radius: 12px;
         background: var(--surface);
         display: grid;
@@ -313,6 +313,7 @@
         color: var(--muted);
         font-size: 11px;
         font-weight: 500;
+        font-variant-numeric: tabular-nums;
         white-space: nowrap;
     }
     .badge.accent,

@@ -533,6 +533,7 @@ private struct MacInlineIconButtonBody<Label: View>: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         label.frame(width: size, height: size).contentShape(shape)
+            .foregroundStyle(isEnabled && (isHovered || isPressed) ? Color.primary : Color.secondary)
             .background(!isEnabled ? Color.clear : isPressed ? MacDesignColor.pressed : isHovered ? MacDesignColor.hover : Color.clear, in: shape)
             .onHover { isHovered = isEnabled && $0 }.onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
             .opacity(isEnabled ? 1 : 0.45)
@@ -870,6 +871,7 @@ struct MacSegmentedTabBar<Option: Hashable>: View {
         } label: {
             Text(title(option))
                 .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                .monospacedDigit()
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(

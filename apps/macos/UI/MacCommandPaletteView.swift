@@ -366,6 +366,7 @@ struct MacCommandPaletteView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(isDisabled ? .secondary : .primary)
                         .lineLimit(1)
                     if !detail.isEmpty {
                         Text(detail)

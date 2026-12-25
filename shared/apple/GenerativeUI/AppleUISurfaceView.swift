@@ -263,7 +263,24 @@ struct AppleUISurfaceView<JSON: JournalJSONValue>: View {
         }
         .sheet(item: $modal, onDismiss: { AppleUIModalCoordinator.shared.release(presentationID) }) { selection in
             VStack(alignment: .leading, spacing: 16) {
-                HStack { Spacer(); Button(String(localized: "common.close", defaultValue: "Close")) { modal = nil }.keyboardShortcut(.cancelAction) }
+                HStack {
+                    Spacer()
+                    let closeLabel = String(localized: "common.close", defaultValue: "Close")
+                    Button { modal = nil } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .background(Color.primary.opacity(0.06), in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel(closeLabel)
+                    #if os(macOS)
+                    .help(closeLabel)
+                    #endif
+                }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(displaySnapshot.nodes[selection.id]?.slots["content"] ?? [], id: \.self) { node($0).disabled(disabled) }

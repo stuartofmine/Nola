@@ -146,7 +146,7 @@ struct IOSAgentRoomsView: View {
                                     Spacer(minLength: 0)
                                     Image(systemName: "plus.circle.fill").font(.subheadline).foregroundStyle(DesignTokens.actionColor.opacity(0.85))
                                 }
-                                Text(role.localizedDescription(locale: locale)).font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
+                                Text(role.localizedDescription(locale: locale)).font(.caption).foregroundStyle(.secondary).lineSpacing(2.5).lineLimit(2).multilineTextAlignment(.leading)
                                 Spacer(minLength: 0)
                                 if !role.toolPack.tools.isEmpty {
                                     Text(String(format: NSLocalizedString("experts.role.tools_count", value: "%d specialized tools", comment: "Role tool count"), role.toolPack.tools.count))
@@ -232,7 +232,7 @@ struct IOSAgentRoomsView: View {
                         if agent.availability != "active" { badgePill(String(localized: "experts.archive")) }
                     }
                     if !agent.description.isEmpty {
-                        Text(agent.description).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        Text(agent.description).font(.caption).foregroundStyle(.secondary).lineSpacing(2.5).lineLimit(2)
                     }
                     if roleName != nil || modelName != nil || (draft?.allowedTools.isEmpty == false) || (draft?.subagentCallable ?? true) {
                         IOSBadgeFlowLayout(spacing: 6) {
@@ -316,9 +316,10 @@ struct IOSAgentRoomsView: View {
                         Button { showingTemplateLibrary = true } label: {
                             HStack {
                                 Label(String(localized: "experts.manageTemplates"), systemImage: "doc.text")
+                                    .foregroundStyle(DesignTokens.contentColor)
                                 Spacer()
                                 Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
-                            }.frame(minHeight: 40).contentShape(Rectangle())
+                            }.frame(minHeight: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).accessibilityIdentifier("experts.templates.manage")
                     }

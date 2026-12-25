@@ -191,6 +191,11 @@
             <strong class="art-title" title={art.path || art.title}>{art.title}</strong>
             {#if art.duplicateIndex}<span class="art-index" title={art.id}>· {art.duplicateIndex}</span>{/if}
             <span class="art-badge">{localizedKindLabel($locale, art.kind)}</span>
+            {#if art.path || art.content || art.preview || (!art.downloadUrl && !art.resource)}
+                <button type="button" class="art-copy-icon" class:copied={copiedId === art.rowKey} aria-label={t($locale, copiedId === art.rowKey ? 'chatInspector.copied' : 'chatInspector.copy')} title={t($locale, copiedId === art.rowKey ? 'chatInspector.copied' : 'chatInspector.copy')} onclick={() => void copyArtifact(art)}>
+                    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedId === art.rowKey ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copiedId === art.rowKey}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                </button>
+            {/if}
         </div>
         {#if art.path || art.size || art.createdAt}
             <div class="art-meta">
@@ -217,11 +222,6 @@
             {/if}
             {#if art.downloadUrl}
                 <a class="art-btn" href={art.downloadUrl} download={art.title} aria-label={t($locale, 'chatResource.downloadFile') + ' ' + displayTitle(art)}>{t($locale, 'chatResource.downloadFile')}</a>
-            {/if}
-            {#if art.path || art.content || art.preview || (!art.downloadUrl && !art.resource)}
-                <button type="button" class="art-btn" onclick={() => void copyArtifact(art)}>
-                    {copiedId === art.rowKey ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
-                </button>
             {/if}
         </div>
     </li>
@@ -272,6 +272,10 @@
     .art-card { padding: 14px 16px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); font-size: 12px; }
     .art-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
     .art-badge { flex: none; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--glass-rim); font-size: 10px; color: var(--muted); }
+    .art-copy-icon { display: inline-grid; place-items: center; flex: none; width: 28px; min-width: 28px; height: 28px; min-height: 28px; padding: 0; border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
+    .art-copy-icon:hover, .art-copy-icon:focus-visible { color: var(--content); background: var(--composer-pill-hover-bg); }
+    .art-copy-icon.copied { color: var(--success); }
+    @media (pointer: coarse) { .art-copy-icon { width: 44px; min-width: 44px; height: 44px; min-height: 44px; } }
     .art-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11px; color: var(--muted); }
     .art-meta code { overflow-wrap: anywhere; }
     .art-thumb-btn { display: block; width: 100%; padding: 0; border: 0; background: transparent; cursor: pointer; }

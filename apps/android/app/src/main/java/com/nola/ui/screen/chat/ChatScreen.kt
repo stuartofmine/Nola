@@ -93,6 +93,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.NorthEast
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Refresh
@@ -285,8 +286,15 @@ private fun CommandResult(result: CommandDisplay, onExpand: () -> Unit, onDismis
     val header: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(result.title, style = MaterialTheme.typography.labelLarge, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
-            if (!result.expanded) TextButton(onClick = onExpand) { Text(stringResource(R.string.common_expand)) }
-            IconButton(onClick = onDismiss, modifier = Modifier.testTag("chat.command.result.close")) {
+            if (result.output.isNotBlank()) {
+                MessageCopyAction(result.output, compact = true)
+            }
+            if (!result.expanded) {
+                IconButton(onClick = onExpand, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Filled.OpenInFull, contentDescription = stringResource(R.string.common_expand), modifier = Modifier.size(18.dp))
+                }
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp).testTag("chat.command.result.close")) {
                 Icon(Icons.Rounded.Close, stringResource(R.string.common_dismiss))
             }
         }
@@ -4043,7 +4051,9 @@ fun MessageBubble(
                 }
                 if (hasCanonicalSources) CanonicalSourceCards(message.canonicalParts.filter { it is ConversationProjectionV1.Part.Source || it is ConversationProjectionV1.Part.Citation }, onReadText)
                 if (!hasCanonicalSources && answerSources.isNotEmpty()) AnswerSourcesList(answerSources)
-                if (isStreaming && !isRetryingModel && !isCompactingContext) {
+                val showLiveStatusRow = isStreaming && !isRetryingModel && !isCompactingContext &&
+                    !(hasCanonicalActivities && message.text.isBlank())
+                AnimatedVisibility(visible = showLiveStatusRow) {
                     val runningToolLabel = visibleHostToolEvents.lastOrNull { ev ->
                         ev.status.equals("running", ignoreCase = true) || ev.status.equals("in_progress", ignoreCase = true)
                     }?.toolName?.takeIf { it.isNotBlank() }
@@ -4055,14 +4065,20 @@ fun MessageBubble(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.padding(top = 2.dp),
                     ) {
-                        Text(
-                            text = liveStatusLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        AnimatedContent(
+                            targetState = liveStatusLabel,
+                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(150)) },
+                            label = "chat-live-status-label",
                             modifier = Modifier.weight(1f, fill = false),
-                        )
+                        ) { label ->
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         com.nola.ui.components.StreamingDotsIndicator(
                             modifier = Modifier.testTag("chat.assistant.streamingDots"),
                         )

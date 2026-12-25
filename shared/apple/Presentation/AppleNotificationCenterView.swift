@@ -347,7 +347,7 @@ struct AppleNotificationCenterView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(appleNotifText(item.title, item.title)).font(.callout.weight(item.isRead ? .regular : .semibold)).lineLimit(1)
+                Text(appleNotifText(item.title, item.title)).font(.callout.weight(item.isRead ? .regular : .semibold)).foregroundStyle(.primary).lineLimit(1)
                 if !item.body.isEmpty {
                     Text(appleNotifText(item.body, item.body)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }

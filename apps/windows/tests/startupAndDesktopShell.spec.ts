@@ -140,15 +140,19 @@ test("startupPageHtml enforces shared palette tokens, WCAG contrast, layout boun
                 const expectedCardBg = cssRgb(palette.color[item.scheme].surface);
                 const styles = await page.evaluate(() => ({
                     bodyBg: getComputedStyle(document.body).backgroundColor,
-                    cardBg: getComputedStyle(document.querySelector(".card")!).backgroundColor,
+                    cardBg: document.querySelector(".card")
+                        ? getComputedStyle(document.querySelector(".card")!).backgroundColor
+                        : getComputedStyle(document.body).backgroundColor,
                     h1Fg: getComputedStyle(document.querySelector("h1")!).color,
                     pFg: getComputedStyle(document.querySelector("p")!).color,
                 }));
                 expect(styles.bodyBg).toBe(expectedBodyBg);
-                expect(styles.cardBg).toBe(expectedCardBg);
-                const cardRgb = parseRgb(styles.cardBg);
-                expect(contrastRatio(parseRgb(styles.h1Fg), cardRgb)).toBeGreaterThanOrEqual(4.5);
-                expect(contrastRatio(parseRgb(styles.pFg), cardRgb)).toBeGreaterThanOrEqual(4.5);
+                if (item.mode === "failed") {
+                    expect(styles.cardBg).toBe(expectedCardBg);
+                }
+                const surfaceRgb = parseRgb(item.mode === "failed" ? styles.cardBg : styles.bodyBg);
+                expect(contrastRatio(parseRgb(styles.h1Fg), surfaceRgb)).toBeGreaterThanOrEqual(4.5);
+                expect(contrastRatio(parseRgb(styles.pFg), surfaceRgb)).toBeGreaterThanOrEqual(4.5);
             }
 
             if (item.mode === "failed") {

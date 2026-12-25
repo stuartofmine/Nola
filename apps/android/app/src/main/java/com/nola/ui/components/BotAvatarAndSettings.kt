@@ -236,7 +236,7 @@ private fun BotIdentityFields(fields: BotFields, enabled: Boolean, edit: (BotFie
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(botCopy("enabled"), Modifier.weight(1f))
-        Switch(checked = fields.enabled, onCheckedChange = null, enabled = enabled)
+        NolaSwitch(checked = fields.enabled, onCheckedChange = null, enabled = enabled)
     }
 }
 

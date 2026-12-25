@@ -350,18 +350,20 @@ struct MacModelTestView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                let copyHelp = copiedOutput
+                    ? String(localized: "mac.model_test.copied")
+                    : String(localized: "mac.model_test.copy_output")
                 Button {
                     copyOutput()
                 } label: {
-                    Label(
-                        copiedOutput
-                            ? String(localized: "mac.model_test.copied")
-                            : String(localized: "mac.model_test.copy_output"),
-                        systemImage: copiedOutput ? "checkmark" : "doc.on.doc"
-                    )
+                    Image(systemName: copiedOutput ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(copiedOutput ? MacDesignColor.success : Color.secondary)
                 }
-                .buttonStyle(MacActionButtonStyle())
+                .macToolbarIcon(isActive: copiedOutput)
                 .disabled(response.isEmpty)
+                .help(copyHelp)
+                .accessibilityLabel(copyHelp)
                 .accessibilityIdentifier("mac-model-test-copy-output")
                 Button(macModelTestText("mac.model_test.clear", "Clear")) {
                     response = ""

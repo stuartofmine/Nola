@@ -300,7 +300,24 @@ struct HostToolEventCard: View {
                     let resultTitle = String(localized: "chat.host_tool.result"), inputTitle = String(localized: "chat.host_tool.args")
                     let fallback = (canonicalTool?.localizedResultSummary ?? canonicalTool?.summary).map(HostAgentToolEvent.redactSensitiveContent) ?? event.redactedDisplay
                     let output = details.result.isEmpty ? fallback : details.result
-                    AppleToolPayload(outputTitle: resultTitle, inputTitle: inputTitle, hasOutput: !output.isEmpty, hasInput: !details.arguments.isEmpty) {
+                    AppleToolPayload(
+                        outputTitle: resultTitle,
+                        inputTitle: inputTitle,
+                        hasOutput: !output.isEmpty,
+                        hasInput: !details.arguments.isEmpty,
+                        outputCopyText: output.isEmpty ? nil : output,
+                        inputCopyText: details.arguments.isEmpty ? nil : details.arguments,
+                        onExpandOutput: ChatToolTextPresentation.needsReader(output) ? {
+                            let snap = HostToolTextSnapshot(title: resultTitle, text: output)
+                            if let readingSelection { readingSelection.wrappedValue = snap } else { readerSelection = snap }
+                        } : nil,
+                        onExpandInput: ChatToolTextPresentation.needsReader(details.arguments) ? {
+                            let snap = HostToolTextSnapshot(title: inputTitle, text: details.arguments)
+                            if let readingSelection { readingSelection.wrappedValue = snap } else { readerSelection = snap }
+                        } : nil,
+                        outputExpandIdentifier: "chat.assistant.tool.result.\(event.id).reader",
+                        inputExpandIdentifier: "chat.assistant.tool.arguments.\(event.id).reader"
+                    ) {
                         toolTextBlock(title: resultTitle, text: output, identifier: "chat.assistant.tool.result.\(event.id)", embedded: true, failed: event.status == .failed)
                     } input: {
                         toolTextBlock(title: inputTitle, text: details.arguments, identifier: "chat.assistant.tool.arguments.\(event.id)", embedded: true)
@@ -397,12 +414,26 @@ struct HostToolEventCard: View {
 
     private func toolTextBlock(title: String, text: String, identifier: String, embedded: Bool = false, failed: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            if !embedded { Text(title).font(.caption2.weight(.semibold)).foregroundStyle(.secondary) }
-            if ChatToolTextPresentation.needsReader(text) {
-                Button(NSLocalizedString("chat.tool_reader.open", comment: "Open text reader")) {
-                    if let readingSelection { readingSelection.wrappedValue = HostToolTextSnapshot(title: title, text: text) }
-                    else { readerSelection = HostToolTextSnapshot(title: title, text: text) }
-                }.font(.caption).frame(minHeight: 44).accessibilityIdentifier(identifier + ".reader")
+            if !embedded {
+                HStack(spacing: 8) {
+                    Text(title).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    if ChatToolTextPresentation.needsReader(text) {
+                        Button {
+                            if let readingSelection { readingSelection.wrappedValue = HostToolTextSnapshot(title: title, text: text) }
+                            else { readerSelection = HostToolTextSnapshot(title: title, text: text) }
+                        } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(NSLocalizedString("chat.tool_reader.open", comment: "Open text reader"))
+                        .accessibilityIdentifier(identifier + ".reader")
+                    }
+                }
             }
             let content = Text(verbatim: preview(text)).font(.caption.monospaced())
                 .foregroundStyle(failed ? DesignTokens.dangerColor : DesignTokens.contentColor)
@@ -440,6 +471,7 @@ struct HostToolTextSnapshot: Identifiable {
 struct HostToolTextReader: View {
     let snapshot: HostToolTextSnapshot
     let onClose: () -> Void
+    @State private var copied = false
 
     var body: some View {
         NavigationStack {
@@ -461,7 +493,15 @@ struct HostToolTextReader: View {
                     Button(NSLocalizedString("common.close", comment: "Close"), action: onClose)
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button(NSLocalizedString("common.copy", comment: "Copy")) { UIPasteboard.general.string = snapshot.text }
+                    Button {
+                        UIPasteboard.general.string = snapshot.text
+                        copied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                    } label: {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .foregroundStyle(copied ? DesignTokens.successColor : DesignTokens.contentColor)
+                    }
+                    .accessibilityLabel(NSLocalizedString(copied ? "common.copied" : "common.copy", value: copied ? "Copied" : "Copy", comment: "Copy"))
                 }
             }
         }
