@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Core-owned remote LLM streaming bridge for FFI (Apple) and JNI (Android).
 //!
 //! Consolidates OpenAI Chat Completions, OpenAI Responses (including encrypted

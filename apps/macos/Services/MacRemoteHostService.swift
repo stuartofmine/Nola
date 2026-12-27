@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Connects the macOS client to the existing encrypted Nola mobile host stream.
 

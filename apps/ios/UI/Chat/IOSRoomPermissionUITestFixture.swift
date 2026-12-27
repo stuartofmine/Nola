@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Isolated UI automation only; no model, HTTP client or tool executor is installed.
 #if DEBUG
 import SwiftUI

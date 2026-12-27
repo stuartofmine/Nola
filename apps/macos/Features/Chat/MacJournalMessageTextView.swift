@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Message text reads committed Part references. Large bodies stay paged; tool
 // and permission controls continue to use their separate canonical models.
 import SwiftUI

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! One terminal per store and conversation. A PTY temporarily covers the stream,
 //! but never owns the structured turn's lifecycle, session id, or transcript.
 

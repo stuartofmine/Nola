@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
 
 /// Presentation scope only. Every operation still forwards the complete Core

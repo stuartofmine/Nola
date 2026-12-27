@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Ergonomic JSON field extraction and storage-error mapping helpers shared across
 //! `daemon`, `web_server`, and `ffi`.
 

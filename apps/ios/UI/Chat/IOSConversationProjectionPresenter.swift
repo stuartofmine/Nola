@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Stateless adapter from the versioned Core projection to iOS view models.
 
 import Foundation

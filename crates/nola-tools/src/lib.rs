@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Unified Nola v2 Tool Runtime:
 //! - Single `FileMutationPipeline` guaranteeing `VersionTransition` on all file mutations
 //! - Single `ShellExecutionPipeline` with capability-probed OS sandbox (`bwrap` / macOS Seatbelt) & `output_artifacts`

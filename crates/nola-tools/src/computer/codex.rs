@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Optional macOS adapter for the signed Codex Computer Use service. Keep it
 //! below the regular computer policy gate. Never send a model turn, run a
 //! plugin-supplied command or expose JS as a tool. A failed dispatch is final.

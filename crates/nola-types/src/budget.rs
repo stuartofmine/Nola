@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Single unified UTF-8/CJK token estimator and context budget calculator.
 
 use serde::{Deserialize, Serialize};

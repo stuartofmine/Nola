@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Fetch pinned official ggml-org/llama.cpp Android prebuilt release libraries
 # and public C headers with SHA-256 verification and local cache reuse.
 set -euo pipefail

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Full 9-language internationalization (i18n) catalog for Nola CLI / TUI,
 //! matching Nola's cross-platform locale set across macOS, iOS, Android, and Web:
 //! `en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `de`, `es`, `fr`, `ru`.

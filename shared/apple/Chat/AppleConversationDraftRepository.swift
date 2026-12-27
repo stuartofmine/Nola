@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Device-local composer storage. Canonical messages and Run ledgers remain in Core.
 import Foundation
 import CryptoKit

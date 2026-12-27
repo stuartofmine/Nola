@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! A real tool-calling coordinator, nola web, an isolated CLI worker, and OpenAI API calls through the Host.
 use super::{free_local_port, ChildGuard};
 use nola_engine::{

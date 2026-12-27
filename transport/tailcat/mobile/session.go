@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Package nolatailcat is a primitive-only binding over the shared transport.
 // It persists neither keys nor endpoints; it owns only one foreground connection.
 package nolatailcat

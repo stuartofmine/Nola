@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! CSPRNG + AES-256-GCM secret vault with atomic 0600 file writes, AAD key-binding,
 //! in-process + cross-process `flock` serialization, TOCTOU-free master key creation,
 //! and master-key zeroization on Drop.

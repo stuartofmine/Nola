@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Multi-Homed Desktop Relay Bridge (RFC-002 Section 3.1, 3.2, 3.3, 4.1 & 4.2).
 //!
 //! Maintains concurrent lightweight idle WebSocket connections to all configured relays

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Incremental Harbor ATIF-v1.7 (Agent Trajectory Interchange Format) recorder.
 //!
 //! Emits strict ATIF-v1.7 JSON compatible with Harbor's Pydantic trajectory models

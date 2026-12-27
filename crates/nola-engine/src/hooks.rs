@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Workspace-trust-gated lifecycle hooks (`PreToolUse`, `PostToolUse`, `SessionStart`, `Stop`).
 //! Guarantees clean child process termination on timeout (no detached Mutex deadlock!).
 

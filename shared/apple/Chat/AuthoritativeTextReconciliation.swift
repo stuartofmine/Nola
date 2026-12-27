@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Shared iOS/macOS authority rule for complete text snapshots. The renderer
 // decides how to parse and reveal a delta; this rule never paces or queues it.
 // A shorter or divergent snapshot is a replacement, including empty content.

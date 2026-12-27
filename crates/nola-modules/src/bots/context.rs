@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Bot document loading and budgeted rendering, shared by all execution backends.
 use super::{
     initial_soul_md, memory, read_bot_doc, BotDocKind, BotRecord, BotWorkspaceDocs, BOT_DOC_AGENTS,

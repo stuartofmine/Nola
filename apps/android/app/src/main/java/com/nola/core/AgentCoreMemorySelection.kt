@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Typed Android wrapper for Core's stateless memory-selection ABI.
 // - Boundary: Android owns storage/retrieval; Core owns deterministic policy selection.

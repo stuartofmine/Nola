@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Sign in with ChatGPT (SIWC) OAuth bridge, callback listener, and snapshot helpers.
 
 use crate::json_args::JsonValueExt;

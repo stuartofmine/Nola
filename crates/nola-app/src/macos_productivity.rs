@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Native macOS productivity tools (Calendar, Reminders via headless EventKit JXA,
 //! and Apple Notes via JXA) exposed consistently to `nola mcp-serve`, `nola web`,
 //! CLI/scheduler runs, and FFI turns when host `device_tools` are not supplied.

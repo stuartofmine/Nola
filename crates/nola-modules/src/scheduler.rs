@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! 5-field Cron Expression Evaluator, Unified Web+Core Automation Parser,
 //! Execution Stats Persistence, and Background Automation Scheduler.
 

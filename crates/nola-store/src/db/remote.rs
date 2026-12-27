@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! A remote source is established by admission, never by a selected endpoint or a draft.
 use super::{StoreError, StoreSnapshot, StoreTx};
 use rusqlite::params;

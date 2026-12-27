@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Shared Core subagent & tiered model routing config and product-setting bridge for macOS and iOS.
 

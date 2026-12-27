@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Long-lived **Bot** management and per-bot isolated workspace documents
 //! (`soul.md`, `agents.md`, `memory.md`).
 //!

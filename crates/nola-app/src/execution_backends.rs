@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Host execution backend discovery and usage/quota probing for CLI, Web, and native clients.
 use nola_modules::local_models_plugins::find_binary_on_path;
 use nola_types::{

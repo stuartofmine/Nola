@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Transport values only. Core owns record validation, content roots and recovery.
 import Foundation
 

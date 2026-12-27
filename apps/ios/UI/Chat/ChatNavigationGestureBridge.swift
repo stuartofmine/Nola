@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Restore native interactive navigation when the chat uses its compact header.
 import SwiftUI
 import UIKit

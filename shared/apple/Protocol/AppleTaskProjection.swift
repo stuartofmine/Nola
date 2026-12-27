@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Core task snapshots and updates share the same ownership and receipt checks.
 import Foundation
 

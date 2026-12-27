@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 "reasoning.effort.title" = "Effort de raisonnement";
 "reasoning.effort.automatic" = "Valeur du fournisseur";
 "reasoning.effort.none" = "Aucun";

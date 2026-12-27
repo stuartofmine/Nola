@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Real model, tools, SQLite history and native conversation projection.
 use nola_engine::{
     AgentEngine, AgentEvent, AgentRunConfig, EffectivePolicy, ForceToolSet, HttpModelCaller,

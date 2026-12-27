@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Harness & desktop plugin scanning, merging, and CLI subcommand handlers.
 
 use crate::json_args::JsonValueExt;

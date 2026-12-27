@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Durable P2P Agent Message Bus (`ClusterBus`) & Transactional Shared Blackboard
 //! (`ClusterBlackboard`) for 20+ agent clusters.
 

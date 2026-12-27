@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Sync identical relay configuration to r1, r2, r3 over the private Tailnet.
 set -euo pipefail
 

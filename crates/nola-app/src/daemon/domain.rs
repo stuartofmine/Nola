@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Domain command dispatchers (model, skills, memory, MCP, data sources, automations).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};

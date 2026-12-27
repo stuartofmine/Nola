@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Unified loop, resource-family investigation stall & error-streak guard with:
 //! - Canonical sorted parallel tool-call signatures (order-independent deduplication)
 //! - `InvestigationIdentity` resource-family stall detection (catches A->B->A->B alternation

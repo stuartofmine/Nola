@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! AgentRoom, ExpertPeer personas, built-in role templates, participant lifecycle,
 //! parallel multi-expert fan-out (`std::thread::scope`), and SSRF-safe remote peer delegation.
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Generic adapter for canonical Application envelopes. All operation names and
 // field paths come from the Core contract, including nested write overrides.
 import Foundation

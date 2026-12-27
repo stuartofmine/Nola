@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Long-term FTS5 Memory v2 (typed owner/scope/kind/confidence/importance/sensitivity/provenance,
 //! LLM-backed atomic extraction & consolidation with conservative admission), Codebase Memory snapshot,
 //! and post-compaction `conversation_recall` tool backed by `events_fts` & `read_event_range`.

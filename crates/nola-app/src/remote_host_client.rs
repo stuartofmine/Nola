@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Unified Core-owned Paired/Remote Host HTTP + SSE client, LAN host discovery bridge,
 //! and Automation recurrence planner for Apple (FFI) and Android (JNI).
 //!

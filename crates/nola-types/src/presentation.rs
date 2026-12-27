@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Shared presentation policy. Regenerate client bindings with generate_command_contract.py.
 //! Only credential keys apply to structured review payloads. Broader diagnostic
 //! filters must never hide the command or document being approved.

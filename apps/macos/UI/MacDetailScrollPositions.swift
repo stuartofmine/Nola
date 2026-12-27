@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Window-local detail viewports; these values never enter the product Store.
 import AppKit
 import SwiftUI

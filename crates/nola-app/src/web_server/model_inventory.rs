@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Model endpoint discovery, credential inventory, and managed local model file lifecycle.
 
 use crate::model_control::remote::load_enabled_selection_set;

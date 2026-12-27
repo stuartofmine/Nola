@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Unified permission rules, profiles, and lifecycle hook contracts.
 
 use serde::{Deserialize, Serialize};

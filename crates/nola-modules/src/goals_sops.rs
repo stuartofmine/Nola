@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Autonomous Goals and Standard Operating Procedures (SOPs) module.
 //! Includes extended `GoalRecord` durability fields (`lease_until_ms`, `retry_count`,
 //! `next_retry_at_ms`, `needs_user_question`, `acceptance_criteria`, `accepted`),

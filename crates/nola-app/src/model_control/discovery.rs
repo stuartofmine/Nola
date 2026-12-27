@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Shared bounded catalog discovery for saved model endpoints.
 use crate::config::{resolve_connection_api_key, ConnectionConfig, ModelEntry};
 use crate::json_args::JsonValueExt;

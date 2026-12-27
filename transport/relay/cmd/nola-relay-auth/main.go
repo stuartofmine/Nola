@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Production companion daemon for each RFC-002 stateless relay node:
 // runs NATS Auth Callout ($SYS.REQ.USER.AUTH) + encrypted ephemeral HTTP Blob Store (:8081).
 package main

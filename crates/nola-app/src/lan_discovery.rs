@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Pure-Rust, zero-new-dependency LAN Host Discovery for Nola v2:
 //! - Safe LAN IPv4 selection (OS routing-table UDP probe + Unix `getifaddrs` + strict RFC1918 ranking)
 //! - mDNS / DNS-SD `_nola._tcp.local.` responder (RFC 6762 / RFC 6763)

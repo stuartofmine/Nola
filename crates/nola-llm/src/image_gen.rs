@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Unified image generation & editing client for OpenAI-compatible (`/images/generations`,
 //! `/images/edits`) and Google Gemini (`:predict` for Imagen, `:generateContent` for
 //! native Gemini image models).

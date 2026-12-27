@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Diagnostic apply proxies, never renderer frame or canonical business facts.
 import Foundation
 import CryptoKit

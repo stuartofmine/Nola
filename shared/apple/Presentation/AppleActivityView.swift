@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Platform adapters supply only Core reads and the existing conversation route.
 import SwiftUI
 import Observation

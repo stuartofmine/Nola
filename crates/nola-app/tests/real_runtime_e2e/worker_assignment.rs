@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Runs inside real_heterogeneous_verify_runtime_e2e against its live web host.
 //! The only work executed is a deterministic Git check. No model is invoked.
 use std::path::Path;

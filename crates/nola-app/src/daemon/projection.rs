@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Projection event log/snapshots, part derivation, terminal reception, agent command queue, and task controls.
 
 use crate::json_args::{JsonValueExt, StorageErrExt, pick_str};

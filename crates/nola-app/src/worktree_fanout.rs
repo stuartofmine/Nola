@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Phase 2: One-Task-Per-Worktree & Multi-Target Fanout Orchestration.
 //!
 //! Creates isolated Git worktrees + child conversations in one call so a user or

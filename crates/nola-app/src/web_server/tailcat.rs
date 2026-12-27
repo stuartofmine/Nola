@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Tailcat verified helper binary management, ingress process supervision, and ephemeral transport leases.
 
 use crate::json_args::JsonValueExt;

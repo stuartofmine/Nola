@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Companion encrypted ephemeral HTTP Blob Store for RFC-002 P2P fallback.
 package relay
 

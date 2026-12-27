@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Conversation-scoped tool capabilities shared by all runtimes.
 
 use crate::{CapabilityDomain, ToolSpec};

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Configuration loader, Vault-backed secret persistence, layered config discovery,
 //! schema validation, and route resolver supporting Nola JSON/JSONC configs.
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Lean Nola v2 Core Agent Harness:
 //! - Immutable frozen system prefix + prefix-stable deferred tool activation
 //! - 6-stage `ToolExecutionMiddleware` (Normalize -> Policy -> PreHooks -> Exec -> PostHooks -> Receipt)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Serialized into Chrome's isolated world. Managed CDP uses the same reader
 // with limit=0 because it indexes its own element refs and shadow roots.
 function collectPageState(limit) {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Both clients present the same Core receipts and serialize draft CAS writes per room.
 import Foundation
 import Combine

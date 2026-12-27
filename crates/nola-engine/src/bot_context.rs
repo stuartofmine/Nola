@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Stable Bot system blocks and transient recall have different cache and
 //! permission lifetimes. Keep their wire tags private to the engine.
 use nola_store::Store;

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Capability-probed OS sandbox:
 //! - Linux: `bwrap` (bubblewrap) with user-namespace probe so unprivileged containers never break
 //! - macOS: Apple Seatbelt (`/usr/bin/sandbox-exec`) with strict SBPL workspace/tmp write allowlist

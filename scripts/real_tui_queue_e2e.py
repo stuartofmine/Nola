@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Exercise real Nola TUI turns with keyboard input and isolated SQLite stores.
 
 Explicit paid opt-in with OPENAI_API_KEY already in the environment

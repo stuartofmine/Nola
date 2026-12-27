@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Dedicated worker-only listener. The web control API is never exposed on this port.
 use super::*;
 use crate::verify_runtime::pair_code::Invite;

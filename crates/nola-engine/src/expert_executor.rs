@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! A bound Codex expert uses the host CLI for inference. Its tool requests are
 //! executed by the ordinary child engine, with the child's catalog and policy.
 use crate::ModelCaller;

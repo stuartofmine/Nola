@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Authoritative Core slash-command catalog and executor shared across Web/Windows,
 //! macOS, iOS, Android, and Daemon/FFI transports.
 //!

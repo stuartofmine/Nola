@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! SIWC Responses wire adapter (`siwc_responses`).
 //! Uses official `https://api.openai.com/v1/responses`, enforces `stream: true` and `store: false`,
 //! strips forbidden sampling/token fields, strips internal `x-nola-read-only` schema extensions,

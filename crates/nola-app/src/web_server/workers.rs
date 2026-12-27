@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! RFC-001 Authenticated Worker & Verification Control Plane HTTP Routes:
 //! - `/api/workers/*`: strictly scoped to `nola_wrk_...` bearer tokens
 //! - `/api/verify/*`: host/client control plane (strictly 403 for `nola_wrk_...` tokens)

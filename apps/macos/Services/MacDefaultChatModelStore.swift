@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Host-owned default chat preference. Resolution is performed by Rust Application.
 import Foundation
 

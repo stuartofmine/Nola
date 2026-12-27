@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! High-productivity code & workspace tools:
 //! `multi_edit_file`, `move_file`, `append_file`, `read_many_files`, `file_outline`, `notebook`, `repo_map`, `workspace_checkpoint`.
 

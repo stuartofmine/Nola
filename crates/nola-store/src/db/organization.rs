@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Shared projection of conversation directory preferences. Reading a legacy
 //! value does not migrate it. Each explicit edit preserves its revision chain.
 

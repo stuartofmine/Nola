@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Long-lived JSON-lines Playwright bridge owned by nola-agent-host.
 
 'use strict';

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Read-only inspection of a Core-verified task child; the parent remains selected.
 import SwiftUI
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Shared Apple boundary for Core's data-source resolution ABI.
 // - Boundary: Each app owns protected-data access and I/O; Core owns deterministic resolution.

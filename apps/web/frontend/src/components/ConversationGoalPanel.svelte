@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script lang="ts">
     import { onDestroy, tick, untrack } from 'svelte';
     import { locale, t } from '../lib/i18n';

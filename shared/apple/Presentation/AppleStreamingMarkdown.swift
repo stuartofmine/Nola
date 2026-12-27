@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Incremental Markdown presentation shared by the native Apple clients.
 import Foundation
 import Combine

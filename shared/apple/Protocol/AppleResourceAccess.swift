@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Shared Apple boundary for Core's managed-resource visibility and editing contract.
 // - Boundary: Resource access never grants Skill, MCP, data-source, or tool execution.

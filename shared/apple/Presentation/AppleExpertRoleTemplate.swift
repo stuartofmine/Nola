@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Core owns role contents and capability/tool admission; clients only present this versioned catalog.
 import Foundation
 

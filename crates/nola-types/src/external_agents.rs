@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Single source of truth for supported external execution-agent backends across
 //! Rust Core, CLI/TUI, Web/Windows, macOS, iOS, and Android.
 

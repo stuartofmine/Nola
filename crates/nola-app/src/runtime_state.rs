@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Authoritative Rust persistence & hydration bridge for `ConversationControlState`
 //! (per-conversation drafts, permission profile, plan mode, projection cursor, and model overrides).
 //!

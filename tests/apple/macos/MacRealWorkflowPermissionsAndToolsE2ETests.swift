@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Deep real-model macOS E2E suite verifying strict permission matrices (Deny / Allow Once / AllowAll / Cautious downgrade / Plan Mode),
 //   real multi-page PDF attachment + oversized output spill recovery, and live tool journal streaming.

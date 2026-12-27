@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Repository-relative artifacts and browser discovery for development checks.
 const fs = require('node:fs');
 const os = require('node:os');

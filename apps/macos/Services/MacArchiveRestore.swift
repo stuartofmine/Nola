@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // A staged archive becomes visible only when Application commits the restore.
 import Foundation
 

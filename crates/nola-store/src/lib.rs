@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Lean SQLite WAL + FTS5 persistence, AES-256-GCM secret vault, and
 //! single-writer service lock/discovery for Nola v2.
 

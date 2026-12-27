@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Native Git tool (`status`, `diff`, `log`, `show`, `blame`, `commit`,
 //! `worktree_list`, `worktree_create`, `worktree_remove`, `worktree_integrate`).
 

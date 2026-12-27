@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! One provider payload and archive decision for native clients and the application service.
 use crate::json_args::JsonValueExt;
 use nola_types::{

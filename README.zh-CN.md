@@ -8,7 +8,7 @@
 *一套权威 Rust 核心，原生驱动 macOS、iOS、Android、Windows、Linux、Web、CLI 与 TUI。*
 
 <p>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Apache-2.0 协议" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="AGPL-3.0-only 协议" /></a>
   <a href="https://github.com/stuartofmine/Nola/releases"><img src="https://img.shields.io/github/v/release/stuartofmine/Nola?display_name=tag&label=Release" alt="最新版本" /></a>
   <img src="https://img.shields.io/badge/Core-Rust%208--Crate%20v2-orange?logo=rust" alt="Rust 8-Crate v2 核心" />
   <img src="https://img.shields.io/badge/Storage-SQLite%20WAL%20%2B%20FTS5-0f766e?logo=sqlite" alt="SQLite WAL + FTS5" />
@@ -373,6 +373,6 @@ node --test apps/web/tests/real_browser_e2e.mjs
 - [使用指南（简体中文）](docs/guide/README.md) · [User Guide (English)](docs/guide/README.en.md)
 - [软件架构总览](docs/architecture/README.md) · [RFC-001 异构执行运行时](docs/rfc-001-heterogeneous-verify-runtime.md) · [RFC-002 分布式 E2EE 中继](docs/rfc-002-distributed-relay-hybrid-transport.md)
 - [平台构建说明](docs/platforms/README.md) · [共享设计系统](docs/design/README.md) · [测试验收范围](docs/quality/VALIDATION_SCOPE.md) · [发布流程](release/README.md)
-- [贡献指南](CONTRIBUTING.md) · [安全策略](SECURITY.md) · [Apache-2.0 协议](LICENSE)
+- [贡献指南](CONTRIBUTING.md) · [安全策略](SECURITY.md) · [AGPL-3.0-only 协议](LICENSE) · [授权范围与例外](LICENSING.md)
 
 > **兼容基线（`2.0.0`）**：项目以 8-crate Rust 工作区、统一 `nola` 二进制与 SQLite `user_version = 2` 为受支持基线，应用版本号独立演进。遇到未知或旧版 v1 数据库格式会明确拒绝打开并完整保留原始文件。详见 [VERSION_COMPATIBILITY.md](docs/architecture/总体设计/VERSION_COMPATIBILITY.md)。

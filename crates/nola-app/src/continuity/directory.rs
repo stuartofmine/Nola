@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Explicit, bounded view of the root conversation list. The existing full
 //! directory is still used for normal chat, export and old paired clients.
 use super::*;

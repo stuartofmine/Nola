@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Shared macOS & iOS offline Mermaid v11 Neo tech-theme renderer with GPU pan/zoom canvas & fullscreen viewer.
 
 import SwiftUI

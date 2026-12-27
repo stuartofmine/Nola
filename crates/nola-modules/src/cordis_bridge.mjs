@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Generic Nola Cordis-to-MCP Stdio Bridge.
 // Loads any Cordis/DSH ESM backend plugin (`export function apply(ctx, config)`),
 // provides standard Cordis DI services (tools, shellEnv, systemPrompt, connection, sessions),

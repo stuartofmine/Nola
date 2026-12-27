@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Conversation context, permission state, projection building, and remote model profile resolution.
 
 use crate::json_args::{pick_str, pick_u64, JsonValueExt, StorageErrExt};

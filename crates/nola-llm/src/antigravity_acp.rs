@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Official Google Antigravity ACP (`agy acp --stdio`) provider (`oh-my-pi` style).
 //!
 //! Strictly invokes the unmodified local `agy` binary over JSON-RPC 2.0 stdio using

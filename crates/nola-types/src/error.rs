@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Canonical cross-platform error domain model (`schema_version = 1`).
 //!
 //! Provides a single authoritative Rust representation for domain, protocol,

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Only loaded for pages Core could not read. All workers and language data
 // are bundled with the client, including offline and LAN deployments.
 import { MAX_PDF_OCR_PAGES } from './documentLimits';

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! TLS authenticates the pinned host. A fresh Ed25519 challenge authenticates the worker.
 use super::*;
 use ring::signature::{UnparsedPublicKey, ED25519};

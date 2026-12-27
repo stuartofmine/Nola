@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Pure-v2 Authoritative A2UI (Generative UI) Projection Engine & Tools.
 //!
 //! Produces exact `UiSnapshot` / `UiNodeSnapshot` / `UiDraftPreview` / `UiChangeSet`

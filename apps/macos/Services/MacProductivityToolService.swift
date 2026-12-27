@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Executes Agent Host calendar and reminder tools inside the signed macOS app.
 // - Security: EventKit authorization is checked at execution time; mutation tools return persistent identifiers.

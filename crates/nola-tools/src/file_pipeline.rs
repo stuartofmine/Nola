@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Unified `FileMutationPipeline` + `FileAccessState` + `FileLockRegistry` + core file tools:
 //! `read_file`, `write_file`, `edit_file`, `apply_patch`, `delete_file`.
 

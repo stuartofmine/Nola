@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 use chrono::{DateTime, Datelike, FixedOffset, Local, Months, TimeZone, Utc};
 use serde_json::Value;
 

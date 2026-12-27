@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Conversation-scoped coordination over the same runs used by the HTTP host.
 use super::*;
 use nola_engine::runtime::BackgroundTaskSummary;

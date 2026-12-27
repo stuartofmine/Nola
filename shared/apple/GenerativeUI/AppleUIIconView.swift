@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Native rendering of the v0.9.1 catalog's named and SVG-path icons.
 import SwiftUI
 import Foundation

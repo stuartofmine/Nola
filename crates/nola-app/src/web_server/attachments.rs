@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Attachment media decoding, document payload extraction, sensitive-path guards, and data-source probing.
 
 use crate::json_args::JsonValueExt;

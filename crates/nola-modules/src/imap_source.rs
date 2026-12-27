@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Read-only IMAP4rev1 Email DataSource connector (Gmail / Outlook / iCloud / QQ / 163 / custom)
 //! with OS-native TLS (`native-tls`) and Muse-style hard security filtering that blocks
 //! one-time verification codes (OTPs), password-reset links, and login magic links

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Externalized Tool Output Store (`OutputStore`) + `tool_output` pagination/search/slice tool.
 //! Automatically spills oversized tool payloads (> 24 KiB) to session-isolated disk directories
 //! (`<root>/<sha256(session_id)[..16]>/`) via atomic temp+rename writes, while giving the model

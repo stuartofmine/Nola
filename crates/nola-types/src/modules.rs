@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Domain models for all retained Nola business modules (Skills, Memory, Goals,
 //! SOPs, Agent Rooms, Expert Peers, Data Sources, Automations, Messaging,
 //! Local Models, Plugins, and MCP).

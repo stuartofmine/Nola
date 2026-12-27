@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Unified Core Runtime Manager & Execution Environment Policies.
 //!
 //! Separates process execution environments cleanly into three explicit policies

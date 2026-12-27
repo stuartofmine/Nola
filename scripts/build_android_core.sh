@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Builds Nola v2 Rust Core static library (`libnola_app.a`) for Android ABIs
 # and installs each archive at `<output_dir>/<abi>/libnola_core.a` for CMake/JNI.
 set -euo pipefail

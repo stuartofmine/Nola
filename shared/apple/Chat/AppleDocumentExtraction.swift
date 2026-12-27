@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // The document is borrowed by Core for this call only. No base64 copy or database access.
 import Foundation
 import PDFKit

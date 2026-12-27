@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 use crate::json_args::JsonValueExt;
 use nola_modules::scheduler::ScheduleZone;
 use serde_json::{json, Value};

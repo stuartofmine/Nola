@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Shared Apple adapter for the Rust Application command contract.
 // Unknown commands retain mutation ordering. Names/prompt text never imply authority.
 import Foundation

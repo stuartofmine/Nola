@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Unified `EffectivePolicy` merging Defaults -> Trusted Project -> User -> CLI Overrides.
 //!
 //! Eliminates v1's 4-way policy drift:

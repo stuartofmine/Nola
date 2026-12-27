@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // A historical detail read has no authority to update the live transcript.
 import SwiftUI
 import Combine

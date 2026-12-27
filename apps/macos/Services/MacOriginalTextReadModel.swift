@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Owns one view-local original-text query and its physical cancellation.
 import Foundation
 import Observation

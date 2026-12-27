@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Single-writer exclusive file lock (`flock`) and deterministic `<db>.service.json`
 //! discovery synced with `apps/macos/Services/MacApplicationServiceClient.swift`.
 

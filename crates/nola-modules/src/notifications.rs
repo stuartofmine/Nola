@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Authoritative Rust Core Notification Engine.
 //!
 //! Single source of truth for:

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Registered-tool contracts and agent workflows using a scripted model and real tool handlers.
 //!
 //! Covers:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Builds the Nola v2 Rust Core static library (`libnola_app.a`) for Apple platforms
 # (macOS, iOS, iOS Simulator) and installs it where NolaCore.xcodeproj expects `libnola_core.a`.
 set -euo pipefail

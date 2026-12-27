@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Unified Core-owned `AgentEngine` multi-step turn pump for FFI (Apple) and JNI (Android).
 
 use crate::core_llm_bridge::parse_tool_schema;

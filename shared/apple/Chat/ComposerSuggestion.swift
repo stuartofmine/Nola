@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Suggested prompts are drafts that the user can edit before sending.
 enum ComposerSuggestion {
     static func inserting(_ suggestion: String, into draft: String) -> String {

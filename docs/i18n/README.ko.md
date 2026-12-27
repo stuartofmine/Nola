@@ -8,7 +8,7 @@
 *단일 권위 Rust 코어로 macOS · iOS · Android · Windows · Linux · Web · CLI · TUI를 네이티브 구동합니다.*
 
 <p>
-  <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Apache-2.0 License" /></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="AGPL-3.0-only License" /></a>
   <a href="https://github.com/stuartofmine/Nola/releases"><img src="https://img.shields.io/github/v/release/stuartofmine/Nola?display_name=tag&label=Release" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Core-Rust%208--Crate%20v2-orange?logo=rust" alt="Rust 8-Crate v2 Core" />
   <img src="https://img.shields.io/badge/Storage-SQLite%20WAL%20%2B%20FTS5-0f766e?logo=sqlite" alt="SQLite WAL + FTS5" />
@@ -215,4 +215,4 @@ node --test apps/web/tests/real_browser_e2e.mjs
 
 ## 문서 & 라이선스
 
-[사용자 가이드 (EN)](../guide/README.en.md) · [아키텍처](../architecture/README.en.md) · [플랫폼 가이드](../platforms/README.md) · [디자인](../design/README.md) · [릴리스](../../release/README.md) · [기여하기](../../CONTRIBUTING.md) · [보안](../../SECURITY.md) · [Apache-2.0](../../LICENSE)
+[사용자 가이드 (EN)](../guide/README.en.md) · [아키텍처](../architecture/README.en.md) · [플랫폼 가이드](../platforms/README.md) · [디자인](../design/README.md) · [릴리스](../../release/README.md) · [기여하기](../../CONTRIBUTING.md) · [보안](../../SECURITY.md) · [AGPL-3.0-only](../../LICENSE)

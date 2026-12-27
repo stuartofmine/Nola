@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Real JSON-RPC 2.0 Language Server Protocol (LSP) client pool + diagnostics/navigation tool:
 //! - Dedicated background reader thread with finite `recv_timeout(10s)` (never blocks forever!)
 //! - Caches push `textDocument/publishDiagnostics` notifications

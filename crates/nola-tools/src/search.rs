@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Workspace navigation and search tools (`list_dir`, `glob`, `grep`, `workspace_status`).
 //! Guarantees FULL matched content in `ToolModelPayload::Structured::model_data`.
 

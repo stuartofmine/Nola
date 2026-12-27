@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Schema-driven Coordinator tools for orchestrating multiple external CLI agents
 //! (`codex`, `claude_code`, `antigravity`, `opencode`) from inside Nola conversations.
 

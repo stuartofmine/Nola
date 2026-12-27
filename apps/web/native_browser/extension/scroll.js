@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Self-contained for both chrome.scripting and CDP. An explicit target
 // must never silently redirect the action to another scroll container.
 function scrollPage(args, resolved) {

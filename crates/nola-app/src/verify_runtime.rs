@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! RFC-001 Authoritative Heterogeneous Verification Runtime in Rust Core:
 //! - Scoped worker tokens (`nola_wrk_...`), online node registry & heartbeats
 //! - Secret-scanned, cross-platform-preflighted read-only `git bundle` snapshots

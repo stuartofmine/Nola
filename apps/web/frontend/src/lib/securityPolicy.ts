@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 import { api, type ApiError } from './api.ts';
 
 export const DATA_TRUST_TIERS = ['local_trusted', 'controlled_cloud', 'strict_isolated'] as const;

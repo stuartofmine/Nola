@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! RFC-002 Section 3.3 Worker screenshot fast non-pure-black check + WebP compression.
 
 use std::fs;

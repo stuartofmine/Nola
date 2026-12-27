@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Android phone pairing through the real system photo picker and Nola relay.
 
 Run python3 scripts/real_android_pairing_e2e.py with the Nola and relay binaries

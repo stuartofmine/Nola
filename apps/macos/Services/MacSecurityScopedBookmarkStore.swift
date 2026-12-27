@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Owns explicit per-conversation folder consent and selected-folder OS bookmarks,
 //   independently of cwd and operation permissions.

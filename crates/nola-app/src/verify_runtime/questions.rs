@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! A bounded exchange for one model job. The Worker can only see answers to
 //! its own questions. The coordinator sees one untrusted question at a time.
 //! No question is a user message, permission grant, or command.

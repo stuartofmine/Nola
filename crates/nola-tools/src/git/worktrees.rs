@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Worktree discovery and validation shared by the Git tool and workspace review.
 
 use std::collections::HashSet;

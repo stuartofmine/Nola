@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! A private, single-job dialogue pipe. The supervisor owns the transport,
 //! lease and request IDs. The runner can exchange only bounded UTF-8 text.
 use super::*;

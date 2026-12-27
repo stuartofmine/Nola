@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Read-only, owner-bound facts loaded after Application commits a transition.
 import Foundation
 

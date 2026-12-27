@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Local real-environment coverage of six RFC-002 relay and hybrid transport scenarios.
 
 Spins up 3 real official NATS v2.10 + stateless Auth Callout + Encrypted Blob Store relay nodes

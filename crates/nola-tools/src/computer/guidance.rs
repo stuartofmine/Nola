@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Localize the worker's typed permission results at the tool boundary.
 use serde_json::Value;
 

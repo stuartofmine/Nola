@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Real sustained Computer Control persistent-worker soak & contract E2E tests.
 //!
 //! Exercises the real `python3 computer_helper.py --serve` persistent worker via `ComputerTool`

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Read-only Bot document projections. No model calls or persistent search index.
 use nola_types::estimate_text_tokens as tokens;
 use std::collections::{HashMap, HashSet, VecDeque};

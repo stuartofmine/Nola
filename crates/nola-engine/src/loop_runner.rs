@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Core Agent Loop Runner: immutable `frozen_system_prefix`, prefix-stable tool catalog,
 //! parallel read-only tool batches, `nola-store` session/event persistence, `OutputLimit`
 //! continuation, cancellation, and `--json-schema` validation.

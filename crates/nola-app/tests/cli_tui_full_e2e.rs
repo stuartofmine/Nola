@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Full-stack real-subprocess CLI & real-PTY TUI end-to-end tests for the compiled `nola` binary.
 //!
 //! Every test runs against isolated temporary directories (`HOME`, `NOLA_HOME`, `NOLA_DB_PATH`,

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! User-defined Custom Tools & composable cross-source Toolsets.
 //! - 4 safe execution drivers: HTTP/REST (SSRF + Vault secret injection),
 //!   Shell (POSIX single-quote escaped via `ShellExecutionPipeline` sandbox),

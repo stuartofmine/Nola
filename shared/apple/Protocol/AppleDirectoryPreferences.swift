@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 /// View of a single Core setting. The revision belongs to the value actually

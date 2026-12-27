@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! A verification model may clarify its existing goal. It never receives the
 //! interactive agent's tool registry, a worker lease or a new permission grant.
 use nola_types::{

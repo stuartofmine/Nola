@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Local desktop consent. A pairing command cannot opt a Bot in. Only IDs and
 //! the revisions that the device owner actually reviewed are accepted.
 use super::*;

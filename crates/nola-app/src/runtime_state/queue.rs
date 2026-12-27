@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Queue storage is scoped to the conversation database, not a process.
 //! A phone may enqueue through the HTTP Host and return to an embedded client.
 use nola_engine::{

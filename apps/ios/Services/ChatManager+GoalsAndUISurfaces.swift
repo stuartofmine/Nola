@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Local goal execution, inspector progress, task recovery, UI surfaces/interactions, and queued UI admission for ChatManager.
 //

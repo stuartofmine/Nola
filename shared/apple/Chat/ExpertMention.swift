@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Shared Apple composer presentation. Selection carries IDs, never name-based routing.
 import Foundation
 import SwiftUI

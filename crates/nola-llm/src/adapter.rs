@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Shared `ProviderWireAdapter` trait, per-protocol media validation,
 //! tail-reminder formatting, inline tool/thinking parsing, and atomic response finalization.
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! RFC-002 Distributed Relay & Hybrid Transport Core Module.
 //! Single Source of Truth in Rust Core for relay identity, role-bound pairing tickets,
 //! multi-homed desktop relay bridging, and ordered client/worker relay failover.

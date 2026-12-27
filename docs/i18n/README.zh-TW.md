@@ -8,7 +8,7 @@
 *單一權威 Rust 核心，原生驅動 macOS、iOS、Android、Windows、Linux、Web、CLI 與 TUI。*
 
 <p>
-  <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Apache-2.0 授權" /></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="AGPL-3.0-only 授權" /></a>
   <a href="https://github.com/stuartofmine/Nola/releases"><img src="https://img.shields.io/github/v/release/stuartofmine/Nola?display_name=tag&label=Release" alt="最新版本" /></a>
   <img src="https://img.shields.io/badge/Core-Rust%208--Crate%20v2-orange?logo=rust" alt="Rust 8-Crate v2 核心" />
   <img src="https://img.shields.io/badge/Storage-SQLite%20WAL%20%2B%20FTS5-0f766e?logo=sqlite" alt="SQLite WAL + FTS5" />
@@ -242,4 +242,4 @@ node --test apps/web/tests/real_browser_e2e.mjs
 
 ## 文件與授權
 
-[使用指南](../guide/README.md) · [架構總覽](../architecture/README.md) · [平台指南](../platforms/README.md) · [設計系統](../design/README.md) · [發行說明](../../release/README.md) · [貢獻指南](../../CONTRIBUTING.md) · [安全政策](../../SECURITY.md) · [Apache-2.0](../../LICENSE)
+[使用指南](../guide/README.md) · [架構總覽](../architecture/README.md) · [平台指南](../platforms/README.md) · [設計系統](../design/README.md) · [發行說明](../../release/README.md) · [貢獻指南](../../CONTRIBUTING.md) · [安全政策](../../SECURITY.md) · [AGPL-3.0-only](../../LICENSE)

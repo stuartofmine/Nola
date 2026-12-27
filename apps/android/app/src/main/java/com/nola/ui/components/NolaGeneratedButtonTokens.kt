@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // GENERATED FROM shared/design-tokens/tokens.json — DO NOT EDIT BY HAND.
 // Regenerate via: python3 scripts/generate_design_tokens.py
 

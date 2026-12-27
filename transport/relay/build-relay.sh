@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Build the RFC-002 stateless relay Auth Callout + Blob Store binaries.
 set -euo pipefail
 

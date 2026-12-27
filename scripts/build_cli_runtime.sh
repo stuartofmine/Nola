@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 set -euo pipefail
 . "$(cd "$(dirname "$0")" && pwd -P)/lib/rust_build_cache.sh"
 nola_rust_build_cache_init "${CARGO:-cargo}"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Native transport for Core's committed child driver. No execution state lives here.
 import Foundation
 #if canImport(NolaCore)

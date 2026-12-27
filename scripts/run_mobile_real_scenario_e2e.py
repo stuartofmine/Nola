@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """
 Real-scenario, zero-mock mobile E2E harness for iOS and Android:
 1. Generates real complex binary fixtures:

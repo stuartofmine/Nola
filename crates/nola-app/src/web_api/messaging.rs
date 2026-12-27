@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Channel and worker projections shared by the Host settings and management APIs.
 
 use nola_store::{Store, Vault};

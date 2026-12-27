@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Tool work owned by one live agent turn. Backends retain all authoritative
 //! task state. The loop only sees opaque wake keys and trusted read instructions.
 use nola_types::{RuntimeReminder, ToolModelPayload};

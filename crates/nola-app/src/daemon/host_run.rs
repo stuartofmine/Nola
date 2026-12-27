@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Inspect and stop an exact foreground run when the client and its worker have separate lifetimes.
 use super::{build_and_store_terminal_seal, run_journal};
 use nola_store::Store;

@@ -8,7 +8,7 @@
 *Единое авторитетное ядро на Rust для нативных клиентов macOS, iOS, Android, Windows, Linux, Web, CLI и TUI.*
 
 <p>
-  <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Лицензия Apache-2.0" /></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="Лицензия AGPL-3.0-only" /></a>
   <a href="https://github.com/stuartofmine/Nola/releases"><img src="https://img.shields.io/github/v/release/stuartofmine/Nola?display_name=tag&label=Release" alt="Последний релиз" /></a>
   <img src="https://img.shields.io/badge/Core-Rust%208--Crate%20v2-orange?logo=rust" alt="Ядро Rust 8-Crate v2" />
   <img src="https://img.shields.io/badge/Storage-SQLite%20WAL%20%2B%20FTS5-0f766e?logo=sqlite" alt="SQLite WAL + FTS5" />
@@ -215,4 +215,4 @@ node --test apps/web/tests/real_browser_e2e.mjs
 
 ## Документация и лицензия
 
-[Руководство пользователя (EN)](../guide/README.en.md) · [Архитектура](../architecture/README.en.md) · [Гайды по платформам](../platforms/README.md) · [Дизайн](../design/README.md) · [Релизы](../../release/README.md) · [Участие в разработке](../../CONTRIBUTING.md) · [Безопасность](../../SECURITY.md) · [Apache-2.0](../../LICENSE)
+[Руководство пользователя (EN)](../guide/README.en.md) · [Архитектура](../architecture/README.en.md) · [Гайды по платформам](../platforms/README.md) · [Дизайн](../design/README.md) · [Релизы](../../release/README.md) · [Участие в разработке](../../CONTRIBUTING.md) · [Безопасность](../../SECURITY.md) · [AGPL-3.0-only](../../LICENSE)

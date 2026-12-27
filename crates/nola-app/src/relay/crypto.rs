@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! RFC-002 Stateless Room Identity, Role-Bound Capability Tickets, Anti-MITM X25519+PSK HKDF,
 //! Pre-Encryption `deflate-raw` Compression, and Context-Bound AES-256-GCM Frame/Blob Crypto.
 

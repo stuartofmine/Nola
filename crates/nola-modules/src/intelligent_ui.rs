@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Streaming Fault-Tolerant JSX/MDX-like Intelligent UI Compiler.
 //!
 //! Incrementally extracts inline ```` ```nola-ui ```` / ```` ```a2ui ```` fenced blocks from

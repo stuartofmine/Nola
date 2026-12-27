@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Managed Browser Automation (`browser` tool) & Chrome Native Bridge queue:
 //! persistent native Rust RFC 6455 WebSocket CDP client, Shadow DOM/iframe ref scanner,
 //! optional Set-of-Mark overlay, real CDP input events, named profiles, URL/SSRF guards,

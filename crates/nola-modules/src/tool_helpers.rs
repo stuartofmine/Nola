@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Crate-internal argument parsing, `ToolSpec`, and `ToolExecutionResult` helpers
 //! shared across all `nola-modules` business tools.
 

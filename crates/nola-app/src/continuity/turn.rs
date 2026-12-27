@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The native runner and the HTTP Host can be separate processes with
 //! independent InteractionHubs. Serialize only turns of the same conversation.
 //! No token, prompt, PID, timer or durable "busy" bit survives a crash.

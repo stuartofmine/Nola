@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Pure-Rust RFC 6455 WebSocket + Official NATS Core Protocol Client for RFC-002 Relays.
 //! Supports `wss://` (OS-native TLS on macOS/Windows; rustls+webpki-roots on Linux/Android)
 //! and loopback `ws://` for local E2E, with strict `NOLA_RELAYS` full-replacement validation.

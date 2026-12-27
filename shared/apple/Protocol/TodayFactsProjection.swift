@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Core-authored read-only Today facts. Never an execution or permission command.
 import Foundation
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CommonMark/GFM owns block structure; native views own presentation and motion.
 import Foundation
 import Markdown

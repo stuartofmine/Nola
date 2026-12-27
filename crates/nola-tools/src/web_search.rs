@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Public web search using configured SearXNG or Brave, then keyless DuckDuckGo and Bing RSS.
 
 use std::io::Read;

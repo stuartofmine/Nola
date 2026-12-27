@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Core `generate_image` tool handler supporting text-to-image generation and
 //! image-to-image editing via OpenAI-compatible and Google Gemini routes.
 

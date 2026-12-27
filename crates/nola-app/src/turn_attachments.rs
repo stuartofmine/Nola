@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Attachment normalization and model input shared by native and HTTP turns.
 use crate::json_args::JsonValueExt;
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};

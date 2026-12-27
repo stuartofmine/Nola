@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Headless & host-bridge agent turn execution, streaming, and route override helpers.
 
 use super::*;

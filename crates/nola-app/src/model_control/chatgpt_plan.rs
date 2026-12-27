@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Official ChatGPT plan authorization for the local Web/Windows Host.
 //! Tokens never enter the public model catalog, applied config or gateway.
 use crate::json_args::JsonValueExt;

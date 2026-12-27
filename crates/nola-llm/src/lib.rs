@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Unified 5-protocol LLM wire adapters (`OpenAiChat`, `OpenAiResponses`,
 //! `AnthropicMessages`, `SiwcResponses`, `Gemini`), bounded SSE decoding with
 //! `ReasoningProgressGuard`, full wire privacy redaction, and blocking HTTP

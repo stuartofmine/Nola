@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Real-protocol end-to-end tests for Nola's native IM Gateway:
 //! 1. Telegram long-polling + deny-by-default pairing code gate + streaming editMessageText
 //! 2. Feishu official WebSocket (`pbbp2.Frame` over RFC 6455 WS) + instant ACK + CardKit v1 streaming

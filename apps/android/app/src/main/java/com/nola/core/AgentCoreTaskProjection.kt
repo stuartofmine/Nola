@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Mirrors Core TaskHandle state and strictly reduces authoritative TaskUpdated events.
 // - Boundary: Ordinary tool traces are never promoted to durable tasks by this Android projection.

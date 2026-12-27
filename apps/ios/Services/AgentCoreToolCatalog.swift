@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Builds the device tool catalog exposed to the shared agent runtime.
 // - Security: Host tools are never injected by the mobile catalog.

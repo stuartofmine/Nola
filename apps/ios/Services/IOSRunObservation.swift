@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Read-only attachment to a paired Host Run. No input or execution is created.
 import Foundation
 

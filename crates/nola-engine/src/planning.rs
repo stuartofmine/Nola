@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Session planning, structured todos, and interactive user input (`ToolTier::InteractiveOnly`).
 
 use std::collections::HashMap;

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Package tailcattransport carries the existing Nola protocol; it grants no
 // application permissions, stores no keys, and never interprets Run completion.
 package tailcattransport

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Single Source of Truth domain types for Nola v2.
 //!
 //! Architectural invariants enforced at compile time:

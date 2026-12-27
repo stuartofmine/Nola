@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 "reasoning.effort.title" = "사고 강도";
 "reasoning.effort.automatic" = "제공업체 기본값";
 "reasoning.effort.none" = "없음";
