@@ -4,6 +4,8 @@
 
 状态：当前产品与执行合同。主 Agent（Nola）是唯一与用户交流的入口，专家是由主 Agent 调度的叶子 Task。视觉规则见[对话规范](CONVERSATION_UI_DESIGN.md)、[检查器规范](CONVERSATION_INSPECTOR.md)与[视觉系统](DESIGN_SYSTEM.md)；执行边界见[专家与 subagent 执行](../../architecture/模块/10-Goal任务与子代理/EXPERT_SUBAGENT_EXECUTION.md)。实际平台与真实模型验收分别记录。
 
+设备协作沿用同一主会话入口。主 Bot 可把一项任务交给已保存的 Bot、一个临时角色或执行设备主动共享的 Bot。任务详情区分指定设备和实际接单设备。见[主 Bot 如何调度子 Bot](BOT_WORKER_DELEGATION.md)。
+
 ## 1. 对象与所有权
 
 | 对象 | 用户理解 | 持久化与执行边界 |

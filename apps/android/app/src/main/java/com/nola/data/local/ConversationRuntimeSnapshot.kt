@@ -3,6 +3,8 @@ package com.nola.data.local
 
 import com.nola.core.CanonicalError
 import com.nola.core.CanonicalErrorParser
+import com.nola.core.TaskAssignment
+import com.nola.core.nonBlankExactStr
 import com.nola.domain.model.ReplyAttribution
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -144,6 +146,7 @@ data class LiveTurnSnapshot(
     val resolvedModel: String? = null,
     val reasoningEffort: String? = null,
     val stepCount: Int? = null,
+    val replyProgress: com.nola.domain.model.ReplyProgress? = null,
 )
 
 data class BackgroundTaskSummary(
@@ -165,6 +168,9 @@ data class BackgroundTaskSummary(
     val reasoningEffort: String? = null,
     val waitingForCoordinator: Boolean = false,
     val verifyCheckNumber: Int? = null,
+    val assignment: TaskAssignment? = null,
+    val claimedByNodeId: String? = null,
+    val modelSource: String? = null,
 )
 
 data class QueuedMessageItem(
@@ -286,6 +292,7 @@ internal object ConversationRuntimeSnapshotDecoder {
                 resolvedModel = it.str("resolved_model"),
                 reasoningEffort = it.str("reasoning_effort"),
                 stepCount = it.int("step_count"),
+                replyProgress = com.nola.domain.model.ReplyProgress.decode(it["reply_progress"]),
             )
         }
         val pending = (obj["pending_interactions"] as? JsonArray)
@@ -342,6 +349,9 @@ internal object ConversationRuntimeSnapshotDecoder {
                     reasoningEffort = (t.str("reasoning_effort") ?: t.str("reasoningEffort"))?.trim()?.takeIf { it.isNotEmpty() },
                     waitingForCoordinator = t.bool("waiting_for_coordinator") == true,
                     verifyCheckNumber = t.int("verify_check_number"),
+                    assignment = TaskAssignment.decode(t["assignment"]),
+                    claimedByNodeId = t.nonBlankExactStr("claimed_by_node_id"),
+                    modelSource = t.nonBlankExactStr("model_source"),
                 )
             }
         val queuedMessages = decodeQueuedMessages(obj["queued_messages"])

@@ -32,7 +32,9 @@
 | **回复归属与外部代理用量（浅色）** | [reply-attribution-desktop-prototype.png](shared/figures/reply-attribution-desktop-prototype.png) | [reply-attribution-mobile-prototype.png](shared/figures/reply-attribution-mobile-prototype.png) | [回复归属与外部代理设计](shared/REPLY_ATTRIBUTION_AND_EXTERNAL_AGENTS.md) |
 | **Liquid Glass 深色桌面界面** | [liquid-glass-dark-desktop-prototype.png](shared/figures/liquid-glass-dark-desktop-prototype.png) | — | [视觉系统与组件规范](shared/DESIGN_SYSTEM.md) |
 | **活动中心（Activity Center）** | [activity-desktop-prototype.jpg](shared/figures/activity-desktop-prototype.jpg) | [activity-mobile-prototype.jpg](shared/figures/activity-mobile-prototype.jpg) | [对话与工具交互](shared/CONVERSATION_UI_DESIGN.md) |
-| **[连接方向与扫码确认](shared/HOST_CONNECTION_WORKFLOW.md)** | [电脑发出邀请](shared/figures/connections-directions-web.png) | [iPhone](shared/figures/connections-pair-ios.png) · [Android](shared/figures/connections-pair-android.png) · [浏览器核对邀请](shared/figures/connections-review-mobile.png) · [取消后返回原连接](shared/figures/connections-restore-mobile.png) |
+| **手机首次使用** | — | [iPhone](shared/figures/mobile-welcome-ios.png) · [Android](shared/figures/mobile-welcome-android.png) | [选择连接方式](shared/HOST_CONNECTION_WORKFLOW.md#手机导航与接管) |
+| **手机导航与接管** | — | [对话工具栏](shared/figures/mobile-chat-toolbar.png) · [电脑连接](shared/figures/mobile-connected-chats.png) · [已配对](shared/figures/mobile-paired-relay.png) · [接管冲突](shared/figures/mobile-handoff-conflict-android.png) · [模型提供方](shared/figures/mobile-connection-providers.png) · [工作台 · 活动](shared/figures/mobile-workspace-activity.png) · [工作台 · 资料](shared/figures/mobile-workspace-library.png) | [手机导航与接管](shared/HOST_CONNECTION_WORKFLOW.md#手机导航与接管) |
+| **连接方向与扫码确认** | [电脑发出邀请](shared/figures/connections-directions-web.png) | [iPhone](shared/figures/connections-pair-ios.png) · [Android](shared/figures/connections-pair-android.png) · [查找附近的电脑](shared/figures/mobile-discovery-android.png) · [手动填写地址和令牌](shared/figures/mobile-connection-manual-android.png) · [浏览器核对邀请](shared/figures/connections-review-mobile.png) · [取消后返回原连接](shared/figures/connections-restore-mobile.png) | [宿主机流程](shared/HOST_CONNECTION_WORKFLOW.md) |
 | **多宿主机与工作区** | [multi-host-desktop-prototype.jpg](shared/figures/multi-host-desktop-prototype.jpg) | [multi-host-mobile-prototype.jpg](shared/figures/multi-host-mobile-prototype.jpg) | [宿主机流程](shared/HOST_CONNECTION_WORKFLOW.md) |
 
 ## 按用途与平台阅读
@@ -57,8 +59,9 @@
 14. [统一对话与可保存 Agent](shared/MULTI_AGENT_NAVIGATION.md)：领域对象目标与执行归属。
 15. [客户端交互与配置架构](../architecture/模块/13-客户端投影/CLIENT_INTERACTION_AND_CONFIGURATION.md)：状态所有者、统一 `ConversationSnapshot`、精确参数调用链与源码映射。
 16. [视觉验收](shared/VISUAL_ACCEPTANCE_CONTRACT.md)、[跨端对齐门槛](shared/CROSS_PLATFORM_UI_PARITY.md)：原型、组件、隔离存储、整窗与真实模型证据。
+17. [主 Bot 如何调度子 Bot](shared/BOT_WORKER_DELEGATION.md) 说明三种身份、设备选择、模型来源与[回执流程图](shared/figures/bot-worker-delegation.svg)。
 
-手机当前以会话列表进入聊天，主导航为对话、活动、资料、设置；Today 不再是现行默认入口。桌面保留单顶栏、内容标签、独立左栏和可关闭右栏。检查器原地展开，预设提示词归入模型设置，聊天推理选择按模型实际档位显示，不并列固定三档。
+手机默认打开会话列表，主导航为对话、连接、工作台、设置。模型提供方归入连接，活动与资料归入工作台。桌面保留单顶栏、内容标签、独立左栏和可关闭右栏。检查器原地展开，预设提示词归入模型设置，聊天推理选择按模型实际档位显示，不并列固定三档。
 
 ## 本地预览 HTML 原型
 

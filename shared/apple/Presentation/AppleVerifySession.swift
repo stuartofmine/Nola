@@ -11,8 +11,8 @@ extension AppleWorkerText {
 
     func memberNames(_ group: AppleVerifyDestination) -> String {
         group.members.map { member in
-            guard let source = member.source, ["host", "delegated", "worker"].contains(source) else { return member.name }
-            return member.name + " · " + self(source + "Model")
+            guard let source = modelSourceLabel(member.source) else { return member.name }
+            return member.name + " · " + source
         }.joined(separator: "\n")
     }
 }

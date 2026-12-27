@@ -68,10 +68,13 @@ struct HostToolActivityHeader: View {
     private let cancelled: Int
     private let completed: Int
     private let incomplete: Bool
+    private let activity: CorePresentationPolicy.ReplyActivity
+    private let activityTitle: String?
     @State private var visibleRunningID: String?
 
     init(events: [HostAgentToolEvent], parts: [IOSConversationProjectionV1.Part], currentToolCallID: String?,
-         hasPendingUserQuestion: Bool, hasPendingPermission: Bool, isLive: Bool, standalone: Bool = false) {
+         hasPendingUserQuestion: Bool, hasPendingPermission: Bool, isLive: Bool, standalone: Bool = false,
+         activity: CorePresentationPolicy.ReplyActivity? = nil, activityTitle: String? = nil) {
         var tools = [String: Tool]()
         for case .tool(let part) in parts { tools[part.toolCallID] = part }
         var firstWaiting: HostAgentToolEvent?
@@ -118,12 +121,18 @@ struct HostToolActivityHeader: View {
         self.standalone = standalone
         self.cancelled = cancelled
         self.completed = completed
+        self.activityTitle = activityTitle
+        self.activity = activity ?? CorePresentationPolicy.replyActivity(
+            live: isLive, input: firstWaiting != nil || hasPendingPermission || hasPendingUserQuestion,
+            executing: running > 0 || firstQueued != nil, answer: false, thinking: false, history: !events.isEmpty
+        )
     }
 
-    private var runningID: String? { waiting == nil && running > 0 ? event?.id : nil }
+    private var runningID: String? { activity == .executing && running > 0 ? event?.id : nil }
 
-    private var status: String {
+    private var status: String? {
         if let waiting { return ChatExecutionProcessPolicy.activityTitle(waiting) }
+        guard stepCount > 0 else { return nil }
         if running > 0 { return String(format: String(localized: "chat.tool_activity.running_format"), running) }
         if queued { return String(localized: "chat.host_tool.status.pending") }
         if cancelled > 0 { return String(format: String(localized: "chat.tool_activity.cancelled_format"), cancelled) }
@@ -138,46 +147,53 @@ struct HostToolActivityHeader: View {
 
     private var statusColor: Color {
         if waiting != nil { return DesignTokens.warningColor }
-        if running > 0 || queued { return DesignTokens.infoColor }
         if standalone && hasFailedStep { return DesignTokens.dangerColor }
         return DesignTokens.secondaryContentColor
     }
 
-    private var symbol: String {
+    private var decisionIcon: String? {
         if waiting == .waitingForPermission { return "hand.raised" }
         if waiting == .waitingForInput { return "questionmark.bubble" }
-        if running > 0 || queued { return "ellipsis.circle" }
-        if standalone && hasFailedStep { return "exclamationmark.circle" }
+        if running > 0 || queued { return nil }
         if cancelled > 0 { return "minus.circle" }
-        return "list.bullet"
+        if standalone && hasFailedStep { return "exclamationmark.circle" }
+        return nil
     }
 
     var body: some View {
         let visible = runningID == nil || visibleRunningID == runningID ? event : nil
-        let command = visible?.commandPreview(tool)
-        let title = visible?.activityName(tool, command: command) ?? String(localized: "chat.tool_activity")
-        let active = waiting != nil || running > 0 || queued
+        let command = activityTitle == nil ? visible?.commandPreview(tool) : nil
+        let title: String = if let activityTitle { activityTitle }
+            else if stepCount == 0 { L10n.chatThinkingProcess }
+            else { visible?.activityName(tool, command: command) ?? String(localized: "chat.tool_activity") }
+        let active = activity == .thinking || activity == .executing
+        let caption = status
         HStack(spacing: 7) {
-            Image(systemName: command != nil && waiting == nil && !(standalone && hasFailedStep) && cancelled == 0 ? "terminal" : symbol)
-                .font(.footnote.weight(.medium)).frame(width: 17).foregroundStyle(statusColor).accessibilityHidden(true)
-            Text(verbatim: title)
+            AppleReplyActivityTitle(title, active: active,
+                color: active || waiting != nil ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
                 .font(command == nil ? .subheadline.weight(.medium) : .subheadline.monospaced())
-                .foregroundStyle(active ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
-                .lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 0)
             if waiting != nil && running > 1 {
-                marker("ellipsis.circle", running, "chat.tool_activity.running_format", DesignTokens.infoColor)
+                marker("ellipsis.circle", running, "chat.tool_activity.running_format", DesignTokens.secondaryContentColor)
             }
-            if active && cancelled > 0 {
+            if (active || waiting != nil) && cancelled > 0 {
                 marker("minus.circle", cancelled, "chat.tool_activity.cancelled_format", DesignTokens.secondaryContentColor)
             }
-            Text(verbatim: status).font(.footnote.monospacedDigit()).foregroundStyle(statusColor)
-                .lineLimit(2).layoutPriority(1)
+            if let caption {
+                HStack(spacing: 4) {
+                    if let decisionIcon {
+                        Image(systemName: decisionIcon).accessibilityHidden(true)
+                    }
+                    AppleReplyActivityTitle(caption, active: false, color: statusColor)
+                }
+                .font(.footnote.monospacedDigit()).foregroundStyle(statusColor)
+                .layoutPriority(waiting != nil ? 1 : 0)
+                .transition(.opacity)
+            }
         }
-        .transaction { $0.animation = nil }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: runningID) {
             guard let runningID else { visibleRunningID = nil; return }
-            try? await Task.sleep(for: .milliseconds(220))
+            try? await Task.sleep(for: .seconds(NolaReplyMotion.delay))
             if !Task.isCancelled { visibleRunningID = runningID }
         }
     }
@@ -507,7 +523,7 @@ struct HostToolEventCard: View {
                         Text(NSLocalizedString("chat.host_tool.files", value: "Files", comment: "")).font(.caption2.weight(.semibold)).foregroundColor(.secondary)
                         ForEach(details.resources) { resource in
                             HStack(alignment: .top, spacing: 7) {
-                                Image(systemName: resource.iconName).font(.caption2).foregroundStyle(tint).frame(width: 14)
+                                Image(systemName: resource.iconName).font(.caption2).foregroundStyle(tint)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(resource.displayName).font(.caption2.weight(.semibold)).foregroundStyle(.primary)
                                     Text(resource.operationLabel).font(.caption2).foregroundStyle(.secondary)
@@ -534,7 +550,7 @@ struct HostToolEventCard: View {
         } label: {
             HStack(alignment: .top, spacing: 9) {
                 Image(systemName: semanticStatusIconName).font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(tint).frame(width: 18, height: 18).accessibilityHidden(true)
+                    .foregroundStyle(tint).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(name).font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
@@ -580,8 +596,7 @@ struct HostToolEventCard: View {
                             Image(systemName: "arrow.up.left.and.arrow.down.right")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
-                                .frame(width: 36, height: 36)
-                                .contentShape(Rectangle())
+                                .nolaTouchTarget()
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(NSLocalizedString("chat.tool_reader.open", comment: "Open text reader"))
@@ -589,10 +604,11 @@ struct HostToolEventCard: View {
                     }
                 }
             }
-            let content = Text(verbatim: preview(text)).font(.subheadline.monospaced())
-                .foregroundStyle(failed ? DesignTokens.dangerColor : DesignTokens.contentColor)
-                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-            ViewThatFits(in: .vertical) { content; ScrollView { content } }.frame(maxHeight: 180, alignment: .topLeading)
+            IOSActivityDetail {
+                Text(verbatim: preview(text)).font(.subheadline.monospaced())
+                    .foregroundStyle(failed ? DesignTokens.dangerColor : DesignTokens.contentColor)
+                    .textSelection(.enabled)
+            }
         }
         .padding(embedded ? 0 : 8).frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous).fill(embedded ? Color.clear : DesignTokens.rowFillColor))

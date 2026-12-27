@@ -99,8 +99,21 @@ public final class ModelSelectionManager {
         )
     }
 
-    nonisolated private static let pairedWebHostIdentityService = "com.nola.web-host.identity"
-    nonisolated private static let webHostTokenService = "nola.web-host.token"
+    // An interrupted simulator scenario may have left a paired computer in
+    // Preferences and Keychain. Use the same isolation boundary as its Core
+    // database, including across relaunches within that scenario.
+    nonisolated fileprivate static let pairingStorageSuffix: String = {
+        #if DEBUG && targetEnvironment(simulator)
+        let process = ProcessInfo.processInfo
+        if process.arguments.contains("-ui-testing"),
+           let run = process.environment["NOLA_UI_TEST_RUN_ID"], !run.isEmpty, run.utf8.count <= 100 {
+            return ".uitest." + run
+        }
+        #endif
+        return ""
+    }()
+    nonisolated static let pairedWebHostIdentityService = "com.nola.web-host.identity" + pairingStorageSuffix
+    nonisolated static let webHostTokenService = "nola.web-host.token" + pairingStorageSuffix
     nonisolated private static let sessionCredentialLock = NSLock()
     nonisolated(unsafe) private static var sessionWebHostTokens: [String: String] = [:]
     nonisolated(unsafe) private static var sessionWebHostIdentities: [String: String] = [:]
@@ -492,9 +505,8 @@ public final class ModelSelectionManager {
                 model.isWebBackend && model.baseURL.map(normalizedWebHostURL) == origin
             }
             guard !matching.isEmpty else { return true }
-            if let selected = try lastSelectedModel(using: store), matching.contains(where: { $0.id == selected.id }) {
-                try store.deleteProductSetting(key: "chat.default_model")
-            }
+            // Core clears a matching default in the same transaction as the
+            // profile removal. Never clear a newer choice from another window.
             for model in matching { try store.deleteModelProfile(id: model.id) }
             return true
         } catch {
@@ -754,21 +766,30 @@ nonisolated public struct IOSPairedHostProfile: Codable, Identifiable, Equatable
 
     public var baseURL: URL? { URL(string: baseURLString) }
 
-    /// Preserve the stored name for future updates, but never present the
-    /// transport's internal relay hostname as the computer's name.
-    var computerName: String {
-        guard let url = baseURL, AppleHostConnectionSetup.isRelayLogicalOrigin(url),
-              displayName.isEmpty || displayName == url.host || displayName == url.absoluteString else {
-            return displayName
+    /// Connections without a saved nickname still need a recognizable name
+    /// in the directory, workspace picker and connection overview.
+    static func computerName(for url: URL, reported: String?) -> String {
+        let relay = AppleHostConnectionSetup.isRelayLogicalOrigin(url)
+        if let name = reported?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !name.isEmpty, !relay || (name != url.host && name != url.absoluteString) {
+            return name
         }
-        return String(localized: "chat.host_pairing.identity")
+        guard !relay, let host = url.host, !host.isEmpty else {
+            return String(localized: "chat.host_pairing.identity")
+        }
+        return url.port.map { "\(host):\($0)" } ?? host
+    }
+
+    var computerName: String {
+        guard let baseURL else { return displayName }
+        return Self.computerName(for: baseURL, reported: displayName)
     }
 }
 
 public final class IOSPairedHostRoster {
-    nonisolated private static let profilesKey = "com.nola.ios.paired_host_roster.profiles.v1"
-    nonisolated private static let activeHostIDKey = "com.nola.ios.paired_host_roster.active_id.v1"
-    nonisolated private static let migratedKey = "com.nola.ios.paired_host_roster.migrated.v1"
+    nonisolated private static let profilesKey = "com.nola.ios.paired_host_roster.profiles.v1" + ModelSelectionManager.pairingStorageSuffix
+    nonisolated private static let activeHostIDKey = "com.nola.ios.paired_host_roster.active_id.v1" + ModelSelectionManager.pairingStorageSuffix
+    nonisolated private static let migratedKey = "com.nola.ios.paired_host_roster.migrated.v1" + ModelSelectionManager.pairingStorageSuffix
     nonisolated private static let lock = NSLock()
 
     nonisolated private static func normalizedURL(_ raw: String) -> String { ModelSelectionManager.normalizedWebHostURL(raw) }

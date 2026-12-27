@@ -1,4 +1,22 @@
 <script module lang="ts">
+    import { cubicOut } from 'svelte/easing';
+    import { replyMotion } from '../../lib/replyMotion';
+
+    // A slide freezes its initial pixel height. A fractional grid track follows
+    // newly wrapped lines during the transition and reverses from its live size.
+    function revealDetails(_node: Element) {
+        return {
+            duration: replyMotion.handoffMs, easing: cubicOut,
+            css: (t: number) => `grid-template-rows: ${t}fr; opacity: ${Math.min(1, t * 2)}`,
+        };
+    }
+
+    function textBoundary(text: string, at: number) {
+        return at >= 0 && at <= text.length && !(at > 0 && at < text.length
+            && text.charCodeAt(at - 1) >= 0xd800 && text.charCodeAt(at - 1) <= 0xdbff
+            && text.charCodeAt(at) >= 0xdc00 && text.charCodeAt(at) <= 0xdfff);
+    }
+
     const timeFormatters = new Map<string, Intl.DateTimeFormat>();
     function formatMessageTime(ms: number, loc: string): string {
         let fmt = timeFormatters.get(loc);
@@ -14,8 +32,9 @@
 </script>
 
 <script lang="ts">
-    import { slide } from 'svelte/transition';
-    import { tick } from 'svelte';
+    import { fade, slide } from 'svelte/transition';
+    import { replyActivity, replyDetailsOpen } from '../../lib/corePresentationPolicy';
+    import { tick, untrack } from 'svelte';
     import { formatToolInlinePreview, shouldShowMessageBody, stickReasoningToBottom } from '../../lib/chatHelpers';
     import { classifyToolCallStage, computeExecutionElapsedMs, formatElapsedDuration, normalizeBackendStage, toolCommand } from '../../lib/executionStages';
     import { uiIdentityKey, type UiInteraction, type UiSubmissionOutcome } from '../../lib/generativeUi';
@@ -30,15 +49,15 @@
     import ChatMessageToolCalls from './ChatMessageToolCalls.svelte';
 
     let {
-        msg, msgIndex = 0, isLast, streaming, liveTurn = null, sending, copied, activeError = '', confirmingEdit, reasoningOpen, searchHighlighted = false,
+        msg, msgIndex = 0, isLast, streaming, liveTurn = null, sending, copied, activeError = '', confirmingEdit, reasoningChoice, searchHighlighted = false,
         botIdentity = null, interactionLabel = '',
         resolveAccent, oncopy, onquote, onrequestEdit, onconfirmEdit, oncancelEdit, onregenerate, onopenAttachment, ontoggleReasoning, onsurfaceInteraction, onsurfaceRefresh,
     }: {
-        msg: V2Message; msgIndex?: number; isLast: boolean; streaming: boolean; liveTurn?: V2LiveTurnSnapshot | null; sending: boolean; copied: boolean; activeError?: string; confirmingEdit: boolean; reasoningOpen: boolean; searchHighlighted?: boolean;
+        msg: V2Message; msgIndex?: number; isLast: boolean; streaming: boolean; liveTurn?: V2LiveTurnSnapshot | null; sending: boolean; copied: boolean; activeError?: string; confirmingEdit: boolean; reasoningChoice?: boolean; searchHighlighted?: boolean;
         botIdentity?: { id: string; name: string; avatarColor?: string | null; avatarImage?: string | null } | null;
         interactionLabel?: string;
         resolveAccent: (expertId?: string, expertName?: string, explicitColor?: string) => { accent: string; light: string; dark: string };
-        oncopy: (msg: V2Message) => void; onquote?: (msg: V2Message) => void; onrequestEdit: (index: number) => void; onconfirmEdit: (msg: V2Message, text: string) => void; oncancelEdit: () => void; onregenerate: (index: number) => void; onopenAttachment: (att: V2Attachment) => void; ontoggleReasoning: (msgId: string, open: boolean, trigger: HTMLElement) => void;
+        oncopy: (msg: V2Message, visibleText: string) => void; onquote?: (msg: V2Message, visibleText: string) => void; onrequestEdit: (index: number) => void; onconfirmEdit: (msg: V2Message, text: string) => void; oncancelEdit: () => void; onregenerate: (index: number) => void; onopenAttachment: (att: V2Attachment) => void; ontoggleReasoning: (msgId: string, open: boolean, trigger: HTMLElement) => void;
         onsurfaceInteraction: (input: UiInteraction, requestId: string, submittedAtMs: number) => Promise<UiSubmissionOutcome>; onsurfaceRefresh: () => Promise<void>;
     } = $props();
 
@@ -58,12 +77,26 @@
     $effect(() => { if (msg.uiSurfaces?.length && !SurfaceComponentRef) void loadSurfaceComponent().then(c => (SurfaceComponentRef = c)); });
     const hasBody = $derived(Boolean(msg.content?.trim()));
     const showBody = $derived(hasBody && shouldShowMessageBody(msg));
+    // Fold only when Core identified a boundary and both sides have text.
+    // Incomplete turns keep every visible fragment in the main reply.
+    const beforeTools = $derived.by(() => {
+        const end = msg.replyProgress?.text_before_tools_utf16;
+        if (msg.role !== 'assistant' || !end || msg.outcome || !showBody
+            || !textBoundary(msg.content, end) || !msg.content.slice(end).trim()) return '';
+        const prefix = msg.content.slice(0, end);
+        return prefix.trim() ? prefix : '';
+    });
+    const answerText = $derived(beforeTools ? msg.content.slice(beforeTools.length).replace(/^[\r\n]+/, '') : msg.content);
+    const hasReply = $derived(hasBody || !!msg.expertReplies?.length || !!msg.uiSurfaces?.length || !!msg.attachments?.length);
+    // A resumed or archived turn arrives with visible text already in place.
+    // Only a new block enters. Markdown reveals subsequent increments in situ.
+    const revealFirstReply = untrack(() => isStreamingMessage && !hasReply);
     const hasReasoning = $derived(Boolean(msg.reasoning?.trim()));
     // Standalone v2 runs preserve context notices in the ordered journal.
     // Keep those rows readable without changing the command count or duration.
     const records = $derived(msg.toolCalls ?? []);
     const toolCalls = $derived(records.filter(call => call.name !== 'context.compacted'));
-    const hasProcess = $derived(hasReasoning || records.length > 0);
+    const hasProcess = $derived(hasReasoning || records.length > 0 || !!beforeTools);
     const running = $derived(toolCalls.filter(tc => tc.status === 'running'));
     const completed = $derived(toolCalls.filter(tc => tc.status === 'completed'));
     const hasFailedStep = $derived(toolCalls.some(tc => tc.status === 'failed'));
@@ -71,7 +104,26 @@
     const stoppedAfterWork = $derived(msg.outcome?.status === 'cancelled' && completed.length > 0);
     const unknownStatus = $derived(toolCalls.some(tc => tc.status === 'unknown'));
     const cancelled = $derived(msg.outcome?.status === 'cancelled');
-    const isProcessLive = $derived(isStreamingMessage && !cancelled && (!!interactionLabel || running.length > 0 || !hasBody));
+    const backendStage = $derived(!toolCalls.length && normalizeBackendStage(liveTurn?.stage ?? msg.stage));
+    const liveReasoning = $derived.by(() => {
+        if (!isStreamingMessage || !hasReasoning || !msg.reasoning || msg.outcome) return '';
+        // Older snapshots have no offsets. Never reopen a prior step after a tool.
+        const start = msg.replyProgress ? msg.replyProgress.active_reasoning_start_utf16
+            : !hasReply && !toolCalls.length ? 0 : null;
+        return start !== null && textBoundary(msg.reasoning, start) ? msg.reasoning.slice(start) : '';
+    });
+    const hasLiveReasoning = $derived(Boolean(liveReasoning.trim()));
+    const activity = $derived(replyActivity({
+        live: isStreamingMessage && !msg.outcome,
+        input: !!interactionLabel,
+        executing: running.length > 0,
+        answer: hasReply && !hasLiveReasoning,
+        thinking: hasLiveReasoning || !!backendStage,
+        history: hasProcess,
+    }));
+    const reasoningOpen = $derived(hasProcess && replyDetailsOpen(activity, hasLiveReasoning, reasoningChoice));
+    const visibleReasoning = $derived(reasoningChoice ? msg.reasoning ?? '' : liveReasoning);
+    const isProcessLive = $derived(activity !== 'settled' && activity !== 'answer');
     const anchor = $derived(running.at(-1));
     // Keep one row in place. Only the transient caption waits for a sustained call.
     const captionTarget = $derived(isProcessLive ? anchor?.callId : undefined);
@@ -80,7 +132,7 @@
         const id = captionTarget;
         if (!id) { captionId = ''; return; }
         if (interactionLabel) { captionId = id; return; }
-        const timer = setTimeout(() => { captionId = id; }, 180);
+        const timer = setTimeout(() => { captionId = id; }, replyMotion.delayMs);
         return () => clearTimeout(timer);
     });
     const compaction = $derived(isStreamingMessage ? msg.compaction : undefined);
@@ -94,18 +146,13 @@
     const currentCall = $derived(isProcessLive && (interactionLabel || captionId === anchor?.callId) ? anchor : undefined);
     const singleCall = $derived(toolCalls.length === 1 ? toolCalls[0] : undefined);
     const allCommands = $derived(completed.length > 0 && completed.every(tc => !!toolCommand(tc) || classifyToolCallStage(tc) === 'command'));
-    // While the model is composing the next sentence, the command already
-    // has an outcome. Keep that receipt visible until a new sustained step
-    // actually starts. The dot still reflects the live reply as a whole.
-    const showResult = $derived(!isProcessLive || (
-        !interactionLabel && !currentCall && !compacted
-        && (completed.length > 0 || (!anchor && toolCalls.length > 0))
-    ));
+    // Hold the preceding receipt during the brief debounce of a new call.
+    const showResult = $derived(!isProcessLive || (activity === 'executing' && !currentCall && completed.length > 0));
     const activityTitle = $derived.by(() => {
-        if (interactionLabel) return interactionLabel;
+        if (activity === 'input') return interactionLabel;
         if (cancelled && !stoppedAfterWork) return t($locale, 'chatPage.toolCancelled');
         if (showResult) {
-            if (!toolCalls.length) return t($locale, records.length ? 'chatPage.execStageDone_compacting' : 'chatPage.thinking');
+            if (!toolCalls.length) return t($locale, records.length ? 'chatPage.execStageDone_compacting' : hasReasoning ? 'chatPage.thinking' : 'chatPage.execProcess');
             // Recovery is normal. Keep individual outcomes in the expanded
             // history without calling a mixed group an all-successful run.
             if (hasFailedStep) return singleCall ? localizedToolName($locale, singleCall.name) : t($locale, 'chatPage.execProcess');
@@ -123,11 +170,14 @@
             if (stage === 'working') return localizedToolName($locale, currentCall.name) + ' · ' + t($locale, 'chatPage.toolRunning');
             return t($locale, `chatPage.execStageLive_${stage}`);
         }
+        if (activity === 'thinking' && hasLiveReasoning) return t($locale, 'chatPage.thinkingLive');
         if (compacted && !anchor) return t($locale, 'chatPage.execStageDone_compacting');
-        const stage = !toolCalls.length && normalizeBackendStage(liveTurn?.stage ?? msg.stage);
-        if (stage) return t($locale, `chatPage.execStageLive_${stage}`);
-        return t($locale, toolCalls.length ? 'chatPage.working' : 'chatPage.thinkingLive');
+        if (backendStage && backendStage !== 'analyzing') return t($locale, `chatPage.execStageLive_${backendStage}`);
+        if (activity === 'thinking') return t($locale, 'chatPage.thinkingLive');
+        return t($locale, hasReply ? 'chatPage.working' : 'chatPage.preparingReply');
     });
+    const activeInk = $derived(activity === 'thinking' || (activity === 'executing' && !!currentCall));
+    const preparing = $derived(!compacted && (activity === 'waiting' || (activity === 'executing' && !showResult && !currentCall)));
     const activityDetail = $derived.by(() => {
         if (currentCall) return formatToolInlinePreview(currentCall);
         if (compacted && isProcessLive && !anchor && !interactionLabel) {
@@ -150,7 +200,7 @@
         return formatElapsedDuration(computeExecutionElapsedMs(toolCalls), $locale);
     });
 
-    const messageSources = $derived(!isStreamingMessage && msg.role === 'assistant' && msg.content ? extractMessageSources(msg.content) : []);
+    const messageSources = $derived(!isStreamingMessage && msg.role === 'assistant' && showBody ? extractMessageSources(answerText) : []);
     const isAssistantImg = (att: V2Attachment) => att.mimeType?.toLowerCase().startsWith('image/') && Boolean(att.url || att.dataUrl);
     const assistantImageAttachments = $derived(msg.role === 'assistant' && msg.attachments?.length ? msg.attachments.filter(isAssistantImg) : []);
     const chipAttachments = $derived(msg.role === 'assistant' ? (msg.attachments ?? []).filter(a => !isAssistantImg(a)) : (msg.attachments ?? []));
@@ -227,61 +277,67 @@
         </div>
     {/if}
 
-    {#if hasProcess || isProcessLive}
-        <div class="process-disclosure" class:open={reasoningOpen} data-live={isProcessLive} data-status={cancelled ? 'cancelled' : undefined}>
-            <button type="button" class="process-trigger" class:waiting={!!interactionLabel} class:live={isProcessLive}
-                disabled={!hasProcess} aria-expanded={hasProcess ? reasoningOpen : undefined}
-                onclick={event => ontoggleReasoning(msg.id, !reasoningOpen, event.currentTarget)}>
-                <span class="process-marker" aria-hidden="true">
-                    {#if isProcessLive}
-                        <span class="process-live-dot"></span>
-                    {:else}
-                        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
-                            {#if cancelled || cancelledCount}
-                                <circle cx="8" cy="8" r="6.2"/><rect x="5.7" y="5.7" width="4.6" height="4.6" rx="1" fill="currentColor" stroke="none"/>
-                            {:else if hasFailedStep || unknownStatus || !completed.length}
-                                <path d="M3 4h10M3 8h10M3 12h6"/>
-                            {:else}
-                                <path d="m2.8 8.3 3.3 3.2 7.1-7.1"/>
-                            {/if}
-                        </svg>
+    <div class="reply-flow" class:overlay={msg.role === 'assistant' && !hasProcess}>
+        {#if hasProcess || isProcessLive}
+            <div class="process-disclosure" class:open={reasoningOpen} data-live={isProcessLive && !showResult}
+                data-status={cancelled ? 'cancelled' : undefined}
+                in:slide={{ duration: isStreamingMessage && hasReply && !reasoningOpen ? replyMotion.handoffMs : 0 }}
+                out:fade={{ duration: replyMotion.leaveMs }}>
+                <button type="button" class="process-trigger" class:waiting={activity === 'input'} class:preparing
+                    class:live={activeInk} class:history={showResult && !interactionLabel}
+                    disabled={!hasProcess} aria-expanded={hasProcess ? reasoningOpen : undefined}
+                    onclick={event => ontoggleReasoning(msg.id, !reasoningOpen, event.currentTarget)}>
+                    <span class="process-title" aria-live={isStreamingMessage ? 'polite' : undefined} aria-atomic="true">
+                        {#key activityTitle}
+                            <span class="process-caption" class:changing={revealFirstReply && !preparing}>
+                                <span class="process-ink">{activityTitle}</span>
+                            </span>
+                        {/key}
+                    </span>
+                    {#if !reasoningOpen && activityDetail}<span class="process-target" class:command={!!toolCommand(currentCall ?? singleCall)}>{activityDetail}</span>{/if}
+                    {#if isProcessLive && running.length > 1}
+                        <span class="process-meta">{t($locale, 'chatPage.toolsParallel', { count: running.length })}</span>
+                    {:else if stoppedAfterWork}
+                        <span class="process-meta">· {cancelledCount ? t($locale, 'chatPage.toolsCancelledCount', { count: cancelledCount }) : t($locale, 'chatPage.generationStopped')}</span>
+                    {:else if unknownStatus && showResult && !cancelled && !cancelledCount}
+                        <span class="process-meta">{t($locale, 'chatPage.toolUnreported')}</span>
+                    {:else if elapsed && !cancelledCount}
+                        <span class="process-meta">· {elapsed}</span>
                     {/if}
-                </span>
-                <span class="process-title" aria-live={isStreamingMessage ? 'polite' : undefined}>{activityTitle}</span>
-                {#if !reasoningOpen && activityDetail}<span class="process-target" class:command={!!toolCommand(currentCall ?? singleCall)}>{activityDetail}</span>{/if}
-                {#if isProcessLive && running.length > 1}
-                    <span class="process-meta">{t($locale, 'chatPage.toolsParallel', { count: running.length })}</span>
-                {:else if stoppedAfterWork}
-                    <span class="process-meta">· {cancelledCount ? t($locale, 'chatPage.toolsCancelledCount', { count: cancelledCount }) : t($locale, 'chatPage.generationStopped')}</span>
-                {:else if unknownStatus && showResult && !cancelled && !cancelledCount}
-                    <span class="process-meta">{t($locale, 'chatPage.toolUnreported')}</span>
-                {:else if elapsed && !cancelledCount}
-                    <span class="process-meta">· {elapsed}</span>
-                {/if}
-                {#if cancelledCount && !cancelled}
-                    <span class="process-meta">{t($locale, 'chatPage.toolCancelled')}</span>
-                {/if}
-                {#if hasReasoning && !toolCalls.length}<svg class="nola-chevron disclosure-chevron" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>{/if}
-            </button>
-            {#if reasoningOpen}
-                <div class="process-history" transition:slide={{ duration: 160 }}>
-                    <div class="process-content">
-                        <ChatMessageToolCalls toolCalls={records} {singleCall} onreveal={trigger => ontoggleReasoning(msg.id, true, trigger)} />
-                        {#if hasReasoning}<div class="reasoning-prose" use:stickReasoningToBottom={isStreamingMessage ? (msg.reasoning ?? '') : ''}><Markdown prose source={msg.reasoning ?? ''} streaming={isStreamingMessage} /></div>{/if}
+                    {#if cancelledCount && !cancelled}
+                        <span class="process-meta">{t($locale, 'chatPage.toolCancelled')}</span>
+                    {/if}
+                    {#if hasReasoning && !records.length}<svg class="nola-chevron disclosure-chevron" width="1em" height="1em" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>{/if}
+                </button>
+                {#if reasoningOpen}
+                    <div class="process-history" transition:revealDetails>
+                        <div class="process-clip">
+                            <div class="process-content">
+                                {#if reasoningChoice}
+                                    {#if beforeTools}<div class="process-preface"><Markdown prose source={beforeTools} /></div>{/if}
+                                    <ChatMessageToolCalls toolCalls={records} {singleCall} onreveal={trigger => ontoggleReasoning(msg.id, true, trigger)} />
+                                {/if}
+                                {#if visibleReasoning}
+                                    <div class="reasoning-prose" use:stickReasoningToBottom={activity === 'thinking' ? visibleReasoning : ''}>
+                                        <Markdown prose source={visibleReasoning} initialText={visibleReasoning} streaming={activity === 'thinking'} />
+                                    </div>
+                                {/if}
+                            </div>
+                        </div>
                     </div>
-                </div>
-            {/if}
-        </div>
-    {/if}
+                {/if}
+            </div>
+        {/if}
 
-    {#if msg.uiSurfaces?.length && SurfaceComponentRef}<div class="ui-surfaces">{#each msg.uiSurfaces as snap (uiIdentityKey(snap.identity))}<SurfaceComponentRef snapshot={snap} streaming={isStreamingMessage} oninteraction={onsurfaceInteraction} onrefresh={onsurfaceRefresh} />{/each}</div>{/if}
-    {#if msg.expertReplies?.length}<ChatExpertReplies replies={msg.expertReplies} {resolveAccent} />{/if}
-    {#if showBody && !(confirmingEdit && msg.role === 'user')}
-        <div class="message-body">
-            {#if msg.role === 'assistant'}{#if msg.content}{#if showRaw && !isStreamingMessage}<pre class="raw-output"><code>{msg.content}</code></pre>{:else}<Markdown prose source={msg.content} streaming={streaming && isLast} />{/if}{/if}
-            {:else}<p class="user-text">{msg.content}</p>{/if}
-        </div>
-    {/if}
+        {#if msg.uiSurfaces?.length && SurfaceComponentRef}<div class="ui-surfaces">{#each msg.uiSurfaces as snap (uiIdentityKey(snap.identity))}<SurfaceComponentRef snapshot={snap} streaming={isStreamingMessage} oninteraction={onsurfaceInteraction} onrefresh={onsurfaceRefresh} />{/each}</div>{/if}
+        {#if msg.expertReplies?.length}<ChatExpertReplies replies={msg.expertReplies} {resolveAccent} />{/if}
+        {#if showBody && !(confirmingEdit && msg.role === 'user')}
+            <div class="message-body" class:first-reply={revealFirstReply}>
+                {#if msg.role === 'assistant'}{#if msg.content}{#if showRaw && !isStreamingMessage}<pre class="raw-output"><code>{answerText}</code></pre>{:else}<Markdown prose source={answerText} initialText={answerText} streaming={isStreamingMessage} entering={revealFirstReply} />{/if}{/if}
+                {:else}<p class="user-text">{msg.content}</p>{/if}
+            </div>
+        {/if}
+    </div>
     {#if assistantImageAttachments.length > 0}
         <div class="assistant-image-gallery">
             {#each assistantImageAttachments as att, imgIdx (attachmentItemKey(msg.id, imgIdx, att.id || att.url || att.name))}
@@ -302,29 +358,23 @@
     {#if msg.outcome && !(cancelled && hasProcess && !msg.outcome.error)}
         <p class="turn-outcome" data-status={msg.outcome.status}>{msg.outcome.status === 'incomplete' && msg.outcome.stopReason === 'max_steps' ? t($locale, 'chatPage.stepLimit') : msg.outcome.status === 'incomplete' && msg.outcome.stopReason === 'no_progress' ? t($locale, 'chatPage.noProgress') : t($locale, `activity.status.${msg.outcome.status}`)}{#if msg.outcome.error && msg.outcome.error.trim() !== activeError.trim()}<span>{msg.outcome.error}</span>{/if}</p>
     {/if}
-    <div class="message-footer-slot" class:user-footer={msg.role === 'user'} hidden={!!interactionLabel}>
-
-        <div class="message-actions" class:user-actions={msg.role === 'user'} class:assistant-actions={msg.role !== 'user'} class:is-hidden={msg.role !== 'user' && isStreamingMessage} aria-hidden={msg.role !== 'user' && isStreamingMessage ? 'true' : undefined} inert={msg.role !== 'user' && isStreamingMessage}>
-            {#if msg.createdAtMs && Number.isFinite(msg.createdAtMs)}<time>{formatMessageTime(msg.createdAtMs, $locale)}</time>{/if}
-            {#if showBody}
-                <button type="button" class="msg-action" data-action="copy" onclick={() => oncopy(msg)}>{@render actionLabel(copied ? 'check' : 'copy', copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy'))}</button>
-                {#if onquote}<button type="button" class="msg-action" data-action="quote" disabled={msg.role !== 'user' && isStreamingMessage} onclick={() => onquote(msg)}>{@render actionLabel('quote', t($locale, 'chatPage.quote'))}</button>{/if}
-            {/if}
-            {#if msg.role === 'user'}
-                {#if !streaming}<button type="button" class="msg-action" disabled={sending} onclick={() => onrequestEdit(msgIndex)}>{@render actionLabel('edit', t($locale, 'chatInspector.edit'))}</button>{/if}
-            {:else}
-                {#if hasBody}<button type="button" class="msg-action" class:active={showRaw} aria-pressed={showRaw} disabled={isStreamingMessage} onclick={() => (showRaw = !showRaw)}>{@render actionLabel(showRaw ? 'rendered' : 'raw', showRaw ? t($locale, 'chatInspector.renderedView') : t($locale, 'chatInspector.rawOutput'))}</button>{/if}
-                <button type="button" class="msg-action" disabled={sending || isStreamingMessage} onclick={() => onregenerate(msgIndex)}>{@render actionLabel('regenerate', t($locale, 'chatInspector.regenerate'))}</button>
-            {/if}
-        </div>
+    <div class="message-actions" hidden={!!interactionLabel} class:user-actions={msg.role === 'user'} class:assistant-actions={msg.role !== 'user'} class:is-hidden={msg.role !== 'user' && isStreamingMessage} aria-hidden={msg.role !== 'user' && isStreamingMessage ? 'true' : undefined} inert={msg.role !== 'user' && isStreamingMessage}>
+        {#if msg.createdAtMs && Number.isFinite(msg.createdAtMs)}<time>{formatMessageTime(msg.createdAtMs, $locale)}</time>{/if}
+        {#if showBody}
+            <button type="button" class="msg-action" data-action="copy" onclick={() => oncopy(msg, answerText)}>{@render actionLabel(copied ? 'check' : 'copy', copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy'))}</button>
+            {#if onquote}<button type="button" class="msg-action" data-action="quote" disabled={msg.role !== 'user' && isStreamingMessage} onclick={() => onquote(msg, answerText)}>{@render actionLabel('quote', t($locale, 'chatPage.quote'))}</button>{/if}
+        {/if}
+        {#if msg.role === 'user'}
+            <button type="button" class="msg-action" disabled={streaming || sending} onclick={() => onrequestEdit(msgIndex)}>{@render actionLabel('edit', t($locale, 'chatInspector.edit'))}</button>
+        {:else}
+            {#if showBody}<button type="button" class="msg-action" class:active={showRaw} aria-pressed={showRaw} disabled={isStreamingMessage} onclick={() => (showRaw = !showRaw)}>{@render actionLabel(showRaw ? 'rendered' : 'raw', showRaw ? t($locale, 'chatInspector.renderedView') : t($locale, 'chatInspector.rawOutput'))}</button>{/if}
+            <button type="button" class="msg-action" disabled={sending || isStreamingMessage} onclick={() => onregenerate(msgIndex)}>{@render actionLabel('regenerate', t($locale, 'chatInspector.regenerate'))}</button>
+        {/if}
     </div>
 </article>
 
 <style>
-    .message-footer-slot[hidden] { display: none; }
-    .message-footer-slot { display: grid; align-items: center; min-height: 32px; } .message-footer-slot > * { grid-area: 1 / 1; } .message-footer-slot.user-footer { justify-items: end; }
-
-    .message { position: relative; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .message { --message-gap: 10px; position: relative; display: flex; flex-direction: column; gap: var(--message-gap); min-width: 0; }
     .message.settled { contain: layout style paint; content-visibility: auto; contain-intrinsic-size: auto 280px; }
     .message.user.settled { contain-intrinsic-size: auto 72px; }
     .reply-references { animation: statusLabelEnter 180ms cubic-bezier(0.22, 1, 0.36, 1) both; }
@@ -357,14 +407,19 @@
     .nola-role-glyph { display: inline-grid; place-items: center; width: 21px; height: 21px; border-radius: 50%; background: color-mix(in srgb, var(--content) 7%, transparent); border: 1px solid color-mix(in srgb, var(--content) 20%, transparent); color: var(--content); font-family: var(--font-display); font-size: 12.5px; font-weight: 600; line-height: 1; flex: none; }
     .nola-role-glyph.bot-role-glyph { color: #ffffff; border-color: color-mix(in srgb, #ffffff 28%, transparent); font-weight: 700; font-size: 11.5px; overflow: hidden; }
     .bot-role-avatar-img { width: 100%; height: 100%; object-fit: cover; display: block; }
-    .message-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; max-width: 100%; min-height: 32px; transition: opacity 180ms ease-out; }
+    .message-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; max-width: 100%; transition: opacity var(--reply-handoff) ease-out; }
+    .message-actions[hidden] { display: none; }
     .message-actions.is-hidden { opacity: 0; pointer-events: none; visibility: hidden; }
-    .message-actions time { color: var(--ink-muted); font-size: 12px; font-variant-numeric: tabular-nums; margin-right: 7px; }
+    .message-actions time { color: var(--ink-muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .assistant-actions time { margin-inline-end: 7px; }
     .user-actions { justify-content: flex-end; }
+    .user-actions time { order: 1; margin-inline-start: 7px; }
     .message.search-highlighted { outline: 2px solid var(--accent, var(--info)); outline-offset: 4px; border-radius: 14px; }
-    .msg-action { display: grid; place-items: center; min-width: 32px; min-height: 32px; padding: 0; border: none; background: transparent; color: var(--ink-muted); border-radius: 50%; cursor: pointer; transition: background-color 120ms ease, color 120ms ease, opacity 100ms ease; }
+    .msg-action { display: grid; place-items: center; min-width: var(--control-hit-size); min-height: var(--control-hit-size); padding: 0; border: none; background: transparent; color: var(--ink-muted); border-radius: 50%; cursor: pointer; transition: background-color 120ms ease, color 120ms ease, opacity 100ms ease; }
     .msg-action svg { width: 15px; height: 15px; } .msg-action span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-    .msg-action.active, .msg-action:hover { color: var(--content); background: var(--row-hover); border-color: transparent; } .msg-action:active { opacity: 0.65; }
+    .msg-action.active, .msg-action:enabled:is(:hover, :focus-visible) { color: var(--content); background: var(--row-hover); border-color: transparent; }
+    .msg-action:enabled:active { opacity: 0.65; }
+    .msg-action:disabled { opacity: 0.45; cursor: not-allowed; }
     .inline-confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-radius: 14px; border: 1px solid color-mix(in srgb, var(--warning) 36%, var(--dialog-border)); background: var(--dialog-bg, var(--surface)); color: var(--content); font-size: 12.5px; box-shadow: var(--shadow-float); }
     .inline-confirm label { flex: 1 1 100%; width: 100%; display: grid; gap: 6px; } .inline-edit-textarea { width: 100%; min-height: 92px; resize: vertical; }
     .inline-confirm-actions { display: flex; align-items: center; gap: 6px; } .compact-action { min-height: 28px; min-width: 0; padding: 3px 10px; font-size: 12px; border-radius: 6px; }
@@ -373,37 +428,73 @@
     .attachment-chip.has-thumb { border-radius: 10px; padding: 4px 8px 4px 4px; } .attachment-chip-btn { color: var(--content); cursor: pointer; min-width: 0; min-height: 0; } .attachment-chip-btn:hover { border-color: var(--info); }
     .attachment-thumb { width: 28px; height: 28px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); flex-shrink: 0; } .attachment-thumb.message-thumb { width: 48px; height: 48px; }
     .expert-chip { border-color: var(--info); color: var(--content); }
-    .process-disclosure { min-width: 0; }
+    /* A plain answer takes over the waiting line. During the brief outro these
+       siblings share a grid cell, so there's never a spare row above the text. */
+    .reply-flow { display: contents; }
+    .message.assistant .reply-flow:not(:empty) { display: grid; grid-template-columns: minmax(0, 1fr); }
+    /* Include spacing in the measured transition when a tool follows prose. */
+    .reply-flow:not(.overlay) > .process-disclosure:not(:last-child) { padding-block-end: var(--message-gap); }
+    .reply-flow > :not(.process-disclosure) + * { margin-block-start: var(--message-gap); }
+    .overlay > .process-disclosure, .overlay > .process-disclosure + * { grid-area: 1 / 1; }
+    .first-reply { animation: first-reply var(--reply-handoff) ease-out; }
+    @keyframes first-reply { from { opacity: var(--reply-append-opacity); } }
+    /* Keep an intrinsic line of prose. Extend only the target into the gap. */
+    .process-disclosure {
+        --line: calc(var(--text-prose) * var(--prose-leading, 1.65));
+        --hit: max(var(--control-hit-size), var(--line));
+        --inset: min(var(--message-gap), (var(--hit) - var(--line)) / 2);
+        min-width: 0; display: flex; flex-direction: column;
+    }
     .process-trigger {
-        display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 34px;
-        padding: 4px 0; background: transparent; box-shadow: none; border: 0; border-radius: 7px;
-        color: var(--content); text-align: start; font-size: 14px; line-height: 1.4; font-weight: 500;
+        display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0;
+        min-height: var(--hit); margin-block: calc(-1 * var(--inset)); flex: none;
+        padding: 0; background: transparent; box-shadow: none; border: 0; border-radius: var(--radius-control);
+        color: var(--content); text-align: start; font-size: var(--text-panel); line-height: 1.4; font-weight: 500;
     }
     .process-trigger:disabled { opacity: 1; cursor: default; }
     .process-trigger:hover:not(:disabled) { background: var(--row-hover); }
-    .process-title, .process-target { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-    .process-title { flex: 0 1 auto; }
-    .process-target { flex: 0 1 auto; max-width: 52%; font-size: 13px; font-weight: 400; }
+    .process-trigger.preparing { animation: process-appear var(--reply-leave) var(--reply-delay) ease-out both; }
+    .preparing .process-title { position: absolute; inline-size: 0; clip-path: inset(50%); }
+    .preparing::before {
+        content: ''; inline-size: calc(var(--text-prose) * var(--reply-dot-em)); aspect-ratio: 1;
+        margin-inline: calc(var(--text-prose) * (1 - var(--reply-dot-em)) / 2); border-radius: 50%;
+        background: var(--content); animation: reply-pulse var(--reply-pulse) ease-in-out infinite;
+    }
+    @keyframes reply-pulse { 50% { opacity: var(--reply-pulse-opacity); transform: scale(var(--reply-pulse-scale)); } }
+    /* Do not surface a delayed dot once its parent has started leaving. */
+    .process-disclosure:global([inert]) .process-trigger.preparing { animation-play-state: paused; }
+    .process-trigger.history, .process-trigger.preparing { color: color-mix(in srgb, var(--content) 76%, var(--canvas)); }
+    .process-trigger.history:is(:hover, :focus-visible), .open .process-trigger.history { color: var(--content); }
+    .process-title, .process-caption, .process-target { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .process-title { position: relative; flex: 0 1 auto; }
+    .process-caption { display: block; }
+    .process-caption.changing { animation: first-reply var(--reply-handoff) ease-out; }
+    @supports (background-clip: text) {
+        .live .process-ink {
+            --ink-base: color-mix(in srgb, var(--content) calc(100% * var(--reply-active-opacity)), var(--canvas));
+            --band: calc(25% * var(--reply-band-fraction));
+            background: linear-gradient(90deg, var(--ink-base) calc(50% - var(--band)), var(--content) 50%, var(--ink-base) calc(50% + var(--band))) 100% 0 / 200% 100%;
+            background-clip: text; color: transparent; animation: process-ink var(--reply-sweep) linear infinite;
+        }
+    }
+    @media (forced-colors: active) { .live .process-ink { color: ButtonText; } }
+    .process-target { flex: 0 1 auto; max-width: 52%; font-size: var(--text-tool); font-weight: 400; }
     .process-target.command { font-family: var(--font-code, monospace); }
-    .process-marker { display: inline-grid; place-items: center; flex: 0 0 15px; height: 15px; color: var(--muted); }
-    .process-live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--content); }
-    .waiting .process-live-dot { background: var(--warning); }
-    .process-meta { flex: none; white-space: nowrap; font-size: 13px; font-variant-numeric: tabular-nums; }
+    .process-meta { flex: none; white-space: nowrap; font-size: var(--text-tool); font-variant-numeric: tabular-nums; }
     .disclosure-chevron { color: var(--muted); flex: none; }
     .open .disclosure-chevron { transform: rotate(180deg); }
-    .process-history { min-width: 0; }
+    .process-history { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr; }
+    .process-clip { min-height: 0; overflow: hidden; }
     /* Keep command text and the copy button anchored while the parent slides. */
-    .process-content { padding-block: 2px 6px; }
-    .process-trigger:not(.waiting) .process-live-dot { animation: processBreath 1.8s ease-in-out infinite; }
-    .disclosure-chevron { transition: transform 180ms ease; }
-    .process-marker svg { animation: historyAppear 150ms ease-out; }
-    @keyframes processBreath { 0%, 100% { opacity: .48; } 50% { opacity: 1; } }
-    @keyframes historyAppear { from { opacity: .4; } to { opacity: 1; } }
+    .process-content { padding-block: calc(2px + var(--inset)) 6px; }
+    .disclosure-chevron { transition: transform var(--reply-handoff) ease; }
+    @keyframes process-ink { to { background-position: 0 0; } }
+    @keyframes process-appear { from { opacity: 0; } }
     @media (pointer: coarse), (max-width: 760px) {
-        .process-trigger { min-height: 44px; font-size: 14px; gap: 6px; }
+        .process-trigger { gap: 6px; }
         .process-target { max-width: 44%; }
     }
-    .reasoning-prose { --text-prose: 0.8125rem; --prose-leading: 1.58; --prose-weight: 400; margin: 6px 0 8px 4px; padding: 2px 6px 2px 12px; border-left: 2px solid var(--hairline); max-height: 320px; overflow-y: auto; overscroll-behavior: contain; font-size: 0.8125rem; line-height: 1.58; color: var(--content); }
+    .reasoning-prose, .process-preface { --text-prose: 0.8125rem; --prose-leading: 1.58; --prose-weight: 400; margin: 6px 0 8px 4px; padding: 2px 6px 2px 12px; border-left: 2px solid var(--hairline); max-block-size: var(--reply-detail-limit); overflow-y: auto; font-size: 0.8125rem; line-height: 1.58; color: var(--content); }
     .reasoning-prose :global(p) { margin: 0 0 0.55em; } .reasoning-prose :global(p:last-child) { margin-bottom: 0; }
     .reasoning-prose :global(strong) { color: color-mix(in srgb, var(--content) 82%, var(--muted)); font-weight: 600; }
     .ui-surfaces { display: flex; flex-direction: column; gap: 8px; } .user-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; text-wrap: pretty; }
@@ -415,8 +506,7 @@
     .reply-references-toggle { margin-top: 2px; padding: 4px 0; min-height: 28px; min-width: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
     .reply-references :is(a, .reply-references-toggle):is(:hover, :focus-visible) { color: var(--content); text-decoration: none; }
     .raw-output { margin: 0; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-subtle); color: var(--content); font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace); font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; max-height: 60vh; overflow: auto; }
-    @media (hover: hover) and (pointer: fine) { .user-actions .msg-action { opacity: 0; transition: opacity 120ms ease; } .message.user:is(:hover, :focus-within) .msg-action { opacity: 1; } }
-    @media (pointer: coarse), (max-width: 600px) { .msg-action { min-width: 44px; min-height: 44px; } .msg-action svg { width: 17px; height: 17px; } }
+    @media (pointer: coarse), (max-width: 600px) { .msg-action svg { width: 17px; height: 17px; } }
     @media (max-width: 760px) { .user-text { line-height: 1.72; } .reasoning-prose { line-height: 1.68; } }
     @media (pointer: coarse) { .reply-references li, .reply-references-toggle { min-height: 44px; } }
 

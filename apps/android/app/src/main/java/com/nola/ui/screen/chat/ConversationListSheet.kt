@@ -2,6 +2,16 @@ package com.nola.ui.screen.chat
 
 import android.content.*
 import android.text.format.DateUtils
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -42,6 +52,7 @@ internal fun rememberConversationDirectoryPreferences(context: Context): Convers
 }
 
 internal data class PartitionedConversations(val pinned: List<Conversation>, val active: List<Conversation>, val archived: List<Conversation>)
+internal data class ConversationPreview(val text: String = "", val bookmarkHostId: String? = null)
 
 internal fun partitionConversations(
     conversations: List<Conversation>,
@@ -70,23 +81,27 @@ internal fun partitionConversations(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun ConversationListScreen(
+internal fun ConversationListScreen(
     conversations: List<Conversation>,
     directoryLoaded: Boolean,
     currentConversationId: String? = null,
+    loadingConversationId: String? = null,
     onConversationSelected: (String) -> Unit,
     onNewConversation: () -> Unit,
     onConnectHost: (() -> Unit)? = null,
     onHandoff: (() -> Unit)? = null,
+    handoffReleasing: Boolean = false,
+    handoffReturned: Boolean = false,
     onDeleteConversation: (String) -> Unit,
     search: String,
     onSearchChange: (String) -> Unit,
     listState: LazyListState,
-    previews: Map<String, String>,
+    previews: Map<String, ConversationPreview>,
+    computerNames: Map<String, String>,
     draftFor: (String) -> String = { "" },
     activity: Map<String, ChatUiState>,
     experts: Map<String, List<String>> = emptyMap(),
-    onLoadPreview: (String) -> Unit,
+    onLoadPreview: suspend (Conversation) -> Unit,
     error: String? = null,
     onRetry: () -> Unit = {},
     expertChildren: @Composable (Conversation) -> Unit = {},
@@ -158,6 +173,20 @@ fun ConversationListScreen(
         containerColor = if (NolaColors.isDark) Color.Black else MaterialTheme.colorScheme.background,
         modifier = Modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets(0),
+        snackbarHost = {
+            // Returning a conversation is transient feedback. Keep the list in
+            // place and announce it without inserting or removing a header row.
+            AnimatedVisibility(
+                visible = handoffReturned,
+                enter = fadeIn(nolaTween(NolaMotion.base)) + slideInVertically { it / 3 },
+                exit = fadeOut(nolaTween(NolaMotion.fast)) + slideOutVertically { it / 3 },
+            ) {
+                Snackbar(
+                    modifier = Modifier.padding(nolaPageGutter()).semantics { liveRegion = LiveRegionMode.Polite },
+                    shape = MaterialTheme.shapes.large,
+                ) { Text(stringResource(R.string.handoff_release_hint)) }
+            }
+        },
         topBar = {
             NolaRootPageTitle(stringResource(R.string.conversations_title), Modifier.padding(horizontal = nolaPageGutter())) {
                 val actionTarget = Modifier.size(NolaSize.rowCompact, NolaSize.rowStandard)
@@ -180,6 +209,16 @@ fun ConversationListScreen(
                         }
                     }
                 }
+                if (onHandoff != null) {
+                    val label = stringResource(if (handoffReleasing) R.string.handoff_releasing else R.string.handoff_directory)
+                    NolaIconButton(
+                        label = label, enabled = !handoffReleasing, onClick = onConnectHost ?: onHandoff,
+                        modifier = actionTarget.testTag("chat.handoff.choose").semantics { contentDescription = label },
+                    ) {
+                        if (handoffReleasing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else Icon(painterResource(R.drawable.nola_host), null, Modifier.size(21.dp))
+                    }
+                }
                 if (onCancelSelection != null) {
                     TextButton(onClick = onCancelSelection, modifier = Modifier.testTag("chat.conversations.cancelSelection")) {
                         Text(stringResource(R.string.common_cancel))
@@ -198,16 +237,6 @@ fun ConversationListScreen(
                 onSearch = { focusManager.clearFocus(); keyboard?.hide() }, onClear = { onSearchChange("") },
                 modifier = Modifier.widthIn(max = 720.dp).padding(horizontal = nolaPageGutter()).testTag("chat.conversations.search"),
             )
-            if (onHandoff != null && search.isBlank() && !needsResponseOnly) {
-                Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onHandoff)
-                    .testTag("chat.handoff.choose").heightIn(min = 50.dp).padding(horizontal = nolaPageGutter()),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(Icons.Filled.Computer, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text(stringResource(R.string.handoff_choose), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface)
-                    Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
             if (archiveFailed) {
                 Text(stringResource(R.string.settings_preference_read_failed),
                     Modifier.padding(horizontal = nolaPageGutter(), vertical = 8.dp), color = MaterialTheme.colorScheme.error)
@@ -227,7 +256,8 @@ fun ConversationListScreen(
             val query = search.trim()
             val visible = if (!needsResponseOnly && query.isEmpty()) conversations else conversations.filter {
                 (!needsResponseOnly || activity[it.id]?.isWaitingForUser == true) &&
-                    (query.isEmpty() || it.title.orEmpty().contains(query, true) || previews[it.id].orEmpty().contains(query, true) || draftFor(it.id).contains(query, true))
+                    (query.isEmpty() || it.title.orEmpty().contains(query, true) || previews[it.id]?.text.orEmpty().contains(query, true) ||
+                        draftFor(it.id).contains(query, true) || previews[it.id]?.bookmarkHostId?.let(computerNames::get)?.contains(query, true) == true)
             }
             val partitioned = remember(visible, pinnedConversationIds, archivedConversationIds, autoArchiveDays, currentConversationId) {
                 partitionConversations(visible, pinnedConversationIds, archivedConversationIds, autoArchiveDays, currentConversationId)
@@ -235,57 +265,75 @@ fun ConversationListScreen(
             val showArchivedItems = archivedExpanded || search.isNotBlank()
             fun LazyListScope.conversationRows(list: List<Conversation>, isPinned: Boolean, isArchived: Boolean) {
                 items(list, key = { it.id }, contentType = { "conversation_row" }) { conv ->
+                    val preview = previews[conv.id]
+                    val computer = preview?.bookmarkHostId?.let { id ->
+                        computerNames[id] ?: (stringResource(R.string.models_web_host) + " · " + id.takeLast(6))
+                    }
                     ConversationListRow(
-                        conv = conv, isCurrent = currentConversationId != null && conv.id == currentConversationId,
+                        conv = conv, isCurrent = conv.id == currentConversationId,
+                        loading = conv.id == loadingConversationId,
                         isPinned = isPinned, isArchived = isArchived, showDivider = conv.id != list.lastOrNull()?.id,
                         menuExpanded = menuTargetId == conv.id, onOpenMenu = { menuTargetId = conv.id }, onDismissMenu = { menuTargetId = null },
                         onSelect = { onConversationSelected(conv.id) }, onLoadPreview = onLoadPreview,
                         onTogglePin = { onTogglePinConversation(conv.id) }, onToggleArchive = { onToggleArchiveConversation(conv.id) },
                         onRename = { renameTargetId = conv.id; renameDraft = it }, onDelete = { deleteTargetId = conv.id },
-                        live = activity[conv.id], draft = draftFor(conv.id), previewText = previews[conv.id].orEmpty(),
+                        live = activity[conv.id], draft = draftFor(conv.id), previewText = preview?.text.orEmpty(), computer = computer,
                         timeFmt = timeFmt, dayFmt = dayFmt,
                     )
                 }
             }
-            LazyColumn(
-                state = listState, contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(0.dp),
-                modifier = Modifier.widthIn(max = 720.dp).fillMaxSize().testTag("chat.conversations.list"),
-            ) {
-                if (!directoryLoaded && error == null) item(key = "conversations.loading") {
+            // An empty directory is a page state. A zero-height loading item can
+            // disappear before its delay finishes and leave no visible controls.
+            if (visible.isEmpty() && error == null) {
+                if (!directoryLoaded) {
                     var showProgress by remember { mutableStateOf(false) }
                     LaunchedEffect(Unit) { delay(300); showProgress = true }
                     if (showProgress) Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                     }
-                }
-                if (directoryLoaded && visible.isEmpty() && error == null) item(key = "conversations.empty", contentType = "empty") {
+                } else {
                     val unfiltered = search.isBlank() && !needsResponseOnly
-                    NolaEmptyState(
-                        icon = if (unfiltered) Icons.AutoMirrored.Filled.Chat else Icons.Filled.Search,
-                        title = stringResource(when {
-                            !unfiltered -> R.string.conversations_no_results
-                            onCancelSelection != null -> R.string.chat_no_saved_conversation
-                            else -> R.string.conversations_empty_message
-                        }),
-                        action = if (unfiltered) ({
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                if (onCancelSelection != null) {
-                                    TextButton(onClick = onCancelSelection) { Text(stringResource(R.string.common_back)) }
-                                } else {
-                                    TextButton(onClick = onNewConversation) { Text(stringResource(R.string.chat_new_chat)) }
-                                }
-                                if (onConnectHost != null) {
-                                    OutlinedButton(onClick = onConnectHost, modifier = Modifier.testTag("chat.empty.connectHost")) {
-                                        Icon(Icons.Filled.QrCodeScanner, null, Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(stringResource(R.string.chat_setup_host))
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = BiasAlignment(0f, -1f / 3f)) {
+                        NolaEmptyState(
+                            icon = if (unfiltered) Icons.AutoMirrored.Filled.Chat else Icons.Filled.Search,
+                            modifier = Modifier.widthIn(max = 720.dp).verticalScroll(rememberScrollState())
+                                .testTag("chat.conversations.empty"),
+                            title = stringResource(when {
+                                !unfiltered -> R.string.conversations_no_results
+                                onCancelSelection != null -> R.string.chat_no_saved_conversation
+                                else -> R.string.conversations_empty_message
+                            }),
+                            message = if (unfiltered && onCancelSelection == null) {
+                                stringResource(R.string.conversations_empty_hint)
+                            } else null,
+                            action = if (unfiltered) ({
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    if (onCancelSelection != null) {
+                                        TextButton(onClick = onCancelSelection) { Text(stringResource(R.string.common_back)) }
+                                    } else {
+                                        TextButton(onClick = onNewConversation) {
+                                            Icon(painterResource(R.drawable.nola_edit), null, Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(stringResource(R.string.chat_new_chat))
+                                        }
+                                    }
+                                    if (onConnectHost != null && onHandoff == null) {
+                                        OutlinedButton(onClick = onConnectHost, modifier = Modifier.testTag("chat.empty.connectHost")) {
+                                            Icon(Icons.Filled.QrCodeScanner, null, Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(stringResource(R.string.chat_setup_host))
+                                        }
                                     }
                                 }
-                            }
-                        }) else null,
-                    )
+                            }) else null,
+                        )
+                    }
                 }
+            } else LazyColumn(
+                state = listState, contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
+                modifier = Modifier.widthIn(max = 720.dp).fillMaxSize().testTag("chat.conversations.list"),
+            ) {
                 if (partitioned.pinned.isNotEmpty()) {
                     item(key = "section.pinned", contentType = "section_header") {
                         NolaSectionTitle(
@@ -327,17 +375,26 @@ fun ConversationListScreen(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConversationListRow(
-    conv: Conversation, isCurrent: Boolean, isPinned: Boolean, isArchived: Boolean, showDivider: Boolean,
+    conv: Conversation, isCurrent: Boolean, loading: Boolean, isPinned: Boolean, isArchived: Boolean, showDivider: Boolean,
     menuExpanded: Boolean, onOpenMenu: () -> Unit, onDismissMenu: () -> Unit, onSelect: () -> Unit,
-    onLoadPreview: (String) -> Unit, onTogglePin: () -> Unit, onToggleArchive: () -> Unit,
+    onLoadPreview: suspend (Conversation) -> Unit, onTogglePin: () -> Unit, onToggleArchive: () -> Unit,
     onRename: (String) -> Unit, onDelete: () -> Unit, live: ChatUiState?, draft: String,
-    previewText: String, timeFmt: DateFormat, dayFmt: DateFormat,
+    previewText: String, computer: String?, timeFmt: DateFormat, dayFmt: DateFormat,
 ) {
-    LaunchedEffect(conv.id, conv.lastActiveAt) { onLoadPreview(conv.id) }
+    LaunchedEffect(conv.id, conv.lastActiveAt, conv.executionHostBinding) { onLoadPreview(conv) }
     val displayedTitle = ConversationTitlePresentationPolicy.displayTitle(conv.title, conv.id, stringResource(R.string.chat_new_chat))
     val isBusy = live?.processingState?.blocksInput == true
     val gutter = nolaPageGutter()
     val marker = MaterialTheme.colorScheme.onSurface
+    val loadingLabel = if (loading) stringResource(R.string.chat_loading_conversation) else null
+    // Only the tapped row redraws. Neither its preview nor its geometry
+    // changes while waiting for a slow transcript to open.
+    val markerAlpha = if (loading) {
+        rememberInfiniteTransition(label = "opening-conversation").animateFloat(
+            1f, 0.35f, infiniteRepeatable(tween(NolaMotion.slow * 2), RepeatMode.Reverse),
+            label = "selection-opacity",
+        )
+    } else null
     val isDark = NolaColors.isDark
     val rowBg = if (isCurrent) {
         if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.04f)
@@ -347,12 +404,16 @@ private fun ConversationListRow(
     val menuLabel = stringResource(R.string.conversation_more_options, displayedTitle)
     Column(Modifier.fillMaxWidth().background(rowBg)) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 64.dp).semantics { selected = isCurrent }
+            Modifier.fillMaxWidth().heightIn(min = 64.dp).semantics {
+                selected = isCurrent
+                if (loadingLabel != null) stateDescription = loadingLabel
+            }
                 .drawBehind {
                     if (isCurrent) {
                         val x = if (layoutDirection == LayoutDirection.Ltr) 6.dp.toPx() else size.width - 6.dp.toPx()
                         val half = 10.dp.toPx()
-                        drawLine(marker, Offset(x, center.y - half), Offset(x, center.y + half), 2.5.dp.toPx())
+                        drawLine(marker, Offset(x, center.y - half), Offset(x, center.y + half),
+                            strokeWidth = 2.5.dp.toPx(), alpha = markerAlpha?.value ?: 1f)
                     }
                 }
                 .combinedClickable(onClick = onSelect, onLongClick = onOpenMenu)
@@ -388,11 +449,13 @@ private fun ConversationListRow(
                     isBusy -> stringResource(R.string.conversations_running)
                     else -> null
                 }
-                val message = live?.currentResponse?.takeIf { it.isNotBlank() } ?: previewText
+                val message = if (computer != null) "" else live?.currentResponse?.takeIf { it.isNotBlank() } ?: previewText
                 val formulaLabel = stringResource(R.string.chat_formula_preview)
-                val preview = if (draft.isNotBlank()) draft.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
-                else remember(message, formulaLabel) { conversationExcerpt(message, formulaLabel) }
-                Text(
+                val preview = when {
+                    draft.isNotBlank() -> draft.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+                    else -> remember(message, formulaLabel) { conversationExcerpt(message, formulaLabel) }
+                }
+                if (status != null || computer == null) Text(
                     buildAnnotatedString {
                         if (status != null) {
                             val tint = if (draft.isNotBlank() || live?.isWaitingForUser == true) NolaColors.warning else marker
@@ -403,6 +466,11 @@ private fun ConversationListRow(
                     },
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                if (computer != null) Text(
+                    stringResource(R.string.handoff_source, computer), Modifier.testTag("chat.bookmark.source"),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             Spacer(Modifier.width(10.dp))

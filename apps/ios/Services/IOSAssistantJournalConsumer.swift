@@ -49,7 +49,15 @@ import Foundation
             let existing: IOSAssistantJournalReceptionState? = try? command("assistant_journal_reception_state",
                 ["source_host_id": .string(sourceHostID), "through": try value(through)])
             if admissionCursor == nil || existing?.after.sequence == "0" || existing == nil { try await recoverAdmissions() }
-            if let accepted = try await catchUpLive(through) {
+            // Core validates the full cursor, including its owner and digest.
+            // Catch-up may have advanced past several buffered notifications.
+            let accepted: IOSAssistantJournalCursor?
+            if let existing, existing.complete {
+                accepted = existing.after
+            } else {
+                accepted = try await catchUpLive(through)
+            }
+            if let accepted {
                 receivedAssistantMessageID = accepted.identity.assistant_message_id
                 receivedAssistantCursor = accepted
             }

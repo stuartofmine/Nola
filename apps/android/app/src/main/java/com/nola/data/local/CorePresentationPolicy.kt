@@ -3,6 +3,18 @@
 package com.nola.data.local
 
 internal object CorePresentationPolicy {
+    enum class ReplyActivity { Settled, Input, Executing, Answer, Thinking, Waiting }
+    fun replyActivity(live: Boolean, input: Boolean, executing: Boolean, answer: Boolean, thinking: Boolean, history: Boolean): ReplyActivity = when {
+        !live -> ReplyActivity.Settled
+        input -> ReplyActivity.Input
+        executing -> ReplyActivity.Executing
+        answer -> ReplyActivity.Answer
+        thinking -> ReplyActivity.Thinking
+        history -> ReplyActivity.Settled
+        else -> ReplyActivity.Waiting
+    }
+    fun replyDetailsOpen(activity: ReplyActivity, hasReasoning: Boolean, choice: Boolean?): Boolean =
+        choice ?: (hasReasoning && activity == ReplyActivity.Thinking)
     const val autoArchiveDefault = 7
     val autoArchiveRange = 0..365
     val autoArchivePresets = listOf(0, 3, 7, 14, 30, 90)

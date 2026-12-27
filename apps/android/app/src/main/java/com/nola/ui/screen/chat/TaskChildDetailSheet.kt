@@ -95,7 +95,8 @@ internal fun TaskChildDetailSheet(load: suspend (Long?) -> ConversationProjectio
                         ConversationProjectionV1.Role.System -> stringResource(R.string.chat_role_system)
                     }
                     Text(roleLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    canonicalMessageBlocks(message.parts).forEach { block -> key(block.key) {
+                    canonicalMessageBlocks(message.parts,
+                        foldProgress = message.state == ConversationProjectionV1.MessageState.Completed).forEach { block -> key(block.key) {
                         when (block) {
                             is CanonicalMessageBlock.Activity -> CanonicalActivityCards(block.parts, isLive = false, choices = activityChoices, onChoicesChanged = { activityChoices = it }, onReadText = onReadText)
                             is CanonicalMessageBlock.Part -> when (val part = block.part) {

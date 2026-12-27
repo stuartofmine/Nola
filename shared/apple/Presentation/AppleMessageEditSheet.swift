@@ -228,7 +228,9 @@ struct IOSMessageEditSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(pending == nil ? L10n.cancel : L10n.close) { dismiss() }.frame(minHeight: 44)
+                    Button(pending == nil ? L10n.cancel : L10n.close) { dismiss() }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("chat.message.editor.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(canCheck ? String(localized: "chat.message.checkOriginalRequest") : String(localized: "chat.message.saveResend")) {

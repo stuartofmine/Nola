@@ -321,8 +321,22 @@ export interface V2ConversationPlan {
     enabled: boolean; status: 'idle' | 'draft' | 'proposed' | 'pending' | 'awaiting_approval' | 'approved' | 'rejected' | 'executing' | 'completed';
     summary?: string; markdown?: string; steps: V2ConversationPlanStep[]; updatedAt?: string;
 }
+export interface VerifyAssignment {
+    kind: 'bot' | 'role' | 'node_bot' | 'node';
+    name?: string; botId?: string; targetNodeId?: string;
+}
+
+export function parseVerifyAssignment(raw: unknown): VerifyAssignment | undefined {
+    const row = asObj(raw);
+    if (!row) return;
+    const kind = row.kind;
+    if (kind !== 'bot' && kind !== 'role' && kind !== 'node_bot' && kind !== 'node') return;
+    return { kind, name: pickTrim(row, 'name'), botId: pickTrim(row, 'bot_id'), targetNodeId: pickTrim(row, 'target_node_id') };
+}
+
 export interface V2SubagentTask {
     id: string; parentId?: string; title: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'waiting';
+    assignment?: VerifyAssignment; claimedByNodeId?: string; modelSource?: string;
     waitingForCoordinator?: boolean;
     verifyCheckNumber?: number;
     kind?: string; agent?: string; detail?: string; progress?: number; updatedAt?: string; childSessionId?: string;
@@ -341,7 +355,21 @@ export function formatTaskExecutionTarget(
 }
 
 export interface V2GitWorktree { id: string; path: string; branch: string; head?: string; isMain: boolean; detached?: boolean; locked?: boolean; prunable?: boolean; dirty?: boolean; status?: string; }
+export interface V2ReplyProgress {
+    active_reasoning_start_utf16: number | null;
+    text_before_tools_utf16: number;
+}
+
+function parseReplyProgress(raw: unknown): V2ReplyProgress | undefined {
+    const value = asObj(raw);
+    const start = value?.active_reasoning_start_utf16, before = value?.text_before_tools_utf16;
+    const offset = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+    if (!offset(before) || (start !== null && !offset(start))) return;
+    return { active_reasoning_start_utf16: start, text_before_tools_utf16: before };
+}
+
 export interface V2TurnObservation {
+    replyProgress?: V2ReplyProgress;
     active: boolean; needsResponse?: boolean; status?: string; runId?: string; text?: string; reasoning?: string;
     pendingInteractions?: V2RuntimePendingInteraction[];
     toolCalls?: V2ToolCall[]; pendingPermission?: V2PermissionPrompt | null; pendingQuestion?: V2UserQuestion | null; usage?: V2TokenUsage | null; step?: string;
@@ -363,6 +391,7 @@ function parseTurnOutcome(record: Obj): V2TurnOutcome | undefined {
 }
 
 export interface V2Message {
+    replyProgress?: V2ReplyProgress;
     outcome?: V2TurnOutcome; id: string; renderKey?: string; seq?: number; runId?: string; role: 'user' | 'assistant' | 'system';
     content: string; reasoning?: string; toolCalls?: V2ToolCall[]; uiSurfaces?: UiSnapshot[]; attachments?: V2Attachment[];
     expertId?: string; expertName?: string; expertColor?: string; executionBackend?: string; modelId?: string;
@@ -523,7 +552,7 @@ export interface V2StreamCallbacks {
     onStatusNotice?: (notice: V2StatusNotice) => void;
     onExpertReply?: (reply: V2ExpertReply) => void;
     onCompacted?: (summary: string, before?: number, after?: number) => void;
-    onTurnCompleted?: (finalText?: string, usage?: V2TokenUsage, outcome?: V2TurnOutcome, attachments?: V2Attachment[]) => void;
+    onTurnCompleted?: (finalText?: string, usage?: V2TokenUsage, outcome?: V2TurnOutcome, attachments?: V2Attachment[], replyProgress?: V2ReplyProgress) => void;
     onError?: (message: string) => void;
 }
 
@@ -661,6 +690,7 @@ export async function loadV2MessagesWithUsage(
             id: pickStr(m, 'id') ?? `msg-${idx}`, seq: pickNum(m, 'seq'), role, outcome: parseTurnOutcome(m),
             runId: pickTrim(m, 'run_id', 'runId'),
             content: pickStr(m, 'content') ?? '', reasoning: typeof m.reasoning === 'string' && m.reasoning ? m.reasoning : undefined,
+            replyProgress: parseReplyProgress(m.reply_progress),
             toolCalls: toolCalls.length ? toolCalls : undefined, uiSurfaces: uiSurfaces.length ? uiSurfaces : undefined,
             attachments: attachments.length ? attachments : undefined,
             expertMentions: Array.isArray(m.expertMentions) ? m.expertMentions.filter((x): x is { id: string; name: string } => typeof x?.id === 'string' && typeof x?.name === 'string') : undefined,
@@ -960,7 +990,8 @@ export function dispatchV2StreamFrame(
         }
         case 'turn_completed': {
             const atts = parseV2Attachments(ev.attachments);
-            callbacks.onTurnCompleted?.(pickStr(ev, 'final_text'), parseV2TokenUsage(ev.usage ?? ev.token_usage) ?? undefined, parseTurnOutcome(ev), atts.length ? atts : undefined);
+            callbacks.onTurnCompleted?.(pickStr(ev, 'final_text'), parseV2TokenUsage(ev.usage ?? ev.token_usage) ?? undefined,
+                parseTurnOutcome(ev), atts.length ? atts : undefined, parseReplyProgress(ev.reply_progress));
             break;
         }
         case 'turn_failed': case 'error': {
@@ -1081,9 +1112,9 @@ export async function streamV2ChatMessage(
 
     const trackedCallbacks: V2StreamCallbacks = {
         ...callbacks,
-        onTurnCompleted: (finalText, usage, outcome, turnAttachments) => {
+        onTurnCompleted: (...args) => {
             sawTerminalEvent = true;
-            callbacks.onTurnCompleted?.(finalText, usage, outcome, turnAttachments);
+            callbacks.onTurnCompleted?.(...args);
         },
         onError: msg => {
             sawTerminalEvent = true;
@@ -1377,16 +1408,20 @@ function parseSubagentTask(raw: unknown, idx = 0): V2SubagentTask | null {
     const o = asObj(raw);
     if (!o) return null;
     const id = String(o.id ?? o.task_id ?? o.taskId ?? o.subagent_id ?? o.call_id ?? o.callId ?? `task-${idx}`).trim();
-    const title = String(o.title ?? o.label ?? o.name ?? o.content ?? o.subject ?? o.task ?? o.goal ?? o.prompt ?? '').trim();
+    const assignment = parseVerifyAssignment(o.assignment);
+    const title = assignment?.name ?? String(o.title ?? o.label ?? o.name ?? o.content ?? o.subject ?? o.task ?? o.goal ?? o.prompt ?? '').trim();
     if (!id || !title) return null;
     const updatedAtMs = pickNum(o, 'updated_at_ms', 'updatedAtMs');
     const checkNumber = pickNum(o, 'verify_check_number', 'verifyCheckNumber');
+    const lineage = pickObj(o, 'lineage');
     return {
-        id, parentId: pickNonBlank(o, 'parent_task_id', 'parentTaskId', 'parent_id', 'parentId'), title,
+        id, title, assignment,
+        parentId: pickNonBlank(o, 'parent_task_id', 'parentTaskId', 'parent_id', 'parentId') ?? (lineage && pickNonBlank(lineage, 'parent_task_id')),
+        claimedByNodeId: pickTrim(o, 'claimed_by_node_id'), modelSource: pickTrim(o, 'model_source'),
         verifyCheckNumber: checkNumber && Number.isSafeInteger(checkNumber) && checkNumber > 0 ? checkNumber : undefined,
         status: normalizeSubagentTaskStatus(o.status ?? o.state), kind: pickStr(o, 'kind', 'type'),
         waitingForCoordinator: pickBool(o, 'waiting_for_coordinator', 'waitingForCoordinator'),
-        agent: pickStr(o, 'agent', 'expert', 'role'), detail: pickStr(o, 'detail', 'summary', 'message'),
+        agent: pickStr(o, 'agent', 'expert', 'role', 'expert_name'), detail: pickStr(o, 'detail', 'summary', 'message', 'current_step'),
         progress: pickNum(o, 'progress'), updatedAt: pickStr(o, 'updated_at', 'updatedAt') ?? (updatedAtMs !== undefined ? new Date(updatedAtMs).toLocaleTimeString() : undefined),
         childSessionId: pickNonBlank(o, 'child_session_id', 'childSessionId'), worktreePath: pickNonBlank(o, 'worktree_path', 'worktreePath'),
         branch: pickNonBlank(o, 'branch'), activeTool: pickNonBlank(o, 'active_tool', 'activeTool'), steps: pickNum(o, 'steps'),
@@ -1424,7 +1459,13 @@ export async function subscribeV2ConversationTasks(
         const projection = event.taskProjection ?? event.task_projection ?? event.projection;
         const nested = projection as Record<string, unknown> | undefined;
         if (nested?.session_id != null && (typeof nested.session_id !== 'string' || !sameConversationId(nested.session_id, conversationId))) return;
-        const rows = event.tasks ?? nested?.tasks ?? event.items ?? nested?.items;
+        const raw = event.tasks ?? nested?.tasks ?? event.items ?? nested?.items;
+        const byId = asObj(raw);
+        // The durable projection is keyed by ID. The HTTP task_list_v1 feed
+        // already supplies an ordered array of the same summaries.
+        const rows = byId && Array.isArray(nested?.order)
+            ? nested.order.filter(id => typeof id === 'string' && Object.hasOwn(byId, id)).map(id => byId[id])
+            : raw;
         const todos = event.todos ?? nested?.todos;
         const todoRows = Array.isArray(todos) ? todos : (todos as { todos?: unknown })?.todos;
         if (!Array.isArray(rows) && !Array.isArray(todoRows)) return;
@@ -1537,6 +1578,7 @@ function parseTurnObservation(raw: unknown): V2TurnObservation {
     return {
         active, needsResponse, status: status || undefined, runId: pickStr(o, 'run_id', 'runId'),
         text: pickStr(o, 'text', 'partial_text', 'content'), reasoning: pickStr(o, 'reasoning', 'partial_reasoning'),
+        replyProgress: parseReplyProgress(o.reply_progress),
         toolCalls: toolCalls.length ? toolCalls : undefined, pendingInteractions, pendingPermission, pendingQuestion,
         usage: parseV2TokenUsage(o.usage), step: pickStr(o, 'step', 'current_step'),
     };
@@ -1549,6 +1591,7 @@ function mergeObservations(a: V2TurnObservation, b: V2TurnObservation): V2TurnOb
         pendingPermission: b.pendingPermission ?? a.pendingPermission ?? null,
         pendingQuestion: b.pendingQuestion ?? a.pendingQuestion ?? null,
         toolCalls: b.toolCalls?.length ? b.toolCalls : a.toolCalls,
+        replyProgress: b.replyProgress ?? a.replyProgress,
         text: b.text ?? a.text, reasoning: b.reasoning ?? a.reasoning, usage: b.usage ?? a.usage,
     };
 }
@@ -1593,7 +1636,7 @@ export async function streamV2ConversationObserve(
             if (callbacks.onSnapshot?.(obs) === false) return;
         }
         if (!obs.active) {
-            callbacks.onTurnCompleted?.(obs.text, obs.usage ?? undefined);
+            callbacks.onTurnCompleted?.(obs.text, obs.usage ?? undefined, undefined, undefined, obs.replyProgress);
         }
         return;
     }
@@ -1637,6 +1680,7 @@ export interface V2RuntimePendingInteraction {
 }
 export interface V2LiveTurnSnapshot {
     run_id: string; model: string; text: string; reasoning: string;
+    reply_progress?: V2ReplyProgress;
     tool_calls: Array<{ call_id: string; name: string; arguments?: unknown; status: 'running' | 'completed' | 'failed'; cancelled?: boolean; is_error?: boolean; summary?: string; started_at_ms?: number; finished_at_ms?: number; stage?: string; title?: string }>;
     ui_surfaces: unknown[]; expert_replies: unknown[]; execution_backend?: string | null;
     reply_attribution?: ReplyAttribution | null; replyAttribution?: ReplyAttribution | null; compaction_notice?: string | null;
@@ -1750,6 +1794,7 @@ export function parseRuntimeSnapshot(fallbackConversationId: string, raw: Obj): 
         const timeline = parseV2StageTimeline(lt.stage_timeline ?? lt.stageTimeline);
         return {
             ...(lt as unknown as V2LiveTurnSnapshot),
+            reply_progress: parseReplyProgress(lt.reply_progress),
             reply_attribution: parseReplyAttribution(lt.reply_attribution ?? lt.replyAttribution) ?? null,
             stage: pickTrim(lt, 'stage') ?? null, stage_detail: pickTrim(lt, 'stage_detail', 'stageDetail') ?? null,
             step_count: pickNonNegInt(lt, 'step_count', 'stepCount') ?? null, stage_timeline: timeline.length ? timeline : undefined,

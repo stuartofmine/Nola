@@ -1297,9 +1297,13 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                     .ok_or_else(|| "inactive_request_owner".to_owned())?;
                                 if let Some(mut payload) = deferred_completed {
                                     payload["cancelled"] = json!(artifact.cancelled);
-                                    payload["status"] = json!(nola_engine::runtime::turn_completion_status(
+                                    let status = nola_engine::runtime::turn_completion_status(
                                         artifact.cancelled, res.stop_reason.as_deref(), &artifact.text, !artifact.ui_surfaces.is_empty(),
-                                    ));
+                                    );
+                                    payload["status"] = json!(status);
+                                    if let Some(progress) = artifact.reply_progress.filter(|_| status == "completed") {
+                                        payload["reply_progress"] = json!(progress);
+                                    }
                                     let _ = ev_tx_w.send(ChildPumpEvent::ev("turn_completed", Some(payload)));
                                 }
                                 Ok(())
@@ -1394,7 +1398,8 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                         } else {
                             update_mobile_delegated_task(&suite, task_id.as_deref(), "completed", "result", &artifact.text);
                             let _ = ev_tx_w.send(ChildPumpEvent::ev("turn_completed", Some(json!({
-                                "type": "turn_completed", "session_id": conv_id, "run_id": run_id, "final_text": artifact.text
+                                "type": "turn_completed", "session_id": conv_id, "run_id": run_id, "final_text": artifact.text,
+                                "reply_progress": artifact.reply_progress
                             }))));
                             Ok(())
                         }

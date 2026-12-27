@@ -9,6 +9,8 @@ use nola_types::{now_ms, sha256_hex, Session};
 use serde_json::{json, Value};
 use std::{cell::RefCell, marker::PhantomData, rc::Rc};
 
+mod directory;
+pub(crate) use directory::handoff_directory;
 mod side;
 mod transcript;
 mod turn;
@@ -17,7 +19,7 @@ pub(crate) use transcript::{export_text, register_history_tool};
 pub(crate) use turn::TurnPermit;
 
 pub(crate) type Error = (&'static str, String);
-pub(crate) use nola_store::conversation_access::HANDOFF_PREFIX as PREFIX;
+use nola_store::conversation_access::HANDOFF_PREFIX as PREFIX;
 use nola_store::conversation_access::{handoff_deadline as deadline, HANDOFF_TTL_MS as LEASE_MS};
 
 pub(crate) fn locale(name: Option<&str>) -> TuiLocale {
@@ -125,6 +127,26 @@ pub(crate) fn authorize(store: &Store, id: &str) -> Result<(), Error> {
 pub(crate) fn authorize_tx(tx: &nola_store::StoreTx<'_>, id: &str) -> Result<(), StoreError> {
     validate_record(tx.get_kv(&key(id))?.as_ref())
         .map_err(|(code, _)| StoreError::Other(code.into()))
+}
+
+pub(crate) fn authorize_delete_tx(
+    tx: &nola_store::StoreTx<'_>,
+    id: &str,
+    owners: &[String],
+) -> Result<(), StoreError> {
+    let canonical = runtime_state::session_in_snapshot(&tx.snapshot(), id)?;
+    let root = canonical.as_ref().map_or(id, |s| s.id.as_str());
+    authorize_tx(tx, root)?;
+    // A claim is required only for its target. It cannot override a separate
+    // active handoff on a child or another spelling of the same session.
+    for other in owners.iter().filter(|s| s.as_str() != root) {
+        if let Some(record) = tx.get_kv(&key(other))? {
+            if deadline(&record, now_ms()) > 0 && !owner(&record) {
+                return Err(StoreError::Other("conversation_locked".into()));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn map_storage(error: StoreError) -> Error {
@@ -334,6 +356,11 @@ pub(crate) fn annotate_directory(store: &Store, rows: &mut [Value]) {
             let end = deadline(record, now);
             if end > 0 {
                 row["handoff"] = json!({"active":true,"expires_at_ms":end});
+                // A background list refresh must not reveal the last message
+                // behind the shield on the computer or another paired device.
+                if row.get("preview").is_some() {
+                    row["preview"] = json!("");
+                }
             }
         }
     }

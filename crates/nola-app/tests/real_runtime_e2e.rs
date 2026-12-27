@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+#[path = "real_runtime_e2e/worker_assignment.rs"]
+mod worker_assignment;
 #[path = "real_runtime_e2e/worker_dialogue.rs"]
 mod worker_dialogue;
 #[path = "real_runtime_e2e/tool_activity.rs"]
@@ -10849,6 +10851,11 @@ fn real_heterogeneous_verify_runtime_e2e() {
     question["lease_id"] = legacy_claim["lease_id"].clone();
     assert_eq!(post_worker(&legacy_path, &worker_a_token, question).status(), 409);
     assert!(!invoke(json!({"action":"cancel", "run_id":legacy})).is_error);
+
+    worker_assignment::check(
+        &store, &registry, &client, &host_url, host_token,
+        [&worker_a_token, &worker_b_token], &repo_dir,
+    );
 
     // A real failing check -> scoped repair command -> audited patch -> automatic replay.
     let failed_run = invoke(json!({"action":"dispatch","checks":checks("grep 'hello fixed' src/hello.txt")}));

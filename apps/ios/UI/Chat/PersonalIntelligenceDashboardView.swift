@@ -697,8 +697,11 @@ struct PersonalCapabilitiesLibraryView: View {
     }
 
     private var capabilitySearchField: some View {
-        TextField(piText("personal.capabilities.search", "Search capabilities"), text: $query)
-            .nolaInputFieldSurface().frame(maxWidth: .infinity).accessibilityIdentifier("intelligence.capabilities.search")
+        IOSHubSearchField(
+            searchText: $query,
+            prompt: piText("personal.capabilities.search", "Search capabilities"),
+            identifier: "intelligence.capabilities.search"
+        )
     }
 
     private var addCapabilityButton: some View {

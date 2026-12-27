@@ -331,6 +331,26 @@ pub(crate) fn inspector_projection(
     })
 }
 
+// All task surfaces use the same compact, optional worker receipt. The
+// pre-existing task kind is kept for older v2 clients.
+fn project_worker_receipt(row: &mut Value, task: &BackgroundTaskSummary) {
+    if let Some(assignment) = &task.assignment {
+        row["assignment"] = json!(assignment);
+    }
+    if let Some(node) = &task.claimed_by_node_id {
+        row["claimed_by_node_id"] = json!(node);
+    }
+    if let Some(source) = &task.model_source {
+        row["model_source"] = json!(source);
+    }
+    if let Some(number) = task.verify_check_number {
+        row["verify_check_number"] = json!(number);
+    }
+    if task.waiting_for_coordinator {
+        row["waiting_for_coordinator"] = json!(true);
+    }
+}
+
 pub(crate) fn task_projection_in_snapshot(
     view: &nola_store::db::StoreSnapshot<'_>, conv_id: &str, core_session_id: &str,
 ) -> Result<Value, nola_store::StoreError> {
@@ -344,20 +364,15 @@ pub(crate) fn task_projection_in_snapshot(
         projection["revision"] = json!(revision);
         if let Some(order) = projection["order"].as_array_mut() { order.push(json!(item.id)); }
         projection["tasks"][&item.id] = json!({
-            "id":item.id, "owner_session_id":conv_id, "kind":"agent", "state":item.status,
+            "id":item.id, "owner_session_id":conv_id, "kind":"agent", "state":item.status, "display_only":true,
             "title":item.title, "expert_name":item.role, "current_step":item.summary,
-            "active_tool":item.active_tool.filter(|_| !task_is_terminal(&item.status)),
+            "active_tool":item.active_tool.as_ref().filter(|_| !task_is_terminal(&item.status)),
             "steps":item.steps, "worktree_path":item.worktree_path, "branch":item.branch,
             "execution_backend":item.execution_backend, "resolved_model":item.resolved_model,
             "reasoning_effort":item.reasoning_effort,
             "lineage":{"parent_task_id":item.parent_task_id,"child_session_id":item.child_session_id}
         });
-        if let Some(number) = item.verify_check_number {
-            projection["tasks"][&item.id]["verify_check_number"] = json!(number);
-        }
-        if item.waiting_for_coordinator {
-            projection["tasks"][&item.id]["waiting_for_coordinator"] = json!(true);
-        }
+        project_worker_receipt(&mut projection["tasks"][&item.id], &item);
     }
     Ok(projection)
 }
@@ -519,6 +534,7 @@ fn background_tasks_in_snapshot(
             .unwrap_or(stored_at);
         tasks.push(BackgroundTaskSummary {
             verify_check_number: None,
+            assignment: None, claimed_by_node_id: None, model_source: None,
             waiting_for_coordinator: false,
             id,
             title,
@@ -581,7 +597,7 @@ pub(crate) fn conversation_task_list(
                 "role": task.role,
                 "agent": task.role,
                 "status": task.status,
-                "summary": task.summary.unwrap_or_default(),
+                "summary": task.summary.as_deref().unwrap_or_default(),
                 "kind": task.kind,
                 "active_tool": task.active_tool,
                 "steps": task.steps,
@@ -594,12 +610,7 @@ pub(crate) fn conversation_task_list(
                 "reasoning_effort": task.reasoning_effort,
                 "updated_at_ms": task.updated_at_ms
             });
-            if let Some(number) = task.verify_check_number {
-                row["verify_check_number"] = json!(number);
-            }
-            if task.waiting_for_coordinator {
-                row["waiting_for_coordinator"] = json!(true);
-            }
+            project_worker_receipt(&mut row, &task);
             row
         })
         .collect();
@@ -1175,10 +1186,7 @@ pub fn delete_conversation_control_state(
         let _guard = conversation_commit_guard();
         let owners = store.delete_conversation_tree(
             conversation_id, |tx, ids| {
-                crate::continuity::authorize_tx(tx, conversation_id)?;
-                for owner in ids {
-                    tx.delete_kv(&format!("{}{owner}", crate::continuity::PREFIX))?;
-                }
+                crate::continuity::authorize_delete_tx(tx, conversation_id, ids)?;
                 crate::verify_runtime::retire_conversation_runs(tx, ids)
             },
         )?;

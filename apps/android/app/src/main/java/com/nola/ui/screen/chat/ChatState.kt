@@ -30,6 +30,7 @@ import com.nola.domain.model.McpServerConfig
 import com.nola.domain.model.ModelInfo
 import com.nola.domain.model.ModelParameters
 import com.nola.domain.model.ProcessingState
+import com.nola.domain.model.ReplyProgress
 import com.nola.domain.model.UnifiedDataSource
 import com.nola.domain.model.UploadedContent
 import kotlinx.serialization.json.JsonObject
@@ -51,6 +52,7 @@ data class StreamingTurnState(
     val currentResponse: String = "",
     val thinking: String = "",
     val thinkingFinished: Boolean = false,
+    val replyProgress: ReplyProgress? = null,
     val activeToolEvents: List<HostAgentToolEvent> = emptyList(),
     val isStreaming: Boolean = false,
     val conversationId: String? = null,
@@ -143,6 +145,7 @@ data class ChatUiState(
     val activeResponseStartedAt: Long? = null,
     val thinking: String = "",
     val thinkingFinished: Boolean = false,
+    val replyProgress: ReplyProgress? = null,
     val toolEvents: List<HostAgentToolEvent> = emptyList(),
     val hostPermissionQueue: List<HostAgentPermissionRequest> = emptyList(),
     val contextUsage: Float = 0f,
@@ -309,6 +312,7 @@ internal fun ChatUiState.beginAssistantTurn(
     remotePermissionApplicationState = null,
     processingState = ProcessingState.BuildingContext,
     journalResponse = null,
+    replyProgress = null,
     currentResponse = "",
     activeResponseId = responseId,
     revealResponseId = null,
@@ -357,19 +361,20 @@ internal fun ChatUiState.activeAssistantMessage(): ConversationMessage? {
         conversationId = conversationId.orEmpty(),
         role = ChatRole.assistant,
         text = currentResponse,
+        replyProgress = replyProgress.takeIf { processingState.isGenerating },
         createdAt = activeResponseStartedAt ?: System.currentTimeMillis(),
     )
 }
 
 internal fun ChatUiState.timelineMessages(): List<ConversationMessage> {
     val active = activeAssistantMessage() ?: return messages
-    val existingIndex = messages.indexOfFirst { it.id == active.id }
+    val existingIndex = messages.indexOfFirst { it.id == active.id || it.presentationId == active.id }
     if (existingIndex < 0) return messages + active
     return messages.toMutableList().also { it[existingIndex] = active }
 }
 
 internal fun ChatUiState.completeAssistantTurn(message: ConversationMessage): ChatUiState {
-    val existingIndex = messages.indexOfFirst { it.id == message.id }
+    val existingIndex = messages.indexOfFirst { it.id == message.id || it.presentationId == message.id }
     val completedMessages = if (existingIndex < 0) {
         messages + message
     } else {
@@ -379,6 +384,7 @@ internal fun ChatUiState.completeAssistantTurn(message: ConversationMessage): Ch
         messages = completedMessages,
         processingState = ProcessingState.Idle,
         journalResponse = null,
+        replyProgress = null,
         currentResponse = "",
         activeResponseId = null,
         revealResponseId = message.id,

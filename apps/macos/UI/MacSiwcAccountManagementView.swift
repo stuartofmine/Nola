@@ -36,9 +36,11 @@ struct MacSiwcAccountManagementView: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     if let reauthorize {
-                        Button(String(localized: "Sign in again", table: "ModelCenter"), action: reauthorize)
-                            .buttonStyle(.nolaProminent)
-                            .disabled(busy)
+                        Button(action: reauthorize) {
+                            Label(String(localized: "Sign in again", table: "ModelCenter"), systemImage: "person.crop.circle")
+                        }
+                        .buttonStyle(MacActionButtonStyle())
+                        .disabled(busy)
                     }
                 }
                 if session.revocation_unconfirmed {

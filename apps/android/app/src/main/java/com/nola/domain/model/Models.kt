@@ -65,7 +65,12 @@ data class ConversationMessage(
     val createdAt: Long = System.currentTimeMillis(), val meta: Map<String, String>? = null, val replyAttribution: ReplyAttribution? = null,
     @Transient val historicalParts: List<ConversationProjectionV1.Part.Historical> = emptyList(),
     @Transient val canonicalParts: List<ConversationProjectionV1.Part> = emptyList(),
-)
+    @Transient val replyProgress: ReplyProgress? = null,
+    @Transient val replyOwnerId: String? = null,
+) {
+    // Visual identity only. All actions and reads still use the Host's id.
+    val presentationId: String get() = replyOwnerId ?: id
+}
 
 @Serializable
 enum class ModelWireProtocol(val wireValue: String) {

@@ -17,7 +17,7 @@
 ## Complete your first task
 
 1. [Download a build](https://github.com/stuartofmine/Nola/releases) for your OS and processor. Open the native app. On Linux extract the full archive, run `./nola web --host 127.0.0.1 --port 5001` and open [the Web client](http://127.0.0.1:5001) on that computer.
-2. In **Models**, add an API connection or select a local model that is ready to run. For an API, enter the endpoint, model ID and required credentials. Save, select it in a new chat and send a greeting to check connectivity.
+2. Open **Connections → Providers** on your phone or **Models** on desktop. Add an API connection or select a local model that is ready to run. For an API, enter the endpoint, model ID and required credentials. Save, select it in a new chat and send a greeting to check connectivity.
 3. On the computer, choose an empty example folder as the workspace. Save the following line as `notes.txt` inside it.
 
    ```text
@@ -39,6 +39,21 @@
 
 For a terminal workflow, run `nola config` to inspect the active configuration sources. For a new setup, use `nola config init`, edit the configuration and run `nola config check`. Declare the default model in that same configuration. Run `nola` from the project directory to start a conversation and `nola --resume` to continue later.
 
+## Find your way around on a phone
+
+| Tab | What you can do |
+| --- | --- |
+| Chat | Open a conversation or tap the computer icon next to New Chat to continue one from a paired computer. |
+| Connections | Select **Computer** to pair or manage computers. Select **Providers** to set up API access directly, even without a paired computer. |
+| Workspace | Switch between **Activity** for tasks and pending requests and **Library** for data sources, memory and knowledge. |
+| Settings | Adjust preferences such as appearance and permissions. Provider configuration has moved to **Connections**. |
+
+**Using your own API on your phone?** In the iOS or Android app, open **Connections → Providers**. Choose a provider or enter the API endpoint, key and model ID manually. Save the connection and choose that model in a chat. You can edit the same connection later to change its address or key. Saving does not send a test message.
+
+In a browser, the connected Nola host stores the API key. Check which host you are connected to before entering it.
+
+**Continuing a chat from your computer?** Choose **Connections → Computer**. After pairing, open **Chat**, tap the computer icon at the top right and choose the original conversation. It keeps using the project and model on that computer. You do not need to enter the computer’s API key on the phone.
+
 ## Connect a phone to a computer
 
 First check **where you send instructions and which computer runs them**. A connection lets you use Nola on the selected computer, within that computer’s workspace and permissions.
@@ -50,7 +65,7 @@ First check **where you send instructions and which computer runs them**. A conn
 | Delegate a build, test or review | Pair for tasks | The other computer runs only assigned tasks. Pairing on the same network uses an eight-digit code. |
 
 1. On the Mac, open **Connections → Allow control of this Mac** and start sharing. Choose **Phone or tablet → Create QR code and link**. In the web and Windows clients, choose **Allow control of this host**.
-2. In Nola on your phone, open the computer connection screen from an empty first conversation or from Models in Settings. Scan the QR code, choose a photo or paste the pairing link.
+2. On your phone, open **Connections → Computer**. Scan the QR code, choose a photo or paste the pairing link.
 3. Check that the **six-character invitation ID** matches the one on the computer, then choose **Verify and connect**. You only compare the ID. A browser also asks for confirmation when you open an invitation.
 4. Wait for the computer to report the pairing. Check the computer and model in your conversation. Ask Nola to list the top-level workspace files. To remove access, revoke that device on the computer. Stopping sharing takes all connections using that service offline.
 
@@ -70,9 +85,10 @@ In direct mode you can also use enabled device tools. For example, grant the rel
 
 ## Continue a computer chat on your phone
 
-1. Connect to the computer running the task. In your phone’s conversation list, choose **Continue a chat from your computer**. Check the computer’s name and select an existing chat. In a mobile browser, open the chat on the host and choose the handoff action.
-2. Send messages or respond to pending requests on your phone. The computer keeps running the task in the same workspace. Only this chat is blurred and marked 🔒 on the computer. Other chats stay available.
-3. Hand the chat back from your phone. The computer reloads the latest messages. If the phone disconnects, the lock expires about a minute after the last renewal. If sending was interrupted, check the latest messages before trying again.
+1. In the iPhone or Android app, tap the computer icon at the top right of the chat list or choose **Connections → Computer → Take over a computer chat**. If this is your first visit, pair a computer first. In a paired browser, use the same icon in the chat list or open **Connections**. On a Mac, you can also select **Computer chats** beside a saved computer in **Connections**.
+2. Check the computer name. Search by title, Bot, project or chat ID. For chats with the same title, compare the last update and ID. Select an **Available** chat to review it. Browsing and cancelling leave it unlocked.
+3. Select **Take over chat** to send messages or respond to pending requests. The original computer keeps running tasks in its own workspace. It blurs just that chat and marks it 🔒. Other chats remain available. If someone else has control, wait for them to hand the chat back.
+4. Choose **Hand back** when done. The computer reloads the latest messages. Running tasks continue. If your phone disconnects, the lock expires about a minute after the last renewal. Check the latest messages before retrying an interrupted send.
 
 An open interactive terminal clears the screen and displays 🔒 until the chat is returned. Press Esc to exit the terminal while the phone continues working. Previously saved output and logs are unaffected.
 

@@ -13,6 +13,7 @@
 
 <script lang="ts">
     import { untrack, setContext } from 'svelte';
+    import { innerWidth } from 'svelte/reactivity/window';
     setContext('nola.modelCenterToolbar', true);
     import { workspaceBeforeUnload, workspaceDialog, workspaceElements, workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
@@ -21,6 +22,7 @@
     const ownDialog = workspaceDialog();
     const pageLocation = workspacePageLocation();
     const hostedInWorkspace = Boolean(pageLocation.key);
+    const mobileSection = $derived(!hostedInWorkspace && (innerWidth.current ?? window.innerWidth) <= 760);
     $effect(() => { if (pageLocation.active()) untrack(() => { void resume(); }); });
     import { onMount, tick } from 'svelte';
     import { locale, t } from '../lib/i18n';
@@ -714,8 +716,8 @@
 <svelte:window onbeforeunload={beforeUnload} onfocus={resume} />
 <svelte:document onvisibilitychange={visibilityChanged} />
 <ConfirmationDialog bind:this={confirmation} />
-<svelte:head>{#if pageLocation.active()}<title>{t($locale, 'shell.nav.models')} — Nola</title>{/if}</svelte:head>
-{#if !hostedInWorkspace}
+<svelte:head>{#if pageLocation.active()}<title>{t($locale, mobileSection ? 'shell.mobileProviders' : 'shell.nav.models')} — Nola</title>{/if}</svelte:head>
+{#if !hostedInWorkspace && !mobileSection}
 <header class="page-header models-header">
     <div>
         <h1>{t($locale, 'shell.nav.models')}</h1>
@@ -728,10 +730,11 @@
     {/if}
 </header>
 {/if}
-<div class="content models-content" class:hosted-in-workspace={hostedInWorkspace}>
+<div class="content models-content" class:hosted-in-workspace={hostedInWorkspace} class:mobile-section={mobileSection}>
     {#if defaultModelError}<div class="notice error" role="alert">{defaultModelError}</div>{/if}
     <div class="models-toolbar">
-        <div class="tabs" role="tablist" aria-label={t($locale, 'models.type')}>
+        <div class="tabs" role="tablist" aria-label={t($locale, 'models.type')} class:connection-subnav={mobileSection}
+            style:--active-section={modelTabs.indexOf(tab)} style:--section-count={modelTabs.length}>
             {#each modelTabs as value}
                 <button
                     type="button"
@@ -762,7 +765,7 @@
                     </select>
                 </label>
             {/if}
-            {#if hostedInWorkspace && canTestModel}
+            {#if (hostedInWorkspace || mobileSection) && canTestModel}
                 <a class="button" href={tab === 'local' ? '/model-test?target=local' : '/model-test'}>{t($locale, 'modelTest.title')}…</a>
             {/if}
             {#if tab === 'api' && hasEndpoints}
@@ -777,7 +780,7 @@
     <div id="panel-local" role="tabpanel" aria-labelledby="tab-local" hidden={tab !== 'local'}>
         {#if error}<div class="notice error" role="alert">{error}{catalog ? t($locale, 'models.stale') : ''} <button type="button" onclick={refresh} disabled={!!busy}>{t($locale, 'models.retry')}</button></div>{/if}
         {#if actionError}<div class="notice error" role="alert"><strong>{actionError.name}</strong> {actionError.message}</div>{/if}
-        {#if !catalog}{#if !error}<p role="status">{t($locale, 'models.loading')}</p>{/if}
+        {#if !catalog}{#if !error}<p class="initial-load-status" role="status">{t($locale, 'models.loading')}</p>{/if}
         {:else}
             {#if catalog.configurationError}<p class="notice error" role="alert">{t($locale, 'local.configuration_error', { detail: catalog.configurationError })}</p>{/if}
             {#if downloadActionError}<div class="notice error" role="alert">{downloadActionError}</div>{/if}
@@ -939,7 +942,7 @@
     <div id="panel-external" role="tabpanel" aria-labelledby="tab-external" hidden={tab !== 'external'}>
         {#if externalAgentError}<div class="notice error" role="alert">{externalAgentError}</div>{/if}
         {#if externalAgentUsageLoading && externalAgentUsage.length === 0}
-            <div class="card empty" role="status" aria-live="polite">
+            <div class="card empty initial-load-status" role="status" aria-live="polite">
                 <span class="muted">{t($locale, 'models.loading')}</span>
             </div>
         {:else}
@@ -1399,4 +1402,20 @@
     @media (max-width: 900px) { .model-row { grid-template-columns: minmax(0, 1fr); } .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; } }
     @media (max-width: 760px) { .models-header { padding: 14px 18px 18px; gap: 12px; } .models-header h1 { font-size: 1.5rem; } .models-content { padding: 0 18px 32px; } .models-header-actions { width: 100%; } .default-model-picker { flex: 1 1 246px; padding-inline: 10px; } .default-model-picker select { flex: 1; max-width: none; min-height: 44px; } .model-row { padding: 14px; } dialog { padding: 20px 16px; } }
     @media (pointer: coarse), (max-width: 760px) { .default-model-picker select, .models-toggle-btn, .models-toolbar-actions :is(button, a.button), .models-header-actions a.button, .effort-chip, .external-model-btn { min-height: 44px; } .copy-pill { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
+    .models-content.mobile-section {
+        padding-inline: var(--mobile-gutter, 16px); gap: 16px;
+    }
+    .mobile-section .models-toolbar { padding-bottom: 0; border-bottom: 0; }
+    .mobile-section .models-toolbar-actions:empty { display: none; }
+    .mobile-section .models-toolbar > .tabs {
+        width: 100%; gap: 0; border-radius: 0; border: none; border-bottom: 1px solid var(--hairline);
+        padding: 0; background: transparent; box-shadow: none;
+    }
+    .mobile-section .models-toolbar > .tabs button {
+        min-width: 0; min-height: 44px; padding: 6px 3px;
+        font-size: .875rem; font-weight: 550; white-space: normal; overflow-wrap: anywhere; text-wrap: balance;
+        background: transparent; border: 0; border-radius: 8px; color: var(--content-muted); box-shadow: none;
+    }
+    .mobile-section .models-toolbar > .tabs button[aria-selected='true'] { color: var(--content); }
+    .mobile-section > [role='tabpanel']:not([hidden]) { animation: connectionPaneIn var(--motion-base) ease-out; }
 </style>

@@ -89,15 +89,7 @@ import UniformTypeIdentifiers
     }
 
     static func failure(_ error: Error, fallback: String = "failed") -> String {
-        if (error as? URLError)?.code == .resourceUnavailable { return "upgradeHost" }
-        switch error as? AppleContinuityError {
-        case .locked: return "locked"
-        case .busy: return "busy"
-        case .expired: return "expired"
-        case .unpaired: return "connectHost"
-        case .uncertain: return "uncertain"
-        default: return fallback
-        }
+        AppleContinuityError.failure(error, fallback: fallback)
     }
 }
 
@@ -144,6 +136,7 @@ struct IOSConversationActionPresentation: ViewModifier {
         content
             .sheet(item: $actions.side) { side in
                 IOSSideQuestion(side: side)
+                    .nolaGroupedSurface()
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
@@ -216,18 +209,19 @@ private struct IOSSideQuestion: View {
                     Text(verbatim: copy("sideHint")).font(.subheadline)
                     TextField(copy("sidePrompt"), text: $question, axis: .vertical)
                         .focused($focused).lineLimit(2...6)
-                        .padding(12).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.vertical, DesignTokens.spacing_sm)
+                        .nolaInputFieldSurface()
                         .disabled(task != nil)
                         .accessibilityIdentifier("chat.side.question")
                     HStack {
+                        Spacer(minLength: 0)
                         if task != nil {
-                            ProgressView(copy("asking"))
+                            ProgressView(copy("asking")).frame(minHeight: 44)
                         } else {
-                            Spacer()
                             Button(action: submit) {
-                                Label(copy("ask"), systemImage: "arrow.up").frame(minHeight: 32)
+                                Label(copy("ask"), systemImage: "arrow.up").font(.headline)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_pill, horizontalPadding: 18))
                             .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             .accessibilityIdentifier("chat.side.submit")
                         }

@@ -396,23 +396,33 @@ extension ChatManager {
         // Re-read after the asynchronous breakdown: a newer Run or auxiliary
         // receipt may have committed while it was loading. Never publish the
         // earlier Run's occupancy or hide durable totals if the estimate fails.
-        guard let exact = restoredCoreContextUsageEvidence(conversationId: resolvedId) else { return nil }
-        return breakdown.replacingTokenTotals(
-                usedTokens: exact.usedTokens,
-                limitTokens: exact.limitTokens,
-                cacheInputTokens: exact.cacheInputTokens,
-                cachedInputTokens: exact.cachedInputTokens,
-                cacheWriteInputTokens: exact.cacheWriteInputTokens,
-                promptCacheStatus: exact.promptCacheStatus,
-                cacheHitRateBps: exact.cacheHitRateBps,
-                cacheReportedRequests: exact.cacheReportedRequests,
-                cacheUnreportedRequests: exact.cacheUnreportedRequests,
-                hasCommittedTokenTotals: exact.hasCommittedTokenTotals,
-                contextIsEstimated: exact.isEstimated,
-                measuredRequestID: exact.measuredRequestID,
-                cacheDiagnosticRequestID: exact.cacheDiagnosticRequestID,
-                cacheDiagnosticAttemptID: exact.cacheDiagnosticAttemptID
-            )
+        return committedContextUsage(for: resolvedId, breakdown: breakdown)
+    }
+
+    /// The settings summary needs only Core's totals. Building the detailed
+    /// component breakdown reads the transcript and belongs to the context page.
+    func committedContextUsage(
+        for conversationID: UUID, breakdown: ConversationContextUsage = .withoutBreakdown()
+    ) -> ConversationContextUsage? {
+        guard let exact = restoredCoreContextUsageEvidence(conversationId: conversationID) else { return nil }
+        var result = breakdown.replacingTokenTotals(
+            usedTokens: exact.usedTokens,
+            limitTokens: exact.limitTokens,
+            cacheInputTokens: exact.cacheInputTokens,
+            cachedInputTokens: exact.cachedInputTokens,
+            cacheWriteInputTokens: exact.cacheWriteInputTokens,
+            promptCacheStatus: exact.promptCacheStatus,
+            cacheHitRateBps: exact.cacheHitRateBps,
+            cacheReportedRequests: exact.cacheReportedRequests,
+            cacheUnreportedRequests: exact.cacheUnreportedRequests,
+            hasCommittedTokenTotals: exact.hasCommittedTokenTotals,
+            contextIsEstimated: exact.isEstimated,
+            measuredRequestID: exact.measuredRequestID,
+            cacheDiagnosticRequestID: exact.cacheDiagnosticRequestID,
+            cacheDiagnosticAttemptID: exact.cacheDiagnosticAttemptID
+        )
+        result.coreBreakdown = exact.breakdown
+        return result
     }
 
     func restoredCoreContextUsageEvidence(

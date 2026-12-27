@@ -117,12 +117,23 @@ private suspend fun verifyRealHandoff(
         val config = WebAgentProvider.Config(host, token, expectedHostId = hostId, clientId = "android-e2e")
         val peer = WebHostApiService(client, SseClient(client), WebHostHttpClientFactory(client))
         assertFalse(api.handoffStatus(config, owner).active)
-        assertFalse(api.computerConversations(config).single { it.id == owner }.locked)
-        val lease = HandoffLease(config, owner, System::nanoTime)
+        val directory = api.computerConversations(config)
+        assertFalse(directory.conversations.single { it.id == owner }.locked)
+        val epoch = requireNotNull(directory.storeEpoch)
+        val stale = HandoffLease(config, owner, System::nanoTime, UUID.randomUUID().toString())
+        try {
+            api.changeHandoff(stale, "acquire")
+            error("The Host accepted an obsolete chat library")
+        } catch (expected: WebHostStatusException) {
+            assertEquals(409, expected.statusCode)
+            assertEquals("source_store_epoch_mismatch", expected.errorCode)
+        }
+        assertFalse(peer.handoffStatus(config, owner).active)
+        val lease = HandoffLease(config, owner, System::nanoTime, epoch)
         assertTrue(api.changeHandoff(lease, "acquire").owned)
         try {
             assertTrue(api.handoffStatus(config, owner).owned)
-            assertTrue(peer.computerConversations(config).single { it.id == owner }.locked)
+            assertTrue(peer.computerConversations(config).conversations.single { it.id == owner }.locked)
             assertFalse(peer.handoffStatus(config, owner).owned)
             assertTrue(api.changeHandoff(lease, "renew").owned)
             try {
@@ -226,6 +237,11 @@ class RealHostComplexScenarioE2ETest {
     fun liveHostHandoffScopeAndRelease() = runBlocking {
         assumeTrue(!System.getenv("NOLA_REAL_E2E_HOST_URL").isNullOrBlank())
         verifyRealHandoff { api, owner, config ->
+            api.v2CreateConversation(config.hostBaseUrl, config.token, "Older chats", permission = AndroidAgentPermissionMode.Cautious)
+            val first = api.computerConversations(config, limit = 1)
+            val second = api.computerConversations(config, offset = requireNotNull(first.nextOffset), limit = 1)
+            assertEquals(first.storeEpoch, second.storeEpoch)
+            assertTrue(first.conversations.single().id != second.conversations.single().id)
             val page = api.transcriptPage(config, owner, 0, null, "zh-Hans")
             check(page.text.contains(owner) && page.next == null)
             val control = api.executeSlashCommand(config.hostBaseUrl, config.token, owner, "/allow cautious", "zh-Hans", "")

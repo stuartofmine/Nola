@@ -4,6 +4,22 @@
 
 import SwiftUI
 
+nonisolated enum NolaReplyMotion {
+    static let handoff = 0.2
+    static let leave = 0.1
+    static let delay = 0.14
+    static let pulse = 1.56
+    static let sweep = 1.84
+    static let append = 0.3
+    static let appendOpacity = 0.24
+    static let dotEm = 0.64
+    static let pulseScale = 0.78
+    static let pulseOpacity = 0.56
+    static let bandFraction = 0.72
+    static let activeOpacity = 0.68
+    static let detailFraction = 0.5
+}
+
 public struct AppleButtonVariantTokens: Sendable {
     public let fill: Color
     public let hoverFill: Color
@@ -114,27 +130,27 @@ public enum AppleButtonTokens {
     public static let dark = AppleButtonPalette(
         primary:
             AppleButtonVariantTokens(
-                fill: Color(red: 0.1451, green: 0.3882, blue: 0.9216),
-                hoverFill: Color(red: 0.2314, green: 0.5098, blue: 0.9647),
-                pressedFill: Color(red: 0.1137, green: 0.3059, blue: 0.8471),
-                disabledFill: Color(red: 0.2314, green: 0.5098, blue: 0.9647, opacity: 0.1400),
-                border: Color(red: 0.3765, green: 0.6471, blue: 0.9804, opacity: 0.5500),
-                hoverBorder: Color(red: 0.5765, green: 0.7725, blue: 0.9922, opacity: 0.7200),
-                disabledBorder: Color(red: 0.3765, green: 0.6471, blue: 0.9804, opacity: 0.1600),
-                foreground: Color(red: 1.0000, green: 1.0000, blue: 1.0000),
-                disabledForeground: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.4500)
+                fill: Color(red: 0.9608, green: 0.9608, blue: 0.9686),
+                hoverFill: Color(red: 1.0000, green: 1.0000, blue: 1.0000),
+                pressedFill: Color(red: 0.8471, green: 0.8471, blue: 0.8706),
+                disabledFill: Color(red: 0.9608, green: 0.9608, blue: 0.9686, opacity: 0.1000),
+                border: Color(red: 0.9608, green: 0.9608, blue: 0.9686),
+                hoverBorder: Color(red: 1.0000, green: 1.0000, blue: 1.0000),
+                disabledBorder: Color(red: 0.9608, green: 0.9608, blue: 0.9686, opacity: 0.1200),
+                foreground: Color(red: 0.0000, green: 0.0000, blue: 0.0000),
+                disabledForeground: Color(red: 0.6588, green: 0.6588, blue: 0.7059)
             ),
         secondary:
             AppleButtonVariantTokens(
-                fill: Color(red: 0.3882, green: 0.4000, blue: 0.9451, opacity: 0.1200),
-                hoverFill: Color(red: 0.3882, green: 0.4000, blue: 0.9451, opacity: 0.2000),
-                pressedFill: Color(red: 0.3882, green: 0.4000, blue: 0.9451, opacity: 0.2800),
-                disabledFill: Color(red: 0.3882, green: 0.4000, blue: 0.9451, opacity: 0.0500),
-                border: Color(red: 0.5804, green: 0.7020, blue: 1.0000, opacity: 0.2200),
-                hoverBorder: Color(red: 0.6471, green: 0.7059, blue: 0.9882, opacity: 0.3800),
-                disabledBorder: Color(red: 0.5804, green: 0.7020, blue: 1.0000, opacity: 0.1000),
-                foreground: Color(red: 0.8863, green: 0.9098, blue: 0.9412),
-                disabledForeground: Color(red: 0.8863, green: 0.9098, blue: 0.9412, opacity: 0.4500)
+                fill: Color(red: 0.1490, green: 0.1490, blue: 0.1647),
+                hoverFill: Color(red: 0.1882, green: 0.1882, blue: 0.2039),
+                pressedFill: Color(red: 0.2235, green: 0.2235, blue: 0.2431),
+                disabledFill: Color(red: 0.9608, green: 0.9608, blue: 0.9686, opacity: 0.0400),
+                border: Color(red: 0.2431, green: 0.2431, blue: 0.2667),
+                hoverBorder: Color(red: 0.3373, green: 0.3373, blue: 0.3765),
+                disabledBorder: Color(red: 0.9608, green: 0.9608, blue: 0.9686, opacity: 0.1000),
+                foreground: Color(red: 0.9608, green: 0.9608, blue: 0.9686),
+                disabledForeground: Color(red: 0.6588, green: 0.6588, blue: 0.7059)
             ),
         destructive:
             AppleButtonVariantTokens(

@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.datastore.PreferenceDataStore
-import com.nola.data.local.datastore.SavedWebHostProfile
 import com.nola.data.repository.ConversationRepository
 import com.nola.domain.model.CustomDataSourceConfig
 import com.nola.domain.model.UnifiedDataSourceConnectionState
@@ -48,7 +47,6 @@ internal data class InformationOverviewState(
     val dataSourceCount: Int = 0,
     val connectedSourceCount: Int = 0,
     val attentionSourceCount: Int = 0,
-    val pairedHost: SavedWebHostProfile? = null,
     val dataSources: List<CustomDataSourceConfig> = emptyList(),
     val memories: List<StructuredMemoryRecord> = emptyList(),
     val knowledgeItems: List<InformationKnowledgeSummary> = emptyList(),
@@ -64,8 +62,9 @@ internal data class InformationOverviewState(
 internal class InformationOverviewViewModel @Inject constructor(
     private val runtime: AndroidApplicationRuntime,
     private val conversations: ConversationRepository,
-    private val preferences: PreferenceDataStore,
+    preferences: PreferenceDataStore,
 ) : ViewModel() {
+    val computerPairing = preferences.computerPairing
     private val _state = MutableStateFlow(InformationOverviewState())
     val state: StateFlow<InformationOverviewState> = _state.asStateFlow()
     private var refreshJob: Job? = null
@@ -88,11 +87,6 @@ internal class InformationOverviewViewModel @Inject constructor(
                                 .thenByDescending { !it.lastError.isNullOrBlank() }
                                 .thenByDescending { it.lastSuccessfulReadAt ?: it.updatedAt },
                         )
-                    val savedHosts = runCatching { preferences.listSavedWebHosts() }.getOrDefault(emptyList())
-                    val activeHostId = runCatching { preferences.activeWebHostProfileId() }.getOrNull()
-                    val pairedHost = activeHostId?.let { id -> savedHosts.firstOrNull { it.id == id } }
-                        ?: savedHosts.firstOrNull()
-
                     val attentionCount = sources.count { it.needsAttention }
                     val connectedCount = sources.count { it.connectionState == UnifiedDataSourceConnectionState.Ready }
 
@@ -152,7 +146,6 @@ internal class InformationOverviewViewModel @Inject constructor(
                         dataSourceCount = sources.size,
                         connectedSourceCount = connectedCount,
                         attentionSourceCount = attentionCount,
-                        pairedHost = pairedHost,
                         dataSources = sources,
                         memories = memories,
                         knowledgeItems = knowledgeItems,

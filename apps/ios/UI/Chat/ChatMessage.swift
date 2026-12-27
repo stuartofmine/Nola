@@ -62,6 +62,8 @@ nonisolated struct ChatMessage: Identifiable, Sendable {
     let canonicalMessageRevision: UInt64?
     let metadata: [String: String]
     let replyAttribution: AppleReplyAttribution?
+    /// Flat Host snapshots carry Core offsets; journal messages own ordered parts instead.
+    let replyProgress: AppleReplyProgress?
 
     init(
         id: UUID = UUID(),
@@ -80,7 +82,8 @@ nonisolated struct ChatMessage: Identifiable, Sendable {
         canonicalEventSequence: UInt64? = nil,
         canonicalMessageRevision: UInt64? = nil,
         metadata: [String: String] = [:],
-        replyAttribution: AppleReplyAttribution? = nil
+        replyAttribution: AppleReplyAttribution? = nil,
+        replyProgress: AppleReplyProgress? = nil
     ) {
         self.id = id
         self.role = role
@@ -103,6 +106,7 @@ nonisolated struct ChatMessage: Identifiable, Sendable {
         self.canonicalMessageRevision = canonicalMessageRevision
         self.metadata = metadata
         self.replyAttribution = replyAttribution
+        self.replyProgress = replyProgress
     }
 }
 
@@ -167,95 +171,128 @@ extension ChatMessage {
     }
 }
 
-struct ChatAssistantRuntimeState: Equatable {
-    let isActive: Bool
-    let isRetrieving: Bool
-    let hasContent: Bool
-    let hasThinking: Bool
-    let hasTools: Bool
-    let hasActiveTool: Bool
-    let hasPhase: Bool
-    private let hasProjectedProgress: Bool
+/// Project visible content once, so the answer, waiting dot and disclosure
+/// agree even when the journal and transient stream arrive in different frames.
+struct ChatAssistantPresentation {
+    typealias Part = IOSConversationProjectionV1.Part
+    let segments: [AppleMessagePartFlowSegment<Part>]
+    let additionalReasoning: String
+    let activeReasoning: String?
+    let progressText: String
+    let fallbackText: String
+    let firstTextID: String?
+    let active: Bool
+    let activity: CorePresentationPolicy.ReplyActivity
+    let activityTitle: String?
+    var hasStartedText: Bool { firstTextID != nil || !fallbackText.isEmpty }
 
-    init(message: ChatMessage, isActive: Bool, isRetrieving: Bool) {
-        self.isActive = isActive
-        self.isRetrieving = isActive && isRetrieving
-        self.hasContent = !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        self.hasThinking = !message.thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        self.hasTools = !message.hostToolEvents.isEmpty
-        self.hasActiveTool = isActive && message.hostToolEvents.contains {
-            $0.status == .running || $0.status == .permissionRequired
+    /// Copy, quote and share exactly the Markdown that is visible as the
+    /// answer. Tool-only turns retain their labels, never private arguments
+    /// or reasoning that is visible only in the expanded process.
+    func textForActions(in message: ChatMessage) -> String {
+        if !fallbackText.isEmpty { return fallbackText.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var answer = ""
+        for segment in segments where segment.kind == .content {
+            for case .text(let part) in segment.parts where part.isDisclosed { answer += part.markdown }
         }
-        // The canonical timeline can render before the legacy text/event fields update.
-        self.hasProjectedProgress = isActive && message.canonicalParts.contains { part in
+        return answer.isEmpty ? message.toolActivityText : answer.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Handoff and model preview can start a turn before a message exists.
+    static func waitingForFirstPart(live: Bool, input: Bool, answer: Bool = false) -> Bool {
+        CorePresentationPolicy.replyActivity(live: live, input: input, executing: false,
+            answer: answer, thinking: false, history: false) == .waiting
+    }
+
+    init(message: ChatMessage, streaming: Bool, retrieving: Bool, awaitingInteraction: Bool) {
+        let interrupted = ChatResponseStatusPolicy.terminalState(message.metadata) != nil
+        let isActive = streaming && !interrupted &&
+            message.metadata[ChatConversationSurfaceMeta.stateKey] != IOSConversationProjectionV1.MessageState.completed.rawValue
+        active = isActive
+        var hasCanonicalText = false
+        var hasReasoning = false
+        var reasoningRunning = false
+        var requiresInput = awaitingInteraction
+        var liveSummary: String?
+        var visible: [Part] = []
+        for part in message.canonicalParts {
             switch part {
-            case .source, .citation: return false
+            case .source, .citation: continue
             case .text(let text):
-                return text.isDisclosed && !text.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            default: return true
+                hasCanonicalText = true
+                guard text.isDisclosed, text.markdown.contains(where: { !$0.isWhitespace }) else { continue }
+            case .reasoning(let reasoning):
+                if reasoning.state == .running { reasoningRunning = true }
+                guard let summary = reasoning.summary, summary.contains(where: { !$0.isWhitespace }) else { continue }
+                if reasoning.state == .running { liveSummary = summary }
+                hasReasoning = true
+            case .tool(let tool):
+                if tool.state == .waitingForInput || tool.state == .waitingForPermission { requiresInput = true }
+            default: break
+            }
+            visible.append(part)
+        }
+        func flowKind(_ part: Part) -> AppleMessagePartFlowKind? {
+            switch part { case .text: .content; case .reasoning: .reasoning; case .tool: .tool; default: nil }
+        }
+        let events = message.hostToolEvents
+        let progressIDs: Set<String> = interrupted ? [] :
+            AppleMessagePartFlow.progressIDs(in: visible, id: \.partID, kind: flowKind)
+        firstTextID = visible.first { part in
+            guard case .text = part else { return false }
+            return !progressIDs.contains(part.partID)
+        }?.partID
+        let hasFallbackText = !hasCanonicalText && message.content.contains(where: { !$0.isWhitespace })
+        let hasExtraReasoning = !hasReasoning && message.thinking.contains(where: { !$0.isWhitespace })
+        // A Host window may omit the tool rows. Its verified boundary still
+        // belongs to this exact response, including a restored history.
+        let split = hasFallbackText && !interrupted ? message.replyProgress?.split(message.content) : nil
+        fallbackText = split?.answer ?? (hasFallbackText ? message.content : "")
+        progressText = split?.progress ?? ""
+        additionalReasoning = hasExtraReasoning ? message.thinking : ""
+        if hasExtraReasoning && isActive {
+            if let progress = message.replyProgress {
+                // A nil start means there is no current public reasoning,
+                // even if the snapshot still holds an earlier step's text.
+                liveSummary = progress.activeReasoning(in: message.thinking)
+            } else if !message.thinkingFinished {
+                liveSummary = message.thinking
             }
         }
-        self.hasPhase = !(message.tracePhase ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .isEmpty
-    }
-
-    var showsWaiting: Bool {
-        isActive && !hasProjectedProgress && !isRetrieving && !hasContent && !hasThinking && !hasTools && !hasPhase
-    }
-
-    var showsThinking: Bool {
-        isRetrieving || hasThinking
-    }
-
-    var showsPhase: Bool {
-        isActive && !hasProjectedProgress && hasPhase && !hasThinking && !hasTools && !hasContent
-    }
-}
-
-struct ChatTracePhasePresentation {
-    let label: String
-    let showsDots: Bool
-
-    init(phase: String?) {
-        let normalized = (phase ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: "-", with: "_")
-        let key: String
-        let fallback: String
-        if normalized == "compacting" {
-            key = "chat.assistant.phase.compacting"
-            fallback = "Organizing context"
-        } else if normalized.contains("permission") || normalized.contains("confirm") || normalized.contains("waiting") {
-            key = "chat.assistant.phase.waiting"
-            fallback = "Waiting for confirmation"
-        } else if normalized.contains("search") || normalized.contains("retriev") || normalized.contains("browse") {
-            key = "chat.assistant.phase.searching"
-            fallback = "Searching sources"
-        } else if normalized.contains("tool") || normalized.contains("execut") || normalized.contains("command") {
-            key = "chat.assistant.phase.tools"
-            fallback = "Using tools"
-        } else if normalized.contains("validat") || normalized.contains("verif") || normalized.contains("review") {
-            key = "chat.assistant.phase.verifying"
-            fallback = "Verifying the result"
-        } else if normalized.contains("compos") || normalized.contains("generat") || normalized.contains("respond") {
-            key = "chat.assistant.phase.composing"
-            fallback = "Composing the response"
-        } else if normalized.contains("plan") || normalized.contains("reason") || normalized.contains("think") {
-            key = "chat.assistant.phase.planning"
-            fallback = "Planning the next step"
-        } else {
-            key = "chat.assistant.processing"
-            fallback = "Nola is processing"
+        activeReasoning = liveSummary
+        let hasProcess = split != nil || !events.isEmpty || hasExtraReasoning || hasReasoning
+        let answering = hasFallbackText ? liveSummary == nil :
+            AppleMessagePartFlow.answerFollowsActivity(visible, kind: flowKind)
+        // Trace carries explicit Core phase IDs. Never classify a tool by its
+        // display string or treat a finished question as an outstanding input.
+        let phase = message.tracePhase
+        let step: String.LocalizationValue? = switch phase {
+        case "compacting": "chat.assistant.phase.compacting"
+        case "planning": "chat.assistant.phase.planning"
+        case "searching", "retrieving": "chat.assistant.phase.searching"
+        case "verifying": "chat.assistant.phase.verifying"
+        default: retrieving ? "chat.assistant.phase.searching" : nil
         }
-        label = NSLocalizedString(key, value: fallback, comment: "User-facing assistant run phase")
-        switch key {
-        case "chat.assistant.processing", "chat.assistant.phase.planning", "chat.assistant.phase.composing":
-            showsDots = true
-        default:
-            showsDots = false
+        let runningTool = events.contains { $0.status == .running }
+        let projection = CorePresentationPolicy.replyActivity(
+            live: isActive,
+            input: requiresInput || events.contains { $0.status == .permissionRequired },
+            executing: runningTool || step != nil,
+            answer: answering,
+            thinking: reasoningRunning || liveSummary != nil || phase == "thinking" || phase == "reasoning",
+            history: hasProcess || !visible.isEmpty
+        )
+        activity = projection
+        // A running tool already supplies its own title. Other live phases
+        // replace the label in place, even when earlier details remain open.
+        let title: String? = switch projection {
+        case .thinking: L10n.chatThinkingActive
+        case .executing where !runningTool: step.map { String(localized: $0) }
+        default: nil
         }
+        activityTitle = title
+        segments = ChatExecutionProcessPolicy.segments(visible, progressIDs: progressIDs,
+            needsActivity: hasProcess || projection == .waiting || title != nil)
     }
 }
 

@@ -22,7 +22,8 @@ private struct MacMessageActionButtonBody<Label: View>: View {
         label
             .frame(minWidth: 32, minHeight: 32)
             .contentShape(Rectangle())
-            .foregroundStyle(isEnabled && (isHovering || isPressed) ? Color.primary : Color.secondary)
+            .foregroundStyle(isEnabled && (isHovering || isPressed) ? Color.primary : MacDesignColor.inkMuted)
+            .macButtonPointer()
             .opacity(!isEnabled ? 0.45 : isPressed ? 0.65 : 1)
             .onHover { isHovering = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovering = false } }
@@ -66,66 +67,39 @@ private struct MacPressFeedbackButtonBody<Label: View>: View {
     }
 }
 
-/// Keep the readable base glyphs stationary; only a soft highlight travels.
-/// The timeline is confined to this label, never the surrounding transcript.
+/// Keep the waiting dot at the origin where the first command or prose
+/// will appear. Never animate layout changes on subsequent text deltas.
+struct MacReplyLeadIn: ViewModifier {
+    let waiting: Bool
+    @Environment(\.macActivityWait) private var wait
+
+    func body(content: Content) -> some View {
+        let visible = waiting && wait == nil
+        ZStack(alignment: .topLeading) {
+            // The incoming activity has its own reveal. Retiring the waiting
+            // indicator in the same frame keeps the two labels from overlapping.
+            content.opacity(visible ? 0 : 1)
+                .accessibilityHidden(visible)
+            if visible {
+                AppleReplyWaitingDots(label: Text("Thinking"))
+                    .font(MacMarkdownTypography.bodyFont(""))
+                    .allowsHitTesting(false)
+                    .transition(.identity)
+            }
+        }
+    }
+}
+
 struct MacFlowingStatusText: View {
     let text: Text
     var isRunning = true
-    @Environment(\.scenePhase) private var scenePhase
 
-    var body: some View {
+    @ViewBuilder var body: some View {
         if isRunning {
-            MacStatusTimelineText(text: text, isRunning: true,
-                isActive: scenePhase == .active)
+            AppleReplyActivityText(text: text, active: true)
         } else {
-            // Preserve the caller's semantic color, including failures.
             text
         }
-    }
-}
-
-struct MacStatusTimelineText: View {
-    let text: Text
-    let isRunning: Bool
-    let isActive: Bool
-    @State private var isVisible = false
-
-    var body: some View {
-        let animates = isRunning && macContinuousStatusAnimationEnabled(
-            isActive: isActive, isVisible: isVisible)
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !animates)) { context in
-            MacStatusTextFrame(text: text,
-                phase: context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4) / 2.4,
-                showsHighlight: animates)
-        }
-        .onAppear { isVisible = true }
-        .onDisappear { isVisible = false }
-    }
-}
-
-/// A frame is independently renderable for light/dark and motion regression tests.
-struct MacStatusTextFrame: View {
-    let text: Text
-    let phase: Double
-    let showsHighlight: Bool
-
-    var body: some View {
-        text
-            .foregroundStyle(.secondary)
-            .overlay {
-                if showsHighlight {
-                    GeometryReader { geometry in
-                        let band = min(80, max(32, geometry.size.width * 0.55))
-                        LinearGradient(colors: [.clear, .primary.opacity(0.7), .clear],
-                            startPoint: .leading, endPoint: .trailing)
-                            .frame(width: band)
-                            .offset(x: -band + (geometry.size.width + band) * phase)
-                    }
-                    .mask(text.foregroundStyle(.white))
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                }
-            }
     }
 }
 

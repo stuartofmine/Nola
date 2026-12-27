@@ -169,9 +169,8 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
     if args.first().map(String::as_str) == Some("worker") {
         let rest = &args[1..];
         if rest.iter().any(|a| a == "--help" || a == "-h") {
-            print_command_help("worker");
-            println!("  nola worker [install] --pair IP:PORT --model-source host|worker|delegated\n  nola worker install <pairing flags> [--tasks all|models|commands] [--slots 1..32]\n  nola worker start|stop|status|uninstall\n  nola worker preview --stdin | install --stdin (pairing JSON on stdin)\n  Windows service install requires --account <domain\\user> and an interactive logon password.");
-            println!("  --model-source host    Use the host model via the active job lease (default).\n  --model-source worker  Use the worker model from --config, ~/.nola/config.jsonc (macOS/Linux), or %USERPROFILE%\\.nola\\config.jsonc (Windows).\n  --model-source delegated  {}\n  Only goal-based agent tasks call a model. Commands always run directly.", worker_cmd::delegated_requirement());
+            let lang = rest.windows(2).find(|p| p[0] == "--lang").map(|p| p[1].as_str());
+            print_command_help("worker", lang);
             return Ok(0);
         }
         return worker_cmd::handle_worker_cmd(rest);
@@ -184,7 +183,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             if let Some(result) = crate::web_server::tailcat_client::run_if_requested(&opts.positional) { return result.map(|_| 0); }
         }
         if opts.double_dash_pos != Some(0) && is_known_subcommand(cmd) && subcommand_wants_help(cmd, rest, opts.double_dash_pos) {
-            print_command_help(cmd);
+            print_command_help(cmd, opts.lang.as_deref());
             return Ok(0);
         }
         if opts.double_dash_pos.is_none() && rest.len() == 1 && matches!(rest[0].as_str(), "--help" | "-h")
@@ -194,6 +193,10 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             return Ok(0);
         }
         match cmd {
+            "help" if rest == ["worker"] => {
+                print_command_help("worker", opts.lang.as_deref());
+                return Ok(0);
+            }
             "help" | "--help" | "-h" => { print_help(); return Ok(0); }
             "version" | "--version" | "-V" => {
                 let ver = env!("CARGO_PKG_VERSION");
@@ -795,7 +798,7 @@ const CLI_USAGE: &str = "Nola v2 — Local-First Personal AI Assistant\n\n\
            nola server [--host 127.0.0.1] [--port 5001] [--json]\n  \
            nola relay [status | enable [--relays <urls>] | disable | pair [--role mobile|worker] [--os auto|windows|macos|linux] | revoke <id>|--rotate-room | connect --stdin]\n  \
            nola verify [nodes | runs | show <run_id> | cancel <run_id> | pair [--relay|--lan] [--os auto|windows|macos|linux] [--cap default|gui|headless]] [--json]\n  \
-           nola worker [--relay-stdin | --pair <ip:port> | --host <url> --token <nola_wrk_...>] [--cap <cap>] [--slots <n>] [--model-source host|worker|delegated]\n\n\
+           nola worker [--relay-stdin | --pair <ip:port> | --host <url> --token <nola_wrk_...>] [--cap <cap>] [--slots <n>] [--model-source host|worker|delegated] [--share-bot <id>]...\n\n\
          Platform & Extensions:\n  \
            nola model [list | add | default | test | remove]\n  \
            nola memory [list | search <query> | save | delete]\n  \
@@ -810,9 +813,12 @@ const CLI_USAGE: &str = "Nola v2 — Local-First Personal AI Assistant\n\n\
 
 fn print_help() { println!("{CLI_USAGE}"); }
 
-fn print_command_help(cmd: &str) {
+fn print_command_help(cmd: &str, lang: Option<&str>) {
     let prefix = format!("nola {cmd} ");
     if let Some(line) = CLI_USAGE.lines().map(str::trim).find(|s| s.starts_with(&prefix)) { println!("{line}"); } else { print_help(); }
+    if cmd == "worker" {
+        worker_cmd::print_help(TuiLocale::from_env_or_override(lang, None));
+    }
 }
 
 fn resolve_workspace_root(project_opt: Option<&Path>) -> PathBuf {

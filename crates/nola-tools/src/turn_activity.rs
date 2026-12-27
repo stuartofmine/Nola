@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tool work owned by one live agent turn. Backends retain all authoritative
 //! task state. The loop only sees opaque wake keys and trusted read instructions.
-use nola_types::RuntimeReminder;
+use nola_types::{RuntimeReminder, ToolModelPayload};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,6 +17,13 @@ pub enum Activity {
 
 pub trait TurnActivity: Send + Sync {
     fn poll(&self) -> Activity;
+    /// Settle only the exact admitted tool call that owns this notification.
+    /// Worker output stays in its tool result, never in a trusted reminder.
+    fn settle(
+        &self, _key: &str, _tool: &str, _payload: &mut ToolModelPayload,
+    ) -> Option<RuntimeReminder> {
+        None
+    }
     fn cancel(&self);
 }
 
@@ -50,8 +57,15 @@ impl TurnActivities {
     /// Reading a receipt can advance a watch, but must never adopt an
     /// unrelated/background task (including its cancellation authority).
     pub fn refresh(&self, id: &str, task: Arc<dyn TurnActivity>) {
+        self.refresh_owned(id, task, false);
+    }
+
+    pub fn refresh_owned(&self, id: &str, task: Arc<dyn TurnActivity>, wait_for_update: bool) {
         if let Some(entry) = self.watches.lock().unwrap_or_else(|e| e.into_inner()).get_mut(id) {
             *entry = task;
+            if wait_for_update {
+                self.wait_requested.store(true, Ordering::Release);
+            }
         }
     }
 
@@ -79,6 +93,12 @@ impl TurnActivities {
             }
         }
         status
+    }
+
+    pub fn settle(
+        &self, key: &str, tool: &str, payload: &mut ToolModelPayload,
+    ) -> Option<RuntimeReminder> {
+        self.snapshot().values().find_map(|task| task.settle(key, tool, payload))
     }
 
     pub fn cancel(&self) {

@@ -198,22 +198,23 @@ extension ChatManager {
               content.cursor.identity.assistant_message_id == owner.assistantMessageID,
               IOSCommittedAssistantProjection.sameConversation(content.cursor.identity.conversation_id, owner.conversationID)
         else { return }
-        currentResponse = content.text
-        if !content.reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            thinking = content.reasoning
-        } else if thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            thinking = ""
-        }
-        hostToolEvents = content.parts.compactMap(IOSConversationProjectionPresenter.toolEvent)
+        // A verified snapshot replaces the draft, including an empty
+        // reasoning channel after a reset. Only publish actual changes.
+        let text = content.text, reasoning = content.reasoning
+        if currentResponse != text { currentResponse = text }
+        if thinking != reasoning { thinking = reasoning }
+        let tools = content.parts.compactMap(IOSConversationProjectionPresenter.toolEvent)
+        if hostToolEvents != tools { hostToolEvents = tools }
         let sources = IOSConversationProjectionPresenter.sourceReferences(from: content.parts)
         if sourceReferences != sources {
             sourceReferences = sources
             NotificationCenter.default.post(name: .chatAgentSourceReferencesDidChange, object: sources)
         }
-        thinkingFinished = !thinking.isEmpty && content.parts.allSatisfy {
+        let finished = !thinking.isEmpty && content.parts.allSatisfy {
             if case .reasoning(let part) = $0 { return part.state == .completed || part.state == .sealed || part.state == .cancelled || part.state == .failed }
             return true
         }
+        if thinkingFinished != finished { thinkingFinished = finished }
     }
 
     /// Window metadata and journal content have independent cursors. Reading

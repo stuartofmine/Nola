@@ -49,6 +49,32 @@ Nola 的主要任务是让用户可靠地提交意图、理解执行过程并处
 | MCP / Skill | 安装、启停、缺少凭据、连接失败、调用失败、撤销与恢复；能力选择依赖工具合同，不依赖提示词关键词 |
 | 设置与更新 | 每个入口可到达并能返回；切换主题、语言后即时一致；保存失败保留编辑；升级错误不删除用户数据 |
 
+## 手机导航、模型提供方与接管
+
+| 操作 | 应看到的结果 |
+| --- | --- |
+| 首次启动，依次点四个底部标签 | 顺序为「对话、连接、工作台、设置」。模型提供方在「连接」中，设置页没有重复入口。 |
+| 在「模型提供方」填写地址和模型 ID，切到「工作台」再返回 | 未保存的输入保留。无需连接电脑即可保存。编辑原连接后，仍只有一条对应记录。 |
+| 分别在「活动」和「资料」筛选，再切换底部标签 | 返回时保留所选页面和各自的搜索条件。资料里的电脑入口可以进入连接管理。 |
+| 在两台已配对的电脑上查找同名会话 | 可核对来源、更新时间和会话 ID。已占用行不可接管。搜索、切换来源、查看确认页和取消均不占用会话，也不更改新对话的默认电脑。 |
+| Android 搜索后直接点会话，返回重选，再点「接管会话」 | 重选时保留搜索词和列表位置。键盘不遮挡确认或重选按钮。通过系统触屏事件点确认后，宿主机能查到这次接管。 |
+| 确认接管已有历史的会话，再归还 | 手机可查看已有消息，电脑端该会话锁定且内容模糊，其他会话可用。电脑端向该会话提交消息得到 HTTP 409，归还后恢复提交。 |
+
+在项目根目录构建当前的 `target/debug/nola`。使用已关机的专用 iOS 模拟器，或已生成 Debug 和 AndroidTest APK 的专用 AVD。下列流程使用隔离存储，接管用例启动两台本机测试宿主机。它们不请求模型，也不需要提供模型密钥。
+
+```sh
+# IOS_SIMULATOR_UDID 指定专用模拟器，ANDROID_AVD 指定测试 AVD 名称
+for mode in light dark; do
+    export NOLA_E2E_EVIDENCE_DIR="$PWD/build/e2e-evidence/mobile/$mode"
+    python3 scripts/e2e/continuity_e2e.py --ios-simulator "$IOS_SIMULATOR_UDID" --appearance "$mode" --providers-only
+    python3 scripts/e2e/continuity_e2e.py --ios-simulator "$IOS_SIMULATOR_UDID" --appearance "$mode" --renew
+    python3 scripts/e2e/continuity_e2e.py --android-avd "$ANDROID_AVD" --appearance "$mode" --providers-only
+    python3 scripts/e2e/continuity_e2e.py --android-avd "$ANDROID_AVD" --appearance "$mode"
+    NOLA_E2E_EVIDENCE_DIR="$PWD/build/e2e-evidence/mobile/$mode/wide" \
+        python3 scripts/e2e/continuity_e2e.py --android-avd "$ANDROID_AVD" --appearance "$mode" --tablet
+done
+```
+
 ## 界面减负与点击范围
 
 - 普通导航行以名称为主；移除复述标题的说明和重复行尾箭头。展开/收起、返回和外部跳转保留有实际含义的方向提示。

@@ -52,6 +52,8 @@ struct IOSVerifyPanel: View {
     @Binding var showingSheet: Bool
     var onChooseProject: (() -> Void)? = nil
     @State private var pickingProject = false
+    @State private var showingHostConversations = false
+    @State private var openHostSetup = false
     @Environment(\.locale) private var locale
     private var workerLabel: AppleWorkerText { AppleWorkerText(locale) }
     @State private var showingPairing = false
@@ -73,7 +75,7 @@ struct IOSVerifyPanel: View {
     }
 
     private var key: PollKey {
-        PollKey(active: scenePhase == .active && !actionBusy && !showingPairing && !composing && decision == nil,
+        PollKey(active: scenePhase == .active && !actionBusy && !showingPairing && !showingHostConversations && !composing && decision == nil,
                 expanded: showingSheet, revision: revision)
     }
 
@@ -121,6 +123,10 @@ struct IOSVerifyPanel: View {
             if pickingProject {
                 pickingProject = false
                 onChooseProject?()
+            } else if openHostSetup {
+                openHostSetup = false
+                NotificationCenter.default.post(name: .nolaOpenModelTab, object: IOSModelSetupSection.host,
+                                            userInfo: ["connectionsTab": true])
             }
         }) {
             sheetContent
@@ -145,6 +151,13 @@ struct IOSVerifyPanel: View {
                     }
                     if let status {
                         hostCard(status.host).opacity(nodeFailed ? 0.55 : 1)
+                    }
+                    IOSHostConversationsEntry { showingHostConversations = true }
+                        .padding(14)
+                        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card))
+                        .disabled(actionBusy)
+                        .accessibilityIdentifier("chat.verify.conversations")
+                    if let status {
                         deviceSection(status)
                     } else if !nodeFailed {
                         ProgressView().frame(maxWidth: .infinity)
@@ -170,6 +183,15 @@ struct IOSVerifyPanel: View {
             }
             .sheet(isPresented: $showingPairing) {
                 AppleWorkerPairingSheet(model: AppleWorkerPairing(client: client))
+            }
+            .sheet(isPresented: $showingHostConversations, onDismiss: {
+                if openHostSetup { showingSheet = false }
+            }) {
+                IOSHostConversationPicker(expectedEndpoint: client.baseURL,
+                    expectedHostID: ModelSelectionManager.pairedWebHostIdentity(for: client.baseURL)) {
+                    openHostSetup = true
+                    showingHostConversations = false
+                }
             }
             .sheet(isPresented: $composing, onDismiss: {
                 if pickingProject { showingSheet = false }
@@ -197,7 +219,7 @@ struct IOSVerifyPanel: View {
                 }
                 Button(workerLabel("workerCancel"), role: .cancel) {}
             } message: { request in
-                let snapshot = workerLabel("snapshot", ["oid": String(request.run.snapshot_oid.prefix(12))])
+                let snapshot = request.run.snapshotID.map { workerLabel("snapshot", ["oid": String($0.prefix(12))]) }
                 Text(verbatim: [snapshot, request.run.sandbox_path ?? request.run.repo_root, workerLabel(request.detailKey)]
                     .compactMap { $0 }.joined(separator: "\n\n"))
             }
@@ -330,18 +352,23 @@ struct IOSVerifyPanel: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func jobRow(_ job: AppleVerifyRunSummary.Job) -> some View {
-        let device = [appleVerifyOSName(job.target_os), job.claimed_by_node_id].compactMap { $0 }.joined(separator: " · ")
+    private func jobRow(_ job: AppleVerifyRunSummary.Job, showStatus: Bool) -> some View {
         let text = job.title
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Label(device, systemImage: iosVerifyOSIcon(job.target_os))
-                    .font(.caption.weight(.medium)).lineLimit(2).truncationMode(.middle)
+                Label(job.heading(workerLabel), systemImage: iosVerifyOSIcon(job.target_os))
+                    .font(.subheadline.weight(.medium)).lineLimit(2).truncationMode(.middle)
                 Spacer()
-                Text(workerLabel(job.statusKey))
-                    .font(job.waitingForCoordinator ? .subheadline.weight(.medium) : .caption)
-                    .foregroundStyle(job.waitingForCoordinator ? Color.primary : Color.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if showStatus {
+                    Text(workerLabel(job.statusKey))
+                        .font(job.waitingForCoordinator ? .subheadline.weight(.medium) : .caption)
+                        .foregroundStyle(job.waitingForCoordinator ? Color.primary : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if let detail = job.assignmentDetail(workerLabel) {
+                Text(verbatim: detail).font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             if job.waitingForCoordinator {
                 Label(workerLabel("coordinatorHint"), systemImage: "bubble.left.and.bubble.right")
@@ -374,13 +401,16 @@ struct IOSVerifyPanel: View {
                 Text(String.localizedStringWithFormat(String(localized: "verify.epoch"), run.epoch))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Text(String.localizedStringWithFormat(String(localized: "verify.snapshot"), String(run.snapshot_oid.prefix(12))))
-                .font(.caption.monospaced()).foregroundStyle(.secondary)
-                .textSelection(.enabled)
-            ForEach(jobs) { job in jobRow(job) }
+            if let snapshot = run.snapshotID {
+                Text(String.localizedStringWithFormat(String(localized: "verify.snapshot"), String(snapshot.prefix(12))))
+                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            let showStatus = entry.showsJobStatus
+            ForEach(jobs) { job in jobRow(job, showStatus: showStatus) }
             if let branch = entry.verifiedBranch {
                 Label(branch, systemImage: "arrow.triangle.branch").font(.caption.monospaced()).textSelection(.enabled)
-            } else if run.phase == "AWAITING_APPROVAL" {
+            } else if run.requiresApproval {
                 Text("verify.review_note").font(.subheadline).foregroundStyle(.primary)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) { decisionButtons(run) }.fixedSize(horizontal: true, vertical: false)

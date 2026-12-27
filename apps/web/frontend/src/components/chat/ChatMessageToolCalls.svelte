@@ -101,7 +101,6 @@
                     {#if preview}<span class="tool-inline-preview" class:command={!!command} title={preview}>{preview}</span>{/if}
                     {#if duration}<span class="tool-duration">{duration}</span>{/if}
                     <span class="tool-status">{t($locale, statusLabels[tc.status])}</span>
-                    <svg class="nola-chevron disclosure-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
                 </summary>
                 {#if pane}
                     {@const { available, note } = toolDetails(tc, command, summary)}
@@ -141,8 +140,6 @@
 </div>
 
 <style>
-    .tool-card[open] > summary .disclosure-chevron { transform: rotate(180deg); }
-    .disclosure-chevron { flex: none; width: 14px; height: 14px; color: var(--muted); }
     .tool-inline-preview.command { font-family: var(--font-code, monospace); }
 
     .tool-compaction-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--hairline); background: var(--surface-subtle); font-size: 12px; color: var(--muted); }
@@ -169,7 +166,7 @@
     .tool-copy-btn.copied { color: var(--success); }
     .tool-copy-btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
     @media (pointer: coarse), (max-width: 760px) { .tool-detail-head .tool-copy-btn { width: 44px; min-width: 44px; } }
-    .tool-detail-section pre { margin: var(--tool-body-inset) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 var(--font-code, monospace); color: var(--content); max-height: min(32dvh, 240px); overflow-y: auto; overscroll-behavior: contain; tab-size: 2; }
+    .tool-detail-section pre { margin: var(--tool-body-inset) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 var(--font-code, monospace); color: var(--content); max-block-size: var(--reply-detail-limit); overflow-y: auto; tab-size: 2; }
     .direct .tool-detail-section { margin-inline: 0; }
     .tool-detail-head .tool-switch { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .tool-detail-head .tool-detail-label { font-weight: 600; }

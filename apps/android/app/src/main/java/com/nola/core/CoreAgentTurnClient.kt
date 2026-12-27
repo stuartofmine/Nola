@@ -108,6 +108,7 @@ sealed interface CoreAgentTurnEvent {
         val cancelled: Boolean,
         val usage: JsonObject?,
         val status: String? = null,
+        val replyProgress: com.nola.domain.model.ReplyProgress? = null,
     ) : CoreAgentTurnEvent
 
     data class TurnFailed(
@@ -328,6 +329,7 @@ class CoreAgentTurnSession internal constructor(
                                 cancelled = status == "cancelled",
                                 usage = obj["usage"] as? JsonObject,
                                 status = status,
+                                replyProgress = com.nola.domain.model.ReplyProgress.decode(obj["reply_progress"]),
                             ),
                         )
                         break

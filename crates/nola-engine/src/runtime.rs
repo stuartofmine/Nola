@@ -729,8 +729,19 @@ impl ToolCallRecord {
     }
 }
 
+/// Offsets into the exact, unmodified strings on this snapshot. Native and
+/// browser text APIs share UTF-16 units. None means no public reasoning is
+/// arriving, even if the next model call is in the generic Thinking stage.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReplyProgress {
+    pub active_reasoning_start_utf16: Option<usize>,
+    pub text_before_tools_utf16: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LiveTurnSnapshot {
+    #[serde(default)]
+    pub reply_progress: ReplyProgress,
     pub run_id: String,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -767,7 +778,7 @@ impl LiveTurnSnapshot {
         Self {
             run_id, model, resolved_model,
             execution_backend: None, reasoning_effort: None, reply_attribution: None,
-            text: String::new(), reasoning: String::new(),
+            text: String::new(), reasoning: String::new(), reply_progress: ReplyProgress::default(),
             tool_calls: Vec::new(), ui_surfaces: Vec::new(), expert_replies: Vec::new(),
             compaction_notice: None, usage: TokenUsage::default(),
             stage: TurnActivityStage::Starting, stage_detail: None, step_count: 0,
@@ -1011,6 +1022,12 @@ pub struct BackgroundTaskSummary {
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_check_number: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<crate::verify_gate::WorkerAssignment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_by_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_source: Option<String>,
     /// The remote agent is waiting for its coordinator, not a UI prompt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waiting_for_coordinator: bool,
@@ -1094,6 +1111,8 @@ pub fn turn_completion_status(
 /// Deterministic artifact produced when a turn completes, fails, or is cancelled.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompletedTurnArtifact {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_progress: Option<ReplyProgress>,
     pub run_id: String,
     pub text: String,
     pub reasoning: String,
@@ -1110,6 +1129,9 @@ impl CompletedTurnArtifact {
     /// Canonical JSON `meta` block preserving reasoning + tool calls for message persistence.
     pub fn to_canonical_meta(&self) -> Value {
         let mut obj = serde_json::Map::new();
+        if let Some(progress) = self.reply_progress {
+            obj.insert("reply_progress".into(), json!(progress));
+        }
         if !self.reasoning.trim().is_empty() {
             obj.insert("reasoning".into(), Value::String(self.reasoning.clone()));
             obj.insert("thinking".into(), Value::String(self.reasoning.clone()));
@@ -1167,6 +1189,7 @@ struct ConversationEntry {
     live_turn: Option<LiveTurnSnapshot>,
     committed_text_len: usize,
     committed_reasoning_len: usize,
+    reasoning_utf16_len: usize,
     control: ConversationControlState,
     // Standalone engine users keep an in-process queue. Nola hosts use the
     // same MessageQueue in a Store transaction scoped to their database.
@@ -1182,7 +1205,7 @@ impl ConversationEntry {
             revision: 0, phase: ConversationPhase::Idle,
             guidance: std::sync::Weak::new(),
             active_run_id: None, cancel_flag: None, turn_slot_owner: None, live_turn: None,
-            committed_text_len: 0, committed_reasoning_len: 0,
+            committed_text_len: 0, committed_reasoning_len: 0, reasoning_utf16_len: 0,
             control: ConversationControlState::default(), queue: MessageQueue::default(),
             last_error: None, last_error_detail: None, updated_at_ms: now_ms(),
         }
@@ -1461,6 +1484,7 @@ impl ConversationRuntime {
         entry.last_error_detail = None;
         entry.committed_text_len = 0;
         entry.committed_reasoning_len = 0;
+        entry.reasoning_utf16_len = 0;
         entry.live_turn = Some(LiveTurnSnapshot::new(run_id, model, now));
         entry.touch();
         entry.revision
@@ -1506,26 +1530,36 @@ impl ConversationRuntime {
                 if let Some(ref mut turn) = entry.live_turn {
                     turn.text.truncate(entry.committed_text_len.min(turn.text.len()));
                     turn.reasoning.truncate(entry.committed_reasoning_len.min(turn.reasoning.len()));
+                    entry.reasoning_utf16_len = turn.reasoning.encode_utf16().count();
+                    turn.reply_progress.active_reasoning_start_utf16 = None;
                     turn.resume_after_tool(now);
                 }
             }
             AgentEvent::TextDelta { delta } => {
                 if let Some(ref mut turn) = entry.live_turn {
                     turn.text.push_str(delta);
-                    if !delta.is_empty() { turn.record_stage(TurnActivityStage::Responding, now, false); }
+                    if !delta.trim().is_empty() {
+                        turn.reply_progress.active_reasoning_start_utf16 = None;
+                        turn.record_stage(TurnActivityStage::Responding, now, false);
+                    }
                 }
             }
             AgentEvent::ReasoningDelta { delta } => {
                 if let Some(ref mut turn) = entry.live_turn {
+                    if turn.reply_progress.active_reasoning_start_utf16.is_none() && !delta.trim().is_empty() {
+                        turn.reply_progress.active_reasoning_start_utf16 = Some(entry.reasoning_utf16_len);
+                    }
+                    entry.reasoning_utf16_len += delta.encode_utf16().count();
                     turn.reasoning.push_str(delta);
-                    if !delta.is_empty() {
+                    if turn.reply_progress.active_reasoning_start_utf16.is_some() && !delta.is_empty() {
                         turn.record_stage(TurnActivityStage::Thinking, now, false);
+                        let current = turn.reasoning.get(entry.committed_reasoning_len..).unwrap_or_default();
                         let should_scan = turn.stage_detail.is_none()
                             || delta.contains('\n')
                             || delta.contains("**")
-                            || turn.reasoning.len() <= 512;
+                            || current.len() <= 512;
                         if should_scan {
-                            if let Some(headline) = reasoning_scan_slice(&turn.reasoning, turn.stage_detail.is_some())
+                            if let Some(headline) = reasoning_scan_slice(current, turn.stage_detail.is_some())
                                 .and_then(extract_reasoning_headline)
                             {
                                 turn.stage_detail = Some(headline);
@@ -1553,8 +1587,6 @@ impl ConversationRuntime {
                     turn.step_count = turn.step_count.saturating_add(1);
                     turn.record_stage(TurnActivityStage::from_tool_call(name, arguments), now, true);
                     turn.stage_detail = Some(title);
-                    entry.committed_text_len = turn.text.len();
-                    entry.committed_reasoning_len = turn.reasoning.len();
                 }
             }
             AgentEvent::ToolFinished { call_id, name, is_error, summary, cancelled, .. } => {
@@ -1576,8 +1608,6 @@ impl ConversationRuntime {
                         turn.step_count = turn.step_count.saturating_add(1);
                     }
                     turn.resume_after_tool(now);
-                    entry.committed_text_len = turn.text.len();
-                    entry.committed_reasoning_len = turn.reasoning.len();
                 }
             }
             AgentEvent::Compacted { tokens_before, tokens_after, .. } => {
@@ -1588,10 +1618,27 @@ impl ConversationRuntime {
                 }
             }
             AgentEvent::TurnCompleted { usage, .. } => {
-                if let Some(ref mut turn) = entry.live_turn { turn.usage = usage.clone(); }
+                if let Some(ref mut turn) = entry.live_turn {
+                    turn.reply_progress.active_reasoning_start_utf16 = None;
+                    turn.usage = usage.clone();
+                }
             }
         }
-        if let Some(ref mut turn) = entry.live_turn { turn.updated_at_ms = now; }
+        if let Some(ref mut turn) = entry.live_turn {
+            if matches!(event, AgentEvent::ToolStarted { .. } | AgentEvent::ToolFinished { .. }) {
+                turn.reply_progress.active_reasoning_start_utf16 = None;
+                // Checkpoint both the retry boundary and the display boundary
+                // once per tool batch. Parallel siblings do not rescan text.
+                if let Some(suffix) = turn.text.get(entry.committed_text_len..) {
+                    turn.reply_progress.text_before_tools_utf16 += suffix.encode_utf16().count();
+                } else {
+                    turn.reply_progress.text_before_tools_utf16 = turn.text.encode_utf16().count();
+                }
+                entry.committed_text_len = turn.text.len();
+                entry.committed_reasoning_len = turn.reasoning.len();
+            }
+            turn.updated_at_ms = now;
+        }
         entry.touch();
         entry.revision
     }
@@ -1654,7 +1701,14 @@ impl ConversationRuntime {
             turn.finalize_running_tools(
                 cancelled, is_err.then_some("interrupted by turn error"), now,
             );
-            let text = final_text.filter(|s| !s.is_empty()).map(ToString::to_string).unwrap_or(turn.text);
+            let final_text = final_text.filter(|s| !s.is_empty());
+            let prefix = turn.text.get(..entry.committed_text_len).unwrap_or_default();
+            // A provider may replace the complete stream on commit. Only
+            // fold a preamble when the persisted content has that exact prefix.
+            let reply_progress = (!cancelled && !is_err && !prefix.trim().is_empty()
+                && final_text.unwrap_or(&turn.text).strip_prefix(prefix).is_some_and(|s| !s.trim().is_empty()))
+                .then_some(ReplyProgress { active_reasoning_start_utf16: None, ..turn.reply_progress });
+            let text = final_text.map(ToString::to_string).unwrap_or(turn.text);
             entry.phase = if is_err { ConversationPhase::Failed } else { ConversationPhase::Idle };
             entry.active_run_id = None;
             entry.cancel_flag = None;
@@ -1662,7 +1716,7 @@ impl ConversationRuntime {
             entry.last_error_detail = error;
             entry.touch();
             CompletedTurnArtifact {
-                run_id: turn.run_id, text, reasoning: turn.reasoning, tool_calls: turn.tool_calls,
+                run_id: turn.run_id, text, reasoning: turn.reasoning, reply_progress, tool_calls: turn.tool_calls,
                 ui_surfaces: turn.ui_surfaces, expert_replies: turn.expert_replies,
                 usage: usage.unwrap_or(turn.usage), cancelled, error: error_message,
             }

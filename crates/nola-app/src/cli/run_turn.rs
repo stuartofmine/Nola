@@ -1069,6 +1069,7 @@ fn run_canonical_mac_host_turn(
             let eff_text = if ui_compiler.surface_count() > 0 || !visible_text_acc.is_empty() { visible_text_acc.as_str() } else { res.final_text.as_str() };
             let Some(artifact) = host_runtime.finish_turn_ok(conv_id, eff_text, res.usage.clone(), res.cancelled) else { return Ok(1) };
             let was_cancelled = artifact.cancelled;
+            let reply_progress = artifact.reply_progress;
             let (final_text, acc_reasoning, recorded_tools) = transcript(artifact);
             let status = nola_engine::runtime::turn_completion_status(
                 was_cancelled, res.stop_reason.as_deref(), &final_text, !recorded_surfaces.is_empty(),
@@ -1081,6 +1082,9 @@ fn run_canonical_mac_host_turn(
                     "reasoning": acc_reasoning, "status": status, "stop_reason": res.stop_reason,
                     "cancelled": was_cancelled, "toolCalls": recorded_tools, "uiSurfaces": recorded_surfaces, "usage": res.usage
                 });
+                if let Some(progress) = reply_progress.filter(|_| status == "completed") {
+                    payload["reply_progress"] = json!(progress);
+                }
                 crate::turn_context::apply_reply_attribution_fields(&mut payload, effective_attribution_model, false, turn_execution_backend, None, None);
                 store.append_event(conv_id, "chat_assistant", payload, 50_000).map_err(|e| e.to_string())?;
                 if let Ok(Some(mut sess)) = store.get_session(conv_id) {

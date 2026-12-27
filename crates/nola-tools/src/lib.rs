@@ -201,6 +201,9 @@ pub trait ToolHandler: Send + Sync {
     /// Original server, capability kind and name, before provider name normalization.
     fn mcp_identity(&self) -> Option<(&str, &str, &str)> { None }
     fn custom_tool_id(&self) -> Option<&str> { None }
+    /// Optional discovery hint for a configured capability, evaluated once per
+    /// turn without access to user text. Normal access checks still apply.
+    fn expose_for_session(&self, _session: &str) -> bool { false }
     fn spec(&self) -> ToolSpec;
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult;
 }
@@ -298,6 +301,13 @@ impl ToolRegistry {
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn ToolHandler>> {
         self.handlers.get(name).cloned()
+    }
+
+    pub fn session_tools(&self, session: &str) -> Vec<String> {
+        self.order.iter()
+            .filter(|name| self.handlers.get(*name).is_some_and(|h| h.expose_for_session(session)))
+            .cloned()
+            .collect()
     }
 
     pub fn all_specs(&self) -> Vec<ToolSpec> {

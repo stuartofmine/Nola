@@ -1034,6 +1034,7 @@ fn run_agent_turn_worker(
         Err(_) if cancelled => "cancelled",
         Err(_) => "failed",
     };
+    let reply_progress = artifact.reply_progress.filter(|_| status == "completed");
     if req.persist_user_message {
         let tools: Vec<_> = artifact.tool_calls.iter().map(|t| t.to_legacy_web_json()).collect();
         let model_id = (!req.route.model.trim().is_empty()).then_some(req.route.model.as_str());
@@ -1048,6 +1049,7 @@ fn run_agent_turn_worker(
             &mut event, model_id, true, req.execution_backend.as_deref(),
             req.expert_id.as_deref(), req.expert_name.as_deref(),
         );
+        if let Some(progress) = reply_progress { event["reply_progress"] = json!(progress); }
         if let Some(error) = &artifact.error { event["error"] = json!(error); }
         if let Err(error) = store.with_write_tx(|tx| {
             if tx.conversation_deleted(&req.conversation_id)? {
@@ -1080,7 +1082,7 @@ fn run_agent_turn_worker(
     let terminal = match result {
         Ok(res) => json!({
             "kind": "turn_completed", "session_id": res.session_id, "run_id": req.run_id,
-            "steps": res.steps, "final_text": artifact.text, "usage": res.usage,
+            "steps": res.steps, "final_text": artifact.text, "usage": res.usage, "reply_progress": reply_progress,
             "stop_reason": res.stop_reason, "cancelled": cancelled, "status": status,
         }),
         Err(_) if cancelled => { emit_cancelled(); return; }

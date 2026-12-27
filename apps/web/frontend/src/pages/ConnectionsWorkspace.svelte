@@ -3,6 +3,8 @@
     import { locale, t } from '../lib/i18n';
     import { api as request } from '../lib/api';
     import { isLoopbackHostname } from '../lib/login';
+    import { handoffPickerPath, isHandoffClient } from '../lib/handoffDirectory';
+    import { innerWidth } from 'svelte/reactivity/window';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
     import { settingsSession, logoutConfirmed, type SettingsSession } from '../lib/settingsSession';
@@ -22,6 +24,7 @@
     const page = workspacePageLocation();
     const desktop = typeof window !== 'undefined' &&
         (window as Window & {NolaDesktop?: {platform?: string}}).NolaDesktop?.platform === 'windows';
+    const phone = $derived(!page.key && (innerWidth.current ?? window.innerWidth) <= 760);
     const url = $derived(page.read());
     const hostOrigin = hostWebAddress(window.location.origin);
     const canShareAddress = hostOrigin && !isLoopbackHostname(hostOrigin.hostname) &&
@@ -32,7 +35,8 @@
         const requested = url.searchParams.get('section');
         if (requested === 'workerPairing' || requested === 'remoteHost' && desktop && url.searchParams.get('mode') === 'asWorker'
             || requested !== 'remoteHost' && url.searchParams.get('target') === 'worker') return 'workerPairing';
-        if (requested === 'remoteHost' || viaRelay || session && !session.authenticated) return 'remoteHost';
+        if (requested === 'remoteHost' || viaRelay || session && !session.authenticated ||
+            !requested && phone && session && !session.localTrust) return 'remoteHost';
         return 'sharing';
     });
     const worker = $derived(section === 'workerPairing');
@@ -105,8 +109,7 @@
         if (!changed) return;
         await tick();
         if (!alive || !page.active()) return;
-        // A standalone phone route owns a Back button above this component.
-        const start = root.closest('.management-shell') ?? root;
+        const start = (!page.key && root.closest('.with-mobile-navigation')) || root.closest('.management-shell') || root;
         start.scrollIntoView({block: 'start', behavior: 'instant'});
     }
 
@@ -201,6 +204,8 @@
     const relayReady = $derived(!!status && !relayFailed);
     const lanReady = $derived(!!pairings && !lanFailed);
     const manageable = $derived(!!session?.authenticated && !viaRelay);
+    const showComputerChats = $derived(session?.authenticated && !sessionError && (!manageable || section === 'remoteHost')
+        && (viaRelay || isHandoffClient(innerWidth.current ?? window.innerWidth)));
     const shownDevices = $derived(devices.filter(d => d.role === (worker ? 'worker' : 'mobile')));
     const hasRecords = $derived(shownDevices.length || worker && pairings?.length);
     // A successful enrollment is scoped to the exact invitation. A new poll
@@ -779,13 +784,13 @@
 
 {#snippet direction(from: string, to: string, guide: string)}
     <header class="flow">
-        <h1>
-            <span>{@render directionIcon(from === 'nav.webSender' ? 'phone' : 'screen')}{t($locale, 'settings.connections.' + from)}</span>
+        <svelte:element this={phone ? 'h2' : 'h1'} class="direction-heading">
+            <span>{@render directionIcon(from === 'nav.webSender' || (phone && from === 'nav.thisDevice') ? 'phone' : 'screen')}{t($locale, 'settings.connections.' + from)}</span>
             <svg width="28" height="16" viewBox="0 0 28 16" fill="none" aria-hidden="true" class="arrow">
                 <path d="M2 8h23m-6-6 6 6-6 6" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>
             </svg>
             <span>{@render directionIcon('screen')}{t($locale, 'settings.connections.' + to)}</span>
-        </h1>
+        </svelte:element>
         <p>{t($locale, 'settings.connections.' + guide)}</p>
     </header>
 {/snippet}
@@ -851,17 +856,17 @@
                 oninput={event => editHostAddress(event.currentTarget)}
                 onblur={() => checkAddress = !!blockedAddress || !!hostAddress.trim()}/>
         </label>
-        <div class="row">
+        <div class="row direct-action">
             <p id="host-address-help" aria-live="polite" class:invalid={checkAddress && addressError}>
                 {t($locale, checkAddress && addressError ? addressError : 'settings.connections.remote.addressHint')}
             </p>
             {#if address && !addressError}
                 <a class="button primary" data-testid="open-host-link" href={address.href} rel="noopener noreferrer" target="_blank">
-                    {t($locale, 'settings.connections.remote.openHost')}{@render directionIcon('out')}
+                    {t($locale, 'settings.connections.remote.openComputer')}{@render directionIcon('out')}
                 </a>
             {:else}
                 <button type="button" class="primary" onclick={() => checkAddress = true} disabled={!hostAddress.trim()}>
-                    {t($locale, 'settings.connections.remote.openHost')}{@render directionIcon('out')}
+                    {t($locale, 'settings.connections.remote.openComputer')}{@render directionIcon('out')}
                 </button>
             {/if}
         </div>
@@ -875,7 +880,7 @@
         {#if session.authenticated && !session.localTrust}
             <p>{t($locale, 'settings.connections.guide.current')}</p>
         {/if}
-        <dl>
+        <dl class:paired-access={viaRelay}>
             <dt>{t($locale, 'settings.connection')}</dt>
             <dd>{t($locale, viaRelay ? 'settings.connections.share.relay' : session.sessionAuthenticated ? 'settings.signedIn'
                 : session.localTrust ? 'settings.local' : session.bearerAuthenticated
@@ -885,35 +890,38 @@
                 <dd><code>{window.location.origin}</code></dd>
             {/if}
         </dl>
-        {#if viaRelay}
-            {#if isRelayTransportActive()}
+        {#if !viaRelay && session.transportIngress === 'tailcat'}
+            <p>{t($locale, 'settings.tailcatIngress')}</p>
+        {:else if !viaRelay && session.localTrust}
+            <p>{t($locale, 'settings.localHint')}</p>
+        {/if}
+        <div class="stack session-actions">
+            <details class="command">
+                <summary>{t($locale, 'settings.host')}</summary>
+                <code>{session.hostId}</code>
+            </details>
+            {#if viaRelay && isRelayTransportActive()}
                 <button type="button" class="danger" onclick={closeRelaySession}>
                     {t($locale, 'settings.relay.disconnect')}
                 </button>
             {/if}
-        {:else if session.transportIngress === 'tailcat'}
-            <p>{t($locale, 'settings.tailcatIngress')}</p>
-        {:else if session.localTrust}
-            <p>{t($locale, 'settings.localHint')}</p>
-        {/if}
-        <details class="command">
-            <summary>{t($locale, 'settings.host')}</summary>
-            <code>{session.hostId}</code>
-        </details>
-        {#if session.sessionAuthenticated && !viaRelay}
-            <button type="button" data-testid="logout" class="danger" disabled={signingOut} onclick={logout}>
-                {t($locale, 'settings.logout')}
-            </button>
-        {:else if !session.authenticated}
-            <a class="button primary" href="/login?next=%2Fconnections%3Fsection%3DremoteHost">{t($locale, 'settings.signIn')}</a>
-        {/if}
+            {#if session.sessionAuthenticated && !viaRelay}
+                <button type="button" data-testid="logout" class="danger" disabled={signingOut} onclick={logout}>
+                    {t($locale, 'settings.logout')}
+                </button>
+            {:else if !session.authenticated}
+                <a class="button primary" href="/login?next=%2Fconnections%3Fsection%3DremoteHost">{t($locale, 'settings.signIn')}</a>
+            {/if}
+        </div>
     </section>
 {/snippet}
 
-<div class="connections-page" bind:this={root}>
+<div class="connections-page" class:standalone={!page.key} bind:this={root}>
     {#if manageable || !session && !viaRelay}
         <nav bind:offsetHeight={navHeight} aria-label={t($locale, 'settings.connections.tabTitle')}>
-            <div class="segments">
+            <div class="segments" class:connection-subnav={phone}
+                style:--active-section={directions.findIndex(item => item.key === section)}
+                style:--section-count={directions.length}>
                 {#each directions as item (item.key)}
                     <button type="button" data-section={item.key}
                         data-target={item.key === 'sharing' ? 'mobile' : item.key === 'workerPairing' ? 'worker' : undefined}
@@ -928,6 +936,16 @@
         </nav>
     {/if}
     <div class="body stack" style:--nav-height={(manageable ? navHeight : 0) + 'px'}>
+        {#if showComputerChats}
+            <a class="card computer-chats" data-testid="connection-computer-chats" href={handoffPickerPath}>
+                <PrototypeIcon name="chat" size={20} />
+                <span>
+                    <strong>{t($locale, 'chatConversations.computerChats')}</strong>
+                    <span class="hint">{t($locale, 'chatConversations.pickHint')}</span>
+                </span>
+                <PrototypeIcon name="chevron" size={16} />
+            </a>
+        {/if}
         {#if sessionError}
             <div class="row error" role="alert">
                 <p>{t($locale, sessionError)}</p>
@@ -939,7 +957,7 @@
                 </button>
             {/if}
         {:else if !session}
-            <p role="status">{t($locale, 'settings.loading')}</p>
+            <p class="initial-load-status" role="status">{t($locale, 'shell.pageLoading')}</p>
         {:else if !manageable}
             {@render connection(session)}
         {:else if section === 'remoteHost'}
@@ -997,6 +1015,13 @@
     .stack { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
     .stack > button, .stack > .badge, .stack > a { align-self: flex-start; }
     .body { gap: 18px; }
+    .body a.computer-chats {
+        display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+        align-items: center; align-self: stretch; gap: 12px; color: var(--content);
+        font-size: .9375rem; line-height: 1.45; text-decoration: none; overflow-wrap: anywhere;
+    }
+    .computer-chats strong { display: block; margin-bottom: 3px; font-size: 1rem; }
+    .computer-chats:active { background: color-mix(in srgb, var(--content) 7%, var(--group-bg)); }
     .body .flow, .body :global(:focus-visible) { scroll-margin-block-start: calc(var(--nav-height) + 16px); }
     .card { padding: 18px; margin: 0; border-radius: var(--panel-radius); background: var(--group-bg); border: 0; box-shadow: none; }
     .row, .device, .health { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
@@ -1053,8 +1078,8 @@
     .segments.roles { align-self: flex-start; }
     .segments.roles button { flex-basis: auto; }
     .flow { display: grid; gap: 10px; padding: 4px 0; }
-    .flow h1, .flow h1 span { display: flex; align-items: center; gap: 8px; min-width: 0; }
-    .flow h1 { gap: 16px; font-size: 1.125rem; }
+    .direction-heading, .direction-heading span { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .direction-heading { gap: 16px; font-size: 1.125rem; }
     .flow .arrow { color: var(--content-muted); }
     .host-field { display: grid; gap: 8px; }
     .host-field input { font-family: var(--font-code); }
@@ -1140,6 +1165,30 @@
     .device > div { display: grid; gap: 2px; }
     .device > div span { color: var(--muted); font-size: .875rem; }
     dl { display: grid; grid-template-columns: fit-content(34%) minmax(0, 1fr); gap: 12px 20px; align-items: center; }
+    dl.paired-access {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 16px;
+        justify-content: space-between;
+        align-items: baseline;
+    }
+    .paired-access dd { color: var(--content-muted); }
+    .session-actions { gap: 0; }
+    .session-actions details[open] { padding-bottom: 14px; }
+    .session-actions button.danger {
+        width: 100%;
+        justify-content: flex-start;
+        text-align: start;
+        min-height: 48px;
+        padding: 10px 0;
+        font-size: inherit;
+        color: var(--danger-button-text);
+        background: transparent;
+        border: 0;
+        border-top: 1px solid var(--row-divider);
+        border-radius: 0;
+        box-shadow: none;
+    }
     dl.credentials, .command code { background: var(--input-bg); padding: 14px; border-radius: var(--field-radius); }
     code { display: block; font: 0.9375rem/1.5 var(--font-code); white-space: pre-wrap; user-select: all; overflow-wrap: anywhere; color: var(--content); }
     code.digits { font-weight: 700; font-size: 1.45rem; letter-spacing: 0.12em; color: var(--highlight); }
@@ -1147,9 +1196,12 @@
     .timer { font-variant-numeric: tabular-nums; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     @media (hover:hover) {
+        .computer-chats:hover:not(:active) { background: color-mix(in srgb, var(--content) 4%, var(--group-bg)); }
         .segments button[aria-pressed='false']:hover { background: var(--row-hover); border-color: transparent; color: var(--content); }
         summary:hover::after { color: var(--content); }
+        .session-actions button.danger:not(:disabled):hover { background: var(--row-hover); }
     }
+    .session-actions button.danger:not(:disabled):active { background: var(--danger-active-bg); }
     @container (max-width: 640px) {
         nav { padding: 9px 12px; }
         nav .segments { width: 100%; }
@@ -1167,8 +1219,8 @@
         }
         .segments .compact { display: block; }
         .segments .label { display: none; }
-        .flow h1 { gap: 10px; font-size: 1rem; }
-        .flow h1 span { gap: 6px; }
+        .direction-heading { gap: 10px; font-size: 1rem; }
+        .direction-heading span { gap: 6px; }
         button, .button { min-height: 44px; }
         .segments button { padding: 7px 5px; font-size: 0.875rem; }
         .mobile-pair { flex-direction: column; gap: 12px; }
@@ -1179,5 +1231,35 @@
         .device { gap: 6px; }
         .records li > .device { flex-basis: 9rem; }
         code.digits { font-size: 1.35rem; }
+    }
+    @media (max-width: 760px) {
+        .standalone nav { padding: 0 var(--mobile-gutter, 16px); border-bottom: 0; }
+        .standalone nav .segments {
+            width: 100%; background: transparent; padding: 0; border: 0; gap: 0;
+            border-radius: 0; border-bottom: 1px solid var(--hairline);
+        }
+        .standalone nav .segments button {
+            min-height: 44px; padding: 6px 3px;
+            border: 0; border-radius: 8px; background: transparent; box-shadow: none;
+            color: var(--content-muted); font-size: .875rem; font-weight: 550; text-wrap: balance;
+        }
+        .standalone nav .segments button[aria-pressed='true'] { color: var(--content); }
+        .standalone nav .segments button svg { display: none; }
+        .standalone nav .compact { display: inline; }
+        .standalone nav .label { display: none; }
+        .standalone .body { padding: 16px var(--mobile-gutter, 16px); gap: 16px; }
+        .standalone .card { border-radius: 20px; }
+        .standalone .hint { color: var(--content-muted); }
+        .standalone .computer-chats { transition: background-color var(--motion-base) ease, transform var(--motion-fast) ease; }
+        .standalone .computer-chats:active { transform: scale(.988); }
+        .standalone .flow { gap: 6px; text-wrap: pretty; }
+        .standalone .direct-action { display: grid; grid-template-columns: minmax(0, 1fr); }
+        .standalone .direct-action .primary { width: 100%; }
+        .standalone .direct-action p { text-wrap: pretty; }
+        .standalone .body > :is(.flow, .card) { animation: connectionPaneIn var(--motion-base) ease-out; }
+    }
+    @media (min-width: 520px) and (max-width: 760px) and (max-height: 460px) {
+        .standalone .body { padding-top: 8px; }
+        .standalone .computer-chats { padding-block: 10px; }
     }
 </style>

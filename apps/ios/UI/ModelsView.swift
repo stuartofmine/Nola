@@ -6,6 +6,7 @@
 // - APIs:
 //   - none
 //
+import Combine
 import SwiftUI
 
 private func mLoc(_ key: String, _ value: String) -> String { NSLocalizedString(key, value: value, comment: "") }
@@ -22,20 +23,62 @@ private enum IOSModelsViewCache {
     static var chatGPTStatus: IOSChatGPTPlanStatus? = nil
 }
 
-nonisolated enum IOSModelSetupSection: Int { case service, local, host }
+nonisolated enum IOSModelSetupSection: Int {
+    case service, local, host
+
+    // Display order differs from the existing deep link and accessibility IDs.
+    static let displayOrder: [Self] = [.host, .service, .local]
+    @MainActor var title: String {
+        switch self {
+        case .host: mLoc("model.center.host_models", "Computer")
+        case .service: String(localized: "navigation.providers")
+        case .local: mLoc("model.center.local_models", "Local models")
+        }
+    }
+}
+
+private nonisolated struct IOSProviderRows: Sendable {
+    let providers: [IOSManualModelProvider]
+    var routes: [String: (providerID: String, revision: Int64)] = [:]
+
+    init(service: IOSModelConnectionService, profiles: [IOSCanonicalModelProfile]) throws {
+        providers = try service.manualProviders()
+        let ids = Set(providers.map(\.id))
+        guard !ids.isEmpty else { return }
+        for profile in profiles where profile.enabled && profile.deletedAtMs == nil && profile.runtime == "remote" {
+            guard let source = try? JSONSerialization.jsonObject(with: Data(profile.sourceJSON.utf8)) as? [String: Any],
+                  let id = source["connectionID"] as? String, ids.contains(id) else { continue }
+            routes[profile.id] = (id, profile.revision)
+        }
+    }
+}
+
+extension View {
+    // The containing ModelsView owns the entire navigation bar when hosted
+    // in the Connections tab or inside the chat's configuration sheet.
+    @ViewBuilder
+    func standaloneModelTitle(_ title: String, embedded: Bool) -> some View {
+        if embedded { self }
+        else { navigationTitle(title) }
+    }
+}
 
 struct ModelsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var sourceTab: IOSModelSetupSection
+    private let isRootTab: Bool
+    @Binding private var requestedSection: IOSModelSetupSection?
+    @State private var pendingSource: IOSModelSetupSection?
     var ownsNavigationStack = true
     var onConfigured: ((ModelInfo) -> Void)? = nil
     @EnvironmentObject var container: ServiceContainer
-    @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.layoutDirection) private var layoutDirection
-    @Environment(\.colorScheme) private var colorScheme
 
     @State private var apiDraft = IOSModelSetupDraft()
+    @State private var addingProvider = false
+    @State private var providerRows: IOSProviderRows?
+    @State private var editingProvider: IOSManualModelProvider?
+    @State private var loadFailed = false
     @State private var hostHasDraft = false
     @State private var hostVerificationTask: Task<Void, Never>?
     private var hostIsConnecting: Bool { hostVerificationTask != nil }
@@ -56,14 +99,16 @@ struct ModelsView: View {
     @State private var runtimeError: String?
     @State private var runtimeErrorTitle: String?
     @State private var statusMessage: String?
-    @State private var statusIsError = false
+    @State private var hostWarning: String?
     @State private var hostAgentSettings: WebAgentProvider.HostAgentSettings?
     @State private var hostPairingRevision = 0
-    @State private var isOpeningHostManagement = false
     @State private var hostSheetInitialTab: IOSHostWorkspacePickerSheet.Tab? = nil
 
     init(ownsNavigationStack: Bool = true, initialSection: IOSModelSetupSection = .service,
+         isRootTab: Bool = false, requestedSection: Binding<IOSModelSetupSection?> = .constant(nil),
          onConfigured: ((ModelInfo) -> Void)? = nil) {
+        self.isRootTab = isRootTab
+        _requestedSection = requestedSection
         _sourceTab = State(initialValue: initialSection)
         self.ownsNavigationStack = ownsNavigationStack; self.onConfigured = onConfigured
         _models = State(initialValue: IOSModelsViewCache.models)
@@ -88,78 +133,116 @@ struct ModelsView: View {
 
     private var content: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 3) {
-                sourceTabButton(.service, title: mLoc("model.setup.service", "Service address"))
-                sourceTabButton(.local, title: mLoc("model.center.local_models", "Local models"))
-                sourceTabButton(.host, title: mLoc("model.center.host_models", "Computer"))
-            }
+            NolaSlidingTabs(
+                items: IOSModelSetupSection.displayOrder, selected: sourceTab,
+                title: { $0.title }, identifier: { "model.setup.source.\($0.rawValue)" }, select: changeSource
+            )
             .disabled(hostIsConnecting)
-            .padding(3)
-            .hubGlass(in: Capsule(), showShadow: false)
-            .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 10)
-            .overlay(alignment: .bottom) { Rectangle().fill(IOSHubPalette.hairline(colorScheme)).frame(height: 0.5) }
-            Group {
-                switch sourceTab {
-                case .service: apiContent
-                case .local:
-                    ModelDownloadView(embedded: true) { model in select(model); reloadModels() }.environmentObject(container)
-                case .host:
-                    WebHostConfigurationView(
-                        existingModel: hostModels.first, embedded: true, presentsPasteControl: true,
-                        activeHostSettings: hostAgentSettings,
-                        isHostActive: selectedModel?.isWebBackend == true,
-                        onActivateHost: {
-                            if let model = hostModels.first { select(model) }
-                            else if let profile = IOSPairedHostRoster.activeProfile(), let base = profile.baseURLString.isEmpty ? nil : profile.baseURLString {
-                                select(ModelSelectionManager.webBackendModel(baseURL: base, pinnedCertificateSHA256: profile.tlsCertificateSHA256))
-                            }
-                        },
-                        onDraftChanged: { hostHasDraft = $0 }, onVerificationChanged: { hostVerificationTask = $0 },
-                        onPairingForgotten: { handlePairingForgotten($0) },
-                        onSwitchHost: { handleSwitchHost($0) },
-                        onOpenHostSheet: { hostSheetInitialTab = $0 }
-                    ) { configured, _ in
-                        hostAgentSettings = nil; IOSModelsViewCache.hostAgentSettings = nil
-                        hostPairingRevision += 1; select(configured); reloadModels()
+            .frame(maxWidth: DesignTokens.pageMaxWidth)
+            .padding(.horizontal, horizontalSizeClass == .regular ? DesignTokens.spacing_xl : DesignTokens.spacing_lg)
+            .padding(.top, DesignTokens.spacing_sm)
+            .padding(.bottom, DesignTokens.spacing_xs)
+            if sourceTab == .host, let hostWarning {
+                statusBanner(hostWarning, isError: true)
+                    .padding(.horizontal, DesignTokens.spacing_lg)
+            }
+            ZStack(alignment: .top) {
+                Group {
+                    switch sourceTab {
+                    case .service: apiContent
+                    case .local:
+                        ModelDownloadView(embedded: true) { model in select(model); reloadModels() }.environmentObject(container)
+                    case .host:
+                        WebHostConfigurationView(
+                            existingModel: hostModels.first, embedded: true, presentsPasteControl: true,
+                            activeHostSettings: hostAgentSettings,
+                            isHostActive: selectedModel?.isWebBackend == true,
+                            onActivateHost: {
+                                if let model = hostModels.first { select(model) }
+                                else if let profile = IOSPairedHostRoster.activeProfile(), let base = profile.baseURLString.isEmpty ? nil : profile.baseURLString {
+                                    select(ModelSelectionManager.webBackendModel(baseURL: base, pinnedCertificateSHA256: profile.tlsCertificateSHA256))
+                                }
+                            },
+                            onDraftChanged: { hostHasDraft = $0 }, onVerificationChanged: { hostVerificationTask = $0 },
+                            onPairingForgotten: { handlePairingForgotten($0) },
+                            onSwitchHost: { handleSwitchHost($0) },
+                            onOpenHostSheet: { hostSheetInitialTab = $0 }
+                        ) { configured, _ in
+                            hostAgentSettings = nil; IOSModelsViewCache.hostAgentSettings = nil
+                            hostPairingRevision += 1; select(configured); reloadModels()
+                        }
                     }
                 }
+                .id(sourceTab)
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .scale(scale: 0.988, anchor: .top)),
+                    removal: .opacity.animation(.easeOut(duration: DesignTokens.motionFast))
+                ))
             }
+            .animation(DesignTokens.revealAnimation, value: sourceTab)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(IOSHubPalette.canvas(colorScheme).ignoresSafeArea())
-        .navigationTitle(sourceTab == .host ? String(localized: "model.web_host.title") : L10n.modelsTitle)
+        .background(DesignTokens.backgroundColor.ignoresSafeArea())
+        .navigationTitle(isRootTab ? "" : sourceTab == .host ? String(localized: "model.web_host.title") : L10n.modelsTitle)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(IOSHubPalette.canvas(colorScheme), for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(DesignTokens.backgroundColor, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button {
-                    if let hostVerificationTask { hostVerificationTask.cancel() }
-                    else if hasDraft { confirmsDiscard = true }
-                    else { dismiss() }
-                } label: {
-                    if hostIsConnecting { Text(NSLocalizedString("model.web_host.cancel_verification", comment: "")) }
-                    else if ownsNavigationStack { Text(L10n.close) }
-                    else { Image(systemName: "chevron.backward").accessibilityLabel(L10n.back) }
+            if isRootTab {
+                IOSWorkspaceToolbarHeading(title: String(localized: "navigation.connections"), identifier: "connections.heading")
+            }
+            if !isRootTab || hostIsConnecting {
+                ToolbarItem(placement: isRootTab ? .topBarTrailing : .cancellationAction) {
+                    Button {
+                        if let hostVerificationTask { hostVerificationTask.cancel() }
+                        else if hasDraft { confirmsDiscard = true }
+                        else { dismiss() }
+                    } label: {
+                        if hostIsConnecting { Text(NSLocalizedString("model.web_host.cancel_verification", comment: "")) }
+                        else if ownsNavigationStack { Text(L10n.close) }
+                        else { Image(systemName: "chevron.backward").accessibilityLabel(L10n.back) }
+                    }
+                    .accessibilityIdentifier(hostIsConnecting ? "model.web_host.cancel_verification" : "model.setup.close")
                 }
-                .accessibilityIdentifier(hostIsConnecting ? "model.web_host.cancel_verification" : "model.setup.close")
             }
         }
         .navigationBarBackButtonHidden(!ownsNavigationStack)
         .background { if !ownsNavigationStack { ChatNavigationGestureBridge(isEnabled: !hasDraft && !hostIsConnecting).frame(width: 0, height: 0) } }
         .interactiveDismissDisabled(hasDraft || hostIsConnecting)
+        .alert(runtimeErrorTitle ?? mLoc("model.center.runtime_error.title", "Local model could not start"),
+               isPresented: Binding(get: { runtimeError != nil }, set: { if !$0 { runtimeError = nil; runtimeErrorTitle = nil } })) {
+            Button(L10n.ok, role: .cancel) { runtimeError = nil; runtimeErrorTitle = nil }
+        } message: { Text(runtimeError ?? "") }
         .alert(mLoc("model.setup.discard_title", "Discard unsaved changes?"), isPresented: $confirmsDiscard) {
-            Button(mLoc("model.setup.discard", "Discard changes"), role: .destructive) { dismiss() }.accessibilityIdentifier("model.setup.discard")
-            Button(mLoc("model.setup.keep_editing", "Keep editing"), role: .cancel) {}.accessibilityIdentifier("model.setup.keep_editing")
+            Button(mLoc("model.setup.discard", "Discard changes"), role: .destructive) {
+                if let pendingSource {
+                    sourceTab = pendingSource
+                    self.pendingSource = nil
+                } else { dismiss() }
+            }.accessibilityIdentifier("model.setup.discard")
+            Button(mLoc("model.setup.keep_editing", "Keep editing"), role: .cancel) { pendingSource = nil }
+                .accessibilityIdentifier("model.setup.keep_editing")
+        }
+        .onChange(of: requestedSection, initial: true) { _, section in
+            guard let section else { return }
+            requestedSection = nil
+            changeSource(to: section)
         }
         .onChange(of: sourceTab) { _, section in
             if section != .host { hostHasDraft = false }
         }
+        // These updates belong to the whole Connections page. A section
+        // change must not replay the downloader's initial value and reload
+        // the provider form while it is appearing.
+        .onReceive(container.chatManager.$selectedModelInfo) { selectedModel = $0; IOSModelsViewCache.selectedModel = $0 }
+        .onReceive(container.modelDownloader.$downloadedModels.removeDuplicates().dropFirst()) { _ in reloadModels() }
         .task { await reloadModelsAsync() }
         .task(id: [hostModels.first?.baseURL ?? "", String(hostPairingRevision)]) { await refreshHostAgentSettings() }
         .sheet(item: $hostSheetInitialTab) { initialTab in
             if let model = hostModels.first, let connection = model.pairedHostConnection {
                 let rosterProfile = IOSPairedHostRoster.profile(forBaseURL: connection.baseURL.absoluteString)
-                let hostName = rosterProfile?.computerName ?? hostAgentSettings?.host_identity?.effectiveDisplayName ?? connection.baseURL.host ?? connection.baseURL.absoluteString
+                let hostName = rosterProfile?.computerName ?? IOSPairedHostProfile.computerName(
+                    for: connection.baseURL, reported: hostAgentSettings?.host_identity?.effectiveDisplayName
+                )
                 IOSHostWorkspacePickerSheet(
                     hostDisplayName: hostName, isHostOnline: hostAgentSettings != nil,
                     baseURL: connection.baseURL, token: connection.token, pinnedCertificateSHA256: model.tlsCertificateSHA256,
@@ -190,11 +273,6 @@ struct ModelsView: View {
     }
 
     private func handleSwitchHost(_ profile: IOSPairedHostProfile) {
-        guard IOSPairedHostRoster.hasCredentials(for: profile) else {
-            statusIsError = true; statusMessage = String(localized: "model.host.roster.missing_credentials")
-            return
-        }
-        _ = IOSPairedHostRoster.setActiveHost(id: profile.id)
         let switchedModel = ModelSelectionManager.webBackendModel(baseURL: profile.baseURLString, pinnedCertificateSHA256: profile.tlsCertificateSHA256)
         hostAgentSettings = nil; IOSModelsViewCache.hostAgentSettings = nil; hostPairingRevision += 1
         select(switchedModel); reloadModels()
@@ -208,36 +286,50 @@ struct ModelsView: View {
         container.reconfigureIfPossible(selectedModel: nil)
     }
 
-    private func sourceTabButton(_ value: IOSModelSetupSection, title: String) -> some View {
-        let isSelected = sourceTab == value
-        return Button { withAnimation(.snappy(duration: 0.22)) { sourceTab = value } } label: {
-            Text(title)
-                .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
-                .lineLimit(2).minimumScaleFactor(0.9).frame(maxWidth: .infinity, minHeight: 44)
-                .background {
-                    if isSelected {
-                        Capsule().fill(colorScheme == .dark ? Color.white.opacity(0.11) : DesignTokens.surfaceColor)
-                            .overlay { Capsule().strokeBorder(colorScheme == .dark ? Color.white.opacity(0.10) : DesignTokens.borderColor, lineWidth: 0.5) }
-                    }
-                }
-                .contentShape(Rectangle())
+    private func changeSource(to section: IOSModelSetupSection) {
+        guard !hostIsConnecting, sourceTab != section else { return }
+        if sourceTab == .host && hostHasDraft {
+            pendingSource = section
+            confirmsDiscard = true
+        } else {
+            sourceTab = section
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("model.setup.source.\(value.rawValue)").accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var providerForm: some View {
+        IOSModelSetupForm(service: IOSModelConnectionService(application: container.applicationRuntime), draft: $apiDraft) { model in
+            container.chatManager.selectModel(model, persistAsDefault: false)
+            addingProvider = false
+            showsConfiguredModels = true
+            statusMessage = mLoc("model.setup.saved", "Saved and set as default · not tested")
+            reloadModels()
+            onConfigured?(model)
+        }
     }
 
     private var apiContent: some View {
         NolaPage {
-            IOSChatGPTAccountCard(runtime: container.applicationRuntime, selectedModelID: selectedModel?.id, onSelectModel: { select($0) })
-            IOSModelSetupForm(service: IOSModelConnectionService(application: container.applicationRuntime), draft: $apiDraft) { model in
-                container.chatManager.selectModel(model, persistAsDefault: false)
-                reloadModels(); showsConfiguredModels = true; statusIsError = false
-                statusMessage = mLoc("model.setup.saved", "Saved and set as default · not tested")
-                onConfigured?(model)
+            savedProviders
+            if let statusMessage, !statusMessage.isEmpty { statusBanner(statusMessage) }
+            // Show setup immediately for first use and for the chat’s Add action.
+            // Once a provider exists, give its models priority over another empty form.
+            let managesProviders = isRootTab && providerRows?.providers.isEmpty == false
+            if managesProviders {
+                DisclosureGroup(isExpanded: $addingProvider) {
+                    providerForm
+                } label: {
+                    Label("model.connections.add", systemImage: "plus")
+                        .font(.body.weight(.medium)).frame(minHeight: 44)
+                }
+                .disclosureGroupStyle(NolaRowDisclosureStyle(toggleIdentifier: "model.connection.add"))
+                .onChange(of: addingProvider) { _, expanded in
+                    if expanded { statusMessage = nil }
+                }
             }
-            if let statusMessage, !statusMessage.isEmpty { statusBanner(statusMessage, isError: statusIsError) }
-            if let messaging = hostAgentSettings?.messaging { hostMessagingCard(messaging) }
+            IOSChatGPTAccountCard(runtime: container.applicationRuntime, selectedModelID: selectedModel?.id, onSelectModel: { select($0) })
+            if !managesProviders && (!isRootTab || providerRows != nil || loadFailed || apiDraft.hasChanges) {
+                providerForm
+            }
             if !models.isEmpty {
                 DisclosureGroup(isExpanded: $showsConfiguredModels) {
                     modelListSection(title: mLoc("model.center.local_models", "Local models"), items: localModels)
@@ -246,12 +338,20 @@ struct ModelsView: View {
                 } label: {
                     Text(mLoc("model.setup.configured", "Configured models")).font(.headline).frame(minHeight: 44)
                 }
-                .disclosureGroupStyle(NolaRowDisclosureStyle())
+                .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true))
+                .padding(.horizontal, DesignTokens.spacing_lg)
+                .padding(.vertical, DesignTokens.spacing_xs)
+                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card))
             }
         }
-        .navigationTitle(L10n.modelsTitle)
-        .onReceive(container.chatManager.$selectedModelInfo) { selectedModel = $0; IOSModelsViewCache.selectedModel = $0 }
-        .onReceive(container.modelDownloader.$downloadedModels) { _ in reloadModels() }
+        .sheet(item: $editingProvider) { provider in
+            NavigationStack {
+                IOSManualProviderEditor(provider: provider, service: IOSModelConnectionService(application: container.applicationRuntime)) { deleted in
+                    let affected = providerRows?.routes.compactMap { $0.value.providerID == provider.id ? $0.key : nil } ?? []
+                    providerChanged(affected: Set(affected), deleted: deleted)
+                }
+            }
+        }
         .sheet(item: $parameterTarget) { model in NavigationStack { ModelParametersView(modelID: model.id, displayName: model.name, isLocal: model.isLocal) } }
         .sheet(item: $protocolTarget) { model in
             NavigationStack {
@@ -270,55 +370,58 @@ struct ModelsView: View {
             }
         }
         .sheet(item: $modelTestTarget) { model in NavigationStack { IOSModelInferenceTestView(model: model).environmentObject(container) } }
-        .alert(runtimeErrorTitle ?? mLoc("model.center.runtime_error.title", "Local model could not start"),
-               isPresented: Binding(get: { runtimeError != nil }, set: { if !$0 { runtimeError = nil; runtimeErrorTitle = nil } })) {
-            Button(L10n.ok, role: .cancel) { runtimeError = nil; runtimeErrorTitle = nil }
-        } message: { Text(runtimeError ?? "") }
         .confirmationDialog(mLoc("model.delete.title", "Delete Model?"), isPresented: optionalPresented($deleteTarget), titleVisibility: .visible) {
             Button(L10n.modelDeleteConfirm, role: .destructive) { if let target = deleteTarget { deleteConfiguredModel(target) }; deleteTarget = nil }
             Button(L10n.cancel, role: .cancel) { deleteTarget = nil }
         } message: { if let target = deleteTarget { Text(target.name) } }
     }
 
-    private func hostMessagingCard(_ messaging: WebAgentProvider.HostAgentSettings.Messaging) -> some View {
-        let connected = messaging.channels.filter { $0.enabled && $0.state == "connected" }.count
-        return NolaCard {
-            HStack(alignment: .top, spacing: DesignTokens.spacing_sm) {
-                NolaIconBadge(icon: "message.badge.waveform", tint: messaging.worker.enabled ? DesignTokens.successColor : .secondary, size: DesignTokens.iconBadgeSizeSmall)
-                    .accessibilityIdentifier("model.host.messaging.card")
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        Text(mLoc("model.host.messaging.title", "Messaging channels")).font(.subheadline.weight(.semibold))
-                        if let connection = hostModels.first?.pairedHostConnection { iosTransportModeBadge(for: connection.baseURL) }
+    @ViewBuilder private var savedProviders: some View {
+        if loadFailed {
+            HStack {
+                Text("model.connections.read_failed")
+                    .accessibilityIdentifier("model.connection.readError")
+                Spacer()
+                Button("common.retry") { reloadModels() }.frame(minHeight: 44)
+            }
+        }
+        if let providers = providerRows?.providers, !providers.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(providers) { provider in
+                    Button { editingProvider = provider } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(verbatim: provider.connection.display_name)
+                                    .font(.headline).lineLimit(2).truncationMode(.middle)
+                                if let host = URL(string: provider.connection.base_url)?.host {
+                                    Text(verbatim: host).font(.subheadline)
+                                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                                        .lineLimit(1).truncationMode(.middle)
+                                }
+                            }
+                            Spacer(minLength: 4)
+                            Label("common.edit", systemImage: "pencil")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                        }
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightCompact, alignment: .leading)
+                        .padding(.vertical, DesignTokens.spacing_md)
+                        .contentShape(Rectangle())
                     }
-                    Text(mFmt("model.host.messaging.summary", "%lld connected of %lld · background worker %@", Int64(connected), Int64(messaging.channels.count),
-                              messaging.worker.enabled ? mLoc("model.host.messaging.running", "running") : mLoc("model.host.messaging.stopped", "stopped")))
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text(mLoc("model.host.messaging.providers", "Telegram · WhatsApp · WeChat Official Account · WeCom"))
-                        .font(.caption2.weight(.medium)).foregroundStyle(DesignTokens.primaryColor)
-                }
-                Spacer(minLength: 0)
-                if let model = hostModels.first, model.pairedHostConnection != nil, messaging.management_path != nil {
-                    Button(mLoc("model.host.messaging.manage", "Manage on Host")) { Task { await openHostMessagingManagement(messaging, model: model) } }
-                        .accessibilityIdentifier("model.host.messaging.manage").buttonStyle(NolaSecondaryButtonStyle())
-                        .disabled(isOpeningHostManagement).overlay { if isOpeningHostManagement { ProgressView().controlSize(.small) } }
+                    .buttonStyle(.nolaTactileControl)
+                    .accessibilityIdentifier("model.connection.edit." + provider.id)
+                    if provider.id != providers.last?.id { Divider() }
                 }
             }
+            .padding(.horizontal, DesignTokens.spacing_lg)
+            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card))
         }
     }
 
     @MainActor
-    private func openHostMessagingManagement(_ messaging: WebAgentProvider.HostAgentSettings.Messaging, model: ModelInfo) async {
-        guard let connection = model.pairedHostConnection else { return }
-        isOpeningHostManagement = true; defer { isOpeningHostManagement = false }
-        do {
-            let url = try await WebAgentProvider.requestWebManagementURL(baseURL: connection.baseURL, token: connection.token, target: messaging.management_path ?? "/settings#channels", pinnedCertificateSHA256: model.tlsCertificateSHA256)
-            openURL(url)
-        } catch { statusIsError = true; statusMessage = error.localizedDescription }
-    }
-
-    @MainActor
     private func refreshHostAgentSettings() async {
+        hostWarning = nil
         guard let model = hostModels.first, let connection = model.pairedHostConnection else {
             hostAgentSettings = nil; IOSModelsViewCache.hostAgentSettings = nil; return
         }
@@ -329,8 +432,8 @@ struct ModelsView: View {
             let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
             guard !Task.isCancelled else { return }
             guard settings.host_identity?.id == connection.hostID else {
-                hostAgentSettings = nil; IOSModelsViewCache.hostAgentSettings = nil; statusIsError = true
-                statusMessage = mLoc("model.host.identity_changed", "The connected host identity changed. Forget the existing pairing before reconnecting.")
+                hostAgentSettings = nil; IOSModelsViewCache.hostAgentSettings = nil
+                hostWarning = mLoc("model.host.identity_changed", "The connected host identity changed. Forget the existing pairing before reconnecting.")
                 return
             }
             hostAgentSettings = settings; IOSModelsViewCache.hostAgentSettings = settings
@@ -365,18 +468,17 @@ struct ModelsView: View {
             modelDetailContent(model)
         } label: {
             let monogram = model.name.trimmingCharacters(in: .whitespacesAndNewlines).first?.uppercased() ?? "M"
-            let badgeTint: Color = model.isWebBackend ? Color(red: 0.06, green: 0.58, blue: 0.53)
-                : (model.isLocal ? Color(red: 0.42, green: 0.35, blue: 0.88) : Color(red: 0.25, green: 0.42, blue: 0.78))
             HStack(spacing: 12) {
                 Text(verbatim: monogram)
                     .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .foregroundStyle(isSelected(model) ? DesignTokens.onActionColor : badgeTint)
+                    .foregroundStyle(isSelected(model) ? DesignTokens.onActionColor : DesignTokens.secondaryContentColor)
                     .frame(width: 34, height: 34)
-                    .background(isSelected(model) ? DesignTokens.actionColor : badgeTint.opacity(colorScheme == .dark ? 0.18 : 0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(isSelected(model) ? Color.clear : badgeTint.opacity(colorScheme == .dark ? 0.28 : 0.16), lineWidth: 0.75))
+                    .background(isSelected(model) ? DesignTokens.actionColor : DesignTokens.rowFillColor,
+                                in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(model.name).font(.body.weight(isSelected(model) ? .semibold : .medium)).foregroundStyle(.primary).lineLimit(1)
-                    Text(modelDetail(model)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(modelDetail(model)).font(.footnote).foregroundStyle(DesignTokens.secondaryContentColor)
+                        .lineLimit(1).truncationMode(.middle)
                 }
                 Spacer(minLength: 8)
                 if isSelected(model) { Image(systemName: "checkmark.circle.fill").font(.system(size: 18, weight: .semibold)).foregroundStyle(DesignTokens.actionColor) }
@@ -444,7 +546,7 @@ struct ModelsView: View {
                         Button { modelTestTarget = model } label: { Label(mLoc("model.test.title", "Test model"), systemImage: "gauge.with.dots.needle.67percent") }
                         Button { parameterTarget = model } label: { Label(mLoc("model.center.parameters", "Parameters"), systemImage: "slider.horizontal.3") }
                             .accessibilityIdentifier("model.parameters.\(model.id)")
-                        if !model.isLocal {
+                        if !model.isLocal, providerRows?.routes[model.id] != nil {
                             Button { capabilityTarget = model } label: { Label(mLoc("model.center.execution_capabilities", "Capabilities"), systemImage: "checkmark.shield") }
                                 .accessibilityIdentifier("model.capabilities.\(model.id)")
                             if [.chatCompletions, .responses, .anthropic, .gemini].contains(model.wireProtocol) {
@@ -481,7 +583,7 @@ struct ModelsView: View {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill").foregroundStyle(tint)
             Text(message).font(.footnote).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            Button { statusMessage = nil; statusIsError = false } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
+            Button { if isError { hostWarning = nil } else { statusMessage = nil } } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
                 .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel(mLoc("common.close", "Close"))
         }
         .padding(DesignTokens.spacing_md)
@@ -489,24 +591,43 @@ struct ModelsView: View {
         .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(tint.opacity(0.22), lineWidth: 1))
     }
 
-    private func applyDeletionFallback(for deleted: ModelInfo, from candidates: [ModelInfo]) {
-        if let fallback = candidates.first(where: { !($0.id == deleted.id && $0.isLocal == deleted.isLocal) }) {
-            ModelSelectionManager.saveSelectedModel(fallback); container.chatManager.selectModel(fallback); selectedModel = fallback
-        } else {
-            clearSelectedModelState(stopLocal: deleted.isLocal || container.useLocalModel)
+    private func deleteConfiguredModel(_ model: ModelInfo) {
+        guard let route = providerRows?.routes[model.id] else { return }
+        let service = IOSModelConnectionService(application: container.applicationRuntime)
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    guard try service.manualProviders().contains(where: { $0.id == route.providerID }) else {
+                        throw IOSApplicationRuntimeError.invalidResponse
+                    }
+                    let deleted: Bool = try service.command([
+                        "type": .string("delete_profile"), "id": .string(model.id),
+                        "expected_revision": .signedInteger(route.revision)
+                    ])
+                    guard deleted else { throw IOSApplicationRuntimeError.invalidResponse }
+                }.value
+                providerChanged(affected: [model.id], deleted: true)
+            } catch {
+                runtimeErrorTitle = String(localized: "model.delete.title")
+                runtimeError = String(localized: "model.connections.changed")
+                reloadModels()
+            }
         }
     }
 
-    private func deleteConfiguredModel(_ model: ModelInfo) {
-        let wasSelected = isSelected(model)
-        ModelSelectionManager.removeModel(model)
-        let remaining = models.filter { !($0.id == model.id && $0.isLocal == model.isLocal) }
-        models = remaining
-        if wasSelected { applyDeletionFallback(for: model, from: remaining) }
+    private func providerChanged(affected: Set<String>, deleted: Bool) {
+        statusMessage = nil
+        if deleted {
+            detailTarget = nil
+            if let selectedModel, affected.contains(selectedModel.id) {
+                clearSelectedModelState(stopLocal: false, clearDefault: false)
+            }
+        }
         Task {
             await reloadModelsAsync()
-            if wasSelected, selectedModel == nil || (selectedModel?.id == model.id && selectedModel?.isLocal == model.isLocal) {
-                applyDeletionFallback(for: model, from: models)
+            if !deleted, let current = selectedModel, affected.contains(current.id),
+               let updated = models.first(where: { $0.id == current.id }) {
+                container.chatManager.selectModel(updated, persistAsDefault: false)
             }
         }
     }
@@ -517,12 +638,31 @@ struct ModelsView: View {
     private func reloadModelsAsync() async {
         modelsReloadGeneration += 1
         let generation = modelsReloadGeneration
-        let loaded = await Task.detached(priority: .userInitiated) { (ModelSelectionManager.getAvailableModels(), ModelSelectionManager.getLastSelectedModel()) }.value
-        guard generation == modelsReloadGeneration else { return }
-        models = loaded.0
-        let resolvedSelected = container.chatManager.getCurrentModel() ?? loaded.1
-        selectedModel = resolvedSelected
-        IOSModelsViewCache.models = loaded.0; IOSModelsViewCache.selectedModel = resolvedSelected
+        let service = IOSModelConnectionService(application: container.applicationRuntime)
+        do {
+            let loaded = try await Task.detached(priority: .userInitiated) {
+                let profiles = try service.application.listModelProfiles()
+                let selected = Result { try ModelSelectionManager.lastSelectedModel(using: service.application) }
+                return (profiles.compactMap(ModelSelectionManager.modelInfo(from:)),
+                        selected, try? IOSProviderRows(service: service, profiles: profiles))
+            }.value
+            guard !Task.isCancelled, generation == modelsReloadGeneration else { return }
+            models = loaded.0
+            providerRows = loaded.2
+            loadFailed = loaded.2 == nil
+            let saved: ModelInfo?
+            switch loaded.1 {
+            case .success(let model): saved = model
+            case .failure: saved = nil; loadFailed = true
+            }
+            let resolvedSelected = container.chatManager.getCurrentModel() ?? saved
+            selectedModel = resolvedSelected
+            IOSModelsViewCache.models = loaded.0; IOSModelsViewCache.selectedModel = resolvedSelected
+        } catch {
+            guard !Task.isCancelled, generation == modelsReloadGeneration else { return }
+            loadFailed = true
+            providerRows = nil
+        }
     }
 
     private func resolveLocalModel(_ model: ModelInfo) -> LMModel? {
@@ -547,11 +687,12 @@ struct ModelsView: View {
         }
         do { try ModelSelectionManager.commitSelectedModel(model, using: container.applicationRuntime) }
         catch {
-            sourceTab = .service; runtimeErrorTitle = mLoc("model.center.selection_error.title", "Could not select model")
+            runtimeErrorTitle = mLoc("model.center.selection_error.title", "Could not select model")
             runtimeError = error.localizedDescription; return
         }
         container.chatManager.selectModel(model, persistAsDefault: false)
-        selectedModel = model; IOSModelsViewCache.selectedModel = model; onConfigured?(model); statusIsError = false
+        selectedModel = model; IOSModelsViewCache.selectedModel = model; onConfigured?(model)
+        guard sourceTab == .service else { statusMessage = nil; return }
         statusMessage = model.isLocal
             ? mFmt("model.center.local_selected_format", "%@ selected. Start it when you are ready to run locally.", model.name)
             : mFmt("model.center.remote_selected_format", "%@ is now active.", model.name)
@@ -593,7 +734,7 @@ private struct IOSModelExecutionCapabilitiesView: View {
                         Text(mLoc("model.execution.output_completion", "Completion limit (newer models)")).tag(ChatOutputTokenField.maxCompletionTokens)
                     }
                 }
-                if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
+                if let errorMessage { Text(errorMessage).foregroundStyle(DesignTokens.dangerColor) }
             }
             .listRowBackground(DesignTokens.surfaceColor).listRowSeparatorTint(DesignTokens.borderColor)
         }
@@ -631,7 +772,10 @@ nonisolated enum IOSHostConnectionDraftPolicy {
 
 struct WebHostConfigurationView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
+
+    @Environment(\.openURL) private var openURL
+    @State private var isOpeningHostManagement = false
+    @State private var hostActionError: String?
 
     let existingModel: ModelInfo?
     let embedded: Bool
@@ -648,6 +792,7 @@ struct WebHostConfigurationView: View {
 
     @StateObject private var lanBrowser = AppleLanHostBrowser()
     @State private var showLanDiscovery = false
+    @State private var showingPairingMethods = false
     @State private var manualExpanded = false
     @State private var hostURL: String
     @State private var hasEditedHostURL = false
@@ -662,6 +807,7 @@ struct WebHostConfigurationView: View {
     @State private var pendingInvitation: IOSMobilePairingLink?
     @State private var rosterProfiles: [IOSPairedHostProfile] = IOSPairedHostRoster.loadProfiles()
     @State private var activeRosterHostID: String? = IOSPairedHostRoster.activeHostID()
+    @State private var conversationHost: IOSHostPairingTarget?
     @State private var renameTarget: IOSPairedHostProfile?
     @State private var renameDraft: String = ""
     @State private var removeTarget: IOSPairedHostProfile?
@@ -671,7 +817,8 @@ struct WebHostConfigurationView: View {
     }
     private enum ConnectionRow: Hashable {
         case setup
-        case verify
+        case active
+        case computers
     }
     // A UIKit address field owns its first responder. SwiftUI only tracks the
     // SecureField, otherwise clearing an error can resign the address mid-input.
@@ -713,7 +860,7 @@ struct WebHostConfigurationView: View {
         self.onDraftChanged = onDraftChanged
         self.onVerificationChanged = onVerificationChanged
         _hostURL = State(initialValue: existingModel?.baseURL ?? "")
-        _manualExpanded = State(initialValue: existingModel?.baseURL?.isEmpty == false)
+        _manualExpanded = State(initialValue: !embedded && existingModel?.baseURL?.isEmpty == false)
         _accessToken = State(initialValue: "")
     }
 
@@ -739,21 +886,26 @@ struct WebHostConfigurationView: View {
 
     private func switchToProfile(_ profile: IOSPairedHostProfile) {
         guard !isConnecting else { return }
-        hostURL = profile.baseURLString
+        guard IOSPairedHostRoster.hasCredentials(for: profile),
+              let selected = IOSPairedHostRoster.setActiveHost(id: profile.id) else {
+            hostActionError = String(localized: "model.host.roster.missing_credentials")
+            return
+        }
+        showingPairingMethods = false
+        hostURL = selected.baseURLString
         manualExpanded = false
         importedSetup = nil
         hasEditedHostURL = false
         accessToken = ""
         errorMessage = nil
         if let onSwitchHost {
-            onSwitchHost(profile)
+            onSwitchHost(selected)
         } else {
-            _ = IOSPairedHostRoster.setActiveHost(id: profile.id)
             let switched = ModelSelectionManager.webBackendModel(
-                baseURL: profile.baseURLString,
-                pinnedCertificateSHA256: profile.tlsCertificateSHA256
+                baseURL: selected.baseURLString,
+                pinnedCertificateSHA256: selected.tlsCertificateSHA256
             )
-            onConnected(switched, profile.hostID)
+            onConnected(switched, selected.hostID)
         }
         reloadRoster()
     }
@@ -766,7 +918,7 @@ struct WebHostConfigurationView: View {
 
     private func hostModelSummary(for profile: IOSPairedHostProfile) -> String {
         let formatSummary: (String, Int) -> String = { primary, count in
-            count > 1 ? mFmt("model.host.card.models_count_format", "%@ + %lld more", primary, Int64(count)) : primary
+            count > 1 ? mFmt("model.host.card.models_count_format", "%@ (%lld total)", primary, Int64(count)) : primary
         }
         if let settings = activeHostSettings {
             let enabled = settings.model_profiles.filter(\.enabled)
@@ -797,45 +949,105 @@ struct WebHostConfigurationView: View {
         if !Task.isCancelled { reloadRoster() }
     }
 
+    private func conversationsEntry(_ host: IOSHostPairingTarget) -> some View {
+        IOSHostConversationsEntry {
+            focusConnectionField(nil)
+            conversationHost = host
+        }
+        .accessibilityIdentifier("model.host.active.conversations")
+    }
+
+    /// An already paired computer can be active before its optional roster
+    /// entry exists. Render the same controls using the verified target alone.
+    private func connectionProfile(for target: IOSHostPairingTarget) -> IOSPairedHostProfile {
+        let identity = activeHostSettings?.host_identity
+        let name = identity?.id == target.hostID ? identity?.effectiveDisplayName : nil
+        return IOSPairedHostProfile(
+            id: target.hostID, hostID: target.hostID,
+            displayName: IOSPairedHostProfile.computerName(for: target.url, reported: name),
+            baseURLString: target.url.absoluteString
+        )
+    }
+
     @ViewBuilder
-    private func activeHostCard(_ profile: IOSPairedHostProfile) -> some View {
+    private func activeHostCard(_ profile: IOSPairedHostProfile, inRoster: Bool) -> some View {
         let isOnline = activeHostSettings != nil || profile.isReachable == true
         let isOffline = activeHostSettings == nil && profile.isReachable == false
         let transport = iosTransportTitle(profile.lastTransport ?? profile.baseURL.map(IOSPairedHostRoster.transportLabel(for:)) ?? "Direct")
         let wsDisplay = (activeHostSettings?.effectiveWorkspaceRoot ?? profile.lastWorkspaceRoot).map(IOSPairedHostRoster.abbreviateWorkspacePath) ?? "—"
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(profile.computerName).font(.headline).foregroundStyle(.primary).lineLimit(1)
-                        if isHostActive {
-                            Text(mLoc("model.host.active_badge", "Default"))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(DesignTokens.successColor)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(DesignTokens.successColor.opacity(0.14), in: Capsule())
-                        }
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: DesignTokens.spacing_md) {
+                    Image(systemName: "desktopcomputer")
+                        .font(.title3).foregroundStyle(DesignTokens.contentColor)
+                        .frame(width: DesignTokens.spacing_xl).accessibilityHidden(true)
+                    Text(profile.computerName).font(.headline).foregroundStyle(DesignTokens.contentColor)
+                        .lineLimit(2).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    if isHostActive {
+                        Text(mLoc("model.host.active_badge", "Default"))
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(DesignTokens.secondaryContentColor)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    hostStatusRow(profile, isOnline: isOnline, isOffline: isOffline, transport: transport, dotSize: 7, includeRelativeWhenUnknown: false).font(.caption.weight(.medium))
+                    if inRoster { hostMenu(for: profile) }
                 }
-                Spacer(minLength: 4)
-                if !isHostActive, let onActivateHost {
-                    Button(mLoc("model.host.use_default", "Use")) { onActivateHost() }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .accessibilityIdentifier("model.host.active.use")
+                .frame(minHeight: DesignTokens.rowHeightCompact)
+                // Give verification and transport their own line. The menu and
+                // default indicator must never squeeze a status into a column.
+                Group {
+                    if let url = profile.baseURL, verifiedAddress == hostURL, accessToken.isEmpty,
+                       let verified = IOSHostConnectionDraftPolicy.endpoint(hostURL),
+                       AppleHostConnectionSetup.sameEndpoint(url, verified) {
+                        HStack(spacing: DesignTokens.spacing_sm) {
+                            HStack(spacing: DesignTokens.spacing_xs) {
+                                Image(systemName: "checkmark.circle").accessibilityHidden(true)
+                                Text("chat.host_pairing.verified")
+                            }
+                            .foregroundStyle(DesignTokens.successColor)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("model.web_host.verified")
+                            Text("·").accessibilityHidden(true)
+                            Text(iosTransportTitle(IOSPairedHostRoster.transportLabel(for: url)))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                                .accessibilityIdentifier("model.host.transport_badge")
+                        }
+                    } else {
+                        hostStatusRow(profile, isOnline: isOnline, isOffline: isOffline, transport: transport,
+                                      dotSize: 7, includeRelativeWhenUnknown: false)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("model.host.transport_badge")
+                    }
                 }
-                hostMenu(for: profile)
+                .font(.subheadline.weight(.medium))
+                .padding(.leading, DesignTokens.spacing_xl + DesignTokens.spacing_md)
+            }
+            .padding(.top, DesignTokens.spacing_xs)
+            .padding(.bottom, DesignTokens.spacing_md)
+            if let url = profile.baseURL {
+                Divider()
+                conversationsEntry(IOSHostPairingTarget(url: url, hostID: profile.hostID))
+                    .padding(.vertical, DesignTokens.spacing_xs)
             }
             Divider()
-            hostActiveActionRow(symbol: "folder", title: mLoc("model.host.workspace.title", "Workspace Directory"), subtitle: wsDisplay, truncationMode: .middle, actionLabel: mLoc("model.host.card.view_models", "View"), identifier: "model.host.active.switch_workspace", tab: .workspace)
-            Divider()
-            hostActiveActionRow(symbol: "sparkles", title: mLoc("chat.host_workspace.models_section", "Models on the computer"), subtitle: hostModelSummary(for: profile), truncationMode: .tail, actionLabel: mLoc("model.host.card.view_models", "View"), identifier: "model.host.active.view_models", tab: .models)
+            hostActiveActionRow(symbol: "folder", title: mLoc("model.host.workspace.title", "Workspace Directory"), subtitle: wsDisplay, truncationMode: .middle, identifier: "model.host.active.switch_workspace", tab: .workspace)
+            Divider().padding(.leading, DesignTokens.spacing_xl + DesignTokens.spacing_md)
+            hostActiveActionRow(symbol: "square.stack.3d.up", title: mLoc("chat.host_workspace.models_section", "Models on the computer"), subtitle: hostModelSummary(for: profile), truncationMode: .tail, identifier: "model.host.active.view_models", tab: .models)
+            if !isHostActive, let onActivateHost {
+                Divider()
+                Button(action: onActivateHost) {
+                    Label(mLoc("model.host.use_default", "Use"), systemImage: "checkmark.circle")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor)
+                        .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightCompact, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.nolaTactileControl)
+                .padding(.vertical, DesignTokens.spacing_xs)
+                .accessibilityIdentifier("model.host.active.use")
+            }
         }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).fill(DesignTokens.primaryColor.opacity(colorScheme == .dark ? 0.14 : 0.08)))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+        .padding(.horizontal, DesignTokens.spacing_lg)
+        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("model.host.active_card")
     }
@@ -848,7 +1060,7 @@ struct WebHostConfigurationView: View {
                 let online = mLoc("model.host.status.online", "Online")
                 Text(profile.lastLatencyMs.map { "\(online) · \(transport) · \($0)ms" } ?? "\(online) · \(transport)").foregroundStyle(DesignTokens.successColor)
             } else if isOffline {
-                Text("\(mLoc("model.host.status.offline", "Offline")) · \(relativeTimeLabel(for: profile.lastConnectedAt))").foregroundStyle(.secondary)
+                Text("\(mLoc("model.host.status.offline", "Offline")) · \(transport) · \(relativeTimeLabel(for: profile.lastConnectedAt))").foregroundStyle(.secondary)
             } else {
                 Text(includeRelativeWhenUnknown ? "\(transport) · \(relativeTimeLabel(for: profile.lastConnectedAt))" : transport).foregroundStyle(.secondary)
             }
@@ -861,11 +1073,20 @@ struct WebHostConfigurationView: View {
             if let switchTitle {
                 Button { switchToProfile(profile) } label: { Label(switchTitle, systemImage: "arrow.left.arrow.right") }
             }
+            if switchTitle == nil, savedRelay == nil, let url = profile.baseURL,
+               let current = IOSHostConnectionDraftPolicy.endpoint(hostURL), AppleHostConnectionSetup.sameEndpoint(url, current) {
+                Button {
+                    manualExpanded = true
+                    focusConnectionField(.url)
+                } label: { Label("model.web_host.setup", systemImage: "keyboard") }
+            }
             Button { renameDraft = profile.computerName; renameTarget = profile } label: { Label(mLoc("model.host.roster.rename", "Rename"), systemImage: "pencil") }
-            Button(role: .destructive) { removeTarget = profile } label: { Label(mLoc("model.host.roster.remove", "Remove"), systemImage: "trash") }
+            if switchTitle != nil || pairedHost?.hostID != profile.hostID {
+                Button(role: .destructive) { removeTarget = profile } label: { Label(mLoc("model.host.roster.remove", "Remove"), systemImage: "trash") }
+            }
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.body).foregroundStyle(.secondary)
+            Image(systemName: "ellipsis")
+                .font(.body.weight(.medium)).foregroundStyle(DesignTokens.secondaryContentColor)
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel(Text("More"))
@@ -874,21 +1095,30 @@ struct WebHostConfigurationView: View {
     }
 
     @ViewBuilder
-    private func hostActiveActionRow(symbol: String, title: String, subtitle: String, truncationMode: Text.TruncationMode, actionLabel: String, identifier: String, tab: IOSHostWorkspacePickerSheet.Tab) -> some View {
+    private func hostActiveActionRow(symbol: String, title: String, subtitle: String, truncationMode: Text.TruncationMode, identifier: String, tab: IOSHostWorkspacePickerSheet.Tab) -> some View {
         Button { onOpenHostSheet?(tab) } label: {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: symbol).font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor).frame(width: 20)
-                VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: DesignTokens.spacing_md) {
+                Image(systemName: symbol)
+                    .font(.body).foregroundStyle(DesignTokens.secondaryContentColor)
+                    .frame(width: DesignTokens.spacing_xl).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
                     Text(title).font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor)
-                    Text(subtitle).font(.subheadline).foregroundStyle(DesignTokens.contentColor)
+                    Text(subtitle).font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
                         .lineLimit(tab == .models ? 3 : 1).truncationMode(truncationMode)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer(minLength: 6)
-                HStack(spacing: 2) { Text(actionLabel); Image(systemName: "chevron.right").font(.caption2.weight(.semibold)) }
-                    .font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.primaryColor)
-            }.contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(onOpenHostSheet == nil).accessibilityIdentifier(identifier)
+                Spacer(minLength: DesignTokens.spacing_xs)
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: DesignTokens.rowHeightCompact)
+            .padding(.vertical, DesignTokens.spacing_sm)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.nolaTactileControl)
+        .disabled(onOpenHostSheet == nil)
+        .accessibilityIdentifier(identifier)
     }
 
     @ViewBuilder
@@ -935,6 +1165,7 @@ struct WebHostConfigurationView: View {
         }
         if let setup = AppleHostConnectionSetup.decode(text) {
             focusConnectionField(nil)
+            showingPairingMethods = false
             importedSetup = setup
             manualExpanded = true
             hasEditedHostURL = true
@@ -949,7 +1180,7 @@ struct WebHostConfigurationView: View {
     @ViewBuilder private var validationError: some View {
         if !isConnecting, let errorMessage, !errorMessage.isEmpty {
             Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                .font(.subheadline).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                .font(.subheadline).foregroundStyle(DesignTokens.dangerColor).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
                 .accessibilityElement(children: .combine).accessibilityIdentifier("model.web_host.validation_error")
         }
@@ -1033,12 +1264,17 @@ struct WebHostConfigurationView: View {
                 .frame(minHeight: 44)
                 .privacySensitive()
                 Divider()
-                SecureField(mLoc("model.web_host.token", "Access token"), text: Binding(
-                    get: { accessToken }, set: { value in
+                // Verification owns an immutable copy until it completes. Empty
+                // the secure control while it is still mounted, before a successful
+                // pairing removes it. A retry restores the user's original input.
+                let tokenLabel = mLoc("model.web_host.token", "Access token")
+                SecureField(tokenLabel, text: Binding(
+                    get: { isConnecting ? "" : accessToken }, set: { value in
+                        guard !isConnecting else { return }
                         if value.contains("#") && value.contains("psk=") { receiveSetup(value) }
                         else { accessToken = value }
                     }
-                ))
+                ), prompt: .nolaFieldPrompt(tokenLabel))
                     .textContentType(.oneTimeCode).focused($tokenFocused).submitLabel(.go)
                     .onSubmit { if pendingInvitation == nil { connect() } }
                     .keyboardType(.asciiCapable).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -1048,9 +1284,11 @@ struct WebHostConfigurationView: View {
                 Text("model.web_host.saved_token_hint").font(.subheadline).foregroundStyle(.primary)
             }
         } label: {
-            Label("model.web_host.setup", systemImage: "keyboard")
-                .font(.body)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: DesignTokens.spacing_md) {
+                Image(systemName: "keyboard").frame(width: DesignTokens.spacing_xl).accessibilityHidden(true)
+                Text("model.web_host.setup").fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.body).foregroundStyle(DesignTokens.contentColor)
         }
         .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true, toggleIdentifier: "model.web_host.manual"))
         .onChange(of: manualExpanded) { _, open in
@@ -1058,54 +1296,231 @@ struct WebHostConfigurationView: View {
         }
     }
 
-    @ViewBuilder private func connectionSections(pairedURL: URL?) -> some View {
-        Section {
-            IOSMobilePairingInput(onRead: review)
+    private func hostMessagingCard(_ messaging: WebAgentProvider.HostAgentSettings.Messaging) -> some View {
+        let connected = messaging.channels.filter { $0.enabled && $0.state == "connected" }.count
+        let summary = HStack(alignment: .firstTextBaseline, spacing: DesignTokens.spacing_md) {
+            Image(systemName: "message")
+                .frame(width: DesignTokens.spacing_xl).foregroundStyle(DesignTokens.secondaryContentColor)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
+                Text(mLoc("model.host.messaging.title", "Messaging channels"))
+                    .font(.body.weight(.medium)).foregroundStyle(DesignTokens.contentColor)
+                if !messaging.channels.isEmpty {
+                    Text(mFmt("model.host.messaging.summary", "%lld connected of %lld · background worker %@", Int64(connected), Int64(messaging.channels.count),
+                              messaging.worker.enabled ? mLoc("model.host.messaging.running", "running") : mLoc("model.host.messaging.stopped", "stopped")))
+                        .font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
         }
-        Section {
-            VStack(spacing: 12) {
-                if !rosterProfiles.isEmpty || pairedURL != nil {
+        .accessibilityIdentifier("model.host.messaging.card")
+        return Group {
+            if let model = existingModel, model.pairedHostConnection != nil, messaging.management_path != nil {
+                Button { Task { await openHostMessagingManagement(messaging, model: model) } } label: {
                     HStack {
-                        Text(mLoc("model.host.manager.title", "My computers")).font(.title2.weight(.bold)).foregroundStyle(.primary)
-                        Spacer()
-                        Button {
+                        summary
+                        if isOpeningHostManagement { ProgressView().controlSize(.small) }
+                        else { Image(systemName: "arrow.up.forward.square").foregroundStyle(DesignTokens.secondaryContentColor) }
+                    }
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightCompact).contentShape(Rectangle())
+                }
+                .buttonStyle(.nolaTactileControl)
+                .accessibilityIdentifier("model.host.messaging.manage")
+                .accessibilityHint(mLoc("model.host.messaging.manage", "Manage on Host"))
+                .disabled(isOpeningHostManagement)
+            } else { summary }
+        }
+    }
+
+    @MainActor
+    private func openHostMessagingManagement(_ messaging: WebAgentProvider.HostAgentSettings.Messaging, model: ModelInfo) async {
+        guard let connection = model.pairedHostConnection else { return }
+        isOpeningHostManagement = true; defer { isOpeningHostManagement = false }
+        do {
+            let url = try await WebAgentProvider.requestWebManagementURL(baseURL: connection.baseURL, token: connection.token, target: messaging.management_path ?? "/settings#channels", pinnedCertificateSHA256: model.tlsCertificateSHA256)
+            openURL(url) { accepted in
+                if !accepted { hostActionError = String(localized: "model.web_host.invalid_url") }
+            }
+        } catch { hostActionError = error.localizedDescription }
+    }
+
+    private var pairingModeControl: some View {
+        Button {
+            focusConnectionField(nil)
+            lanBrowser.stop()
+            showLanDiscovery = false
+            withAnimation(DesignTokens.revealAnimation) { showingPairingMethods.toggle() }
+        } label: {
+            HStack(spacing: DesignTokens.spacing_md) {
+                Image(systemName: showingPairingMethods ? "chevron.backward" : "plus")
+                    .frame(width: DesignTokens.spacing_xl).accessibilityHidden(true)
+                Text(showingPairingMethods
+                     ? mLoc("model.host.back_paired", "Back to paired computers")
+                     : mLoc("model.host.add_host", "Add a computer"))
+                    .font(.body.weight(.medium))
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(DesignTokens.contentColor)
+            .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightCompact, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.nolaTactileControl)
+        .accessibilityIdentifier(showingPairingMethods ? "model.host.add_close" : "model.host.add_host")
+    }
+
+    private var discoverRow: some View {
+        Button {
+            if lanBrowser.isSearching {
+                lanBrowser.stop()
+                showLanDiscovery = false
+            } else {
+                showLanDiscovery = true
+                lanBrowser.start()
+            }
+        } label: {
+            HStack(spacing: DesignTokens.spacing_md) {
+                Group {
+                    if lanBrowser.isSearching { ProgressView().controlSize(.small) }
+                    else { Image(systemName: "dot.radiowaves.left.and.right") }
+                }
+                .frame(width: DesignTokens.spacing_xl)
+                .accessibilityHidden(true)
+                Text(lanBrowser.isSearching ? mLoc("model.host.lan.scanning", "Looking for computers…") : mLoc("model.host.lan.discover", "Find computers on this network"))
+                    .font(.body).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(DesignTokens.contentColor)
+            .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightCompact)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.nolaTactileControl)
+        .accessibilityIdentifier("model.host.lan.discover")
+    }
+
+    private var pasteSetupRow: some View {
+        HStack(spacing: DesignTokens.spacing_md) {
+            Image(systemName: "doc.on.clipboard")
+                .frame(width: DesignTokens.spacing_xl).accessibilityHidden(true)
+                .foregroundStyle(DesignTokens.contentColor)
+            Text("model.web_host.setup_payload")
+                .foregroundStyle(DesignTokens.contentColor)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("model.web_host.paste_title")
+            Spacer(minLength: 0)
+            // The system paste control mounts after the pasteboard connection
+            // warms up. Size the slot from its localized label so long row
+            // titles already wrap correctly on the first frame.
+            ZStack(alignment: .trailing) {
+                Text("model.web_host.paste_short")
+                    .font(.body)
+                    .padding(.horizontal, DesignTokens.spacing_md)
+                    .hidden().accessibilityHidden(true)
+                if pasteboardReady {
+                    PasteButton(payloadType: String.self) { values in
+                        receiveSetup(values.count == 1 ? values[0] : "")
+                    }
+                    .labelStyle(.titleOnly).controlSize(.regular).tint(DesignTokens.primaryColor)
+                    .buttonBorderShape(.capsule)
+                    .fixedSize()
+                    .disabled(isConnecting)
+                    .accessibilityLabel(Text("model.web_host.paste_setup"))
+                    .accessibilityIdentifier("model.web_host.paste_setup")
+                    .transition(.opacity)
+                }
+            }
+            .fixedSize()
+            .animation(DesignTokens.revealAnimation, value: pasteboardReady)
+        }
+        .frame(minHeight: DesignTokens.rowHeightCompact)
+    }
+
+    @ViewBuilder private func connectionSections(pairedURL: URL?) -> some View {
+        let hasComputer = !rosterProfiles.isEmpty || pairedURL != nil
+        let addingComputer = !hasComputer || showingPairingMethods
+        let recheckInOverview = embedded && !addingComputer && pairedURL != nil && !manualExpanded && accessToken.isEmpty
+        // Keep setup actions out of the paired overview. Editing an existing
+        // direct address remains available from that computer's menu.
+        let canEditAddress = savedRelay == nil && !showingPairingMethods &&
+            (!hasComputer || !embedded || manualExpanded || hasEditedHostURL || (pairedURL == nil && activeProfile == nil))
+        let usePairedTarget = rosterProfiles.isEmpty && activeRosterHostID == nil &&
+            !hasEditedHostURL && existingModel?.isWebBackend == true && pairedURL != nil
+        let overview = activeProfile ?? (usePairedTarget ? pairedHost.map(connectionProfile(for:)) : nil)
+        if !showingPairingMethods, let overview {
+            Section {
+                activeHostCard(overview, inRoster: !usePairedTarget)
+                    .id(ConnectionRow.active)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)).listRowBackground(Color.clear)
+            }
+        }
+        if !showingPairingMethods && !inactiveProfiles.isEmpty {
+            Section { ForEach(inactiveProfiles) { inactiveHostRow($0) } }
+            header: { Text(mLoc("model.host.roster.previous_section", "Other paired computers")) }
+        }
+
+        Section {
+            if hasComputer { pairingModeControl.id(ConnectionRow.computers) }
+            if addingComputer {
+                IOSMobilePairingInput(showHandoffGuide: !hasComputer, onRead: review)
+            } else if recheckInOverview {
+                connectButton(paired: true, inOverview: true)
+            }
+        }
+
+        if addingComputer || canEditAddress || errorMessage?.isEmpty == false || (isConnecting && !recheckInOverview) {
+            Section {
+                if addingComputer {
+                    discoverRow
+                    if presentsPasteControl { pasteSetupRow }
+                }
+                if showingPairingMethods && hasComputer {
+                    Button {
+                        // Only manual setup needs a new address. Closing the
+                        // chooser must preserve the existing connection.
+                        showingPairingMethods = false
+                        lanBrowser.stop()
+                        showLanDiscovery = false
+                        if !hasEditedHostURL && accessToken.isEmpty {
                             hostURL = ""
-                            accessToken = ""
                             importedSetup = nil
                             hasEditedHostURL = true
                             errorMessage = nil
-                            manualExpanded = true
-                            focusConnectionField(.url)
-                        } label: {
-                            Image(systemName: "plus.circle").font(.title2).foregroundStyle(.primary)
-                                .frame(width: 44, height: 44).contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityLabel(mLoc("model.host.add_host", "Add a computer")).accessibilityIdentifier("model.host.add_host")
+                        }
+                        manualExpanded = true
+                        focusConnectionField(.url)
+                    } label: {
+                        HStack(spacing: DesignTokens.spacing_md) {
+                            Image(systemName: "keyboard").frame(width: DesignTokens.spacing_xl).accessibilityHidden(true)
+                            Text("model.web_host.setup")
+                        }
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightCompact, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.nolaTactileControl)
+                    .accessibilityIdentifier("model.host.add_direct")
+                } else if canEditAddress {
+                    manualConnection(paired: pairedURL != nil).id(ConnectionRow.setup)
                 }
-                Button {
-                    if lanBrowser.isSearching { lanBrowser.stop(); showLanDiscovery = false }
-                    else { showLanDiscovery = true; lanBrowser.start() }
-                } label: {
-                    HStack(spacing: 8) {
-                        if lanBrowser.isSearching { ProgressView().controlSize(.small) }
-                        else { Image(systemName: "dot.radiowaves.left.and.right").font(.subheadline.weight(.semibold)) }
-                        Text(lanBrowser.isSearching ? mLoc("model.host.lan.scanning", "Looking for computers…") : mLoc("model.host.lan.discover", "Find computers on this network")).font(.subheadline.weight(.semibold))
-                    }
-                    .foregroundStyle(DesignTokens.primaryColor).frame(maxWidth: .infinity, minHeight: 44)
-                    .background(Capsule().fill(DesignTokens.rowFillColor))
-                    .overlay(Capsule().strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75))
-                }.buttonStyle(.plain).accessibilityIdentifier("model.host.lan.discover")
-            }.listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)).listRowBackground(Color.clear)
+                if !manualExpanded || !canEditAddress { validationError }
+            } footer: {
+                if isConnecting { Text("model.web_host.checking.detail").accessibilityIdentifier("model.web_host.checking") }
+                else if canEditAddress && manualExpanded && pairedURL == nil && errorMessage?.isEmpty != false {
+                    Text(mLoc("model.web_host.connection.footer", "Nola verifies the computer before saving the token in this device’s Keychain."))
+                }
+            }
         }
 
-        if showLanDiscovery || !lanBrowser.hosts.isEmpty {
+        if showLanDiscovery {
             Section {
                 if let lanError = lanBrowser.lastError, !lanError.isEmpty {
-                    Label(lanError, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red)
+                    Label(lanError, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(DesignTokens.dangerColor)
                 }
                 if lanBrowser.hosts.isEmpty {
-                    HStack(spacing: 8) {
-                        if lanBrowser.isSearching { ProgressView().controlSize(.small) }
+                    if lanBrowser.lastError?.isEmpty != false {
                         Text(lanBrowser.isSearching ? mLoc("model.host.lan.searching_hint", "Looking for computers with sharing turned on in Nola…") : mLoc("model.host.lan.none_found", "No computers found. Check that both devices are on the same network or paste a pairing link below.")).font(.subheadline).foregroundStyle(.primary)
                     }
                 } else {
@@ -1115,6 +1530,7 @@ struct WebHostConfigurationView: View {
                             errorMessage = nil
                             lanBrowser.stop()
                             showLanDiscovery = false
+                            showingPairingMethods = false
                             manualExpanded = true
                             focusConnectionField(.token)
                         } label: {
@@ -1137,71 +1553,34 @@ struct WebHostConfigurationView: View {
             } header: { Text(mLoc("model.host.lan.section_title", "Computers on this network")) }
         }
 
-        if let activeProfile {
+        if embedded && !showingPairingMethods && !recheckInOverview && (showsConnectionAction || pairedURL != nil) {
             Section {
-                activeHostCard(activeProfile).listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)).listRowBackground(Color.clear)
-            } header: { Text(mLoc("model.host.roster.current_section", "Current Connection")) }
-        }
-
-        if !inactiveProfiles.isEmpty {
-            Section { ForEach(inactiveProfiles) { inactiveHostRow($0) } }
-            header: { Text(mLoc("model.host.roster.previous_section", "Other paired computers")) }
-        }
-
-        Section {
-            LabeledContent {
-                if presentsPasteControl && pasteboardReady {
-                    PasteButton(payloadType: String.self) { values in
-                        receiveSetup(values.count == 1 ? values[0] : "")
-                    }
-                    .labelStyle(.titleAndIcon).controlSize(.large).tint(DesignTokens.infoColor).frame(minHeight: 44).disabled(isConnecting)
-                    .accessibilityLabel(Text("model.web_host.paste_setup")).accessibilityIdentifier("model.web_host.paste_setup")
-                } else {
-                    Image(systemName: "doc.on.clipboard").foregroundStyle(.secondary).frame(minHeight: 44).accessibilityHidden(true)
-                }
-            } label: { Text("model.web_host.paste_setup") }
-            .id(ConnectionRow.setup)
-
-            // A saved relay is a logical identity, never an editable address.
-            if savedRelay == nil { manualConnection(paired: pairedURL != nil) }
-            if !manualExpanded || savedRelay != nil { validationError }
-        } header: {
-            if !rosterProfiles.isEmpty { Text(mLoc("model.web_host.connection", "Connection")) }
-        } footer: {
-            if isConnecting { Text("model.web_host.checking.detail").accessibilityIdentifier("model.web_host.checking") }
-            else if let errorMessage, !errorMessage.isEmpty { EmptyView() }
-            else if verifiedAddress == hostURL && accessToken.isEmpty {
-                HStack(spacing: 8) {
-                    Label("chat.host_pairing.verified", systemImage: "checkmark.circle")
-                        .font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("model.web_host.verified")
-                    if let url = IOSHostConnectionDraftPolicy.endpoint(hostURL) { iosTransportModeBadge(for: url) }
-                }
-            } else if pairedURL != nil && accessToken.isEmpty {
-                HStack(spacing: 8) {
-                    Label("chat.host_pairing.identity", systemImage: "checkmark.shield")
-                        .font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor)
-                    if let url = pairedURL { iosTransportModeBadge(for: url) }
-                }
-            } else if manualExpanded {
-                Text(mLoc("model.web_host.connection.footer", "Nola verifies the computer before saving the token in this device’s Keychain."))
-            }
-        }
-
-        if embedded && (showsConnectionAction || pairedURL != nil) {
-            Section {
-                connectButton(paired: pairedURL != nil, prominent: true).id(ConnectionRow.verify)
+                connectButton(paired: pairedURL != nil, prominent: pairedURL == nil || !accessToken.isEmpty)
             }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
         }
 
-        if let pairedHost, pairedURL != nil {
+        if !showingPairingMethods && (activeHostSettings?.messaging != nil || pairedURL != nil) {
             Section {
-                Button(role: .destructive) { pairingToForget = pairedHost } label: { Label(mLoc("model.web_host.forget_pairing", "Forget this computer"), systemImage: "trash") }
-                    .disabled(isConnecting).accessibilityIdentifier("model.web_host.forget_pairing")
-            } footer: { Text("model.web_host.forget_pairing.footer") }
+                if let messaging = activeHostSettings?.messaging {
+                    hostMessagingCard(messaging)
+                }
+                if let pairedHost, pairedURL != nil {
+                    Button(role: .destructive) { pairingToForget = pairedHost } label: {
+                        HStack(spacing: DesignTokens.spacing_md) {
+                            Image(systemName: "trash").frame(width: DesignTokens.spacing_xl).accessibilityHidden(true)
+                            Text(mLoc("model.web_host.forget_pairing", "Forget this computer"))
+                                .font(.body.weight(.medium))
+                        }
+                        .foregroundStyle(DesignTokens.dangerColor)
+                        .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightCompact, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.nolaTactileControl)
+                    .disabled(isConnecting)
+                    .accessibilityIdentifier("model.web_host.forget_pairing")
+                }
+            }
         }
-
     }
 
     var body: some View {
@@ -1220,22 +1599,42 @@ struct WebHostConfigurationView: View {
                 .listRowSeparatorTint(DesignTokens.borderColor)
             }
             .nolaGroupedSurface()
+            .contentMargins(.top, DesignTokens.spacing_md, for: .scrollContent)
+            .listSectionSpacing(DesignTokens.spacing_lg)
+            .animation(DesignTokens.disclosureAnimation, value: showLanDiscovery)
             .safeAreaPadding(.bottom, embedded ? 24 : 0)
+            .onChange(of: showingPairingMethods) { _, open in
+                if open {
+                    proxy.scrollTo(ConnectionRow.computers, anchor: .top)
+                } else if !hasEditedHostURL {
+                    // Close returns to the paired computer. Manual setup and
+                    // pasted configurations keep their own editor in view.
+                    proxy.scrollTo(ConnectionRow.active, anchor: .top)
+                }
+            }
             // A long roster can keep the address field outside Form's visible rows.
             // Reveal it when adding a computer, without scrolling on every keystroke.
             .onChange(of: addressFocused) { _, focused in
-                if focused && hasEditedHostURL && hostURL.isEmpty && !rosterProfiles.isEmpty {
+                if focused && manualExpanded && !rosterProfiles.isEmpty {
                     proxy.scrollTo(ConnectionRow.setup, anchor: .top)
                 }
             }
             .onChange(of: verifiedAddress) { _, address in
-                // The new computer card is inserted above the confirmation.
-                if embedded && address != nil { proxy.scrollTo(ConnectionRow.verify, anchor: .bottom) }
+                // Pairing is already committed. Show the verified computer and
+                // its conversation action, not the secondary verification form.
+                if embedded && address != nil { proxy.scrollTo(ConnectionRow.active, anchor: .top) }
             }
         }
         .disabled(isConnecting)
-        .navigationTitle("model.web_host.title")
+        .standaloneModelTitle(String(localized: "model.web_host.title"), embedded: embedded)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: optionalPresented($conversationHost)) {
+            if let conversationHost {
+                IOSHostConversationPicker(expectedEndpoint: conversationHost.url, expectedHostID: conversationHost.hostID) {
+                    self.conversationHost = nil
+                }
+            }
+        }
         .toolbar {
             if !embedded {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1246,7 +1645,7 @@ struct WebHostConfigurationView: View {
                     }
                     .accessibilityIdentifier(isConnecting ? "model.web_host.cancel_verification" : "model.web_host.close")
                 }
-                if pendingInvitation == nil && (showsConnectionAction || pairedURL != nil) {
+                if pendingInvitation == nil && !showingPairingMethods && (showsConnectionAction || pairedURL != nil) {
                     ToolbarItem(placement: .confirmationAction) { connectButton(paired: pairedURL != nil) }
                 }
             }
@@ -1263,6 +1662,9 @@ struct WebHostConfigurationView: View {
             if !Task.isCancelled { pasteboardReady = true }
         }
         .interactiveDismissDisabled(!embedded && (hasDraft || isConnecting))
+        .alert(Text("model.web_host.title"), isPresented: optionalPresented($hostActionError)) {
+            Button(L10n.ok, role: .cancel) { hostActionError = nil }
+        } message: { Text(hostActionError ?? "") }
         .alert(LocalizedStringKey("model.setup.discard_title"), isPresented: $confirmsDiscard) {
             Button("model.setup.discard", role: .destructive) { dismiss() }
             Button("model.setup.keep_editing", role: .cancel) {}
@@ -1290,6 +1692,7 @@ struct WebHostConfigurationView: View {
                 onPairingForgotten(url)
                 reloadRoster()
                 pairedHost = nil
+                showingPairingMethods = false
                 verifiedAddress = nil
                 importedSetup = nil
                 accessToken = ""
@@ -1317,6 +1720,7 @@ struct WebHostConfigurationView: View {
                     return
                 }
                 reloadRoster()
+                showingPairingMethods = false
                 if let url = target.baseURL {
                     guard ModelSelectionManager.removeForgottenComputerProfile(at: url) else {
                         errorMessage = String(localized: "model.web_host.error.forget")
@@ -1353,12 +1757,24 @@ struct WebHostConfigurationView: View {
     }
 
     @ViewBuilder
-    private func connectButton(paired: Bool, prominent: Bool = false) -> some View {
+    private func connectButton(paired: Bool, prominent: Bool = false, inOverview: Bool = false) -> some View {
         let button = Button {
             connect()
         } label: {
             Group {
-                if isConnecting {
+                if inOverview {
+                    HStack(spacing: DesignTokens.spacing_md) {
+                        Group {
+                            if isConnecting { ProgressView().controlSize(.small) }
+                            else { Image(systemName: "arrow.clockwise") }
+                        }
+                        .frame(width: DesignTokens.spacing_xl).accessibilityHidden(true)
+                        Text(isConnecting ? LocalizedStringKey("model.web_host.checking") : LocalizedStringKey("model.web_host.recheck"))
+                            .font(.body)
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(DesignTokens.contentColor)
+                } else if isConnecting {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                             .tint(prominent ? DesignTokens.choiceSelectedForegroundColor : nil)
@@ -1370,14 +1786,20 @@ struct WebHostConfigurationView: View {
                         .font(prominent ? .headline : .body)
                 }
             }
-            .frame(maxWidth: prominent ? .infinity : nil, minHeight: prominent ? 48 : nil)
+            .frame(maxWidth: embedded || prominent ? .infinity : nil,
+                   minHeight: inOverview ? DesignTokens.rowHeightCompact : (embedded || prominent ? 48 : nil))
+            .contentShape(Rectangle())
         }
         .disabled(isConnecting)
         .accessibilityIdentifier("model.web_host.connect")
         .accessibilityHint(paired ? Text("model.web_host.saved_token_hint") : Text("model.web_host.connect.accessibility_hint"))
 
-        if prominent {
+        if inOverview {
+            button.buttonStyle(.nolaTactileControl)
+        } else if prominent {
             button.buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_md))
+        } else if embedded {
+            button.buttonStyle(NolaSecondaryButtonStyle())
         } else {
             button
         }
@@ -1470,7 +1892,8 @@ struct WebHostConfigurationView: View {
                 reloadRoster()
                 let model = ModelSelectionManager.webBackendModel(baseURL: savedBaseURLString, pinnedCertificateSHA256: nil)
                 hostURL = savedBaseURLString; accessToken = ""; focusConnectionField(nil); hasEditedHostURL = false; verifiedAddress = savedBaseURLString
-                if invitation != nil { manualExpanded = false }
+                showingPairingMethods = false
+                manualExpanded = false
                 pendingInvitation = nil; importedSetup = nil
                 onConnected(model, identity)
                 if !embedded { dismiss() }
@@ -1493,7 +1916,6 @@ struct WebHostConfigurationView: View {
 struct IOSModelInferenceTestView: View {
     @EnvironmentObject private var container: ServiceContainer
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
     let model: ModelInfo
     @State private var prompt = mLoc("model.test.default_prompt", "Explain what Nola can do in three concise bullet points.")
     @State private var output = ""
@@ -1644,18 +2066,6 @@ func iosTransportTitle(_ transport: String) -> String {
     }
 }
 
-@ViewBuilder
-private func iosTransportModeBadge(for url: URL) -> some View {
-    let mode = IOSPairedHostRoster.transportLabel(for: url)
-    Label(iosTransportTitle(mode), systemImage: mode == "Relay E2EE" ? "lock.shield" : "network")
-        .font(.footnote.weight(.medium)).foregroundStyle(DesignTokens.contentColor)
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(DesignTokens.surfaceColor, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("model.host.transport_badge")
-}
-
 func webHostPairingErrorMessage(_ error: Error) -> String {
     if let tailcatMessage = NolaTailcatTransport.userFacingErrorMessage(for: error) { return tailcatMessage }
     if case let NolaError.llm(.network(underlying)) = error, (underlying as NSError).domain == "WebAgentProviderTailcat" { return underlying.localizedDescription }
@@ -1697,7 +2107,6 @@ nonisolated struct IOSChatGPTPlanStatus: Decodable, Equatable, Sendable {
 }
 
 private struct IOSChatGPTAccountCard: View {
-    @Environment(\.colorScheme) private var colorScheme
     let runtime: IOSApplicationRuntime
     let selectedModelID: String?
     let onSelectModel: (ModelInfo) -> Void
@@ -1712,25 +2121,40 @@ private struct IOSChatGPTAccountCard: View {
         _status = State(initialValue: IOSModelsViewCache.chatGPTStatus)
     }
 
-    private var brandGreen: Color {
-        colorScheme == .dark ? Color(red: 0.06, green: 0.64, blue: 0.50) : Color(red: 0.04, green: 0.46, blue: 0.35)
+    private var accountSummary: some View {
+        HStack(spacing: DesignTokens.spacing_md) {
+            Image(systemName: "person.crop.circle")
+                .font(.title2).foregroundStyle(DesignTokens.secondaryContentColor)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
+                Text(status?.state == "connected" || status?.state == "pending"
+                     ? mLoc("model.chatgpt.account", "ChatGPT account")
+                     : mLoc("model.chatgpt.sign_in_button", "Sign in with ChatGPT"))
+                    .font(.body.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
+                if let subtitleText {
+                    Text(subtitleText)
+                        .font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+            if status?.state == "connected" {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(DesignTokens.successColor)
+            } else if status?.state != "pending" {
+                if isBusy { ProgressView().controlSize(.small) }
+                else {
+                    Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
+                        .foregroundStyle(DesignTokens.secondaryContentColor).accessibilityHidden(true)
+                }
+            }
+        }
+        .multilineTextAlignment(.leading).frame(minHeight: DesignTokens.rowHeightCompact).contentShape(Rectangle())
     }
 
     var body: some View {
-        NolaCard {
-            HStack(spacing: 12) {
-                Image(systemName: "sparkles").font(.system(size: 16, weight: .semibold)).foregroundStyle(brandGreen)
-                    .frame(width: 36, height: 36)
-                    .background(brandGreen.opacity(colorScheme == .dark ? 0.20 : 0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(brandGreen.opacity(0.28), lineWidth: 0.75))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(mLoc("model.chatgpt.title", "Sign in with ChatGPT")).font(.headline).foregroundStyle(DesignTokens.contentColor)
-                    Text(subtitleText).font(.caption).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(2)
-                }
-                Spacer(minLength: 4)
-                if status?.state == "connected" { Circle().fill(brandGreen).frame(width: 8, height: 8) }
-            }
-            if let errorMessage, !errorMessage.isEmpty { Text(errorMessage).font(.caption).foregroundStyle(DesignTokens.dangerColor) }
+        VStack(alignment: .leading, spacing: DesignTokens.spacing_md) {
+            if status?.state == "connected" || status?.state == "pending" { accountSummary }
+            if let errorMessage, !errorMessage.isEmpty { Text(errorMessage).font(.subheadline).foregroundStyle(DesignTokens.dangerColor) }
             switch status?.state {
             case "pending":
                 HStack(spacing: 10) {
@@ -1755,11 +2179,11 @@ private struct IOSChatGPTAccountCard: View {
                                 HStack(spacing: 10) {
                                     Text(verbatim: item.name).font(.subheadline.weight(isCurrent ? .semibold : .medium)).foregroundStyle(DesignTokens.contentColor).lineLimit(1)
                                     Spacer()
-                                    if isCurrent { Image(systemName: "checkmark.circle.fill").foregroundStyle(brandGreen) }
-                                    else { Text(mLoc("model.center.use", "Use")).font(.caption.weight(.semibold)).foregroundStyle(brandGreen) }
+                                    if isCurrent { Image(systemName: "checkmark.circle.fill").foregroundStyle(DesignTokens.contentColor) }
+                                    else { Text(mLoc("model.center.use", "Use")).font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.contentColor) }
                                 }
                                 .padding(.horizontal, 12).padding(.vertical, 9)
-                                .background(isCurrent ? brandGreen.opacity(0.12) : DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                .background(isCurrent ? DesignTokens.choiceFillColor : DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
@@ -1772,22 +2196,24 @@ private struct IOSChatGPTAccountCard: View {
                         .buttonStyle(NolaSecondaryButtonStyle()).disabled(isBusy)
                 }
             default:
-                Button { startSignIn() } label: {
-                    HStack(spacing: 8) {
-                        if isBusy { ProgressView().controlSize(.small).tint(DesignTokens.choiceSelectedForegroundColor) }
-                        Text(mLoc("model.chatgpt.sign_in_button", "Sign in with ChatGPT")).font(.subheadline.weight(.semibold))
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(NolaPrimaryButtonStyle()).disabled(isBusy).accessibilityIdentifier("models.chatgpt.sign_in")
+                Button { startSignIn() } label: { accountSummary }
+                    .buttonStyle(.nolaTactileControl).disabled(isBusy)
+                    .accessibilityIdentifier("models.chatgpt.sign_in")
             }
         }
+        .padding(DesignTokens.spacing_lg)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card))
         .task { await loadStatus() }
         .onDisappear { pollTask?.cancel() }
     }
 
-    private var subtitleText: String {
-        if status?.state == "connected", let account = status?.account, !account.isEmpty { return account }
+    private var subtitleText: String? {
+        if status?.state == "pending" { return nil }
+        if status?.state == "connected" {
+            guard let account = status?.account, !account.isEmpty else { return nil }
+            return account
+        }
         return mLoc("model.chatgpt.subtitle", "Import your ChatGPT account to use GPT models directly without an API key.")
     }
 

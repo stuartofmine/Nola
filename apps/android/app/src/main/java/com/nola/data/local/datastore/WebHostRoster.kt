@@ -4,6 +4,7 @@ package com.nola.data.local.datastore
 import com.nola.core.NolaJson
 import com.nola.data.remote.api.isLocalOrPrivateWebHost
 import com.nola.data.remote.api.normalizeWebHostBaseUrl
+import com.nola.data.remote.dto.HostIdentityDto
 import com.nola.data.remote.dto.VerifiedHostTransport
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -22,7 +23,20 @@ data class SavedWebHostProfile(
     @SerialName("last_model_names") val lastModelNames: List<String> = emptyList(),
     @SerialName("last_latency_ms") val lastLatencyMs: Int? = null,
     @SerialName("last_transport_tag") val lastTransportTag: String? = null,
-)
+    @SerialName("last_reported_name") val lastReportedName: String? = null,
+) {
+    // Existing v2 profiles store an address-derived default in display_name.
+    // Keep the user's own alias separate from a computer's changeable name.
+    internal val alias: String? get() = displayName.takeIf { it.isNotBlank() && it != defaultWebHostDisplayName(address) }
+    internal val computerName: String get() = alias ?: computerLabel(lastReportedName) ?: defaultWebHostDisplayName(address)
+}
+
+internal fun computerLabel(raw: String?): String? = raw?.trim()
+    ?.takeIf { it.length in 1..256 && it.none(Char::isISOControl) }
+
+internal fun HostIdentityDto?.reportedNameFor(hostId: String?): String? =
+    if (this == null || hostId.isNullOrBlank() || id != hostId) null
+    else computerLabel(displayName) ?: computerLabel(name)
 
 fun inferWebHostTransportTag(
     address: String,
@@ -109,9 +123,8 @@ fun upsertWebHostInRoster(
             it.address.equals(normalizedAddress, ignoreCase = true)
     }
     val finalId = existing?.id ?: resolvedId
-    val resolvedDisplayName = profile.displayName.trim().ifBlank {
-        existing?.displayName?.takeIf { it.isNotBlank() } ?: defaultWebHostDisplayName(normalizedAddress)
-    }
+    val sameHost = existing?.takeIf { cleanIdentity.isNotEmpty() && it.identity == cleanIdentity }
+    val resolvedDisplayName = profile.alias ?: sameHost?.alias ?: defaultWebHostDisplayName(normalizedAddress)
     val merged = SavedWebHostProfile(
         id = finalId,
         identity = cleanIdentity.ifBlank { existing?.identity.orEmpty() },
@@ -119,10 +132,11 @@ fun upsertWebHostInRoster(
         address = normalizedAddress,
         pin = profile.pin.trim(),
         lastConnectedAtMs = if (profile.lastConnectedAtMs > 0L) profile.lastConnectedAtMs else existing?.lastConnectedAtMs ?: 0L,
-        lastWorkspaceRoot = profile.lastWorkspaceRoot ?: existing?.lastWorkspaceRoot,
-        lastModelNames = if (profile.lastModelNames.isNotEmpty()) profile.lastModelNames else existing?.lastModelNames.orEmpty(),
-        lastLatencyMs = profile.lastLatencyMs ?: existing?.lastLatencyMs,
-        lastTransportTag = profile.lastTransportTag ?: existing?.lastTransportTag,
+        lastWorkspaceRoot = profile.lastWorkspaceRoot ?: sameHost?.lastWorkspaceRoot,
+        lastModelNames = if (profile.lastModelNames.isNotEmpty()) profile.lastModelNames else sameHost?.lastModelNames.orEmpty(),
+        lastLatencyMs = profile.lastLatencyMs ?: sameHost?.lastLatencyMs,
+        lastTransportTag = profile.lastTransportTag ?: sameHost?.lastTransportTag,
+        lastReportedName = profile.lastReportedName ?: sameHost?.lastReportedName,
     )
     val remaining = state.hosts.filterNot {
         it.id == finalId ||

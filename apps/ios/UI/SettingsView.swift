@@ -6,7 +6,6 @@ import UIKit
 
 struct SettingsView: View {
     var ownsNavigationStack = true
-    var rootFooter: AnyView? = nil
     var onOpenConversation: ((String) -> Void)? = nil
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.scenePhase) private var scenePhase
@@ -35,12 +34,7 @@ struct SettingsView: View {
     var body: some View {
         Group {
             if ownsNavigationStack {
-                NavigationStack {
-                    VStack(spacing: 0) {
-                        content
-                        if let rootFooter { rootFooter }
-                    }
-                }
+                NavigationStack { content }
             } else {
                 content
             }
@@ -56,7 +50,7 @@ struct SettingsView: View {
     }
 
     private enum Category: String, CaseIterable {
-        case general, providers, bots, agents, agent, permissionsAndData, about
+        case general, bots, agents, agent, permissionsAndData, about
         var titleKey: String {
             switch self {
             case .bots: "Bots"
@@ -78,7 +72,6 @@ struct SettingsView: View {
         var assetIcon: String {
             switch self {
             case .general, .about: "nola-settings"
-            case .providers: "nola-models"
             case .bots, .agents: "nola-person"
             case .agent: "nola-execution"
             case .permissionsAndData: "nola-review"
@@ -86,7 +79,7 @@ struct SettingsView: View {
         }
     }
 
-    private var categoryGroups: [[Category]] { [[.general], [.providers, .bots, .agents, .agent], [.permissionsAndData, .about]] }
+    private var categoryGroups: [[Category]] { [[.general], [.bots, .agents, .agent], [.permissionsAndData, .about]] }
 
     private var content: some View {
         settingsPage(title: L10n.settings, showsHeading: false, topInset: ownsNavigationStack ? 4 : DesignTokens.spacing_lg) {
@@ -100,7 +93,7 @@ struct SettingsView: View {
                         ForEach(categoryGroups[group], id: \.rawValue) { category in
                             NavigationLink { destination(category) } label: { categoryLabel(category) }
                                 .buttonStyle(NolaPressableButtonStyle())
-                                .accessibilityIdentifier(category == .providers ? "settings.models" : "settings.category." + category.rawValue)
+                                .accessibilityIdentifier("settings.category." + category.rawValue)
                             if category != categoryGroups[group].last {
                                 Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.5).padding(.leading, 48).accessibilityHidden(true)
                             }
@@ -118,7 +111,7 @@ struct SettingsView: View {
                 IOSWorkspaceToolbarHeading(title: L10n.settings, identifier: "settings.heading")
             }
         }
-        .toolbarBackground(IOSHubPalette.canvas(colorScheme), for: .navigationBar)
+        .toolbarBackground(DesignTokens.backgroundColor, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
     }
 
@@ -177,7 +170,6 @@ struct SettingsView: View {
                 IOSSubagentRoutingSection(runtime: container.applicationRuntime, models: ModelSelectionManager.getAvailableModels())
             }
             .navigationTitle(LocalizedStringKey(category.titleKey)).navigationBarTitleDisplayMode(.inline)
-        case .providers: ModelsView(ownsNavigationStack: false).environmentObject(container)
         case .bots: IOSBotsSettingsView(onOpenConversation: onOpenConversation).environmentObject(container)
         case .agents: IOSAgentRoomsView(embeddedInNavigationStack: true).environmentObject(container)
         case .agent: PersonalCapabilitiesLibraryView().environmentObject(container)
@@ -868,7 +860,6 @@ nonisolated enum IOSRemoteBotAPI {
 private struct IOSBotsSettingsView: View {
     var onOpenConversation: ((String) -> Void)?
     @EnvironmentObject var container: ServiceContainer
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @State private var localBots: [IOSBotRecord] = []
     @State private var hostBots: [IOSBotRecord] = []
@@ -976,7 +967,7 @@ private struct IOSBotsSettingsView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
         }
-        .background(IOSHubPalette.canvas(colorScheme).ignoresSafeArea())
+        .background(DesignTokens.backgroundColor.ignoresSafeArea())
         .navigationTitle(botCopy("title"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

@@ -54,6 +54,43 @@ nonisolated struct AppleWorkerText: Sendable {
     func callAsFunction(_ name: String, _ values: [String: String] = [:]) -> String {
         text.value("verifyRuntime." + name, values)
     }
+
+    func taskTitle(_ assignment: AppleTaskAssignment?, check: Int?) -> String? {
+        assignment?.displayName ?? numberedCheck(check)
+    }
+
+    private func numberedCheck(_ check: Int?) -> String? {
+        guard let check, (1...16).contains(check) else { return nil }
+        return self("numberedCheck", ["number": String(check)])
+    }
+
+    func modelSourceLabel(_ source: String?) -> String? {
+        guard let source, ["host", "delegated", "worker"].contains(source) else { return nil }
+        return self(source + "Model")
+    }
+
+    func assignmentDetail(_ assignment: AppleTaskAssignment?, check: Int?, claimedBy: String?,
+                          modelSource: String?, platform: String? = nil) -> String? {
+        var parts: [String] = []
+        switch assignment?.kind {
+        case "bot": parts.append(self("assignmentBot"))
+        case "role": parts.append(self("assignmentRole"))
+        case "node_bot": parts.append(self("assignmentNodeBot"))
+        default: break
+        }
+        if assignment?.displayName != nil, let number = numberedCheck(check) { parts.append(number) }
+        if let platform, !platform.isEmpty { parts.append(platform) }
+        let target = assignment?.targetNodeID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let claimed = claimedBy?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let target, !target.isEmpty, target != claimed {
+            parts.append(self("assignmentTarget") + " " + target)
+        }
+        if let claimed, !claimed.isEmpty {
+            parts.append(self("assignmentClaimed") + " " + claimed)
+        }
+        if let source = modelSourceLabel(modelSource) { parts.append(source) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
 }
 
 nonisolated struct AppleContinuityText: Sendable {
@@ -76,6 +113,20 @@ nonisolated struct AppleRelayText: Sendable {
 }
 
 #if canImport(SwiftUI)
+struct AppleTaskAssignmentLabel: View {
+    let detail: String?
+
+    var body: some View {
+        if let detail {
+            Text(verbatim: detail)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 /// The conversation owns one reconnect surface. Retrying checks the host
 /// and reads existing state. It never repeats the previous user action.
 struct AppleHostConnectionNotice: View {

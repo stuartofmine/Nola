@@ -34,7 +34,11 @@ import androidx.compose.ui.window.*
 import androidx.core.content.FileProvider
 import com.nola.R
 import com.nola.core.NolaJson
+import com.nola.data.local.CorePresentationPolicy
+import com.nola.data.local.CorePresentationPolicy.ReplyActivity
 import com.nola.domain.model.AnswerSource
+import com.nola.domain.model.HostAgentToolEvent
+import com.nola.domain.model.ReplyProgress
 import com.nola.domain.projection.*
 import com.nola.ui.components.*
 import kotlinx.coroutines.*
@@ -64,40 +68,122 @@ internal fun CanonicalActivityCards(
     thinkingEnabled: Boolean = true,
     hasStreamingText: Boolean = false,
     interaction: ConversationProjectionV1.ActivityState? = null,
+    hostEvents: List<HostAgentToolEvent> = emptyList(),
+    fallbackThinking: String = "",
+    replyProgress: ReplyProgress? = null,
+    hostPreamble: String? = null,
+    thinkingFinished: Boolean = false,
+    retryingModel: Boolean = false,
+    compacting: Boolean = false,
+    allowWaiting: Boolean = true,
+    modifier: Modifier = Modifier,
 ) {
-    require(parts.all {
-        it is ConversationProjectionV1.Part.Reasoning ||
-            it is ConversationProjectionV1.Part.Tool ||
-            it is ConversationProjectionV1.Part.Compaction
-    })
-    val visible = remember(parts, isLive, thinkingEnabled) {
-        val placeholderId = visibleReasoningPlaceholderId(parts, isLive)
-        parts.filter {
-            it !is ConversationProjectionV1.Part.Reasoning ||
-                (thinkingEnabled && (!it.summary.isNullOrBlank() || it.partId == placeholderId))
-        }
+    val visible = remember(parts, thinkingEnabled) {
+        parts.filter { it !is ConversationProjectionV1.Part.Reasoning || thinkingEnabled && !it.summary.isNullOrBlank() }
     }
-    if (visible.isEmpty()) return
-    val expanded = choices.expanded
     val tools = remember(visible) {
         visible.filterIsInstance<ConversationProjectionV1.Part.Tool>().filterNot { it.isCompactionStatus() }
     }
-    if (tools.isEmpty() && visible.none { it is ConversationProjectionV1.Part.Reasoning }) {
-        CanonicalCompactionStatus(visible.last())
-        return
+    val calls = remember(hostEvents) { hostEvents.filterNot { it.isCompactionStatus() } }
+    val compactingNow = isLive && (compacting || visible.any {
+        it is ConversationProjectionV1.Part.Tool && it.state == ConversationProjectionV1.ActivityState.Running && it.isCompactionStatus()
+    } || hostEvents.any { it.hasUnfinishedStatus() && it.isCompactionStatus() })
+    val reasoning = if (thinkingEnabled) {
+        parts.lastOrNull { it is ConversationProjectionV1.Part.Reasoning } as? ConversationProjectionV1.Part.Reasoning
+    } else null
+    // Only Core's public summary is displayable. A previous step or a
+    // synthetic title must never be opened in place of a fresh summary.
+    val fallback = fallbackThinking.takeIf { thinkingEnabled && reasoning == null && it.isNotBlank() }
+    val latestSummary = remember(reasoning, replyProgress, fallback) {
+        when {
+            reasoning != null -> reasoning.summary?.takeIf { it.isNotBlank() }
+            replyProgress != null -> replyProgress.activeReasoning(fallback.orEmpty())
+            else -> fallback
+        }
+    }
+    val hasReasoning = fallback != null || visible.any { it is ConversationProjectionV1.Part.Reasoning }
+    val thinking = thinkingEnabled && when {
+        reasoning != null -> parts.lastOrNull() === reasoning && !reasoningIsFinished(reasoning.state, isLive)
+        replyProgress != null -> replyProgress.activeReasoningStartUtf16 != null
+        else -> !thinkingFinished && fallback != null
+    }
+    val tool = when {
+        tools.isNotEmpty() -> canonicalToolLabel(tools, interaction, isLive)
+        calls.isNotEmpty() -> hostToolLabel(calls, interaction, isLive)
+        else -> null
     }
     val single = tools.singleOrNull()
-    val onToggle = { onChoicesChanged(choices.toggle(single?.let { it.toolCallId.ifBlank { it.partId } })) }
-    Column(Modifier.fillMaxWidth()) {
-        if (tools.isNotEmpty()) {
-            CanonicalToolHeader(tools, expanded, interaction, onToggle)
-        } else {
-            val reasoning = visible.lastOrNull { it is ConversationProjectionV1.Part.Reasoning } as? ConversationProjectionV1.Part.Reasoning
-            val thinking = isLive && !hasStreamingText && reasoning != null && !reasoningIsFinished(reasoning.state, isLive)
-            ReasoningActivityHeader(thinking, reasoning?.summary, expanded, onToggle)
+    val singleId = single?.let { it.toolCallId.ifBlank { it.partId } } ?: calls.singleOrNull()?.id
+    val canExpand = tool != null || hasReasoning || hostPreamble != null
+    // Feed the same Core facts for a journal projection and a Host stream.
+    // The shared policy owns phase priority, including when prose takes over.
+    val phase = CorePresentationPolicy.replyActivity(
+        live = isLive,
+        input = interaction != null || tool?.attention == true,
+        executing = compactingNow || retryingModel || tool?.active == true,
+        answer = hasStreamingText && !(reasoning == null && thinking),
+        thinking = thinking,
+        history = canExpand || !allowWaiting || visible.isNotEmpty() || hostEvents.isNotEmpty(),
+    )
+    val expanded = CorePresentationPolicy.replyDetailsOpen(phase, latestSummary != null, choices.choice)
+    val label = when (phase) {
+        ReplyActivity.Waiting -> if (allowWaiting) pendingReplyLabel() else return
+        ReplyActivity.Thinking -> reasoningReplyLabel(finished = false)
+        ReplyActivity.Input -> tool?.takeIf { it.attention } ?: ReplyActivityLabel(stringResource(
+            if (interaction == ConversationProjectionV1.ActivityState.WaitingForInput) R.string.canonical_waiting_input
+            else R.string.canonical_waiting_permission), attention = true)
+        ReplyActivity.Executing -> when {
+            compactingNow -> ReplyActivityLabel(stringResource(R.string.chat_context_compacting), active = true)
+            retryingModel -> ReplyActivityLabel(stringResource(R.string.chat_model_retrying), active = true)
+            else -> tool ?: return
         }
+        ReplyActivity.Answer, ReplyActivity.Settled -> when {
+            tool != null -> if (tool.active) tool.copy(active = false) else tool
+            hasReasoning -> reasoningReplyLabel(finished = true)
+            // A valid tool boundary can outlive a filtered or omitted tool row.
+            hostPreamble != null -> ReplyActivityLabel(stringResource(R.string.chat_tool_activity))
+            // A restored history can end with an unsealed automatic compaction.
+            // It is not a finished result and may no longer be running.
+            visible.isNotEmpty() -> {
+                val completed = visible.lastOrNull { it !is ConversationProjectionV1.Part.Tool ||
+                    it.state == ConversationProjectionV1.ActivityState.Completed } ?: return
+                ReplyActivityLabel(LocalContext.current.canonicalCompactionLabel(completed))
+            }
+            hostEvents.isNotEmpty() -> {
+                val completed = hostEvents.lastOrNull { !it.hasUnfinishedStatus() } ?: return
+                ReplyActivityLabel(LocalContext.current.hostCompactionLabel(completed))
+            }
+            else -> return
+        }
+    }
+    Column(modifier.fillMaxWidth()) {
+        val tag = if (tool == null && hostPreamble == null) "chat.reply.activity" else "chat.tool.activity"
+        ReplyActivityLine(label, Modifier.testTag(tag), expanded, if (!canExpand) null else {
+            { onChoicesChanged(choices.toggle(expanded, singleId)) }
+        })
+        if (!canExpand) return@Column
         AnimatedVisibility(expanded, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
-            Column(Modifier.padding(start = 10.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Keep the live preview in place during its exit. Switching to
+            // the full history here would flash earlier tools as prose starts.
+            val preview = remember { choices.choice == null } && choices.choice != true
+            Column(Modifier.padding(start = 10.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) details@{
+                if (preview) {
+                    // The answer frame clears the live offset. Retain only the
+                    // outgoing offset while closing, never a copy of its text.
+                    var exiting by remember { mutableStateOf(replyProgress) }
+                    if (expanded) SideEffect { exiting = replyProgress }
+                    val paragraph = if (expanded || reasoning != null || exiting == null) latestSummary
+                        else exiting?.activeReasoning(fallback.orEmpty())
+                    if (paragraph != null) key(reasoning?.partId) {
+                        ReasoningDetail(paragraph, finished = false, preview = true)
+                    }
+                    return@details
+                }
+                if (fallback != null) ReasoningDetail(fallback, finished = phase != ReplyActivity.Thinking)
+                if (hostPreamble != null) ProgressDetail(hostPreamble)
+                if (hostEvents.isNotEmpty()) {
+                    HostToolDetails(hostEvents, choices, calls.size == 1, onChoicesChanged)
+                }
                 val stageGroups = remember(visible) { groupActivityPartsByStage(visible) }
                 val showStageHeaders = stageGroups.size > 1
                 stageGroups.forEachIndexed { groupIndex, group ->
@@ -109,14 +195,14 @@ internal fun CanonicalActivityCards(
                         group.parts.forEach { part ->
                             key(part.partId) {
                                 when (part) {
-                                    is ConversationProjectionV1.Part.Reasoning -> ThinkingBody(
+                                    is ConversationProjectionV1.Part.Text -> ProgressDetail(part.disclosedMarkdown, Modifier.testTag("chat.part.${part.partId}"))
+                                    is ConversationProjectionV1.Part.Reasoning -> ReasoningDetail(
                                         part.summary.orEmpty(),
-                                        Modifier.testTag("assistant.reasoning.block").semantics { this[ThinkingBodyVisibleCharactersKey] = part.summary.orEmpty().length },
-                                        finished = reasoningIsFinished(part.state, isLive),
+                                        finished = phase != ReplyActivity.Thinking || reasoningIsFinished(part.state, isLive),
                                     )
-                                    is ConversationProjectionV1.Part.Compaction -> CanonicalCompactionStatus(part)
+                                    is ConversationProjectionV1.Part.Compaction -> ReplyActivityLine(ReplyActivityLabel(LocalContext.current.canonicalCompactionLabel(part)))
                                     is ConversationProjectionV1.Part.Tool -> if (part.isCompactionStatus()) {
-                                        CanonicalCompactionStatus(part)
+                                        if (part.state == ConversationProjectionV1.ActivityState.Completed) ReplyActivityLine(ReplyActivityLabel(LocalContext.current.canonicalCompactionLabel(part)))
                                     } else {
                                         val callId = part.toolCallId.ifBlank { part.partId }
                                         CanonicalActivityRow(part, single != null || callId in choices.detailsCallIds,
@@ -134,80 +220,35 @@ internal fun CanonicalActivityCards(
 }
 
 @Composable
-internal fun ReasoningActivityHeader(thinking: Boolean, summary: String?, expanded: Boolean, onToggle: () -> Unit) {
-    var elapsed by remember { mutableIntStateOf(0) }
-    if (thinking) LaunchedEffect(Unit) {
-        val start = SystemClock.elapsedRealtime()
-        while (true) {
-            delay(1000)
-            elapsed = ((SystemClock.elapsedRealtime() - start) / 1000).toInt()
-        }
+private fun ProgressDetail(text: String, modifier: Modifier = Modifier) {
+    SelectionContainer(modifier.testTag("chat.reply.preamble")) {
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    val label = when {
-        thinking && elapsed > 0 -> stringResource(R.string.chat_thinking_live_seconds, elapsed)
-        thinking -> stringResource(R.string.chat_thinking)
-        elapsed > 0 -> stringResource(R.string.chat_thought_for_seconds, elapsed)
-        else -> stringResource(R.string.thinking_process)
-    }
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onToggle).padding(horizontal = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        Icon(Icons.Filled.AutoAwesome, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        val heading = remember(thinking, summary) { if (thinking) extractActiveThinkingHeading(summary) else null }
-        Text(heading.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        NolaDisclosureChevron(expanded, Modifier.size(18.dp),
-            stringResource(if (expanded) R.string.common_collapse else R.string.common_expand), reasoning = true)
-    }
+}
+
+@Composable
+private fun ReasoningDetail(summary: String, finished: Boolean, preview: Boolean = false) {
+    ThinkingBody(summary, Modifier.testTag("assistant.reasoning.block")
+        .semantics { this[ThinkingBodyVisibleCharactersKey] = summary.length }, finished = finished, preview = preview)
 }
 
 // Core journals automatic compaction as a builtin status. It is never a completed user tool.
-private fun ConversationProjectionV1.Part.Tool.isCompactionStatus(): Boolean =
+internal fun ConversationProjectionV1.Part.Tool.isCompactionStatus(): Boolean =
     capabilityId == COMPACTION_STATUS && (origin.kind == "builtin" || origin.kind == "core") &&
         (state == ConversationProjectionV1.ActivityState.Completed || state == ConversationProjectionV1.ActivityState.Running)
 
-@Composable
-private fun CanonicalCompactionStatus(part: ConversationProjectionV1.Part) {
-    val context = LocalContext.current
-    when (part) {
-        is ConversationProjectionV1.Part.Compaction ->
-            CanonicalCompactionPillRow(context.compactionLabel(null, null, part.summary), false)
-        is ConversationProjectionV1.Part.Tool -> {
-            val input = part.input as? JsonObject
-            val fields = (input?.get("value") as? JsonObject) ?: input
-            val running = resolveToolStatusVisualKind(part.state) == ToolStatusVisualKind.Running
-            val label = if (running) stringResource(R.string.execution_stage_compacting_live)
-            else context.compactionLabel(
-                (fields?.get("tokens_before") as? JsonPrimitive)?.contentOrNull,
-                (fields?.get("tokens_after") as? JsonPrimitive)?.contentOrNull,
-                part.summary,
-            )
-            CanonicalCompactionPillRow(label, running)
-        }
-        else -> Unit
-    }
-}
+internal fun Context.hostCompactionLabel(event: HostAgentToolEvent) =
+    compactionLabel(event.args["tokens_before"]?.toString(), event.args["tokens_after"]?.toString(), event.resultSummary)
 
-@Composable
-internal fun CanonicalCompactionPillRow(label: String, isRunning: Boolean) {
-    val pillShape = RoundedCornerShape(999.dp)
-    Row(
-        Modifier.fillMaxWidth().clip(pillShape)
-            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f), pillShape)
-            .border(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), pillShape)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (isRunning) CircularProgressIndicator(
-            Modifier.size(13.dp), strokeWidth = 1.75.dp, color = MaterialTheme.colorScheme.primary,
-            trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
-        ) else Icon(Icons.Filled.CheckCircle, null, Modifier.size(14.dp), tint = NolaColors.success)
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
+private fun Context.canonicalCompactionLabel(part: ConversationProjectionV1.Part): String {
+    val tool = part as? ConversationProjectionV1.Part.Tool
+    val input = tool?.input as? JsonObject
+    val fields = (input?.get("value") as? JsonObject) ?: input
+    return compactionLabel(
+        (fields?.get("tokens_before") as? JsonPrimitive)?.contentOrNull,
+        (fields?.get("tokens_after") as? JsonPrimitive)?.contentOrNull,
+        tool?.summary ?: (part as? ConversationProjectionV1.Part.Compaction)?.summary,
+    )
 }
 
 internal fun formatToolJsonPayload(element: JsonElement): String = when (element) {
@@ -279,8 +320,10 @@ private fun CanonicalActivityRow(
     val visualKind = resolveToolStatusVisualKind(facts.state)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (showHeader) Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("chat.tool.call")
-                .clickable(role = Role.Button) { onDetailsChanged(!details) },
+            Modifier.fillMaxWidth().testTag("chat.tool.call")
+                .clickable(role = Role.Button, onClickLabel = stringResource(
+                    if (details) R.string.common_collapse else R.string.common_expand)) { onDetailsChanged(!details) }
+                .minimumInteractiveComponentSize(),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(if (preview == null) hostToolIcon(facts.capabilityId) else Icons.Filled.Terminal,
@@ -290,8 +333,6 @@ private fun CanonicalActivityRow(
                 fontFamily = if (preview != null) FontFamily.Monospace else null,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             ActivityStateBadge(facts.state)
-            NolaDisclosureChevron(details, Modifier.size(18.dp),
-                stringResource(if (details) R.string.common_collapse else R.string.common_expand), reasoning = true)
         }
         if (!details && visualKind == ToolStatusVisualKind.Failed) facts.summary
             ?.takeIf { it.isNotBlank() && !com.nola.util.hostToolContainsSensitiveData(it) }?.let { summary ->
@@ -871,22 +912,4 @@ private fun Fact(partId: String, field: CanonicalPartReadField, onReadText: (Can
         Text(if (value.length > 2000) value.take(2000) + "…" else value,
             style = MaterialTheme.typography.bodySmall, fontFamily = if (code) FontFamily.Monospace else null)
     }
-}
-
-private fun extractActiveThinkingHeading(reasoning: String?): String? {
-    if (reasoning.isNullOrBlank()) return null
-    // Bound heading scan to the tail so 5+ minute reasoning streams stay O(1) on the main thread.
-    val tail = if (reasoning.length > 2048) reasoning.takeLast(2048) else reasoning
-    val lines = tail.lineSequence().toList()
-    for (i in lines.lastIndex downTo 0) {
-        val line = lines[i].trim()
-        if (line.isEmpty()) continue
-        if (line.startsWith("**")) {
-            var stripped = line.removePrefix("**")
-            if (stripped.endsWith(":") || stripped.endsWith("：")) stripped = stripped.dropLast(1)
-            if (stripped.endsWith("**")) stripped.removeSuffix("**").trim().takeIf { it.length in 3..60 }?.let { return it }
-        }
-        if (line.startsWith("#")) line.trimStart('#', ' ').replace("*", "").trim().takeIf { it.length in 3..60 }?.let { return it }
-    }
-    return null
 }

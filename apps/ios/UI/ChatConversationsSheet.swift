@@ -281,7 +281,7 @@ struct ChatConversationsList: View {
     }
 
     private var ambientCanvas: some View {
-        (colorScheme == .dark ? Color.black : IOSHubPalette.canvas(colorScheme))
+        (colorScheme == .dark ? Color.black : DesignTokens.backgroundColor)
             .ignoresSafeArea()
     }
 
@@ -294,27 +294,9 @@ struct ChatConversationsList: View {
                 if showListControls {
                     listHeader.listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
                 }
-                if query.isEmpty && !needsResponseOnly {
-                    Button {
-                        dismissSearchKeyboard()
-                        showHostConversations = true
-                    } label: {
-                        HStack(spacing: 10) {
-                            Label(AppleContinuityText(locale)("hostConversations"), systemImage: "desktopcomputer")
-                                .font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
-                            Spacer()
-                            Image(systemName: "chevron.forward").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("chat.conversations.host")
-                    .listRowInsets(EdgeInsets(top: 0, leading: pageInset, bottom: 0, trailing: pageInset))
-                    .listRowBackground(Color.clear)
-                }
                 if let loadError {
                     Section {
-                        Text(loadError).foregroundStyle(.secondary)
+                        Text(loadError).foregroundStyle(DesignTokens.contentColor)
                         Button(String(localized: "common.retry")) { Task { await refresh() } }
                     }
                     .listRowBackground(Color.clear).listRowSeparatorTint(DesignTokens.borderColor)
@@ -329,7 +311,7 @@ struct ChatConversationsList: View {
                         ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden).listRowBackground(Color.clear)
                     } else {
                         Text(String(localized: "chat.history.no_results"))
-                            .foregroundStyle(.secondary).padding(.vertical, 20)
+                            .foregroundStyle(DesignTokens.mutedContentColor).padding(.vertical, 20)
                             .listRowSeparator(.hidden).listRowBackground(Color.clear)
                     }
                 }
@@ -396,7 +378,8 @@ struct ChatConversationsList: View {
         .sheet(isPresented: $showHostConversations, onDismiss: {
             guard openHostSetup else { return }
             openHostSetup = false
-            NotificationCenter.default.post(name: .nolaOpenModelTab, object: IOSModelSetupSection.host)
+            NotificationCenter.default.post(name: .nolaOpenModelTab, object: IOSModelSetupSection.host,
+                                            userInfo: ["connectionsTab": true])
         }) {
             IOSHostConversationPicker {
                 openHostSetup = true
@@ -636,7 +619,10 @@ struct ChatConversationsList: View {
         VStack(spacing: 12) {
             Image(systemName: "bubble.left.and.bubble.right").font(.title2.weight(.medium)).foregroundStyle(.secondary).frame(height: 34)
             Text(String(localized: "chat.history.empty.title")).font(.headline)
-            Text(String(localized: "chat.history.empty.message")).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text("chat.history.empty.message")
+                .font(.subheadline)
+                .foregroundStyle(DesignTokens.mutedContentColor)
+                .multilineTextAlignment(.center)
             Button(action: startConversation) {
                 Label(String(localized: "chat.history.empty.action"), systemImage: "square.and.pencil")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
@@ -645,6 +631,14 @@ struct ChatConversationsList: View {
             .buttonStyle(.nolaTactileControl).padding(.top, 6)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 80).padding(.horizontal, 24)
+    }
+
+    private func toolbarIcon(_ image: Image, selected: Bool = false) -> some View {
+        image.resizable().scaledToFit()
+            .frame(width: 16, height: 16).foregroundStyle(DesignTokens.contentColor)
+            .frame(width: 36, height: 36)
+            .glassSurface(in: Circle(), strong: selected, borderColor: DesignTokens.hairlineBorderColor(for: colorScheme), borderWidth: 0.65, interactive: false)
+            .frame(width: 44, height: 44).contentShape(Circle())
     }
 
     private var pinnedTopBar: some View {
@@ -659,22 +653,25 @@ struct ChatConversationsList: View {
                         }
                         .pickerStyle(.inline)
                     } label: {
-                        Image(systemName: needsResponseOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
-                            .font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor)
-                            .frame(width: 36, height: 36)
-                            .glassSurface(in: Circle(), strong: needsResponseOnly, borderColor: DesignTokens.hairlineBorderColor(for: colorScheme), borderWidth: 0.65, interactive: false)
-                            .frame(width: 44, height: 44).contentShape(Circle())
+                        toolbarIcon(Image(systemName: needsResponseOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease"), selected: needsResponseOnly)
                     }
                     .accessibilityLabel(Text("notifications.filter.title"))
                     .accessibilityValue(needsResponseOnly ? Text("workspace.today.needsResponse") : Text("activity.all"))
                     .accessibilityIdentifier("chat.conversations.filter")
                 }
+                let copy = AppleContinuityText(locale)
+                Button {
+                    dismissSearchKeyboard()
+                    showHostConversations = true
+                } label: {
+                    toolbarIcon(Image(systemName: "desktopcomputer"))
+                }
+                .buttonStyle(.nolaTactileControl)
+                .accessibilityLabel(Text(verbatim: copy("hostTitle")))
+                .accessibilityHint(Text(verbatim: copy("hostEntryHint")))
+                .accessibilityIdentifier("chat.conversations.host")
                 Button(action: startConversation) {
-                    Image("nola-edit").renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 16, height: 16).foregroundStyle(DesignTokens.contentColor)
-                        .frame(width: 36, height: 36)
-                        .glassSurface(in: Circle(), strong: false, borderColor: DesignTokens.hairlineBorderColor(for: colorScheme), borderWidth: 0.65, interactive: false)
-                        .frame(width: 44, height: 44).contentShape(Circle())
+                    toolbarIcon(Image("nola-edit").renderingMode(.template))
                 }
                 .buttonStyle(.nolaTactileControl)
                 .accessibilityLabel(Text(String(localized: "chat.history.empty.action")))

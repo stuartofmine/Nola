@@ -690,11 +690,12 @@
                     <p class="error">{t($locale, review.truncated ? 'chatInspector.reviewTruncated' : 'chatInspector.diffUnavailable')}</p>
                 </div>
             {:else if allFileRows.length === 0}
-                <!-- Clean Empty State -->
-                <div class="review-empty-card">
-                    <p class="empty-title">{t($locale, 'chatInspector.noChanges')}</p>
-                    <p class="muted">{review.root}</p>
-                </div>
+                {#if !showVerify}
+                    <div class="review-empty-card">
+                        <p class="empty-title">{t($locale, 'chatInspector.noChanges')}</p>
+                        <p class="muted"><bdi dir="ltr">{review.root}</bdi></p>
+                    </div>
+                {/if}
             {:else}
                 {#if review.truncated}
                     <p role="status" class="status-banner">{t($locale, 'chatInspector.reviewTruncated')}</p>
@@ -954,6 +955,7 @@
     .review-empty-card.choose-conversation { justify-items: center; padding-block: clamp(36px, 10vh, 104px); background: transparent; border: 0; color: var(--muted); }
     .review-empty-card,
     .non-git-card {
+        min-width: 0; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere;
         display: grid; gap: 8px; padding: 28px 20px; border: 1px dashed var(--dashed-border);
         border-radius: var(--radius-panel); background: var(--surface); text-align: center;
     }

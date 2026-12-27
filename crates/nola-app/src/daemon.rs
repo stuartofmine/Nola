@@ -9,6 +9,7 @@
 //! - Persists canonical SHA-256 payload-bound idempotent `request_id` receipts.
 //! - Spawns background automation scheduler and drains gracefully on parent-PID exit / signals.
 
+use crate::product_settings::{ChatDefaultModelSelection, parse_chat_default_model_config};
 use crate::runtime_state::{get_session_case_insensitive, resolve_canonical_session_id};
 use crate::json_args::{
     pick_bool, pick_i64, pick_str, pick_str_non_empty, pick_u64, pick_val, JsonValueExt, KvExt,
@@ -1819,6 +1820,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "sessions_list" | "list_conversations" | "list_root_conversations" => {
             let roots = cmd_type == "list_root_conversations";
             let query = args.get("query").unwrap_or(args);
+            if roots && query["handoff_only"] == true {
+                return crate::continuity::handoff_directory(store, query);
+            }
             let include_automation = query.bool_any(&["include_automation"]) == Some(true);
             let limit = query.u64_any(&["limit"]).unwrap_or(200).clamp(1, 1024) as usize;
             let offset = query.u64_any(&["offset"]).unwrap_or(0).min(i64::MAX as u64) as usize;
@@ -1981,9 +1985,12 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             }))
         }
         "load_conversation_context_usage_v1" => {
-            let id = args.req_str(&["conversation_id", "session_id", "id"], "invalid_argument", "missing conversation_id")?;
-            let rev = store.kv_opt(&crate::web_api::session_meta_key(id)).and_then(|v| v.i64_any(&["revision"])).unwrap_or(1).max(1);
-            Ok(build_context_usage_json(store, id, rev))
+            let raw_id = args.req_str(&["conversation_id", "session_id", "id"], "invalid_argument", "missing conversation_id")?;
+            // The header and the usage receipt must read the same stored scope.
+            // Apple UUIDs often arrive in uppercase even for lowercase IDs.
+            let id = resolve_canonical_session_id(store, raw_id);
+            let rev = store.kv_opt(&crate::web_api::session_meta_key(&id)).and_then(|v| v.i64_any(&["revision"])).unwrap_or(1).max(1);
+            Ok(build_context_usage_json(store, &id, rev))
         }
         "read_permission_configuration" => {
             let id = args.str_any(&["conversation_id", "id"]);
@@ -2748,7 +2755,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "session_delete" | "delete_conversation" => {
             let id = args.req_str(&["id", "conversation_id"], "invalid_argument", "missing 'id'")?;
             let rt = crate::shared_conversation_runtime();
-            crate::runtime_state::delete_conversation_control_state(store, &rt, id).storage_err()?;
+            crate::runtime_state::delete_conversation_control_state(store, &rt, id).map_err(crate::continuity::map_storage)?;
             Ok(json!({"deleted": id, "ok": true}))
         }
         "events_after" => {
@@ -4311,8 +4318,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 return Ok(Value::Null);
             }
             let conv_id = args.req_str(&["conversation_id", "id"], "invalid_argument", "missing 'conversation_id'")?;
-            let (_, rev) = read_permission_state(store, Some(conv_id));
-            let mut usage = build_context_usage_json(store, conv_id, rev);
+            let conv_id = resolve_canonical_session_id(store, conv_id);
+            let (_, rev) = read_permission_state(store, Some(&conv_id));
+            let mut usage = build_context_usage_json(store, &conv_id, rev);
             if let (Some(obj), Some(run_id)) = (usage.as_object_mut(), args.str_any(&["run_id"])) {
                 obj.insert("run_id".into(), json!(run_id));
             }
@@ -5436,34 +5444,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             }))
         }
         other => Err(("unsupported_command", format!("unsupported daemon command '{other}'"))),
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ChatDefaultModelSelection {
-    Automatic,
-    Profile(String),
-}
-
-fn parse_chat_default_model_config(raw: &str) -> Result<ChatDefaultModelSelection, String> {
-    let parsed: Value = serde_json::from_str(raw).map_err(|e| format!("invalid chat.default_model JSON: {e}"))?;
-    let Some(obj) = parsed.as_object() else { return Err("chat.default_model must be a JSON object".into()); };
-    if obj.len() != 2 || !obj.contains_key("version") || !obj.contains_key("selection") {
-        return Err("chat.default_model must contain exact keys 'version' and 'selection'".into());
-    }
-    if obj.i64_any(&["version"]) != Some(1) { return Err("chat.default_model version must be 1".into()); }
-    let Some(sel) = obj.get("selection").and_then(|v| v.as_object()) else {
-        return Err("chat.default_model selection must be a JSON object".into());
-    };
-    match sel.str_any(&["kind"]) {
-        Some("automatic") if sel.len() == 1 => Ok(ChatDefaultModelSelection::Automatic),
-        Some("profile") if sel.len() == 2 => {
-            let pid = sel.str_non_empty(&["profile_id"]).ok_or_else(|| {
-                    "chat.default_model profile selection requires non-empty 'profile_id'".to_string()
-                })?;
-            Ok(ChatDefaultModelSelection::Profile(pid.to_string()))
-        }
-        _ => Err("chat.default_model selection must be {kind:'automatic'} or {kind:'profile',profile_id}".into()),
     }
 }
 

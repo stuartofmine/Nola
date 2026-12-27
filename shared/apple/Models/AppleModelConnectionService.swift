@@ -577,7 +577,79 @@ nonisolated extension AppleModelConnectionService {
 // MARK: - iOS-Specific Connection Operations
 
 #if os(iOS)
+/// A revision-bound view of a device-managed provider. The editor never
+/// needs the secret or its storage reference.
+nonisolated struct IOSManualModelProvider: Identifiable, Equatable, Sendable {
+    let connection: AppleModelConnectionSnapshot.Connection
+    let revision: Int64
+    let accountRevision: Int64?
+    var id: String { connection.id }
+}
+
 nonisolated extension AppleModelConnectionService {
+    func manualProviders() throws -> [IOSManualModelProvider] {
+        let records = try connections()
+        let accounts = try records.contains { $0.document.connection.account_id != nil } ? self.accounts() : []
+        let owners = Dictionary(grouping: records.compactMap { $0.document.connection.account_id }, by: { $0 })
+        return records.compactMap { record in
+            let connection = record.document.connection
+            guard connection.source == "manual", connection.source_id == nil, !connection.protocols.isEmpty,
+                  connection.protocols.allSatisfy({ ModelWireProtocol(rawValue: $0) != nil }) else { return nil }
+            var accountRevision: Int64?
+            if let id = connection.account_id {
+                guard owners[id]?.count == 1, let account = accounts.first(where: { $0.id == id }),
+                      account.account.source == "manual", account.account.credential_ref?.hasPrefix("account:") == true
+                else { return nil }
+                accountRevision = account.revision
+            } else if connection.hasBoundCredential { return nil }
+            return IOSManualModelProvider(connection: connection, revision: record.revision, accountRevision: accountRevision)
+        }
+    }
+
+    private func validateManualProvider(_ original: IOSManualModelProvider) throws {
+        guard try manualProviders().contains(original) else {
+            throw rejectedError(String(localized: "model.connections.changed"))
+        }
+    }
+
+    func updateManualProvider(_ original: IOSManualModelProvider, name: String, endpoint: String,
+                              secret: String, clearSecret: Bool) throws {
+        let address = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isValidEndpoint(address) else { throw IOSModelConnectionInputError.invalidEndpoint }
+        guard !label.isEmpty, !clearSecret || secret.isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
+        var connection = original.connection
+        guard address == connection.base_url || !connection.hasBoundCredential || clearSecret || !secret.isEmpty else {
+            throw rejectedError(String(localized: "model.setup.replace_secret"))
+        }
+        try validateManualProvider(original)
+        connection.display_name = label
+        connection.base_url = address
+        // save_connection refreshes every enabled profile on this route in
+        // one transaction, without importing a catalog or changing model IDs.
+        _ = try publishConnection(connection, expectedRevision: original.revision,
+                                  secret: secret.isEmpty ? nil : secret, clearSecret: clearSecret)
+    }
+
+    func deleteManualProvider(_ original: IOSManualModelProvider) throws {
+        struct Receipt: Decodable { let deleted: Bool; let deleted_account_id: String? }
+        try validateManualProvider(original)
+        let previous = try original.connection.account_id.flatMap { try account($0) }
+        guard previous?.revision == original.accountRevision else {
+            throw rejectedError(String(localized: "model.connections.changed"))
+        }
+        let result: Receipt = try command([
+            "type": .string("delete_connection"), "id": .string(original.id),
+            "expected_revision": .signedInteger(original.revision),
+            "delete_account": .bool(true), "deleted_at_ms": now
+        ])
+        guard result.deleted else { throw IOSApplicationRuntimeError.invalidResponse }
+        if let previous, result.deleted_account_id == previous.id,
+           let reference = previous.account.credential_ref {
+            removeLocalReference(reference)
+        }
+    }
+
     func create(name: String, endpoint: String, wireProtocol: String, secret: String, modelID: String, discoveredModel: AppleModelCatalogDiscovery.Model? = nil) throws -> AppleModelConnectionSnapshot {
         let endpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         let modelID = modelID.trimmingCharacters(in: .whitespacesAndNewlines)

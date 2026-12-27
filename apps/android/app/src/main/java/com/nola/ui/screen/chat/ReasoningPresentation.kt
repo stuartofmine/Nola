@@ -23,27 +23,3 @@ internal fun reasoningIsFinished(state: ConversationProjectionV1.ActivityState, 
         ConversationProjectionV1.ActivityState.Cancelled,
         ConversationProjectionV1.ActivityState.Failed,
     )
-
-internal fun visibleReasoningPlaceholderId(parts: List<ConversationProjectionV1.Part>, isLive: Boolean): String? =
-    if (!isLive) null else (parts.lastOrNull {
-        it is ConversationProjectionV1.Part.Reasoning || it is ConversationProjectionV1.Part.Tool
-    } as? ConversationProjectionV1.Part.Reasoning)
-        ?.takeUnless { reasoningIsFinished(it.state, isLive) }?.partId
-
-/** A tool result can precede the next model step; the trailing group follows turn liveness. */
-internal fun isActivityBlockLive(
-    block: CanonicalMessageBlock.Activity,
-    blocks: List<CanonicalMessageBlock>,
-    isStreaming: Boolean,
-): Boolean {
-    if (!isStreaming) return false
-    if (block.parts.any { it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES }) return true
-    if (blocks.lastOrNull()?.key != block.key) return false
-    return block.parts.any { part ->
-        when (part) {
-            is ConversationProjectionV1.Part.Reasoning -> !reasoningIsFinished(part.state, isLive = true)
-            is ConversationProjectionV1.Part.Tool -> true
-            else -> false
-        }
-    }
-}

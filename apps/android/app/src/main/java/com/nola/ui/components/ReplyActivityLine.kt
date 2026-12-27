@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.nola.ui.components
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.*
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import com.nola.R
+
+/** A display value only. Never key transitions on a stream delta, timer or pending request ID. */
+internal data class ReplyActivityLabel(
+    val title: String,
+    val status: String? = null,
+    val secondary: String? = null,
+    val active: Boolean = false,
+    val attention: Boolean = false,
+    val command: Boolean = false,
+    val waiting: Boolean = false,
+)
+
+@Composable
+internal fun pendingReplyLabel() = ReplyActivityLabel(
+    stringResource(R.string.canonical_pending), active = true, waiting = true,
+)
+
+@Composable
+internal fun reasoningReplyLabel(finished: Boolean) = ReplyActivityLabel(
+    stringResource(if (finished) R.string.thinking_process else R.string.chat_thinking), active = !finished,
+)
+
+private fun replyFadeIn(appended: Boolean = false) = tween<Float>(
+    if (appended) NolaReplyMotion.appendMs else NolaReplyMotion.handoffMs, easing = LinearOutSlowInEasing,
+)
+
+/** Only the first visible paragraph of a live response fades in. This survives a
+ * lazy row leaving the viewport and does not allocate layers for history. */
+@Composable
+internal fun rememberReplyEntrance(
+    visible: Boolean,
+    live: Boolean,
+    owner: String,
+    appended: Boolean = false,
+): Modifier {
+    val enteredLive = remember(owner) { live }
+    if (!enteredLive && !live) return Modifier
+    var shown by rememberSaveable(owner) { mutableStateOf(false) }
+    if (shown || !visible) return Modifier
+    val opacity = remember(owner) { Animatable(if (appended) NolaReplyMotion.appendOpacity else 0f) }
+    LaunchedEffect(owner) {
+        try {
+            opacity.animateTo(1f, replyFadeIn(appended))
+        } finally {
+            shown = true
+        }
+    }
+    return Modifier.graphicsLayer { alpha = opacity.value }
+}
+
+@Composable
+internal fun ReplyActivityLine(
+    label: ReplyActivityLabel,
+    modifier: Modifier = Modifier,
+    expanded: Boolean = false,
+    onToggle: (() -> Unit)? = null,
+) {
+    val action = if (onToggle == null) Modifier else Modifier.clickable(
+        role = Role.Button, onClickLabel = stringResource(if (expanded) R.string.common_collapse else R.string.common_expand),
+        onClick = onToggle,
+    ).minimumInteractiveComponentSize()
+    val line = modifier.fillMaxWidth().then(action)
+        .semantics { label.status?.let { stateDescription = it } }
+    // Restoring history must not allocate animation clocks on every row.
+    val liveOnEntry = remember { label.active || label.attention }
+    if (!liveOnEntry && !label.active && !label.attention) {
+        ActivityText(label, line)
+        return
+    }
+    AnimatedContent(
+        targetState = label,
+        modifier = line,
+        contentAlignment = Alignment.CenterStart,
+        contentKey = { Triple(it.title, it.active, it.attention) },
+        transitionSpec = {
+            val enter = fadeIn(replyFadeIn(), initialAlpha = NolaReplyMotion.appendOpacity)
+            (enter togetherWith ExitTransition.None).using(null)
+        },
+        label = "reply-activity",
+    ) { ActivityText(it, Modifier.fillMaxWidth()) }
+}
+
+@Composable
+private fun ActivityText(label: ReplyActivityLabel, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val style = replyProseStyle()
+    val ink = when {
+        label.attention -> NolaColors.warning
+        label.active -> colors.onSurface.copy(alpha = NolaReplyMotion.activeOpacity).compositeOver(colors.surface)
+        else -> colors.onSurfaceVariant
+    }
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm)) {
+        if (label.waiting) {
+            ReplyPulse(label.title, style)
+            return@Row
+        }
+        Text(
+            label.title,
+            Modifier.weight(1f, fill = false).then(if (label.active) activeTextInk(colors.onSurface) else Modifier),
+            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = style.lineHeight),
+            fontFamily = if (label.command) FontFamily.Monospace else null,
+            color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        if (label.status != null) {
+            Text(label.status, style = MaterialTheme.typography.labelMedium,
+                color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (label.secondary != null) {
+            Text(label.secondary, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** A typographic em provides the same baseline, font scaling and line box as
+ * the first prose glyph. Only the draw pass reads the pulse phase. */
+@Composable
+private fun ReplyPulse(description: String, style: androidx.compose.ui.text.TextStyle) {
+    val color = MaterialTheme.colorScheme.onSurface
+    val entrance = remember { Animatable(0f) }
+    LaunchedEffect(entrance) {
+        entrance.animateTo(1f, tween(NolaReplyMotion.leaveMs, delayMillis = NolaReplyMotion.delayMs))
+    }
+    val pulse = rememberInfiniteTransition(label = "reply-pulse").animateFloat(
+        0f, 1f, infiniteRepeatable(
+            tween(NolaReplyMotion.pulseMs / 2, easing = FastOutSlowInEasing), RepeatMode.Reverse,
+        ), label = "reply-pulse-phase",
+    )
+    Text(
+        "\u2003", style = style, maxLines = 1,
+        modifier = Modifier.clearAndSetSemantics { contentDescription = description }.drawWithCache {
+            val radius = (style.fontSize.toPx() * NolaReplyMotion.dotEm).coerceAtMost(size.minDimension) / 2f
+            onDrawBehind {
+                val t = pulse.value
+                drawCircle(
+                    color = color,
+                    radius = radius * (NolaReplyMotion.pulseScale + (1f - NolaReplyMotion.pulseScale) * t),
+                    alpha = entrance.value * (NolaReplyMotion.pulseOpacity + (1f - NolaReplyMotion.pulseOpacity) * t),
+                )
+            }
+        },
+    )
+}
+
+/** The gradient and layer are bounded to the short active label. Only draw reads the phase. */
+@Composable
+private fun activeTextInk(highlight: Color): Modifier {
+    val phase = rememberInfiniteTransition(label = "reply-ink").animateFloat(
+        0f, 1f, infiniteRepeatable(tween(NolaReplyMotion.sweepMs, easing = LinearEasing)), label = "reply-ink-phase",
+    )
+    return Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
+        if (size.width <= 0f) return@drawWithCache onDrawWithContent { drawContent() }
+        val width = size.width * NolaReplyMotion.bandFraction
+        val band = Brush.horizontalGradient(
+            listOf(highlight.copy(alpha = 0f), highlight, highlight.copy(alpha = 0f)),
+            startX = 0f, endX = width,
+        )
+        val bounds = Size(width, size.height)
+        onDrawWithContent {
+            drawContent()
+            val x = (size.width + width) * phase.value - width
+            translate(left = x) {
+                drawRect(band, topLeft = Offset.Zero, size = bounds, blendMode = BlendMode.SrcAtop)
+            }
+        }
+    }
+}

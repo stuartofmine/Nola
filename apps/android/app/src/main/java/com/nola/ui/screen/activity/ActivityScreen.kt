@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -48,6 +49,7 @@ import com.nola.ui.components.NolaDisclosureBar
 import com.nola.ui.components.NolaEmptyState
 import com.nola.ui.components.NolaListTab
 import com.nola.ui.components.NolaListTabs
+import com.nola.ui.components.NolaSlidingTabs
 import com.nola.ui.components.NolaPrimaryButton
 import com.nola.ui.components.NolaRootPageTitle
 import com.nola.ui.components.nolaDisclosureEnter
@@ -60,6 +62,40 @@ import com.nola.ui.theme.nolaSurface
 import java.text.DateFormat
 import java.util.Date
 
+@Composable
+internal fun WorkbenchHeader(
+    library: Boolean, switchSection: () -> Unit, refresh: () -> Unit, refreshEnabled: Boolean,
+    onOpenPlans: (() -> Unit)?, pending: Int = 0,
+) {
+    Row(
+        Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = nolaPageGutter(), vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        NolaSlidingTabs(
+            items = listOf(false, true), selected = library,
+            title = { stringResource(if (it) R.string.tab_information else R.string.tab_activity) },
+            tag = { if (it) "workbench.library" else "workbench.activity" },
+            count = { if (it) 0 else pending },
+            modifier = Modifier.weight(1f),
+        ) { if (it != library) switchSection() }
+        ActivityActions(refresh, refreshEnabled, onOpenPlans)
+    }
+}
+
+@Composable
+private fun ActivityActions(refresh: () -> Unit, refreshEnabled: Boolean, onOpenPlans: (() -> Unit)?) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = refresh, enabled = refreshEnabled, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Filled.Refresh, stringResource(R.string.common_refresh), Modifier.size(19.dp))
+        }
+        if (onOpenPlans != null) {
+            IconButton(onClick = onOpenPlans, modifier = Modifier.size(48.dp)) {
+                Icon(painterResource(R.drawable.nola_calendar), stringResource(R.string.scheduled_title), Modifier.size(19.dp))
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ActivityScreen(
@@ -67,6 +103,7 @@ internal fun ActivityScreen(
     onOpenPlans: (() -> Unit)? = null,
     showHeaderTitle: Boolean = true,
     viewModel: ActivityViewModel = hiltViewModel(),
+    onShowLibrary: (() -> Unit)? = null,
 ) {
     val gutter = nolaPageGutter()
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -94,31 +131,14 @@ internal fun ActivityScreen(
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
     Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-        val actions: @Composable () -> Unit = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = ::refresh,
-                    enabled = !state.loading,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(Icons.Filled.Refresh, stringResource(R.string.common_refresh), Modifier.size(19.dp))
-                }
-                if (onOpenPlans != null) {
-                    IconButton(
-                        onClick = onOpenPlans,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(painterResource(R.drawable.nola_calendar), stringResource(R.string.scheduled_title), Modifier.size(19.dp))
-                    }
-                }
-            }
-        }
-        if (showHeaderTitle) {
+        if (onShowLibrary != null) {
+            WorkbenchHeader(false, onShowLibrary, ::refresh, !state.loading, onOpenPlans)
+        } else if (showHeaderTitle) {
             NolaRootPageTitle(
                 stringResource(R.string.activity_title),
                 Modifier.widthIn(max = 720.dp).padding(horizontal = gutter),
             ) {
-                actions()
+                ActivityActions(::refresh, !state.loading, onOpenPlans)
             }
         } else {
             Row(
@@ -126,7 +146,7 @@ internal fun ActivityScreen(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                actions()
+                ActivityActions(::refresh, !state.loading, onOpenPlans)
             }
         }
         LazyColumn(
@@ -146,7 +166,7 @@ internal fun ActivityScreen(
                         label = stringResource(R.string.activity_tab_attention),
                         selected = selectedTab == "attention",
                         onSelect = { selectedTab = "attention" },
-                        count = allAttentionEntries.size,
+                        count = state.pendingCount,
                         tabWeight = 1.25f,
                     )
                     NolaListTab(

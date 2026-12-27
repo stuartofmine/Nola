@@ -44,6 +44,11 @@ nonisolated struct AppleVerifyRunSummary: Decodable, Identifiable, Equatable, Se
         let repo_root: String?
         let sandbox_path: String?
 
+        // Model-only runs have no repository snapshot. The raw empty OID is
+        // still part of a cancellation's optimistic concurrency check.
+        var snapshotID: String? { snapshot_oid.isEmpty ? nil : snapshot_oid }
+        var requiresApproval: Bool { phase == "AWAITING_APPROVAL" && snapshotID != nil }
+
         func belongs(to owner: String) -> Bool {
             AppleRemoteHostAPI.sameOwner(conversation_id, owner)
         }
@@ -64,11 +69,14 @@ nonisolated struct AppleVerifyRunSummary: Decodable, Identifiable, Equatable, Se
         let target_os: String
         let subtask_id: String
         let status: String
+        let verify_check_number: Int?
         let waiting_for_coordinator: Bool?
         let command: String?
         let goal: String?
         let mode: String?
         let access: String?
+        let assignment: AppleTaskAssignment?
+        let model_source: String?
         let claimed_by_node_id: String?
         let summary: String?
         var id: String { job_id }
@@ -84,12 +92,29 @@ nonisolated struct AppleVerifyRunSummary: Decodable, Identifiable, Equatable, Se
         var title: String {
             [command, goal].compactMap { $0 }.first { !$0.isEmpty } ?? subtask_id
         }
+
+        private var platform: String? {
+            target_os.lowercased() == "any" ? nil : appleVerifyOSName(target_os)
+        }
+        func heading(_ labels: AppleWorkerText) -> String {
+            assignment?.displayName ?? platform ?? labels("title")
+        }
+        func assignmentDetail(_ labels: AppleWorkerText) -> String? {
+            labels.assignmentDetail(assignment, check: verify_check_number,
+                                    claimedBy: claimed_by_node_id, modelSource: model_source,
+                                    platform: assignment?.displayName == nil ? nil : platform)
+        }
     }
     let run: Run
     let jobs: [Job]
     let approvals: [Approval]
     var id: String { run.run_id }
     var currentJobs: [Job] { jobs.filter { $0.epoch == run.epoch } }
+    var showsJobStatus: Bool {
+        let current = currentJobs
+        // For a single assignment the run header already says which device action we await.
+        return current.count != 1 || current.first?.assignment == nil || statusKey != "awaitingClaim"
+    }
     var statusKey: String {
         let current = currentJobs
         switch run.phase {
@@ -99,14 +124,15 @@ nonisolated struct AppleVerifyRunSummary: Decodable, Identifiable, Equatable, Se
         case "VERIFYING" where !current.isEmpty && current.allSatisfy({ $0.status == "queued" }):
             return "awaitingClaim"
         case "CODING" where current.allSatisfy({ $0.mode == "agent_loop" && $0.access == "read_only" && $0.status == "completed" }):
-            return "reviewDone"
+            return run.snapshotID == nil ? "job.completed" : "reviewDone"
         case "CODING", "VERIFYING", "AWAITING_APPROVAL", "APPROVED", "FAILED", "CANCELLED", "FIXING":
             return "phase." + run.phase
         default: return "pending"
         }
     }
     var verifiedBranch: String? {
-        approvals.first { $0.epoch == run.epoch && $0.expected_oid == run.snapshot_oid && $0.action == "APPROVE" }?.verified_ref
+        guard let snapshotID = run.snapshotID else { return nil }
+        return approvals.first { $0.epoch == run.epoch && $0.expected_oid == snapshotID && $0.action == "APPROVE" }?.verified_ref
     }
 }
 
@@ -159,8 +185,8 @@ nonisolated enum AppleVerifyHostAPI {
     }
 
     static func decide(_ client: AppleRemoteHostEndpoint, owner: String, run: AppleVerifyRunSummary.Run, action: Decision) async throws {
-        guard !owner.isEmpty, run.belongs(to: owner), run.phase == "AWAITING_APPROVAL",
-              !run.snapshot_oid.isEmpty, !run.run_id.isEmpty, run.epoch > 0, run.epoch < Int.max,
+        guard !owner.isEmpty, run.belongs(to: owner), run.requiresApproval,
+              !run.run_id.isEmpty, run.epoch > 0, run.epoch < Int.max,
               run.run_id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }) else {
             throw URLError(.badServerResponse)
         }

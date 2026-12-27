@@ -103,6 +103,22 @@ nonisolated public struct AgentCoreTaskLineage: Codable, Hashable, Sendable {
     }
 }
 
+/// An assignment describes the requested execution target. Only a lease
+/// supplies the actual worker, and neither field grants child-session access.
+nonisolated public struct AppleTaskAssignment: Codable, Hashable, Sendable {
+    public let kind: String
+    public let name, botID, targetNodeID: String?
+
+    enum CodingKeys: String, CodingKey {
+        case kind, name, botID = "bot_id", targetNodeID = "target_node_id"
+    }
+
+    var displayName: String? {
+        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+        return name
+    }
+}
+
 nonisolated public struct AgentCoreTaskHandle: Codable, Hashable, Identifiable, Sendable {
     public let id: String
     public let ownerSessionId: String
@@ -114,6 +130,8 @@ nonisolated public struct AgentCoreTaskHandle: Codable, Hashable, Identifiable, 
     public let statusMessage: String?
     public let resultRef: String?
     public let verifyCheckNumber: Int?
+    public let assignment: AppleTaskAssignment?
+    public let claimedByNodeID, modelSource: String?
     public let waitingForCoordinator: Bool
     public let cancelRequested: Bool
     public let lineage: AgentCoreTaskLineage?
@@ -135,6 +153,9 @@ nonisolated public struct AgentCoreTaskHandle: Codable, Hashable, Identifiable, 
         cancelRequested: Bool = false,
         waitingForCoordinator: Bool = false,
         verifyCheckNumber: Int? = nil,
+        assignment: AppleTaskAssignment? = nil,
+        claimedByNodeID: String? = nil,
+        modelSource: String? = nil,
         lineage: AgentCoreTaskLineage? = nil,
         durability: AgentCoreTaskDurability? = nil,
         executionBackend: String? = nil,
@@ -152,6 +173,9 @@ nonisolated public struct AgentCoreTaskHandle: Codable, Hashable, Identifiable, 
         self.resultRef = resultRef
         self.cancelRequested = cancelRequested
         self.verifyCheckNumber = verifyCheckNumber
+        self.assignment = assignment
+        self.claimedByNodeID = claimedByNodeID
+        self.modelSource = modelSource
         self.waitingForCoordinator = waitingForCoordinator
         self.lineage = lineage
         self.durability = durability
@@ -169,6 +193,7 @@ nonisolated public struct AgentCoreTaskHandle: Codable, Hashable, Identifiable, 
         case resultRef = "result_ref"
         case cancelRequested = "cancel_requested"
         case verifyCheckNumber = "verify_check_number"
+        case assignment, claimedByNodeID = "claimed_by_node_id", modelSource = "model_source"
         case waitingForCoordinator = "waiting_for_coordinator"
         case executionBackend = "execution_backend"
         case resolvedModel = "resolved_model"
@@ -188,6 +213,9 @@ nonisolated public struct AgentCoreTaskHandle: Codable, Hashable, Identifiable, 
         resultRef = try values.decodeIfPresent(String.self, forKey: .resultRef)
         cancelRequested = try values.decodeIfPresent(Bool.self, forKey: .cancelRequested) ?? false
         verifyCheckNumber = try values.decodeIfPresent(Int.self, forKey: .verifyCheckNumber)
+        assignment = try values.decodeIfPresent(AppleTaskAssignment.self, forKey: .assignment)
+        claimedByNodeID = try values.decodeIfPresent(String.self, forKey: .claimedByNodeID)
+        modelSource = try values.decodeIfPresent(String.self, forKey: .modelSource)
         waitingForCoordinator = try values.decodeIfPresent(Bool.self, forKey: .waitingForCoordinator) ?? false
         lineage = try values.decodeIfPresent(AgentCoreTaskLineage.self, forKey: .lineage)
         durability = try values.decodeIfPresent(AgentCoreTaskDurability.self, forKey: .durability)
@@ -198,6 +226,15 @@ nonisolated public struct AgentCoreTaskHandle: Codable, Hashable, Identifiable, 
 
     public var routingPillText: String? {
         appleTaskRoutingPillText(executionBackend: executionBackend, resolvedModel: resolvedModel)
+    }
+
+    func verificationTitle(locale: Locale) -> String? {
+        AppleWorkerText(locale).taskTitle(assignment, check: verifyCheckNumber)
+    }
+
+    func assignmentDetail(locale: Locale) -> String? {
+        AppleWorkerText(locale).assignmentDetail(assignment, check: verifyCheckNumber,
+                                                claimedBy: claimedByNodeID, modelSource: modelSource)
     }
 
     public var isStallWarning: Bool {
@@ -290,6 +327,56 @@ nonisolated public struct AgentCoreTaskProjection: Codable, Hashable, Sendable {
     public var orderedTasks: [AgentCoreTaskHandle] { order.compactMap { tasks[$0] } }
     public func guidanceQueue(for taskID: String) -> AgentCoreTaskGuidanceQueue? {
         guidance?[taskID]
+    }
+}
+
+/// The local inspector mixes actionable tasks with collaboration reports.
+/// Only explicitly marked reports may omit ownership. Keep persisted handles
+/// and live event decoding strict, including validation of their receipts.
+nonisolated struct AppleLocalTaskProjection: Decodable, Sendable {
+    private enum Row: Decodable, Sendable {
+        case owned(AgentCoreTaskHandle)
+        case report(AppleInspectorTaskList.Item)
+
+        private enum Keys: String, CodingKey { case display_only, owner_turn_id }
+
+        init(from decoder: Decoder) throws {
+            let keys = try decoder.container(keyedBy: Keys.self)
+            if try keys.decodeIfPresent(Bool.self, forKey: .display_only) == true {
+                guard !keys.contains(.owner_turn_id) else { throw CocoaError(.coderReadCorrupt) }
+                self = .report(try AppleInspectorTaskList.Item(from: decoder))
+            } else {
+                self = .owned(try AgentCoreTaskHandle(from: decoder))
+            }
+        }
+    }
+
+    private let revision: UInt64
+    private let order: [String]
+    private let tasks: [String: Row]
+    private let guidance: [String: AgentCoreTaskGuidanceQueue]?
+
+    func ownedTasks(for owner: String) throws -> AgentCoreTaskProjection {
+        guard !owner.isEmpty, order.count == tasks.count, Set(order) == Set(tasks.keys) else {
+            throw CocoaError(.coderReadCorrupt)
+        }
+        var handles: [String: AgentCoreTaskHandle] = [:]
+        for (key, row) in tasks {
+            switch row {
+            case .owned(let task):
+                guard task.ownerSessionId == owner else { throw CocoaError(.coderReadCorrupt) }
+                handles[key] = task
+            case .report(let report):
+                guard !key.isEmpty, report.id == key, report.owner_session_id == owner,
+                      report.kind == "agent", !report.state.isEmpty, guidance?[key] == nil else {
+                    throw CocoaError(.coderReadCorrupt)
+                }
+            }
+        }
+        let result = AgentCoreTaskProjection(revision: revision, order: order.filter { handles[$0] != nil },
+                                             tasks: handles, guidance: guidance)
+        guard result.isConsistent else { throw CocoaError(.coderReadCorrupt) }
+        return result
     }
 }
 

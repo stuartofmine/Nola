@@ -134,7 +134,7 @@ struct ModelDownloadView: View {
             .listRowSeparatorTint(DesignTokens.borderColor)
         }
         .nolaGroupedSurface()
-        .navigationTitle(embedded ? L10n.modelsTitle : L10n.modelManagementTitle)
+        .standaloneModelTitle(L10n.modelManagementTitle, embedded: embedded)
         .toolbar {
             if !embedded { ToolbarItem(placement: .cancellationAction) { Button(L10n.close) { dismiss() } } }
         }

@@ -15,7 +15,8 @@
 </script>
 
 <script lang="ts">
-    import { onMount, untrack, tick } from 'svelte';
+    import { onDestroy, onMount, untrack, tick } from 'svelte';
+    import { mobileWorkspaceFilters } from '../lib/mobileWorkspace';
     import { displayConversationTitle } from '../lib/chatConversations';
     import { api } from '../lib/api';
     import { locale, t } from '../lib/i18n';
@@ -26,7 +27,7 @@
         activityExecutionTarget, activityPath, activitySourcePath, activitySummaryText,
         type ActivityPage, type ActivityDetail, type ActivityOwner,
     } from '../lib/activity';
-    import { workspaceDialog } from '../lib/workspacePageLocation';
+    import { workspaceDialog, workspacePageLocation } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import Markdown from './Markdown.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
@@ -35,8 +36,12 @@
     const TABS = [['all', 'activity.all'], ['attention', 'activity.tab.attention'], ['background', 'activity.tab.background']] as const;
 
     let { onopen, full = false, requestedOwner }: { onopen: (path: string) => void; full?: boolean; requestedOwner?: ActivityOwner } = $props();
-    let error = $state(''), loading = $state(false), visibleRefresh = $state(false), query = $state('');
-    let activeTab = $state<'all' | 'attention' | 'background'>('all');
+    const filters = mobileWorkspaceFilters(untrack(() => full) && !workspacePageLocation().key);
+    let error = $state(''), loading = $state(false), visibleRefresh = $state(false), query = $state(filters?.activityQuery ?? '');
+    let activeTab = $state<'all' | 'attention' | 'background'>(filters?.activityTab ?? 'all');
+    onDestroy(() => {
+        if (filters) { filters.activityTab = activeTab; filters.activityQuery = query; }
+    });
     const source = $derived(activeTab === 'background' ? 'background' : '');
     const needsResponse = $derived(activeTab === 'attention');
     const queryKey = () => JSON.stringify([$locale, activityQueryKey(source, needsResponse, query)]);

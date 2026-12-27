@@ -417,7 +417,7 @@ struct MacInspectorProgressContent: View, Equatable {
 
     private var focusSummary: (eyebrow: String, title: String, subtitle: String?, state: String, badge: String?)? {
         if let focused = focusedTask {
-            let expertLabel = focused.expert_name?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let expertLabel = focused.displayedExpertName?.trimmingCharacters(in: .whitespacesAndNewlines)
             let headline = taskDisplayTitle(focused)
             let step = focused.waiting_for_coordinator == true ? AppleWorkerText(locale)("coordinatorHint")
                 : focused.current_step?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -499,6 +499,7 @@ struct MacInspectorProgressContent: View, Equatable {
                     }
                 }
                 Text(focus.title).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(.primary).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                AppleTaskAssignmentLabel(detail: focusedTask?.assignmentDetail(locale: locale))
                 if let sub = focus.subtitle, !sub.isEmpty {
                     Text(sub).font(.caption).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
@@ -574,7 +575,7 @@ struct MacInspectorProgressContent: View, Equatable {
     private func delegatedSubagentNode(_ task: MacInspectorProgressSnapshot.Tasks.Item, depth: Int) -> some View {
         let isExpanded = expandedTaskIDs.contains(task.id), isFocused = focusedTask?.id == task.id
         let title = taskDisplayTitle(task)
-        let expertName = task.expert_name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expertName = task.displayedExpertName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let stepText = task.current_step?.trimmingCharacters(in: .whitespacesAndNewlines)
         let primaryInk = colorScheme == .dark ? Color.white : Color.primary
         let secondaryInk = colorScheme == .dark ? Color.white.opacity(0.70) : Color.secondary
@@ -595,6 +596,7 @@ struct MacInspectorProgressContent: View, Equatable {
                             Spacer(minLength: 4)
                             if task.waiting_for_coordinator != true { status(task.state) }
                         }
+                        AppleTaskAssignmentLabel(detail: task.assignmentDetail(locale: locale))
                         if task.waiting_for_coordinator == true {
                             Label(AppleWorkerText(locale)("job.waitingForCoordinator"), systemImage: "bubble.left.and.bubble.right")
                                 .font(.subheadline.weight(.medium)).foregroundStyle(primaryInk)
@@ -642,7 +644,7 @@ struct MacInspectorProgressContent: View, Equatable {
 
     private func taskDisplayTitle(_ task: MacInspectorProgressSnapshot.Tasks.Item) -> String {
         if let title = task.displayTitle(locale: locale)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return title }
-        if let expert = task.expert_name?.trimmingCharacters(in: .whitespacesAndNewlines), !expert.isEmpty { return expert }
+        if let expert = task.displayedExpertName?.trimmingCharacters(in: .whitespacesAndNewlines), !expert.isEmpty { return expert }
         return Self.taskStepTitle(task)
     }
 

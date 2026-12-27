@@ -5,6 +5,8 @@
 
 package com.nola.core
 
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -90,6 +92,24 @@ data class AgentCoreTaskLineage(
     val title: String? = null,
 )
 
+/** A delegation describes the requested identity. Only the separate claim identifies the executor. */
+@Serializable
+data class TaskAssignment(
+    val kind: String,
+    val name: String? = null,
+    @SerialName("bot_id") val botId: String? = null,
+    @SerialName("target_node_id") val targetNodeId: String? = null,
+) {
+    val displayName: String? get() = name?.trim()?.takeIf(String::isNotEmpty)
+
+    companion object {
+        internal fun decode(raw: JsonElement?): TaskAssignment? {
+            if (raw !is JsonObject || raw.nonBlankExactStr("kind") == null) return null
+            return NolaJson.Default.decodeFromJsonElement(TaskAssignment.serializer(), raw)
+        }
+    }
+}
+
 data class AgentCoreTaskHandle(
     val id: String,
     val ownerSessionId: String,
@@ -110,12 +130,19 @@ data class AgentCoreTaskHandle(
     val reasoningEffort: String? = null,
     val waitingForCoordinator: Boolean = false,
     val verifyCheckNumber: Int? = null,
+    val assignment: TaskAssignment? = null,
+    val claimedByNodeId: String? = null,
+    val modelSource: String? = null,
 ) {
     val awaitingCoordinatorReply: Boolean
         get() = waitingForCoordinator && state == AgentCoreTaskState.Running && !cancelRequested
 
+    val isDeviceTask: Boolean
+        get() = assignment != null || verifyCheckNumber != null || claimedByNodeId != null
+
     val displayTitle: String?
-        get() = title?.takeIf { it.isNotBlank() }
+        get() = assignment?.displayName
+            ?: title?.takeIf { it.isNotBlank() }
             ?: lineage.title?.takeIf { it.isNotBlank() }
             ?: expertName?.takeIf { it.isNotBlank() }
             ?: currentStep?.takeIf { it.isNotBlank() }
@@ -332,6 +359,9 @@ private fun JsonObject.toAgentCoreTaskHandle(defaultOwnerSessionId: String = "")
         cancelRequested = (this["cancel_requested"] as? JsonPrimitive)?.booleanOrNull ?: false,
         waitingForCoordinator = (this["waiting_for_coordinator"] as? JsonPrimitive)?.booleanOrNull == true,
         verifyCheckNumber = (this["verify_check_number"] as? JsonPrimitive)?.intOrNull,
+        assignment = TaskAssignment.decode(this["assignment"]),
+        claimedByNodeId = nonBlankExactStr("claimed_by_node_id"),
+        modelSource = nonBlankExactStr("model_source"),
         lineage = lineage,
         durability = objectValue("durability")?.toAgentCoreTaskDurability()
             ?: AgentCoreTaskDurability(),

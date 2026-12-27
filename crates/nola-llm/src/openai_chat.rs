@@ -553,15 +553,16 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
             let Some(delta) = choice.get("delta") else {
                 return Ok(());
             };
-            if let Some(text) = str_field(delta, "content") {
-                acc.push_text(text, on_delta)?;
-            }
+            // A single chunk may close reasoning and start the answer.
             if let Some(r) = str_field(delta, "reasoning_content")
                 .or_else(|| str_field(delta, "reasoning"))
             {
                 acc.push_reasoning(r, on_delta)?;
             } else if let Some(rd) = extract_reasoning_details_text(delta) {
                 acc.push_reasoning(&rd, on_delta)?;
+            }
+            if let Some(text) = str_field(delta, "content") {
+                acc.push_text(text, on_delta)?;
             }
             if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
                 for (pos, tc) in calls.iter().enumerate() {

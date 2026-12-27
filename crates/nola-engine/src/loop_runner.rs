@@ -801,6 +801,11 @@ impl AgentEngine {
             Vec::new()
         };
 
+        // Restore the old prefix first. Newly available tools are appended,
+        // never selected by matching the user's prompt.
+        if cfg.json_schema.is_none() {
+            catalog.activate_tail(&self.registry.session_tools(&session_id), &self.registry);
+        }
         if cfg.frozen_system_blocks.iter().any(|b| b.id == "active_expert_mentions") {
             catalog.activate_tail(&["delegate_expert".into()], &self.registry);
         }
@@ -918,7 +923,7 @@ impl AgentEngine {
                 match activities.poll(&mut notified) {
                     Activity::Finished => break,
                     Activity::Waiting => std::thread::sleep(std::time::Duration::from_millis(250)),
-                    Activity::Ready { notice, .. } => return Some(notice),
+                    Activity::Ready { key, notice } => return Some((key, notice)),
                 }
             }
             None
@@ -1025,6 +1030,12 @@ impl AgentEngine {
                 });
             }
 
+            if steps == 1 && tools.iter().any(|s| s.name == "verify_work") {
+                pending_reminders.push(RuntimeReminder {
+                    tag: "paired_worker_guidance".into(),
+                    text: "For requests involving paired devices or child Bots, the live directory is verify_work(action=nodes). Use it first, never memory or local files. Then submit one dispatch with all checks. Use jobs[].summary from completed receipts for the final answer.".into(),
+                });
+            }
             let step_reminders = std::mem::take(&mut pending_reminders);
             let mut request = StructuredModelRequest {
                 frozen_system_prefix: cfg.frozen_system_blocks.clone(), prefix_stable_tools: tools.clone(),
@@ -1047,7 +1058,8 @@ impl AgentEngine {
                         req.prefix_stable_tools.retain(|s| reg.bot_allows(&s.name, &scope.bot));
                     }
                     let groups = scope.groups;
-                    req.ephemeral_tail_reminders.retain(|r| r.tag != "web_disabled");
+                    req.ephemeral_tail_reminders.retain(|r| r.tag != "web_disabled" &&
+                        !(r.tag == "paired_worker_guidance" && groups.contains("web")));
                     if groups.contains("web") {
                         req.ephemeral_tail_reminders.push(RuntimeReminder { tag: "web_disabled".into(), text: nola_types::conversation_access::WEB_DISABLED_GUIDANCE.into() });
                     }
@@ -1329,7 +1341,7 @@ impl AgentEngine {
                 // asynchronous tools a chance to report a decision or receipt.
                 // No inference or history writes while waiting for a worker.
                 if !activities.is_empty() && (cfg.max_steps == 0 || steps < cfg.max_steps) {
-                    if let Some(notice) = await_activity() {
+                    if let Some((_, notice)) = await_activity() {
                         // This provisional completion has no tool calls.
                         // Do not leave it in the transcript as a second final answer.
                         if accumulated_text_segments.last().is_some_and(|s| s == &resp.content) {
@@ -1372,13 +1384,19 @@ impl AgentEngine {
 
             // Publish only admitted tools. A serial command is not running
             // while the preceding one is still executing or awaiting approval.
+            let grouped = crate::verify_gate::parallel_dispatch(&resp.tool_calls);
+            let calls = match &grouped {
+                Some(Ok(batch)) => std::slice::from_ref(batch),
+                Some(Err(_)) => &resp.tool_calls[..1],
+                None => &resp.tool_calls,
+            };
             let width = if all_read_only { MAX_PARALLEL_READ_TOOLS } else { 1 };
-            let mut guard_batch = Vec::with_capacity(resp.tool_calls.len());
-            for chunk in resp.tool_calls.chunks(width) {
+            let mut guard_batch = Vec::with_capacity(calls.len());
+            for chunk in calls.chunks(width) {
                 if cfg.cancel.load(Ordering::Acquire) {
                     // Keep the provider's call/result pairs intact without
                     // inventing start events for work that was never attempted.
-                    for tc in chunk {
+                    for tc in if grouped.is_some() { &resp.tool_calls[..] } else { chunk } {
                         history.push(HistoryMessage::Tool {
                             call_id: tc.call_id.clone(), tool_name: tc.name.clone(),
                             payload: err_outcome("cancelled", "execution cancelled").result.payload,
@@ -1418,7 +1436,9 @@ impl AgentEngine {
                     }, &mut on_event);
                     finished.push((index, out, effective_payload, accepted_media));
                 };
-                if mixed_skill_batch {
+                if let Some(Err(reason)) = &grouped {
+                    receive(0, err_outcome("invalid_params", reason));
+                } else if mixed_skill_batch {
                     receive(0, err_outcome("mixed_skill_load_batch",
                         "skill_load cannot be mixed with other tools in the same batch; invoke skill_load alone first so you can read and follow its instructions before running other tools."));
                 } else if chunk.len() == 1 {
@@ -1464,6 +1484,27 @@ impl AgentEngine {
                         call_id: tc.call_id.clone(), tool_name: tc.name.clone(), payload: effective_payload,
                         is_error: out.result.is_error, media: accepted_media,
                     });
+                    if grouped.is_some() {
+                        // Preserve all original provider call IDs, including signed
+                        // continuations. Store the batch receipt and effects once.
+                        let reference = if out.result.is_error {
+                            out.result.payload.clone()
+                        } else {
+                            let value = out.result.payload.to_model_value();
+                            ToolModelPayload::structured(json!({
+                                "run_id": value["run_id"], "included_in": tc.call_id
+                            }), "verify_work")
+                        };
+                        for sibling in &resp.tool_calls[1..] {
+                            if let (Some(atif), Some(index)) = (&self.atif, atif_step_idx) {
+                                atif.record_tool_observation(index, &sibling.call_id, reference.to_model_string(), out.result.is_error, None);
+                            }
+                            history.push(HistoryMessage::Tool {
+                                call_id: sibling.call_id.clone(), tool_name: sibling.name.clone(),
+                                payload: reference.clone(), is_error: out.result.is_error, media: Vec::new(),
+                            });
+                        }
+                    }
                     guard_batch.push((tc.name.clone(), tc.arguments.clone(), out.result));
                 }
             }
@@ -1505,10 +1546,22 @@ impl AgentEngine {
             save_state!();
             // Don't spend an extra round trip asking the model to poll a task
             // it just started. Mixed batches may have independent work to do.
-            if activities.take_wait_request() && resp.tool_calls.len() == 1
+            if activities.take_wait_request() && calls.len() == 1
                 && (cfg.max_steps == 0 || steps < cfg.max_steps)
             {
-                if let Some(notice) = await_activity() { pending_reminders.push(notice); }
+                if let Some((key, notice)) = await_activity() {
+                    // Before the next inference, settle the just-admitted batch
+                    // in its own observation. Preserve the provider's other call
+                    // IDs and never rewrite a result already sent to the model.
+                    let first = history.len().saturating_sub(resp.tool_calls.len());
+                    let settled = match history.get_mut(first) {
+                        Some(HistoryMessage::Tool { call_id, tool_name, payload, is_error: false, .. })
+                            if *call_id == calls[0].call_id => activities.settle(&key, tool_name, payload),
+                        _ => None,
+                    };
+                    if settled.is_some() { save_state!(); }
+                    pending_reminders.push(settled.unwrap_or(notice));
+                }
             }
         }
 

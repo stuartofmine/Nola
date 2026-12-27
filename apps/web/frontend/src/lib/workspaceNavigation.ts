@@ -22,6 +22,18 @@ export function navigateWorkspace(href: string): void {
     if (window.dispatchEvent(event)) window.location.assign(href);
 }
 
+/** Resolve old mobile Settings links before creating a browser history entry. */
+export function mobileSettingsDestination(target: URL, width: number): URL {
+    if (width > 760 || target.pathname !== '/settings') return target;
+    const section = target.searchParams.get('section') || target.hash.slice(1);
+    if (section !== 'providers' && section !== 'connections') return target;
+    target.pathname = section === 'providers' ? '/models' : '/connections';
+    target.searchParams.delete('section');
+    if (section === 'providers') target.searchParams.set('tab', 'api');
+    if (target.hash === '#' + section) target.hash = '';
+    return target;
+}
+
 /** Resolve the current layout before mounting a page, avoiding a chat flash on phones. */
 export function initialWorkspaceLocation(href: string, width: number): URL {
     const location = new URL(href);
@@ -36,12 +48,12 @@ export function initialWorkspaceLocation(href: string, width: number): URL {
     if (width <= 760 && location.pathname === '/chat') {
         const content = location.searchParams.get('content');
         const management = content ? managementContentPath(content, location.origin) : null;
-        if (management) return new URL(management.path, location.origin);
+        if (management) return mobileSettingsDestination(new URL(management.path, location.origin), width);
         if (!location.search) location.pathname = '/conversations';
     } else if (width > 760 && managementContentPath(location.href, location.origin)) {
         const content = location.pathname + location.search + location.hash;
         location.pathname = '/chat'; location.search = ''; location.hash = '';
         location.searchParams.set('content', content);
     }
-    return location;
+    return mobileSettingsDestination(location, width);
 }

@@ -88,11 +88,10 @@ struct IOSAgentRoomsView: View {
                 }
 
                 if !agents.isEmpty || !roles.isEmpty {
-                    AppleExpertDirectorySearchBar(
-                        query: $searchQuery,
-                        placeholder: NSLocalizedString("experts.search.placeholder", value: "Search experts or role templates", comment: "Search experts placeholder"),
-                        clearLabel: String(localized: "chat.history.search.clear"),
-                        searchIdentifier: "experts.search", clearIdentifier: "experts.search.clear"
+                    IOSHubSearchField(
+                        searchText: $searchQuery,
+                        prompt: String(localized: "experts.search.placeholder"),
+                        identifier: "experts.search"
                     )
                 }
 
@@ -844,7 +843,6 @@ struct IOSAgentRoomTimeline: View {
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier((row.message.role == .user ? "room.expert.user." : "room.expert.reply.") + row.projected.messageID)
-                    .environment(\.iosExpertReplyAvailableWidth, max(24, min(720, timelineWidth) - timelineInset * 2 - identityWidth - identityGap))
                     .environment(\.iosCompactExpertReply, compactExpertLayout)
                 }
             }

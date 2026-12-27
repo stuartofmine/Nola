@@ -240,11 +240,13 @@ export async function apiResponse(path: string, options: RequestInit = {}): Prom
         const response = await (relay
             ? relayApiResponse(path, { ...options, headers })
             : fetch(path, { ...options, headers, credentials: 'same-origin' }));
-        if (scope && !handoff && response.status === 409 && !options.signal?.aborted
-            && (headers.get('X-Nola-Handoff-Key') ?? undefined) === scope.key) {
+        if (scope && !handoff && response.status === 409 && !options.signal?.aborted) {
             const body = await response.clone().json().catch(() => null);
             const code = apiErrorFromPayload(409, body).code;
-            if (scope === handoffScope && transport === relayTransportRevision()
+            // A new grant can arrive while decoding an older conflict, even
+            // when the conversation and the transport have not changed.
+            if (scope === handoffScope && transport === relayTransportRevision() && !options.signal?.aborted
+                && (headers.get('X-Nola-Handoff-Key') ?? undefined) === scope.key
                 && (code === 'conversation_locked' || code === 'handoff_expired')) scope.conflict(code === 'handoff_expired');
         }
         if (current() && (options.method ?? 'GET').toUpperCase() === 'GET'

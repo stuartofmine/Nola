@@ -857,7 +857,7 @@
 "chat.model.cloud" = "云端模型";
 "chat.model.unconfigured" = "未配置模型";
 "chat.context.prompt.picker" = "当前模板";
-"chat.context.sheet.subtitle" = "查看上下文占用、整理 session memory，并维护跨对话生效的长期记忆与用户偏好。";
+"chat.context.sheet.subtitle" = "查看上下文用量，管理会话记忆、长期记忆和偏好。";
 "chat.context.sources.disabled" = "已停用";
 "chat.context.title" = "上下文";
 "chat.empty.greeting" = "我们从哪里开始？";
@@ -954,7 +954,7 @@
 /* Added for direct Swift localization references */
 "autogen.NotificationService.scheduled" = "已计划";
 "chars" = "字符";
-"chat.bubble.archived_to_session" = "已折叠到 session memory";
+"chat.bubble.archived_to_session" = "已归入会话记忆";
 "chat.host_tool.args" = "参数";
 "chat.host_tool.loading_screenshot" = "加载截图…";
 "chat.host_tool.open_screenshot" = "打开截图";
@@ -1250,9 +1250,9 @@
 "onboarding.guide.step_format" = "第 %1$d 步，共 %2$d 步";
 "onboarding.guide.runtime.eyebrow" = "接入模型";
 "onboarding.guide.runtime.title" = "先配置模型，再开始对话";
-"onboarding.guide.runtime.body" = "完成引导后，前往“设置 → 模型”添加模型连接或下载本地模型，再选择对话使用的模型。";
+"onboarding.guide.runtime.body" = "完成引导后，前往“连接”添加模型连接或下载本地模型，再选择对话使用的模型。";
 "onboarding.guide.runtime.auto" = "模型连接";
-"onboarding.guide.runtime.auto_detail" = "在“设置 → 模型”添加连接，再启用并选择一个模型。";
+"onboarding.guide.runtime.auto_detail" = "在“连接”添加连接，再启用并选择一个模型。";
 "onboarding.guide.runtime.device" = "本地模型";
 "onboarding.guide.runtime.device_detail" = "在模型页下载兼容模型。完成下载前无法使用本地推理。";
 "onboarding.guide.runtime.host" = "连接宿主机";
@@ -1273,7 +1273,7 @@
 "onboarding.guide.source.iphone_detail" = "同步可用时使用健康摘要和设备上下文";
 "onboarding.guide.ready.eyebrow" = "准备完成真实任务";
 "onboarding.guide.ready.title" = "从结果开始，而不是寻找功能";
-"onboarding.guide.ready.body" = "先在“设置 → 模型”完成连接并选择模型，再发送第一条消息。来源与工具按各自的访问策略使用。";
+"onboarding.guide.ready.body" = "先在“连接”完成连接并选择模型，再发送第一条消息。来源与工具按各自的访问策略使用。";
 "onboarding.guide.task.day" = "规划今天";
 "onboarding.guide.task.day_detail" = "把日程与未完成事项整理成可执行计划";
 "onboarding.guide.task.document" = "处理一份文档";
@@ -2122,6 +2122,18 @@
 "model.setup.discovery_manual" = "仍可手动填写模型 ID 并保存。";
 
 "model.setup.api_key" = "API 密钥";
+"model.setup.show_key" = "显示 API 密钥";
+"model.setup.hide_key" = "隐藏 API 密钥";
+"model.connections.add" = "添加模型提供方";
+"model.connections.edit" = "编辑连接";
+"model.connections.delete" = "删除连接";
+"model.connections.delete_hint" = "此连接及其所有模型将从本机移除。已有会话会保留。";
+"model.connections.scope" = "此处的更改会应用到这条连接下的所有模型。";
+"model.connections.keep_key" = "留空会保留已保存的密钥。";
+"model.connections.remove_key" = "移除已保存的密钥";
+"model.setup.replace_secret" = "地址已更改，请为新地址输入密钥，或移除原密钥。";
+"model.connections.changed" = "连接已变更，请重新打开后再试。";
+"model.connections.read_failed" = "无法读取已保存的连接。";
 
 /* Information navigation */
 "information.knowledge" = "知识点";
@@ -2195,8 +2207,6 @@
 "settings.navigation.appearance.detail" = "主题与系统动态效果";
 "settings.navigation.notifications" = "通知";
 "settings.navigation.notifications.detail" = "提醒与需要回应的事项";
-"settings.navigation.providers" = "模型与连接";
-"settings.navigation.providers.detail" = "添加模型，或连接电脑上的 Nola";
 "settings.navigation.agent" = "Agent 与连接";
 "settings.navigation.agent.detail" = "管理 Skills 与 MCP";
 "settings.navigation.memory" = "数据与记忆";
@@ -2231,6 +2241,11 @@
 "model.parameters.reasoning_tier.balanced" = "中等";
 "model.parameters.reasoning_tier.detailed" = "复杂";
 
+"navigation.directoryComputerHint" = "只切换本次查看的会话列表，默认电脑和模型保持不变。";
+"navigation.directoryPairFirst" = "先配对，再接管电脑会话";
+"navigation.connections" = "连接";
+"navigation.workspace" = "工作台";
+"navigation.providers" = "模型提供方";
 "navigation.library" = "资料";
 "chat.history.draft" = "草稿";
 
@@ -2292,6 +2307,7 @@
 
 "model.web_host.invalid_setup" = "请从电脑上的 Nola 复制配对链接或连接配置，再粘贴到这里。";
 
+"model.web_host.paste_short" = "粘贴";
 "model.web_host.paste_setup" = "粘贴链接或配置";
 "model.web_host.setup_payload" = "配对链接或连接配置";
 
@@ -2309,7 +2325,7 @@
 
 // Mobile settings groups
 "settings.group.preferences" = "偏好";
-"settings.group.connections" = "连接与能力";
+"settings.group.connections" = "Bot 与能力";
 "settings.group.security" = "安全";
 
 // Compact bibliography and live process headings.
@@ -2404,9 +2420,9 @@
 "model.web_host.forget_pairing" = "忘记这台电脑";
 "model.web_host.forget_pairing.footer" = "移除这台电脑的配对信息和访问令牌。再次连接时需要重新配对。";
 "chat.context.mcp.empty" = "当前还没有可用的 MCP 服务器。";
-"chat.context.mcp.local.footer" = "可在「资料库 > 能力库」中配置、启用或管理本机 MCP 服务器。";
+"chat.context.mcp.local.footer" = "在「%1$@ → %2$@」中管理本机的 MCP 服务器。";
 
-"onboarding.first_chat.body" = "先选择一个模型，开始第一次对话。也可以稍后在设置中配置。";
+"onboarding.first_chat.body" = "选择一种开始方式，之后可在「%@」里更改。";
 "onboarding.first_chat.choose_model" = "选择模型";
 "chat.context.documents.read_error" = "无法读取已保存的文档。请关闭并重新打开此面板以重试。";
 "chat.context.documents.conflict" = "文档已在其他位置更改。请重新打开此面板，载入最新列表后再编辑。";
@@ -2447,11 +2463,11 @@
 "model.execution.output_standard" = "标准上限";
 "model.setup.preset.custom" = "手动填写";
 "model.setup.presets" = "服务商预设";
-"onboarding.capability.cloud.detail" = "连接 OpenAI、Anthropic、DeepSeek、OpenRouter 或自定义服务地址。";
+"onboarding.capability.cloud.detail" = "登录 ChatGPT，或用 API 密钥连接模型服务。";
 "onboarding.capability.cloud.title" = "云端 API 服务";
-"onboarding.capability.host.detail" = "与 Mac 配对后，即可使用项目工具和技能，也可让 Mac 执行长任务。";
+"onboarding.capability.host.detail" = "接着处理电脑上的会话。任务仍在电脑上运行。";
 "onboarding.capability.host.title" = "Mac 上的 Nola Server";
-"onboarding.capability.local.detail" = "模型下载后即可在此设备上离线运行。";
+"onboarding.capability.local.detail" = "下载模型后，在这台设备上离线使用。";
 "onboarding.capability.local.title" = "本机私密模型";
 "settings.about.version" = "应用版本";
 "settings.diagnostics.logs" = "诊断日志";
@@ -2694,6 +2710,7 @@
 "chat.host_workspace.loading" = "正在加载目录…";
 "chat.host_workspace.empty_dirs" = "暂无可共享目录，请在主机端配置共享根目录。";
 "model.host.manager.title" = "我的电脑";
+"model.host.back_paired" = "返回已配对的电脑";
 "model.host.add_host" = "添加电脑";
 "model.host.lan.discover" = "查找同一网络上的电脑";
 "model.host.lan.scanning" = "正在查找电脑…";
@@ -2778,6 +2795,7 @@
 "reply.attribution.expert" = "专家";
 "reply.attribution.external_agent" = "外部代理";
 "reply.attribution.via_backend" = "经由 %@";
+"model.chatgpt.account" = "ChatGPT 账号";
 "model.chatgpt.title" = "使用 ChatGPT 账号登录";
 "model.chatgpt.subtitle" = "导入你的 ChatGPT 账号，无需填写 API Key 即可直接使用 GPT 模型。";
 "model.chatgpt.sign_in_button" = "登录 ChatGPT 账号";
@@ -3226,14 +3244,14 @@
 "hub.openMemory" = "打开长期记忆";
 "hub.sourcesAndConnections" = "数据源与连接";
 "hub.connectedCount" = "%d 个已连接";
-"hub.pairHostTitle" = "配对宿主机";
-"hub.pairHostSubtitle" = "连接已开启远程访问的 Nola 主机，使用其工作区";
+"hub.pairHostTitle" = "连接电脑";
+"hub.pairHostSubtitle" = "继续电脑上的会话，使用电脑里的项目。";
 "hub.hostConnected" = "已连接";
 "hub.hostOffline" = "未连通";
 "hub.statusSynced" = "同步正常";
 "hub.statusNeedsAuth" = "需重新授权";
 "hub.statusDisabled" = "已停用";
-"hub.noDataSourcesHint" = "添加首个数据源以丰富 Nola 的上下文";
+"hub.hostPaired" = "已配对";
 "hub.recentHighlights" = "近期沉淀";
 "hub.viewAll" = "全部";
 "hub.tagMemory" = "记忆";
@@ -3281,7 +3299,7 @@
 "verify.host" = "主机";
 "verify.empty" = "在这里生成配对码，到另一台电脑上输入，即可让它接收主机派发的任务。";
 "verify.mine" = "本会话的协作任务";
-"verify.active" = "进行中的验收 %1$d";
+"verify.active" = "进行中的协作 %1$d";
 "verify.coding" = "准备中";
 "verify.verifying" = "验收中";
 "verify.fixing" = "修复中";

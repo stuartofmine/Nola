@@ -19,6 +19,7 @@ struct IOSContextUsageEvidence {
     var measuredRequestID: String? = nil
     var cacheDiagnosticRequestID: String? = nil
     var cacheDiagnosticAttemptID: String? = nil
+    var breakdown: IOSConversationProjectionV1.ContextBreakdown? = nil
 
     static func committed(_ usage: IOSConversationProjectionV1.ContextUsage) -> Self? {
         guard let usedTokens = Int(exactly: usage.usedTokens),
@@ -35,6 +36,7 @@ struct IOSContextUsageEvidence {
             hasCommittedTokenTotals: limitTokens > 0, isEstimated: usage.estimated,
             measuredRequestID: usage.measurement?.request_id,
             cacheDiagnosticRequestID: usage.promptCacheMeasurement?.request_id,
-            cacheDiagnosticAttemptID: usage.promptCacheMeasurement?.attempt_id)
+            cacheDiagnosticAttemptID: usage.promptCacheMeasurement?.attempt_id,
+            breakdown: usage.breakdown)
     }
 }

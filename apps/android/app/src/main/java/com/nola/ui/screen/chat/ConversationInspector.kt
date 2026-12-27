@@ -453,13 +453,13 @@ private fun FocusAndDelegationOverview(
     val taskIds = remember(tasks) { tasks.mapTo(mutableSetOf()) { it.id } }
 
     val focusEyebrow = stringResource(when {
+        activeSubagent?.isDeviceTask == true -> R.string.verify_title
         activeSubagent != null -> R.string.inspector_focus_subagent
         activeTodo != null -> R.string.inspector_focus_plan_step
         else -> R.string.inspector_focus_main_session
     })
     val focusTitle = when {
-        activeSubagent != null -> numberedVerifyCheck(activeSubagent.verifyCheckNumber)
-            ?: activeSubagent.displayTitle ?: stringResource(R.string.canonical_running)
+        activeSubagent != null -> activeSubagent.taskHeading() ?: stringResource(R.string.canonical_running)
         activeTodo != null -> activeTodo.text
         isMainRunning -> mainSessionTitle
         else -> stringResource(R.string.inspector_no_plan)
@@ -474,6 +474,7 @@ private fun FocusAndDelegationOverview(
             NolaBadge(progressStatusText(focusStatus), tint = progressStatusTint(focusStatus))
         }
         Text(focusTitle, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+        if (activeSubagent != null) TaskAssignmentInfo(activeSubagent)
         if (activeSubagent?.awaitingCoordinatorReply == true) {
             WorkerCoordinatorNotice()
         } else {
@@ -519,9 +520,9 @@ private fun FocusAndDelegationOverview(
             tasks.forEach { task ->
                 val hasParentInList = task.lineage.parentTaskId?.let { it in taskIds && it != task.id } == true
                 val isFocused = activeSubagent?.id == task.id
-                val primaryLabel = numberedVerifyCheck(task.verifyCheckNumber)
-                    ?: task.displayTitle ?: stringResource(R.string.canonical_running)
-                val secondaryLabel = task.currentStep?.takeIf { it.isNotBlank() && it != primaryLabel } ?: stringResource(R.string.inspector_delegated_from_main)
+                val primaryLabel = task.taskHeading() ?: stringResource(R.string.canonical_running)
+                val secondaryLabel = task.currentStep?.takeIf { it.isNotBlank() && it != primaryLabel }
+                    ?: if (!task.isDeviceTask) stringResource(R.string.inspector_delegated_from_main) else null
                 Row(Modifier.fillMaxWidth().padding(start = if (hasParentInList) 16.dp else 0.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.width(12.dp).height(1.5.dp).background(MaterialTheme.colorScheme.outlineVariant))
                     Row(
@@ -534,13 +535,14 @@ private fun FocusAndDelegationOverview(
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(primaryLabel, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                            TaskAssignmentInfo(task)
                             if (task.awaitingCoordinatorReply) {
                                 Text(
                                     stringResource(R.string.verify_waiting_for_coordinator),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
-                            } else {
+                            } else if (secondaryLabel != null) {
                                 Text(secondaryLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                             }
                             formatTaskExecutionTarget(task.executionBackend, task.resolvedModel)?.let { TaskExecutionTargetPill(it) }

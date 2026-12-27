@@ -25,6 +25,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -111,9 +113,14 @@ internal fun InformationOverview(
     onOpenHost: (() -> Unit)? = null,
     onOpenConversation: ((String) -> Unit)? = null,
     viewModel: InformationOverviewViewModel = hiltViewModel(),
+    onShowActivity: (() -> Unit)? = null,
+    pendingActivityCount: Int = 0,
 ) {
     val overview by viewModel.state.collectAsStateWithLifecycle()
+    val pairing by viewModel.computerPairing.collectAsStateWithLifecycle(initialValue = null)
     val gutter = nolaPageGutter()
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val normalizedQuery = searchQuery.trim()
     val isSearching = normalizedQuery.isNotEmpty()
@@ -149,7 +156,10 @@ internal fun InformationOverview(
             .testTag("information.overview"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        NolaRootPageTitle(
+        if (onShowActivity != null) com.nola.ui.screen.activity.WorkbenchHeader(
+            library = true, switchSection = onShowActivity, refresh = viewModel::refresh, refreshEnabled = true,
+            onOpenPlans = { onOpen(2) }, pending = pendingActivityCount,
+        ) else NolaRootPageTitle(
             stringResource(R.string.tab_information),
             Modifier.widthIn(max = 720.dp).padding(horizontal = gutter),
         )
@@ -163,7 +173,7 @@ internal fun InformationOverview(
                     value = searchQuery,
                     placeholder = stringResource(R.string.information_search_placeholder),
                     onValueChange = { searchQuery = it },
-                    onSearch = {},
+                    onSearch = { focus.clearFocus(); keyboard?.hide() },
                     onClear = { searchQuery = "" },
                     modifier = Modifier.testTag("information.search"),
                 )
@@ -263,11 +273,8 @@ internal fun InformationOverview(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            Text(
-                                text = stringResource(
-                                    R.string.information_connected_count,
-                                    overview.connectedSourceCount + if (overview.pairedHost != null) 1 else 0,
-                                ),
+                            if (overview.connectedSourceCount > 0) Text(
+                                text = stringResource(R.string.information_connected_count, overview.connectedSourceCount),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -282,50 +289,41 @@ internal fun InformationOverview(
                         HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp)
 
                         // Paired Host Row
-                        val host = overview.pairedHost
+                        val host = pairing?.displayName
                         val hostStatusLabel = when {
+                            pairing == null -> ""
                             host == null -> stringResource(R.string.information_host_connect_hint)
-                            !host.lastTransportTag.isNullOrBlank() -> host.lastTransportTag
-                            else -> stringResource(R.string.information_host_connected)
+                            pairing?.defaultForNewChats == true -> stringResource(R.string.host_roster_active_badge)
+                            else -> stringResource(R.string.information_host_paired)
                         }
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 46.dp)
+                                .heightIn(min = 48.dp).testTag("information.host")
                                 .clickable(role = Role.Button) { onOpenHost?.invoke() ?: onOpen(0) }
                                 .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Box(
-                                Modifier
-                                    .size(7.dp)
-                                    .background(
-                                        if (host != null) NolaColors.success else NolaColors.inkMuted.copy(alpha = 0.45f),
-                                        CircleShape,
-                                    ),
-                            )
                             Icon(
                                 painterResource(R.drawable.nola_host),
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Text(
-                                text = host?.displayName?.takeIf { it.isNotBlank() }
-                                    ?: stringResource(R.string.information_host_unpaired),
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
-                                color = if (host != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = hostStatusLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = host ?: stringResource(if (pairing == null) R.string.models_web_host else R.string.information_host_unpaired),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (hostStatusLabel.isNotEmpty()) Text(
+                                    text = hostStatusLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = null,

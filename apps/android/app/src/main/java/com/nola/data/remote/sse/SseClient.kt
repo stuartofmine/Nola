@@ -75,6 +75,7 @@ sealed class SseEvent {
     data class V2TaskEvent(val conversationId: String, val seq: Long = 0L, val kind: String = "", val payload: JsonObject = JsonObject(emptyMap())) : V2()
     data class V2TurnCompleted(
         val sessionId: String, val finalText: String, val cancelled: Boolean = false, val status: String? = null,
+        val replyProgress: com.nola.domain.model.ReplyProgress? = null,
     ) : V2()
     data class Error(val message: String, val code: String? = null) : SseEvent()
 }
@@ -288,7 +289,8 @@ private fun decodeV2AgentEvent(e: JsonObject): SseEvent? {
         "turn_completed" -> {
             val status = e.coreTurnStatus()
             SseEvent.V2TurnCompleted(e.str("session_id").orEmpty(), e.str("final_text").orEmpty(),
-                cancelled = status == "cancelled", status = status)
+                cancelled = status == "cancelled", status = status,
+                replyProgress = if (status == "completed") com.nola.domain.model.ReplyProgress.decode(e["reply_progress"]) else null)
         }
         else -> null
     }

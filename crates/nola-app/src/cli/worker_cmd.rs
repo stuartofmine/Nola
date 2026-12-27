@@ -12,13 +12,17 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use crate::verify_runtime::delegation::Profile as BotProfile;
 
 use base64::Engine as _;
 use nola_engine::clean_subprocess_env;
 use reqwest::blocking::Client;
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 mod identity;
+mod messages;
+pub(super) use messages::print_help;
 mod questions;
 mod relay_worker;
 mod runner;
@@ -37,6 +41,8 @@ const JOB_RENEW_INTERVAL_MS: u64 = 3_000;
 #[derive(Clone)]
 struct WorkerCliConfig {
     tasks: String,
+    shared_bots: Vec<BotProfile>,
+    bot_database: Option<PathBuf>,
     health: Option<PathBuf>,
     pin: Option<identity::Pin>,
     model_source: String,
@@ -64,9 +70,9 @@ fn default_os_name() -> &'static str {
     }
 }
 
-pub(super) fn delegated_requirement() -> &'static str {
+fn delegated_requirement(locale: crate::tui::i18n::TuiLocale) -> &'static str {
     use crate::tui::i18n::TuiLocale;
-    match TuiLocale::detect() {
+    match locale {
         TuiLocale::En => "A trusted single-job runner uses the host API key. Direct TLS only. Use --trust from pairing. For relay, choose --model-source host or worker.",
         TuiLocale::ZhHans => "受信任的单任务执行进程使用主机的 API 密钥。仅支持 TLS 直连，需使用配对时生成的 --trust。中继连接请选择 --model-source host 或 worker。",
         TuiLocale::ZhHant => "受信任的單一任務執行程序使用主機的 API 金鑰。僅支援 TLS 直連，請使用配對時產生的 --trust。中繼連線請選擇 --model-source host 或 worker。",
@@ -79,13 +85,84 @@ pub(super) fn delegated_requirement() -> &'static str {
     }
 }
 
-fn parse_worker_args(args: &[String]) -> Result<WorkerCliConfig, String> {
+fn shared_bots_at(ids: &[String], path: &Path) -> Result<Vec<BotProfile>, String> {
+    use crate::verify_runtime::delegation::SharedBotError;
+    crate::verify_runtime::delegation::shared_bots_at(ids, path).map_err(|error| match error {
+        SharedBotError::Selection => messages::selection(),
+        SharedBotError::Store => messages::store(),
+        SharedBotError::Unavailable => messages::unavailable(),
+        SharedBotError::TooLarge => messages::too_large(),
+    }.to_owned())
+}
+
+enum BotStore {
+    Inspect,
+    Local,
+}
+
+fn selected_bots(
+    ids: &[String], source: &str, tasks: &str, store: BotStore,
+) -> Result<(Option<PathBuf>, Vec<BotProfile>), String> {
+    if ids.is_empty() {
+        return Ok((None, Vec::new()));
+    }
+    if source != "worker" || !matches!(tasks, "models" | "all") {
+        return Err(messages::sharing_mode().into());
+    }
+    let database = match store {
+        BotStore::Inspect => return Ok((None, Vec::new())),
+        BotStore::Local => std::path::absolute(crate::config::default_db_path())
+            .map_err(|_| messages::store())?,
+    };
+    let profiles = shared_bots_at(ids, &database)?;
+    Ok((Some(database), profiles))
+}
+
+// The heartbeat loop owns the cache. Busy-slot notifications do not cause
+// extra database reads. Never publish a changed profile without a restart.
+struct BotPublication {
+    checked: Instant,
+    current: Vec<BotProfile>,
+}
+
+impl BotPublication {
+    fn new(cfg: &WorkerCliConfig) -> Self {
+        let current = Self::verified(cfg);
+        if current.len() < cfg.shared_bots.len() {
+            eprintln!("{}", messages::changed());
+        }
+        Self { checked: Instant::now(), current }
+    }
+
+    fn verified(cfg: &WorkerCliConfig) -> Vec<BotProfile> {
+        let Some(path) = cfg.bot_database.as_deref().filter(|_| !cfg.shared_bots.is_empty()) else {
+            return Vec::new();
+        };
+        crate::verify_runtime::delegation::current_publications(path, &cfg.shared_bots)
+            .unwrap_or_default()
+    }
+
+    fn profiles(&mut self, cfg: &WorkerCliConfig) -> &[BotProfile] {
+        if self.checked.elapsed() >= Duration::from_millis(HEARTBEAT_INTERVAL_MS) {
+            let current = Self::verified(cfg);
+            if current != self.current && current.len() < cfg.shared_bots.len() {
+                eprintln!("{}", messages::changed());
+            }
+            self.current = current;
+            self.checked = Instant::now();
+        }
+        &self.current
+    }
+}
+
+fn parse_worker_args(args: &[String], store: BotStore) -> Result<WorkerCliConfig, String> {
     let mut tasks = if cfg!(windows) { "models" } else { "all" }.to_string();
     let mut cert = None;
     let mut host = std::env::var("NOLA_WORKER_HOST").unwrap_or_default();
     let mut token = std::env::var("NOLA_WORKER_TOKEN").unwrap_or_default();
     let mut os = default_os_name().to_string();
     let mut caps: Vec<String> = Vec::new();
+    let mut bot_ids = Vec::new();
     let mut slots: usize = 1;
     let mut work_dir = std::env::temp_dir().join("nola-worker");
     let mut once = false;
@@ -108,6 +185,13 @@ fn parse_worker_args(args: &[String]) -> Result<WorkerCliConfig, String> {
         match arg {
             "--model-source" => model_source = next_val(&mut i)?,
             "--tasks" => tasks = next_val(&mut i)?,
+            "--share-bot" => {
+                let id = next_val(&mut i).map_err(|_| messages::selection())?;
+                if id.is_empty() || id.starts_with("--") {
+                    return Err(messages::selection().into());
+                }
+                bot_ids.push(id);
+            }
             "--config" => config_path = Some(PathBuf::from(next_val(&mut i)?)),
             other if other.starts_with("--model-source=") => {
                 model_source = other["--model-source=".len()..].into()
@@ -145,33 +229,33 @@ fn parse_worker_args(args: &[String]) -> Result<WorkerCliConfig, String> {
             other if other.starts_with("--work-dir=") => {
                 work_dir = PathBuf::from(&other["--work-dir=".len()..])
             }
-            other => return Err(format!("unknown worker flag '{other}'")),
+            _ => return Err(messages::options().into()),
         }
         i += 1;
     }
 
+    let (bot_database, shared_bots) = selected_bots(&bot_ids, &model_source, &tasks, store)?;
     if model_source == "delegated" && (relay_stdin || cert.is_none()) {
-        return Err(format!("--model-source delegated: {}", delegated_requirement()));
+        return Err(format!("--model-source delegated: {}", delegated_requirement(crate::tui::i18n::TuiLocale::detect())));
     }
     let relay_uri = if relay_stdin {
-        let mut buf = String::new();
+        let mut buf = zeroize::Zeroizing::new(String::new());
         std::io::stdin()
             .take(8193)
             .read_to_string(&mut buf)
-            .map_err(|e| format!("failed to read relay pairing from stdin: {e}"))?;
-        let trimmed = buf.trim().to_string();
-        if trimmed.is_empty() {
-            return Err("--relay-stdin received empty input".into());
+            .map_err(|_| messages::pairing())?;
+        let trimmed = buf.trim();
+        if buf.len() > 8192 || trimmed.is_empty() {
+            return Err(messages::pairing().into());
         }
         let uri = if trimmed.starts_with('{') {
-            let v: Value = serde_json::from_str(&trimmed)
-                .map_err(|e| format!("invalid relay stdin json: {e}"))?;
+            let v: Value = serde_json::from_str(trimmed).map_err(|_| messages::pairing())?;
             v["pairing_url"]
                 .as_str()
-                .ok_or("relay stdin json missing pairing_url")?
+                .ok_or_else(messages::pairing)?
                 .to_string()
         } else {
-            trimmed
+            trimmed.to_owned()
         };
         Some(uri)
     } else {
@@ -214,6 +298,8 @@ fn parse_worker_args(args: &[String]) -> Result<WorkerCliConfig, String> {
     let pin = cert.map(|der| identity::pin(&mut host, der)).transpose()?;
     Ok(WorkerCliConfig {
         tasks,
+        shared_bots,
+        bot_database,
         health: None,
         pin,
         model_source,
@@ -271,7 +357,7 @@ pub(crate) fn handle_worker_cmd(args: &[String]) -> Result<u8, String> {
         paired=code::interactive(args)?;
         &paired[..]
     }else{args};
-    let cfg = parse_worker_args(args)?;
+    let cfg = parse_worker_args(args, BotStore::Local)?;
     if cfg.relay_uri.is_some() {
         return run_relay_supervisor(cfg, Arc::new(AtomicBool::new(false)));
     }
@@ -300,38 +386,18 @@ fn run_supervisor(mut cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) -> Resul
                 .map_err(|e| e.to_string())?;
         }
     }
-    send_heartbeat(&client, &cfg, 0)?;
-
-    // Keep node heartbeat alive during long builds so the node never appears
-    // falsely offline after DEFAULT_NODE_TTL_MS (45s) and always reports live busy_slots.
-    let hb_stop = Arc::clone(&stop_flag);
-    let hb_active = Arc::clone(&active_slots);
+    if stop_flag.load(Ordering::Acquire) { return Ok(0); }
+    let mut hello = send_heartbeat(&client, &cfg, 0, &[])?;
+    let publication = BotPublication::new(&cfg);
+    if !publication.current.is_empty() && !stop_flag.load(Ordering::Acquire) {
+        hello = send_heartbeat(&client, &cfg, 0, &publication.current)?;
+        eprintln!("{}", messages::sharing());
+    }
     let hb_client = client.clone();
-    let hb_cfg = cfg.clone();
-    let hb_handle = std::thread::spawn(move || {
-        let mut last = Instant::now();
-        let mut reported = 0;
-        while !hb_stop.load(Ordering::Acquire) {
-            std::thread::park_timeout(Duration::from_millis(250));
-            if hb_stop.load(Ordering::Acquire) { break; }
-            let busy = hb_active.lock().unwrap_or_else(|e| e.into_inner()).len();
-            let interval = if busy != reported { 1_000 } else { HEARTBEAT_INTERVAL_MS };
-            if last.elapsed() < Duration::from_millis(interval) { continue; }
-            // Never hold the slot registry while waiting for the network.
-            if let Ok(reply) = send_heartbeat(&hb_client, &hb_cfg, busy) {
-                reported = busy;
-                if let Some(ids) = reply["cancel_job_ids"].as_array().filter(|ids| !ids.is_empty()) {
-                    let slots = hb_active.lock().unwrap_or_else(|e| e.into_inner());
-                    for job in slots.values() {
-                        if ids.iter().any(|id| id.as_str() == Some(&job.id)) {
-                            job.cancelled.store(true, Ordering::Release);
-                        }
-                    }
-                }
-            }
-            last = Instant::now();
-        }
-    });
+    let hb_handle = spawn_heartbeats(
+        &cfg, &stop_flag, &active_slots, hello, publication,
+        move |cfg, busy, bots| send_heartbeat(&hb_client, cfg, busy, bots),
+    );
 
     let result = if cfg.once || cfg.slots <= 1 {
         run_slot_loop(&client, &cfg, 0, &active_slots, &stop_flag)
@@ -370,7 +436,14 @@ fn run_supervisor(mut cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) -> Resul
 
     stop_flag.store(true, Ordering::Release);
     hb_handle.thread().unpark();
-    let _ = hb_handle.join();
+    if let Ok(Some(id)) = hb_handle.join() {
+        // Best effort. A disconnected worker still expires via the usual TTL.
+        let _ = client.post(format!("{}/api/workers/heartbeat", cfg.host))
+            .timeout(Duration::from_secs(2))
+            .bearer_auth(&cfg.token)
+            .json(&json!({"withdraw_heartbeat":id, "reported_os":cfg.os}))
+            .send();
+    }
     result.map(|()| 0)
 }
 
@@ -412,6 +485,7 @@ fn send_heartbeat(
     client: &Client,
     cfg: &WorkerCliConfig,
     busy_slots: usize,
+    bots: &[BotProfile],
 ) -> Result<Value, String> {
     let url = format!("{}/api/workers/heartbeat", cfg.host);
     let resp = client
@@ -420,6 +494,8 @@ fn send_heartbeat(
         .bearer_auth(&cfg.token)
         .json(&json!({
             "capabilities": cfg.caps,
+            "assignment_protocol": 1,
+            "shared_bots":bots,
             "task_scope": cfg.tasks,
             "command_sandbox": if cfg!(windows) && cfg.tasks!="models" {Some("srt-win-v1")}else{None},
             "model_source": cfg.model_source,
@@ -428,22 +504,75 @@ fn send_heartbeat(
             "lockfile_hashes": [],
         }))
         .send()
-        .map_err(|e| format!("heartbeat request failed: {e}"))?;
+        .map_err(|_| messages::request())?;
     let status = resp.status();
     let val: Value = resp.json().unwrap_or_else(|_| json!({}));
     if !status.is_success() {
-        return Err(format!("heartbeat rejected ({status}): {val}"));
+        return Err(format!("{} (HTTP {})", messages::request(), status.as_u16()));
     }
     if val["node"]["os"] != cfg.os {
         return Err("Worker token is registered for a different operating system".into());
     }
-    if let Some(path) = &cfg.health {
-        let _ = nola_store::atomic_write_restricted(
-            path,
-            &serde_json::to_vec(&json!({"at":nola_types::now_ms(),"busy":busy_slots})).unwrap(),
-        );
+    if !cfg.shared_bots.is_empty() && val["assignment_protocol"] != 1 {
+        return Err(messages::unsupported().into());
     }
     Ok(val)
+}
+
+/// Direct and relay workers share one publication, cancellation and readiness
+/// lifecycle. Only the final accepted registration makes the service ready.
+fn spawn_heartbeats(
+    cfg: &WorkerCliConfig,
+    stop: &Arc<AtomicBool>,
+    slots: &Arc<ActiveSlots>,
+    hello: Value,
+    mut publication: BotPublication,
+    send: impl Fn(&WorkerCliConfig, usize, &[BotProfile]) -> Result<Value, String> + Send + 'static,
+) -> std::thread::JoinHandle<Option<String>> {
+    let cfg = cfg.clone();
+    let stop = Arc::clone(stop);
+    let slots = Arc::clone(slots);
+    std::thread::spawn(move || {
+        let ready = |busy| {
+            if let Some(path) = &cfg.health {
+                let health = json!({"at":nola_types::now_ms(),"busy":busy});
+                let _ = nola_store::atomic_write_restricted(path, health.to_string().as_bytes());
+            }
+        };
+        let heartbeat = |reply: &Value| reply["heartbeat_id"].as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 128).map(str::to_owned);
+        let mut latest = heartbeat(&hello);
+        let mut last = Instant::now();
+        let mut reported = 0;
+        if !stop.load(Ordering::Acquire) { ready(0); }
+        while !stop.load(Ordering::Acquire) {
+            std::thread::park_timeout(Duration::from_millis(250));
+            if stop.load(Ordering::Acquire) { break; }
+            let busy = slots.lock().unwrap_or_else(|e| e.into_inner()).len();
+            let interval = if busy != reported { 1_000 } else { HEARTBEAT_INTERVAL_MS };
+            if last.elapsed() < Duration::from_millis(interval) { continue; }
+            // Never hold the slot registry during database or network I/O.
+            let bots = publication.profiles(&cfg);
+            if stop.load(Ordering::Acquire) { break; }
+            if let Ok(reply) = send(&cfg, busy, bots) {
+                latest = heartbeat(&reply);
+                reported = busy;
+                ready(busy);
+                if let Some(ids) = reply["cancel_job_ids"].as_array().filter(|ids| !ids.is_empty()) {
+                    let active = slots.lock().unwrap_or_else(|e| e.into_inner());
+                    for job in active.values() {
+                        if ids.iter().any(|id| id.as_str() == Some(&job.id)) {
+                            job.cancelled.store(true, Ordering::Release);
+                        }
+                    }
+                }
+            }
+            last = Instant::now();
+        }
+        // Single-shot workers also serve as discovery probes. Preserve their
+        // v2 advertisement until TTL and never send a stop to an older host.
+        if cfg.once { None } else { latest }
+    })
 }
 
 fn pull_job(
@@ -459,17 +588,18 @@ fn pull_job(
             "slot_id": slot_id,
             "lease_protocol": 2,
             "question_protocol": 1,
+            "assignment_protocol": 1,
             "runner_protocol": if cfg.model_source=="delegated"{3}else if cfg.pin.is_some(){2}else{1},
             "model_source": cfg.model_source,
             "task_scope":cfg.tasks,
             "lockfile_hashes": [],
         }))
         .send()
-        .map_err(|e| format!("pull request failed: {e}"))?;
+        .map_err(|_| messages::request())?;
     let status = resp.status();
     let val: Value = resp.json().unwrap_or_else(|_| json!({}));
     if !status.is_success() {
-        return Err(format!("pull rejected ({status}): {val}"));
+        return Err(format!("{} (HTTP {})", messages::request(), status.as_u16()));
     }
     Ok(val.get("job").filter(|j| !j.is_null()).cloned())
 }
@@ -586,6 +716,23 @@ fn run_git_local(dir: &Path, args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+fn renew_job(
+    client: &Client,
+    cfg: &WorkerCliConfig,
+    job_id: &str,
+    lease: Option<&str>,
+) -> Option<bool> {
+    client
+        .post(format!("{}/api/workers/jobs/{job_id}/renew", cfg.host))
+        .timeout(Duration::from_secs(5))
+        .bearer_auth(&cfg.token)
+        .json(&json!({ "lease_id": lease }))
+        .send().ok()?
+        .error_for_status().ok()?
+        .json::<Value>().ok()?["cancel"]
+        .as_bool()
+}
+
 fn renew_during_job(
     client: &Client,
     cfg: &WorkerCliConfig,
@@ -622,17 +769,7 @@ fn renew_during_job(
                 continue;
             }
             last_renew = Instant::now();
-            let url = format!("{}/api/workers/jobs/{renew_job_id}/renew", renew_cfg.host);
-            let active = renew_client
-                .post(&url)
-                .timeout(Duration::from_secs(5))
-                .bearer_auth(&renew_cfg.token)
-                .json(&json!({ "lease_id": renew_lease }))
-                .send()
-                .and_then(|r| r.error_for_status())
-                .and_then(|r| r.json::<Value>())
-                .is_ok_and(|v| v["cancel"] == false);
-            if !active {
+            if renew_job(&renew_client, &renew_cfg, &renew_job_id, renew_lease.as_deref()) != Some(false) {
                 renew_cancelled.store(true, Ordering::Release);
                 break;
             }
@@ -706,6 +843,52 @@ fn reap_abandoned_attempts(root: &Path) {
     }
 }
 
+struct WorkerProject {
+    repo: PathBuf,
+    private_bot: Option<BotProfile>,
+}
+
+/// A text-only delegation must never fetch a Git bundle, even if another
+/// job in the same batch needs project files.
+fn worker_project(
+    cfg: &WorkerCliConfig, value: &Value, dir: &Path,
+    checkout: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<WorkerProject, String> {
+    let mut private_bot = None;
+    let job = crate::verify_runtime::VerifyJobRecord::deserialize(value)
+        .map_err(|_| messages::invalid_job())?;
+    if let Some(a) = &job.assignment {
+        use nola_engine::verify_gate::AssignmentKind;
+        let target = a.identity.target_node_id.as_ref();
+        if target.is_some_and(|id| Some(id) != job.claimed_by_node_id.as_ref())
+            || (matches!(a.identity.kind, AssignmentKind::Node | AssignmentKind::NodeBot) && target.is_none())
+            || (a.identity.kind != AssignmentKind::Node && !job.uses_model())
+            || (job.uses_model() && job.model_source.as_deref() != Some(cfg.model_source.as_str()))
+        {
+            return Err(messages::invalid_job().into());
+        }
+        if a.identity.kind == AssignmentKind::NodeBot {
+            let profile = a.profile.as_ref().ok_or_else(messages::unshared)?;
+            if cfg.model_source != "worker" || !cfg.shared_bots.contains(profile)
+                || a.identity.bot_id.as_deref() != Some(&profile.id)
+            {
+                return Err(messages::unshared().into());
+            }
+            let database = cfg.bot_database.as_deref().ok_or_else(messages::unshared)?;
+            private_bot = Some(crate::verify_runtime::delegation::resolve_shared_bot(database, profile)
+                .ok_or_else(messages::unshared)?);
+        }
+    }
+    let repo = if job.task_only() {
+        let repo = dir.join("task");
+        fs::create_dir(&repo).map_err(|_| messages::task_dir())?;
+        repo
+    } else {
+        checkout()?
+    };
+    Ok(WorkerProject { repo, private_bot })
+}
+
 fn execute_slot_job(
     client: &Client,
     cfg: &WorkerCliConfig,
@@ -762,7 +945,9 @@ fn execute_slot_job(
         fs::create_dir(&home).map_err(|e| e.to_string())?;
         let run = job["run_id"].as_str().ok_or("Missing run ID")?;
         let epoch = job["epoch"].as_u64().ok_or("Missing epoch")?;
-        let repo = download_and_checkout_bundle(client, cfg, run, epoch, scratch.path())?;
+        let project = worker_project(cfg, job, scratch.path(), || {
+            download_and_checkout_bundle(client, cfg, run, epoch, scratch.path())
+        })?;
         if cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
             return Err("Worker stopped".into());
         }
@@ -779,7 +964,7 @@ fn execute_slot_job(
             cancelled.store(true, Ordering::Release);
             return Err("Cancelled".into());
         }
-        let mut result = runner::run(cfg, job, &repo, &home, timeout, &cancelled, stop, questions::Transport::Http(client))?;
+        let mut result = runner::run(cfg, job, &project, &home, timeout, &cancelled, stop, questions::Transport::Http(client))?;
         let (screenshots, notes) = screenshot::collect_compressed_screenshots(&home);
         for note in notes {
             if !result.summary.is_empty() {
@@ -885,6 +1070,14 @@ fn complete_job(
         }))
         .send()
         .map_err(|e| format!("complete failed: {e}"))?;
+    // A conflicting receipt is harmless only for a confirmed cancellation
+    // of this node's own lease. A lost lease must still fail.
+    if resp.status() == reqwest::StatusCode::CONFLICT
+        && lease.is_some()
+        && renew_job(client, cfg, job_id, lease) == Some(true)
+    {
+        return Ok(());
+    }
     if !resp.status().is_success() {
         return Err(format!("complete returned {}", resp.status()));
     }
@@ -916,21 +1109,23 @@ fn checkout_bundle_from_file(bundle_path: &Path, slot_dir: &Path) -> Result<Path
     Ok(repo_dir)
 }
 
-fn run_relay_supervisor(cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) -> Result<u8, String> {
+fn run_relay_supervisor(mut cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) -> Result<u8, String> {
     #[cfg(windows)]
     if cfg.tasks != "models" {
         windows_sandbox::check()?;
     }
+    if cfg.model_source == "worker" && cfg.tasks != "commands" {
+        runner::validate_config(&cfg)?;
+    }
     fs::create_dir_all(&cfg.work_dir).map_err(|e| format!("failed to create work-dir: {e}"))?;
-    let raw_uri = cfg
-        .relay_uri
-        .as_deref()
-        .ok_or_else(|| "missing relay pairing URI".to_string())?;
+    // Keep the full invitation out of heartbeat and runner config copies.
+    let raw_uri = zeroize::Zeroizing::new(cfg.relay_uri.take().ok_or_else(messages::pairing)?);
     let relay = Arc::new(relay_worker::WorkerRelayClient::connect_from_uri(
-        raw_uri,
+        &raw_uri,
         cfg.tailcat_helper.clone(),
         cfg.tailcat_helper_sha256.clone(),
     )?);
+    drop(raw_uri);
     #[cfg(unix)]
     reap_abandoned_attempts(&cfg.work_dir);
 
@@ -946,83 +1141,115 @@ fn run_relay_supervisor(cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) -> Res
     relay.session.set_dispatch_listener(dispatch_tx);
 
     let active_slots = Arc::new(ActiveSlots::default());
-    relay.heartbeat(&cfg.caps, &cfg.tasks, &cfg.model_source, cfg.slots, 0)?;
-
-    let hb_stop = Arc::clone(&stop_flag);
-    let hb_active = Arc::clone(&active_slots);
-    let hb_relay = Arc::clone(&relay);
-    let hb_cfg = cfg.clone();
-    let hb_handle = std::thread::spawn(move || {
-        let mut last = Instant::now();
-        let mut reported = 0usize;
-        while !hb_stop.load(Ordering::Acquire) {
-            std::thread::park_timeout(Duration::from_millis(250));
-            if hb_stop.load(Ordering::Acquire) {
-                break;
-            }
-            let busy = hb_active.lock().unwrap_or_else(|e| e.into_inner()).len();
-            let interval = if busy != reported { 1_000 } else { HEARTBEAT_INTERVAL_MS };
-            if last.elapsed() < Duration::from_millis(interval) {
-                continue;
-            }
-            if let Ok(reply) = hb_relay.heartbeat(
-                &hb_cfg.caps,
-                &hb_cfg.tasks,
-                &hb_cfg.model_source,
-                hb_cfg.slots,
-                busy,
-            ) {
-                reported = busy;
-                if let Some(ids) = reply["cancel_job_ids"].as_array().filter(|ids| !ids.is_empty()) {
-                    let slots = hb_active.lock().unwrap_or_else(|e| e.into_inner());
-                    for job in slots.values() {
-                        if ids.iter().any(|id| id.as_str() == Some(&job.id)) {
-                            job.cancelled.store(true, Ordering::Release);
-                        }
-                    }
-                }
-            }
-            last = Instant::now();
+    // Older hosts reuse one fallback blob per epoch. Advertise only one slot
+    // until the host confirms that each transfer gets its own blob.
+    let register = |slots, bots: &[BotProfile]| {
+        let reply = relay.heartbeat(&cfg.caps, &cfg.tasks, &cfg.model_source, slots, 0, bots)
+            .inspect_err(|_| relay.session.stop())?;
+        if !cfg.shared_bots.is_empty() && reply["assignment_protocol"] != 1 {
+            relay.session.stop();
+            return Err(messages::unsupported().to_owned());
         }
-    });
-
-    let mut run_result = Ok(());
-    while !stop_flag.load(Ordering::Acquire) {
-        match relay.pull_job(0, &cfg.model_source, &cfg.tasks) {
-            Ok(Some(job)) => {
-                if let Err(e) = execute_relay_slot_job(&relay, &cfg, 0, &job, &active_slots, &stop_flag) {
-                    eprintln!("Relay worker slot 0: {e}");
-                    if cfg.once {
-                        run_result = Err(e);
-                        break;
-                    }
-                }
-                if cfg.once {
-                    break;
-                }
-                continue;
-            }
-            Ok(None) => {
-                if cfg.once {
-                    break;
-                }
-            }
-            Err(e) => {
-                eprintln!("Relay worker pull error: {e}");
-                if cfg.once {
-                    run_result = Err(e);
-                    break;
-                }
-            }
-        }
-        // Wait for either instant `jobs.dispatch` wakeup or poll_ms timeout.
-        let wait = Duration::from_millis(cfg.poll_ms.min(2000));
-        let _ = dispatch_rx.recv_timeout(wait);
+        Ok(reply)
+    };
+    if stop_flag.load(Ordering::Acquire) {
+        relay.session.stop();
+        return Ok(0);
     }
+    let mut hello = register(1, &[])?;
+    let max_slots = if cfg.once || cfg.slots == 1 {
+        1
+    } else if hello["independent_bundles"] == true {
+        cfg.slots
+    } else {
+        use crate::tui::i18n::TuiLocale;
+        eprintln!("{}", match TuiLocale::detect() {
+            TuiLocale::ZhHans => "当前主机的中继仅支持一个槽位。升级主机后可并行执行任务。",
+            TuiLocale::ZhHant => "目前主機的中繼僅支援一個槽位。升級主機後即可平行執行任務。",
+            TuiLocale::En => "Using one relay slot. Update the host to run tasks in parallel.",
+            TuiLocale::Ja => "中継では 1 スロットを使用します。並列実行にはホストを更新してください。",
+            TuiLocale::Ko => "릴레이 슬롯 하나를 사용합니다. 작업을 병렬로 실행하려면 호스트를 업데이트하세요.",
+            TuiLocale::De => "Ein Relay-Slot ist aktiv. Aktualisiere den Host, um Aufgaben parallel auszuführen.",
+            TuiLocale::Es => "Se usa una ranura de retransmisión. Actualiza el equipo anfitrión para ejecutar tareas en paralelo.",
+            TuiLocale::Fr => "Un seul emplacement de relais est actif. Mettez l’hôte à jour pour exécuter des tâches en parallèle.",
+            TuiLocale::Ru => "Для ретрансляции доступен один слот. Обновите хост для параллельного выполнения задач.",
+        });
+        1
+    };
+
+    let publication = BotPublication::new(&cfg);
+    if (max_slots > 1 || !publication.current.is_empty()) && !stop_flag.load(Ordering::Acquire) {
+        hello = register(max_slots, &publication.current)?;
+        if !publication.current.is_empty() {
+            eprintln!("{}", messages::sharing());
+        }
+    }
+
+    let hb_relay = Arc::clone(&relay);
+    let hb_handle = spawn_heartbeats(
+        &cfg, &stop_flag, &active_slots, hello, publication,
+        move |cfg, busy, bots| hb_relay.heartbeat(
+            &cfg.caps, &cfg.tasks, &cfg.model_source, max_slots, busy, bots,
+        ),
+    );
+
+    // Share one pull loop and dispatch listener so idle traffic does not grow
+    // with the number of slots. Each claimed job renews its own fenced lease.
+    let execute = |slot_id, job: Value| {
+        execute_relay_slot_job(&relay, &cfg, slot_id, &job, &active_slots, &stop_flag)
+    };
+    let run_result = std::thread::scope(|scope| {
+        let mut slots: Vec<Option<std::thread::ScopedJoinHandle<'_, ()>>> =
+            (0..max_slots).map(|_| None).collect();
+        let mut next = 0;
+        while !stop_flag.load(Ordering::Acquire) {
+            let available = (0..max_slots).map(|offset| (next + offset) % max_slots)
+                .find(|&id| slots[id].as_ref().is_none_or(|handle| handle.is_finished()));
+            let Some(slot_id) = available else {
+                let _ = dispatch_rx.recv_timeout(Duration::from_millis(150));
+                continue;
+            };
+            next = (slot_id + 1) % max_slots;
+            if slots[slot_id].take().is_some_and(|handle| handle.join().is_err()) {
+                stop_flag.store(true, Ordering::Release);
+                return Err("worker slot thread panicked".to_string());
+            }
+            match relay.pull_job(slot_id, &cfg.model_source, &cfg.tasks) {
+                Ok(Some(job)) if cfg.once => return execute(slot_id, job),
+                Ok(Some(job)) => {
+                    let run = move || {
+                        if let Err(e) = execute(slot_id, job) {
+                            eprintln!("Relay worker slot {slot_id}: {e}");
+                        }
+                    };
+                    if max_slots == 1 {
+                        run();
+                    } else {
+                        let handle = std::thread::Builder::new().spawn_scoped(scope, run)
+                            .map_err(|e| {
+                                stop_flag.store(true, Ordering::Release);
+                                e.to_string()
+                            })?;
+                        slots[slot_id] = Some(handle);
+                    }
+                    continue;
+                }
+                Ok(None) if cfg.once => break,
+                Ok(None) => {}
+                Err(e) if cfg.once => return Err(e),
+                Err(e) => eprintln!("Relay worker pull error: {e}"),
+            }
+            let _ = dispatch_rx.recv_timeout(Duration::from_millis(cfg.poll_ms.min(2000)));
+        }
+        Ok(())
+    });
 
     stop_flag.store(true, Ordering::Release);
     hb_handle.thread().unpark();
-    let _ = hb_handle.join();
+    if let Ok(Some(id)) = hb_handle.join() {
+        let _ = relay.rpc("worker.heartbeat",
+            json!({"withdraw_heartbeat":id,"reported_os":cfg.os}), Duration::from_secs(2));
+    }
     relay.session.stop();
     run_result.map(|()| 0)
 }
@@ -1109,13 +1336,15 @@ fn execute_relay_slot_job(
         fs::create_dir(&home).map_err(|e| e.to_string())?;
         let run = job["run_id"].as_str().ok_or("Missing run ID")?;
         let epoch = job["epoch"].as_u64().ok_or("Missing epoch")?;
-        let bundle_path = scratch.path().join("snapshot.bundle");
-        relay.download_bundle_hybrid(run, epoch, id, lease, &bundle_path)?;
-        let repo = checkout_bundle_from_file(&bundle_path, scratch.path())?;
+        let project = worker_project(cfg, job, scratch.path(), || {
+            let bundle_path = scratch.path().join("snapshot.bundle");
+            relay.download_bundle_hybrid(run, epoch, id, lease, &bundle_path)?;
+            checkout_bundle_from_file(&bundle_path, scratch.path())
+        })?;
         if cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
             return Err("Worker stopped".into());
         }
-        let mut out = runner::run(cfg, job, &repo, &home, timeout, &cancelled, stop, questions::Transport::Relay(relay))?;
+        let mut out = runner::run(cfg, job, &project, &home, timeout, &cancelled, stop, questions::Transport::Relay(relay))?;
         let (screenshots, notes) = screenshot::collect_compressed_screenshots(&home);
         for note in notes {
             if !out.summary.is_empty() {

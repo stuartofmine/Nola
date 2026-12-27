@@ -1260,37 +1260,55 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
     func testReasoningDisclosureMovesFollowingContent() async throws {
         for scheme in [ColorScheme.light, .dark] {
             var heights: [CGFloat] = []
+            let canvas = NSSize(width: 450, height: 360)
+            let trace = MacAssistantTrace(kind: .thinking, title: "检查清单", detail: "核对工具调用顺序", state: .completed)
             let process = MacJournalProcessView(
-                partIDs: ["review"], summary: .init(), delivery: nil
-            ) {
+                partIDs: ["review"], summary: .init(traces: [trace]), delivery: .completed
+            ) { _ in
                 Text("检查会话记录，核对工具调用顺序。\n比较各平台的阅读位置。\n确认展开与收起时，后续消息跟随正文移动。")
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 14)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.append($0) }
-            try await renderHostedView(
+            func timeline(width: CGFloat, viewport: CGFloat) -> some View {
                 VStack(alignment: .leading) {
-                    process
+                    process.environment(\.macTranscriptVisibleHeight, viewport)
                     Text("检查完成。")
                     Spacer()
-                }.padding(12).frame(width: 450, height: 260, alignment: .topLeading),
-                label: "MacReasoningDisclosure", size: NSSize(width: 450, height: 260), colorScheme: scheme
+                }
+                .padding(12).frame(width: width, alignment: .leading)
+                .frame(width: canvas.width, height: canvas.height, alignment: .topLeading)
+            }
+            try await renderHostedView(
+                timeline(width: canvas.width, viewport: canvas.height),
+                label: "MacReasoningDisclosure", size: canvas, colorScheme: scheme
             ) { root in
                 let start = try XCTUnwrap(heights.last)
                 try await self.click(x: 60, y: 26, in: root)
                 try await Task.sleep(for: .milliseconds(240))
                 let end = try XCTUnwrap(heights.last)
                 XCTAssertGreaterThan(end, start + 40)
-                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                    XCTAssertTrue(heights.contains { $0 > start + 1 && $0 < end - 1 }, "Expansion heights: \(heights)")
+                XCTAssertTrue(heights.contains { $0 > start + 1 && $0 < end - 1 }, "Expansion heights: \(heights)")
+                let host = try XCTUnwrap(root as? NSHostingView<AnyView>)
+                @MainActor func resize(width: CGFloat, viewport: CGFloat) async throws -> CGFloat {
+                    host.rootView = AnyView(timeline(width: width, viewport: viewport)
+                        .frame(width: canvas.width, height: canvas.height)
+                        .environment(\.colorScheme, scheme))
+                    try await Task.sleep(for: .milliseconds(160))
+                    return try XCTUnwrap(heights.last)
                 }
+                let narrow = try await resize(width: canvas.width / 2, viewport: canvas.height)
+                XCTAssertGreaterThan(narrow, end)
+                let wide = try await resize(width: canvas.width, viewport: canvas.height)
+                XCTAssertEqual(wide, end, accuracy: 1, "Widening must release wrapped lines")
+                let short = try await resize(width: canvas.width, viewport: canvas.height / 3)
+                XCTAssertEqual(short - start, canvas.height / 3 * NolaReplyMotion.detailFraction, accuracy: 1)
+                _ = try await resize(width: canvas.width, viewport: canvas.height)
                 heights.removeAll()
                 try await self.click(x: 60, y: 26, in: root)
                 try await Task.sleep(for: .milliseconds(240))
                 XCTAssertEqual(try XCTUnwrap(heights.last), start, accuracy: 1)
-                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                    XCTAssertTrue(heights.contains { $0 > start + 1 && $0 < end - 1 }, "Collapse heights: \(heights)")
-                }
+                XCTAssertTrue(heights.contains { $0 > start + 1 && $0 < end - 1 }, "Collapse heights: \(heights)")
                 try await self.click(x: 60, y: 26, in: root)
                 try await Task.sleep(for: .milliseconds(200))
             }
@@ -1722,8 +1740,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
     /// Xcode records test process environment variables. Accept the provider
     /// secret once over a private socket, keeping it out of build artifacts.
-    private func receiveOpenAITestInput(from path: String) throws -> String {
-        let failure = MacApplicationPortError.rejected("Missing the isolated OpenAI test credential.")
+    private func receiveProviderTestInput(from path: String) throws -> String {
+        let failure = MacApplicationPortError.rejected("Missing the isolated test input.")
         var address = sockaddr_un()
         let bytes = path.utf8CString
         guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else { throw failure }
@@ -1757,7 +1775,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             throw XCTSkip("Run scripts/e2e/mac_activity_openai.py --openai --handoff to enable this billable test.")
         }
         struct Fixture: Decodable { let origin: URL; let token, host, database, workspace: String }
-        let input = try receiveOpenAITestInput(from: XCTUnwrap(env["NOLA_E2E_OPENAI_SOCKET"]))
+        let input = try receiveProviderTestInput(from: XCTUnwrap(env["NOLA_E2E_OPENAI_SOCKET"]))
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(input.utf8))
         guard fixture.origin.host == "127.0.0.1", fixture.database.hasPrefix("/private/tmp/"),
               fixture.workspace.hasPrefix("/private/tmp/") else { return XCTFail("Expected an isolated local Host") }
@@ -1816,13 +1834,14 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
     /// Never approve any command but the fixture.
     func testLiveCommandActivity() async throws {
         let environment = ProcessInfo.processInfo.environment
-        guard environment["NOLA_E2E_OPENAI"] == "1" else {
-            throw XCTSkip("Run scripts/e2e/mac_activity_openai.py --openai to enable this billable test.")
+        let deepSeek = environment["NOLA_E2E_DEEPSEEK"] == "1"
+        guard deepSeek || environment["NOLA_E2E_OPENAI"] == "1" else {
+            throw XCTSkip("Run scripts/e2e/mac_activity_openai.py --openai or --deepseek to enable this billable test.")
         }
         guard MacProcessRuntimePolicy.usesEphemeralCredentials else {
             throw MacApplicationPortError.rejected("This check requires the in-memory test credential store.")
         }
-        let socket = try XCTUnwrap(environment["NOLA_E2E_OPENAI_SOCKET"])
+        let socket = try XCTUnwrap(environment[deepSeek ? "NOLA_E2E_DEEPSEEK_SOCKET" : "NOLA_E2E_OPENAI_SOCKET"])
         let root = try makeTempDirectory("activity")
         let workspace = root.appendingPathComponent("repo", isDirectory: true)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
@@ -1834,10 +1853,11 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         }
         let connections = MacModelConnectionService(application: port)
         // Use the same model connection as the client, scoped to this test DB.
-        let connection = try connections.create(name: "OpenAI", endpoint: "https://api.openai.com/v1",
-            wireProtocol: MacModelWireProtocol.chatCompletions.rawValue, secret: receiveOpenAITestInput(from: socket))
+        let connection = try connections.create(name: deepSeek ? "DeepSeek" : "OpenAI",
+            endpoint: deepSeek ? "https://api.deepseek.com/v1" : "https://api.openai.com/v1",
+            wireProtocol: MacModelWireProtocol.chatCompletions.rawValue, secret: receiveProviderTestInput(from: socket))
         defer { try? connections.delete(connection) }
-        let catalog = try connections.addManualModel(connection, modelID: "gpt-4.1-mini")
+        let catalog = try connections.addManualModel(connection, modelID: deepSeek ? "deepseek-flash" : "gpt-4.1-mini")
         let option = try XCTUnwrap(catalog.document.catalog?.models.first)
         try connections.enable(catalog, modelIDs: [option.id])
         model.newConversation()
@@ -1850,11 +1870,15 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         try await model.waitForModelConfigurationCommit()
         model.permissionMode = .cautious
         try await model.waitForModelConfigurationCommit()
-        let tools = try port.createToolset(.init(name: "Local command", builtinTools: ["bash"]))
+        let tools = try port.createToolset(.init(name: "Local workspace", builtinTools: [deepSeek ? "read_file" : "bash"]))
         let selection = try port.patchConversationControlState(
             conversationID: conversation, patch: .init(activeToolsetIDs: [tools.id]))
         XCTAssertEqual(selection.control.activeToolsetIDs, [tools.id])
         await model.hydrateRuntimeSnapshot(conversationID: conversation)
+        if deepSeek {
+            try await verifyReasoningHandoff(model, workspace: workspace)
+            return
+        }
         let marker = "QA-" + String(UUID().uuidString.prefix(8))
         try Data(marker.utf8).write(to: workspace.appendingPathComponent("marker.txt"))
         let command = "sleep 6 && cat marker.txt"
@@ -1942,8 +1966,17 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             XCTAssertNil(AppleToolDisplayName.commandText(try XCTUnwrap(approvedReview), tool: "bash"),
                          "The approval view must retain execution options and the description")
             try self.saveLiveActivity(host, label: "MacLiveCommandExpanded_light")
+            var observedReceipt = false
             while model.isRunning, ContinuousClock.now < deadline {
                 try refresh()
+                if !observedReceipt, let command = reader.parts.first(where: { $0.part_id == id }),
+                   case .tool(let tool) = command.metadata, tool.state == "completed" {
+                    observedReceipt = true
+                    XCTAssertEqual(reader.processChoices[id], true)
+                    let activity = MacTurnActivitySummary(journal: [command]).activity(.running)
+                    XCTAssertEqual(activity, .settled, "A receipt is static even before the reply arrives")
+                    try self.saveLiveActivity(host, label: "MacLiveCommandReceipt_light")
+                }
                 try await Task.sleep(for: .milliseconds(85))
             }
             XCTAssertFalse(model.isRunning)
@@ -1976,6 +2009,80 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(persisted.replyAttribution?.modelID, "gpt-4.1-mini")
         XCTAssertEqual(persisted.replyAttribution?.kind, .nola)
         try await verifyQueueCanvas(model, port: port, conversation: conversation, first: later, draft: draft)
+    }
+
+    /// Check the real mounted journal. The preview body is read lazily only
+    /// while the disclosure is open. Assertions never record its contents.
+    private func verifyReasoningHandoff(_ model: MacWorkspaceModel, workspace: URL) async throws {
+        let orders = "现有 120 套。东城店 42 套，西城店 51 套，南城店 36 套。"
+        try Data(orders.utf8).write(to: workspace.appendingPathComponent("发货清单.md"))
+        let reader = MacJournalPresentationOwner()
+        let size = NSSize(width: 740, height: 500)
+        // The actual transcript scrolls. A fixed-height stack centers an
+        // overflowing reply and moves its header out from under the pointer.
+        let transcript = ScrollView {
+            LiveActivityTranscript(model: model, reader: reader)
+        }
+        .background(MacDesignColor.canvas)
+        .environment(\.macTranscriptVisibleHeight, size.height)
+        try await renderHostedView(transcript, label: "MacDeepSeekAnswer", size: size, colorScheme: .light) { host in
+            model.draft = "发货前还需要补多少套？调用工具前只说一句「📦 我先核对各门店的订单。」然后用 read_file 读取发货清单.md。读取后直接以「还需补」开头，给出数量和一行算式，别重复开场白。"
+            model.send()
+            XCTAssertTrue(model.isRunning)
+            let deadline = ContinuousClock.now + .seconds(90)
+            var captured = false
+            while model.isRunning && ContinuousClock.now < deadline {
+                if let request = model.selectedPendingRemotePermission {
+                    model.resolvePermission(allow: false, requestID: request.id)
+                    return XCTFail("Unexpected permission prompt for a read-only fixture")
+                }
+                if !captured, let part = reader.parts.last(where: { MacJournalPartFlow.activityKind($0) == .reasoning }),
+                   case .reasoning(let value) = part.metadata, value.isRunning,
+                   !reader.body(partID: part.part_id, field: "reasoning_summary").text.isEmpty {
+                    XCTAssertTrue(reader.processChoices.isEmpty)
+                    try self.saveLiveActivity(host, label: "MacDeepSeekPreview_light")
+                    captured = true
+                }
+                try await Task.sleep(for: .milliseconds(24))
+            }
+            XCTAssertFalse(model.isRunning)
+            try await Task.sleep(for: .milliseconds(580))
+            XCTAssertTrue(captured, "The running reasoning text should mount before user interaction")
+            XCTAssertTrue(reader.processChoices.isEmpty)
+            let message = try XCTUnwrap(model.selectedMessages.last(where: { $0.role == .assistant }))
+            let answer = try await MacMessageTextSelection(message: message).markdown()
+            XCTAssertTrue(answer.contains("9") || answer.contains("九"))
+            XCTAssertFalse(answer.contains("📦"))
+            let progress = MacJournalPartFlow.progressIDs(reader.parts, delivery: message.deliveryState)
+            let tool = try XCTUnwrap(reader.parts.first { MacJournalPartFlow.activityKind($0) == .tool })
+            guard case .tool(let action) = tool.metadata else { return XCTFail("Missing tool") }
+            XCTAssertEqual(action.capability_id, "read_file")
+            XCTAssertEqual(action.state, "completed")
+            XCTAssertFalse(progress.isEmpty, "The model must send a preamble before reading the file")
+            let full = try await MacJournalTextRead.markdown(XCTUnwrap(message.journalReference), historicalFallback: "")
+            XCTAssertTrue(full.contains("📦") && full.hasSuffix(answer) && full.count > answer.count)
+            let toggle = { @MainActor in try await self.click(x: 100, y: 32, in: host) }
+            try await toggle()
+            try await Task.sleep(for: .milliseconds(420))
+            XCTAssertEqual(reader.processChoices[tool.part_id], true, "First click should open the automatically closed history")
+            try self.saveLiveActivity(host, label: "MacDeepSeekDetails_light")
+            try await toggle()
+            try await Task.sleep(for: .milliseconds(380))
+            XCTAssertEqual(reader.processChoices[tool.part_id], false)
+        }
+        try await renderHostedView(transcript, label: "MacDeepSeekAnswer", size: size, colorScheme: .dark) { host in
+            try await Task.sleep(for: .milliseconds(240))
+            let tool = try XCTUnwrap(reader.parts.first { MacJournalPartFlow.activityKind($0) == .tool })
+            XCTAssertEqual(reader.processChoices[tool.part_id], false)
+            try self.saveLiveActivity(host, label: "MacDeepSeekAnswer_dark")
+            try await self.click(x: 100, y: 32, in: host)
+            try await Task.sleep(for: .milliseconds(420))
+            XCTAssertEqual(reader.processChoices[tool.part_id], true)
+            try self.saveLiveActivity(host, label: "MacDeepSeekDetails_dark")
+            try await self.click(x: 100, y: 32, in: host)
+            try await Task.sleep(for: .milliseconds(380))
+            XCTAssertEqual(reader.processChoices[tool.part_id], false)
+        }
     }
 
     private struct QueueCanvas: View {
@@ -2100,6 +2207,82 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         try await model.waitForModelConfigurationCommit(conversationID: owner)
         XCTAssertEqual(try other.conversationRuntimeSnapshot(conversationID: owner).control.permissionProfile, "workspace_auto")
         XCTAssertEqual(model.conversations.first { $0.id == owner }?.configurationRevision, revision + 2)
+    }
+
+    func testDesktopQuestionAndAccountPresentation() async throws {
+        let root = try makeTempDirectory("desktop-question")
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("question.db"))
+        let repo = MacCanonicalConversationRepository(store: port)
+        let owner = UUID().uuidString.lowercased()
+        let time = Date().addingTimeInterval(-120)
+        let question = MacChatMessage(role: .user, text: "整理一下本周的进展。", createdAt: time)
+        let answer = MacChatMessage(role: .assistant, text: "这周已完成模型设置和连接流程的验收。", createdAt: time.addingTimeInterval(2))
+        try repo.restoreBackupSnapshot([MacStoredConversation(
+            conversation: MacConversation(id: owner, title: "本周工作记录", preview: answer.text,
+                                          updatedAt: answer.createdAt, isPinned: false, isPersisted: true),
+            messages: [question, answer]
+        )])
+        let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("registry.json"), applicationPort: port)
+        let deps = MacInspectorDependencies(dataRegistry: registry,
+            platformData: MacPlatformDataService(registry: registry, startsPeriodicRefresh: false),
+            webSources: MacWebSourceStore(storeURL: root.appendingPathComponent("web.json"), registry: registry),
+            chromeMessaging: MacChromeMessagingService.shared)
+        let runtime = MacAgentHostRuntime(credentialStore: MacAppleChatConfigurationStore(applicationPort: port))
+        let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
+            remoteHost: MacRemoteHostService.shared, modelApplication: port,
+            activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")))
+        defer { model.presentationDidDetach() }
+        let suite = "Nola.DesktopQuestion." + UUID().uuidString
+        let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        settings.set(260, forKey: "nola.mac.sidebar.width")
+        model.selectedConversationID = owner
+        await model.loadSelectedConversationIfNeeded()
+        for scheme in [ColorScheme.light, .dark] {
+            let workspace = MacChatWorkspaceView(canonicalRepository: repo, localAgentRuntime: runtime,
+                remoteHost: MacRemoteHostService.shared, inspectorDependencies: deps, model: model)
+                .defaultAppStorage(settings)
+            try await renderHostedView(workspace, label: "DesktopQuestion", colorScheme: scheme) { _ in
+                try await Task.sleep(for: .milliseconds(400))
+                XCTAssertEqual(model.selectedConversationID, owner)
+            }
+            // Render the real sign-in sheet without starting browser authorization.
+            try await renderHostedView(
+                MacSiwcSignInView(application: port, account: nil)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(MacDesignColor.canvas),
+                label: "ChatGPTSignIn", size: NSSize(width: 498, height: 330), colorScheme: scheme)
+        }
+    }
+
+    func testModelSidebarChatGPTAccountEntry() async throws {
+        let root = try makeTempDirectory("model-sidebar")
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("models.db"))
+        let service = MacModelConnectionService(application: port)
+        _ = try service.create(name: "OpenAI", endpoint: "https://api.openai.com/v1", wireProtocol: "responses", secret: "")
+        func checkEntry(_ label: String, expectedText: String) async throws {
+            for scheme in [ColorScheme.light, .dark] {
+                try await renderHostedView(MacModelConnectionsView(service: service),
+                                           label: "ModelSidebar" + label, colorScheme: scheme) { host in
+                    // Click the sidebar entry only. Never start browser authorization.
+                    _ = try await self.desktopHandoffLabel("ChatGPT", in: host, press: true)
+                    _ = try await self.desktopHandoffLabel(expectedText, in: host, sheet: true)
+                    let sheet = try XCTUnwrap(host.window?.attachedSheet)
+                    try self.captureDesktopHandoff(XCTUnwrap(sheet.contentView), "ChatGPT" + label, scheme)
+                    sheet.performClose(nil)
+                }
+            }
+        }
+        try await checkEntry("FirstSignIn", expectedText: String(localized: "Account name", table: "ModelCenter"))
+
+        // A disconnected account must still be available to manage and reauthorize.
+        let account: MacModelAccountSnapshot = try service.command([
+            "type": .string("save_account"),
+            "input": .object(["id": .string(UUID().uuidString.lowercased()), "display_name": .string("Project Jupiter"),
+                              "source": .string("nola_chatgpt"), "credential_ref": .null, "state": .string("disconnected")]),
+            "expected_revision": .signedInteger(0), "updated_at_ms": .signedInteger(Int64(Date().timeIntervalSince1970 * 1000))
+        ])
+        XCTAssertTrue(try service.loadInventory().accounts.contains(account))
+        try await checkEntry("Accounts", expectedText: account.account.display_name)
     }
 
     func testNewConversationSingleClick() async throws {
@@ -3619,6 +3802,250 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         }
     }
 
+    /// In-process SwiftUI sheets may not expose an accessibility tree when
+    /// running as an unsigned test host. Use the visible label and send real
+    /// AppKit mouse events to its window, never global mouse events.
+    private func desktopHandoffLabel(_ text: String, in root: NSView, sheet: Bool = false,
+                                     nearestY: CGFloat? = nil, afterX: CGFloat = 0,
+                                     press: Bool = false) async throws -> NSRect {
+        let deadline = ContinuousClock.now + .seconds(7)
+        func folded(_ value: String) -> String {
+            value.filter { $0.isLetter || $0.isNumber }.lowercased()
+        }
+        let target = folded(text)
+        let request = VNRecognizeTextRequest()
+        for (stage, devices) in try request.supportedComputeStageDevices {
+            if let cpu = devices.first(where: { if case .cpu = $0 { true } else { false } }) {
+                request.setComputeDevice(cpu, for: stage)
+            }
+        }
+        request.recognitionLanguages = ["zh-Hans", "en-US"]
+        request.usesLanguageCorrection = false
+        request.minimumTextHeight = 0.003
+        request.customWords = [text]
+        repeat {
+            if let view = sheet ? root.window?.attachedSheet?.contentView : root {
+                view.layoutSubtreeIfNeeded()
+                view.window?.displayIfNeeded()
+                let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                try VNImageRequestHandler(cgImage: XCTUnwrap(bitmap.cgImage)).perform([request])
+                let matches = (request.results ?? []).compactMap { observation -> NSRect? in
+                    guard observation.topCandidates(3).contains(where: { folded($0.string).contains(target) }) else { return nil }
+                    let b = observation.boundingBox
+                    let frame = NSRect(x: b.minX * view.bounds.width, y: (1 - b.maxY) * view.bounds.height,
+                                       width: b.width * view.bounds.width, height: b.height * view.bounds.height)
+                    return frame.midX >= afterX ? frame : nil
+                }
+                if let rect = matches.min(by: { abs($0.midY - (nearestY ?? 0)) < abs($1.midY - (nearestY ?? 0)) }) {
+                    if press { try await click(x: rect.midX, y: rect.midY, in: view) }
+                    return rect
+                }
+            }
+            try await Task.sleep(for: .milliseconds(125))
+        } while ContinuousClock.now < deadline
+        if let view = sheet ? root.window?.attachedSheet?.contentView : root {
+            try captureDesktopHandoff(view, "HostChatsFailure", .light)
+        }
+        XCTFail("Missing visible text \(text), sheet=\(sheet)")
+        throw MacApplicationPortError.invalidResponse
+    }
+
+    private func captureDesktopHandoff(_ view: NSView, _ label: String, _ mode: ColorScheme) throws {
+        view.layoutSubtreeIfNeeded()
+        let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try assertRenderedBitmapHasVisibleInk(XCTUnwrap(rep.cgImage), context: label)
+        let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        let name = label + (mode == .dark ? "_dark" : "_light")
+        let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if let folder = ProcessInfo.processInfo.environment["NOLA_MAC_VISUAL_AUDIT_DIR"], !folder.isEmpty {
+            let directory = URL(fileURLWithPath: folder, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: directory.appendingPathComponent(name + ".png"))
+        }
+    }
+
+    func testDesktopHostConversationHandoff() async throws {
+        let root = try makeTempDirectory("desktop-host-chats")
+        let suite = "Nola.DesktopHostChats." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let clientPort = try MacApplicationPort(databaseURL: root.appendingPathComponent("client.db"))
+        let store = MacRemoteHostConfigurationStore(applicationPort: clientPort, userDefaults: defaults,
+                                                    usesEphemeralCredentials: true, syncsWithApplicationPort: false)
+        let service = MacRemoteHostService(configurationStore: store)
+        let repo = MacCanonicalConversationRepository(store: clientPort)
+        let runtime = MacAgentHostRuntime(credentialStore: MacAppleChatConfigurationStore(applicationPort: clientPort))
+        let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("registry.json"), applicationPort: clientPort)
+        let inspector = MacInspectorDependencies(dataRegistry: registry,
+            platformData: MacPlatformDataService(registry: registry, startsPeriodicRefresh: false),
+            webSources: MacWebSourceStore(storeURL: root.appendingPathComponent("web.json"), registry: registry),
+            chromeMessaging: MacChromeMessagingService.shared)
+        let now = Int64(Date().timeIntervalSince1970 * 1_000)
+        let localID = UUID().uuidString
+        let draft = "下周跟进产品文档"
+        let locale = Locale(identifier: "zh-Hans")
+        let size = NSSize(width: 1160, height: 820)
+        XCTAssertTrue(try clientPort.createConversation(.init(id: localID, title: "整理产品文档", settingsJSON: nil,
+            createdAtMs: now, updatedAtMs: now, workspaceRoot: root.path)).created)
+
+        func workspace() -> (AnyView, MacWorkspaceModel) {
+            let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
+                remoteHost: service, modelApplication: clientPort,
+                activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")))
+            model.reloadPersistentData()
+            model.selectedConversationID = localID
+            model.setDraft(draft, conversationID: localID)
+            let view = MacChatWorkspaceView(initialConversationID: localID, canonicalRepository: repo,
+                localAgentRuntime: runtime, remoteHost: service, inspectorDependencies: inspector,
+                model: model, hostConfigurationStore: store)
+                .environment(\.locale, locale).defaultAppStorage(defaults)
+            return (AnyView(view), model)
+        }
+
+        @MainActor func press(_ text: String, in view: NSView, sheet: Bool = false) async throws {
+            _ = try await desktopHandoffLabel(text, in: view, sheet: sheet, press: true)
+            try await Task.sleep(for: .milliseconds(250))
+        }
+
+        let (empty, localModel) = workspace()
+        try await renderHostedView(empty, label: "DesktopHostChatsSetup", size: size, colorScheme: .light) { view in
+            try await press("电脑会话", in: view)
+            _ = try await self.desktopHandoffLabel("选择连接方式", in: view)
+            XCTAssertNil(view.window?.attachedSheet)
+            XCTAssertEqual(localModel.draft, draft)
+        }
+        localModel.presentationDidDetach()
+
+        let owner = UUID().uuidString
+        let occupied = UUID().uuidString
+        let secondary = UUID().uuidString
+        func start(_ name: String, conversations: [(String, String)]) async throws -> MacManagedNolaServer {
+            let path = root.appendingPathComponent(name, isDirectory: true)
+            let environment = MacAppEnvironment(applicationSupportRoot: path, cachesRoot: path)
+            try environment.prepare()
+            let port = try MacApplicationPort(databaseURL: environment.databaseURL)
+            for (index, row) in conversations.enumerated() {
+                let updated = now - Int64(index) * 3_600_000
+                XCTAssertTrue(try port.createConversation(.init(id: row.0, title: row.1, settingsJSON: nil,
+                    createdAtMs: updated, updatedAtMs: updated, workspaceRoot: path.path)).created)
+                if row.0 == owner {
+                    let lines = ["请整理上线前的检查项。", "先验证消息同步，再检查会话交接。"]
+                    let messages = lines.enumerated().map { ordinal, text -> MacCanonicalMessageInput in
+                        let id = UUID().uuidString
+                        return .init(id: id, runID: nil, role: ordinal == 0 ? "user" : "assistant", status: "completed",
+                            ordinal: Int64(ordinal + 1), createdAtMs: updated, completedAtMs: updated,
+                            parts: [.init(id: id + ":text", kind: "text", ordinal: 1, state: "completed", contentText: text,
+                                          contentJSON: nil, contentDigest: nil, createdAtMs: updated, updatedAtMs: updated)])
+                    }
+                    let imported = try port.importConversationTranscript(.init(importID: "backup-restore:" + owner + ":0",
+                        source: "backup_restore", conversationID: owner, expectedMessageCount: 0,
+                        messages: messages, importedAtMs: updated))
+                    XCTAssertEqual(imported.messageCount, lines.count)
+                }
+            }
+            let server = MacManagedNolaServer(environment: environment, bindAddress: "127.0.0.1", port: 0, defaults: defaults)
+            await server.start()
+            return server
+        }
+        let primary = try await start("Nola", conversations: [(owner, "核对移动端发布清单"), (occupied, "规划下周迭代")])
+        defer { primary.stop() }
+        let second = try await start("Notes", conversations: [(secondary, "整理访谈记录")])
+        defer { second.stop() }
+        guard case .ready(let source) = primary.state, case .ready(let alternate) = second.state else {
+            return XCTFail("The two isolated desktop Hosts must be reachable")
+        }
+        XCTAssertNotEqual(source.hostID, alternate.hostID)
+        func register(_ info: MacManagedNolaServerInfo, name: String, active: Bool) async throws -> MacSavedRemoteHost {
+            let config = MacRemoteHostConfiguration(baseURL: info.origin, token: info.accessToken, expectedHostID: info.hostID)
+            let report = try await service.testConnection(configuration: config)
+            XCTAssertEqual(report.hostID, info.hostID)
+            return try store.upsertHost(config, displayName: name, makeActive: active)
+        }
+        let main = try await register(source, name: "工作室 Mac", active: true)
+        let other = try await register(alternate, name: "Home Studio", active: false)
+        let host = try AppleContinuityHost(endpoint: source.localClient, hostID: source.hostID, displayName: main.displayName)
+        let observer = try AppleHostConversationClient(host: host, owner: owner)
+        let phone = try AppleHostConversationClient(host: host, owner: occupied, takeOver: true)
+
+        for mode in [ColorScheme.light, .dark] {
+            let (view, model) = workspace()
+            defer { model.presentationDidDetach() }
+            let lock = try await phone.status("acquire")
+            XCTAssertTrue(lock.active && lock.owned)
+            try await renderHostedView(view, label: "DesktopHostChatsSaved", size: size, colorScheme: mode) { root in
+                @MainActor func sheet() throws -> NSView {
+                    let content = root.window?.attachedSheet?.contentView
+                    return try XCTUnwrap(content)
+                }
+                @MainActor func closePanel() async throws {
+                    let content = try sheet()
+                    try await self.click(x: content.bounds.width - 28, y: 30, in: content)
+                    let deadline = ContinuousClock.now + .seconds(5)
+                    while root.window?.attachedSheet != nil, ContinuousClock.now < deadline {
+                        try await Task.sleep(for: .milliseconds(75))
+                    }
+                    XCTAssertNil(root.window?.attachedSheet)
+                }
+                try self.captureDesktopHandoff(root, "DesktopHostChatsSidebar", mode)
+                try await press("电脑会话", in: root)
+                let row = "核对移动端发布清单"
+                let busyRow = "规划下周迭代"
+                _ = try await self.desktopHandoffLabel(row, in: root, sheet: true)
+                let busy = try await self.desktopHandoffLabel(busyRow, in: root, sheet: true)
+                try self.captureDesktopHandoff(sheet(), "DesktopHostChatsDirectory", mode)
+                try await self.click(x: busy.midX, y: busy.midY, in: sheet())
+                _ = try await self.desktopHandoffLabel("其他设备正在使用", in: root, sheet: true)
+                try await press(row, in: root, sheet: true)
+                _ = try await self.desktopHandoffLabel("接管会话", in: root, sheet: true)
+                try self.captureDesktopHandoff(sheet(), "DesktopHostChatsConfirm", mode)
+                let before = try await observer.status()
+                XCTAssertFalse(before.active)
+                try await press("取消", in: root, sheet: true)
+                let afterCancel = try await observer.status()
+                XCTAssertFalse(afterCancel.active)
+                try await press(row, in: root, sheet: true)
+                try await press("接管会话", in: root, sheet: true)
+                _ = try await self.desktopHandoffLabel("检查会话交接", in: root, sheet: true)
+                let selected = try await observer.status()
+                XCTAssertTrue(selected.active && !selected.owned)
+                let unchanged = try await phone.status()
+                XCTAssertTrue(unchanged.active && unchanged.owned)
+                try self.captureDesktopHandoff(sheet(), "DesktopHostChatsActive", mode)
+                try await press("归还电脑", in: root, sheet: true)
+                _ = try await self.desktopHandoffLabel(row, in: root, sheet: true)
+                let released = try await observer.status()
+                XCTAssertFalse(released.active)
+                let returned = try await phone.status("release")
+                XCTAssertFalse(returned.active)
+                try await closePanel()
+                try await press("电脑会话", in: root)
+                try await press(busyRow, in: root, sheet: true)
+                _ = try await self.desktopHandoffLabel("接管会话", in: root, sheet: true)
+                try await press("取消", in: root, sheet: true)
+                try await closePanel()
+
+                // Opening a saved, inactive machine must not switch the
+                // local conversation or the global default execution host.
+                try await self.click(x: 64, y: size.height - 74, in: root)
+                try await press("控制其他设备", in: root)
+                let otherHost = try await self.desktopHandoffLabel(other.displayName, in: root)
+                _ = try await self.desktopHandoffLabel("电脑会话", in: root, nearestY: otherHost.midY,
+                                                       afterX: otherHost.midX, press: true)
+                _ = try await self.desktopHandoffLabel("整理访谈记录", in: root, sheet: true)
+                XCTAssertEqual(store.activeHostID(), main.id)
+                try await closePanel()
+                XCTAssertEqual(store.activeHostID(), main.id)
+                XCTAssertEqual(model.selectedConversationID, localID)
+                XCTAssertEqual(model.draft, draft)
+            }
+        }
+    }
+
     func testHostHandoffLockSideQuestionAndTextExport() async throws {
         let root = try makeTempDirectory("mac-handoff")
         let suite = "Nola.Handoff." + UUID().uuidString
@@ -3994,6 +4421,90 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         await check.refresh()
         XCTAssertEqual(check.status?.room_id, sharing.status?.room_id)
         XCTAssertEqual(check.status?.paired_devices.count, 0)
+    }
+
+    func testNativeWorkerBotSelectionAgainstManagedServer() async throws {
+        let root = try makeTempDirectory("worker-bot-sharing")
+        let suite = "NolaWorkerSharing." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let host = MacAppEnvironment(applicationSupportRoot: root.appendingPathComponent("host"), cachesRoot: root)
+        let receiver = MacAppEnvironment(applicationSupportRoot: root.appendingPathComponent("receiver"), cachesRoot: root)
+        let server = MacManagedNolaServer(environment: host, bindAddress: "127.0.0.1", port: 0, defaults: defaults)
+        defer { server.stop() }
+        await server.start()
+        guard case .ready(let info) = server.state else { return XCTFail("Managed server unavailable") }
+        let client = AppleRemoteHostEndpoint(
+            baseURL: info.origin, token: info.accessToken, clientName: "Nola Mac", useMobilePrefix: true
+        )
+        let port = try MacApplicationPort(databaseURL: receiver.databaseURL)
+        let duty = String(repeating: "检查版本。", count: 32)
+        let bot = try port.botUpsert(
+            name: "Lighthouse", description: duty + "私有备注", avatarColor: "teal",
+            workspacePath: root.appendingPathComponent("review").path, executionBackend: nil, modelOverride: nil
+        ).bot
+        _ = try port.botUpsert(
+            name: "Paused", description: "不可共享", avatarColor: nil,
+            workspacePath: root.appendingPathComponent("paused").path, executionBackend: nil, modelOverride: nil, enabled: false
+        )
+        let target = AppleWorkerTarget(os: "macos", modelSource: "worker", name: "Mac-Receiver")
+        let invitation = try await AppleWorkerPairingAPI.issue(client, target: target)
+        let payload = try JSONSerialization.data(withJSONObject: ["address": invitation.address, "code": invitation.code])
+        let preview = try await MacWorkerInfo.request("preview", data: payload, environment: receiver)
+        XCTAssertEqual(preview.fingerprint, invitation.fingerprint)
+        XCTAssertTrue(preview.supportsSharing(tasks: "models"))
+        XCTAssertFalse(preview.supportsSharing(tasks: "commands"))
+        XCTAssertEqual(preview.available_bots?.map(\.id), [bot.id])
+        XCTAssertTrue(preview.approvedGrants.isEmpty)
+        XCTAssertTrue(try preview.sharingPayload([]).isEmpty)
+        let offered = try XCTUnwrap(preview.available_bots?.first)
+        XCTAssertEqual(offered.revision, bot.updated_at_ms)
+        XCTAssertEqual(offered.duty, duty)
+
+        struct Selector: View {
+            let info: MacWorkerInfo
+            let changed: @MainActor (Set<MacWorkerInfo.Grant>) -> Void
+            @State private var choices = Set<MacWorkerInfo.Grant>()
+            var body: some View {
+                MacWorkerBotSelector(info: info, selection: $choices)
+                    .onChange(of: choices) { _, value in changed(value) }
+                    .padding(18).background(MacDesignColor.panel)
+            }
+        }
+        for scheme in [ColorScheme.light, .dark] {
+            var selection = Set<MacWorkerInfo.Grant>()
+            let selector = Selector(info: preview) { selection = $0 }
+                .environment(\.locale, Locale(identifier: "zh-Hans"))
+            try await renderHostedView(selector, label: "WorkerBotSelection",
+                                       size: NSSize(width: 510, height: 420), colorScheme: scheme) { view in
+                let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: rep)
+                let request = VNRecognizeTextRequest()
+                request.recognitionLanguages = ["en-US"]
+                try VNImageRequestHandler(cgImage: XCTUnwrap(rep.cgImage)).perform([request])
+                let frame = try XCTUnwrap(request.results?.first {
+                    $0.topCandidates(1).first?.string.localizedCaseInsensitiveContains(bot.name) == true
+                }?.boundingBox)
+                try await self.click(x: frame.midX * view.bounds.width, y: (1 - frame.midY) * view.bounds.height, in: view)
+                XCTAssertEqual(selection, [offered.grant])
+            }
+            let fields = try XCTUnwrap(preview.sharingPayload(selection).first)
+            XCTAssertEqual(Set(fields.keys), ["id", "revision"])
+            XCTAssertEqual(fields["id"] as? String, bot.id)
+            XCTAssertEqual(fields["revision"] as? Int64, bot.updated_at_ms)
+        }
+        // An edit beyond the visible preview must also invalidate consent.
+        let edited = try port.botUpsert(
+            id: bot.id, name: bot.name, description: duty + "更新的私有备注", avatarColor: "teal",
+            workspacePath: bot.workspace_path, executionBackend: nil, modelOverride: nil, expectedUpdatedAtMs: bot.updated_at_ms
+        ).bot
+        let latest = try await MacWorkerInfo.request("preview", data: payload, environment: receiver)
+        XCTAssertEqual(latest.available_bots?.first?.revision, edited.updated_at_ms)
+        XCTAssertEqual(latest.available_bots?.first?.duty, offered.duty)
+        XCTAssertThrowsError(try latest.sharingPayload([offered.grant]))
+        let state = try await MacWorkerInfo.request("status", environment: receiver)
+        XCTAssertFalse(state.installed || state.running)
+        try await AppleWorkerPairingAPI.revoke(client, entry: invitation.access)
     }
 
     func testNativeWorkerPairingAndRevocationAgainstManagedServer() async throws {

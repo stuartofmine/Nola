@@ -130,9 +130,9 @@ enum MacDesignTokens {
             static let surface: UInt32 = 0xFFFFFF
             static let surfaceSubtle: UInt32 = 0xEFEFF2
             static let surfaceElevated: UInt32 = 0xFFFFFF
-            static let userBubble: UInt32 = 0x18181B
-            static let userBubbleBorder: UInt32 = 0x18181B
-            static let userBubbleInk: UInt32 = 0xFFFFFF
+            static let userBubble: UInt32 = 0xE8E8ED
+            static let userBubbleBorder: UInt32 = 0xE5E5EA
+            static let userBubbleInk: UInt32 = 0x18181B
             static let ink: UInt32 = 0x111113
             static let inkSecondary: UInt32 = 0x45454E
             static let inkMuted: UInt32 = 0x565660
@@ -234,6 +234,8 @@ enum MacDesignColor {
     static let userBubble = P.fallbackColor(light: P.Light.userBubble, dark: P.Dark.userBubble)
     static let userBubbleBorder = P.fallbackColor(light: P.Light.userBubbleBorder, dark: P.Dark.userBubbleBorder)
     static let userBubbleInk = P.fallbackColor(light: P.Light.userBubbleInk, dark: P.Dark.userBubbleInk)
+    static let userBubbleMention = P.fallbackColor(light: 0x1D4ED8, dark: 0x94C4FF)
+    static let inkMuted = P.fallbackColor(light: P.Light.inkMuted, dark: P.Dark.inkMuted)
     static let panel = Color("NolaSurface"), hover = Color("NolaControlHover"), pressed = Color("NolaControlPressed")
     static let selected = Color("NolaAccentSubtle"), borderSubtle = Color("NolaDivider")
     static let success = Color("NolaSuccess"), warning = Color("NolaWarning"), danger = Color("NolaDanger")
@@ -442,12 +444,24 @@ private struct MacPlainTitlebarIconModifier: ViewModifier {
             .foregroundStyle(isActive || isHovered ? Color.primary : Color.secondary)
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(isActive || isHovered ? MacDesignColor.hover : .clear))
             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous)).opacity(isEnabled ? 1 : 0.45)
+            .macButtonPointer()
             .onHover { isHovered = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
     }
 }
 
+// Scope this to the control so adjacent editors retain their insertion cursor.
+private struct MacButtonPointerModifier: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        content.textSelection(.disabled)
+            .pointerStyle(isEnabled ? .link : nil)
+    }
+}
+
 extension View {
+    func macButtonPointer() -> some View { modifier(MacButtonPointerModifier()) }
     func macGlassSurface<S: InsettableShape>(in shape: S, strong: Bool = false, showShadow: Bool = true, borderColor: Color? = nil, borderWidth: CGFloat = 1, interactive: Bool = false) -> some View {
         modifier(AppleGlassSurface(shape: shape, strong: strong, showShadow: showShadow, borderColor: borderColor, borderWidth: borderWidth, interactive: interactive, opaqueFill: strong ? MacDesignColor.surfaceRaised : MacDesignColor.panel))
     }
@@ -535,6 +549,7 @@ private struct MacInlineIconButtonBody<Label: View>: View {
         label.frame(width: size, height: size).contentShape(shape)
             .foregroundStyle(isEnabled && (isHovered || isPressed) ? Color.primary : Color.secondary)
             .background(!isEnabled ? Color.clear : isPressed ? MacDesignColor.pressed : isHovered ? MacDesignColor.hover : Color.clear, in: shape)
+            .macButtonPointer()
             // Queue reservation and acceptance can change isEnabled in one
             // frame. Only pointer events should mutate the hover state.
             .onHover { isHovered = $0 }
@@ -790,6 +805,7 @@ private struct MacActionButtonBody<Label: View>: View {
             .background(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous).fill(fillColor)
                 .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous).strokeBorder(borderColor, lineWidth: colorScheme == .dark ? 0.75 : 1)))
             .foregroundStyle(isEnabled ? variant.foreground : variant.disabledForeground)
+            .macButtonPointer()
             .onHover { isHovered = isEnabled && $0 }.onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
             .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered).animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
     }
@@ -934,6 +950,7 @@ private struct MacHorizontalBarButtonBody<Label: View>: View {
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(fillColor)
                 .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(borderColor, lineWidth: contrast == .increased ? 1.2 : 0.75) })
             .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
+            .macButtonPointer()
             .onHover { isHovered = isEnabled && $0 }.onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
             .opacity(isEnabled ? 1 : 0.45).animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered).animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
     }

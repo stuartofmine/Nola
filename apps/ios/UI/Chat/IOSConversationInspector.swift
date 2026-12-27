@@ -228,11 +228,12 @@ struct IOSConversationInspector: View {
                                     if task.isActive, task.waiting_for_coordinator == true {
                                         VStack(alignment: .leading, spacing: 6) {
                                             Text(taskDisplayTitle(task)).font(.body)
+                                            AppleTaskAssignmentLabel(detail: task.assignmentDetail(locale: locale))
                                             IOSCoordinatorWaitStatus()
                                         }
                                         .listRowBackground(DesignTokens.cardBackgroundColor)
                                     } else {
-                                        inspectorStatusRow(title: taskDisplayTitle(task), state: task.state)
+                                        inspectorStatusRow(title: taskDisplayTitle(task), state: task.state, task: task)
                                     }
                                 }
                             }
@@ -494,7 +495,8 @@ struct IOSConversationInspector: View {
     private func taskDisplayTitle(_ task: AppleInspectorTaskList.Item) -> String {
         let step = task.isActive && task.waiting_for_coordinator == true ? nil : task.current_step
         let title = task.displayTitle(locale: locale)
-        for candidate in [task.verify_check_number != nil ? title : step, title, task.lineage?.title] {
+        let prefersTitle = task.assignment != nil || task.verify_check_number != nil
+        for candidate in [prefersTitle ? title : step, title, task.lineage?.title] {
             if let text = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { return text }
         }
         switch AgentCoreTaskKind(rawValue: task.kind ?? "") ?? .tool {
@@ -509,14 +511,19 @@ struct IOSConversationInspector: View {
         NSLocalizedString(key, tableName: "ConversationInspector", value: fallback, comment: "Goal control")
     }
 
-    private func inspectorStatusRow(title: String, state: String) -> some View {
+    private func inspectorStatusRow(title: String, state: String, task: AppleInspectorTaskList.Item? = nil) -> some View {
         let normalized = state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isCompleted = ["completed", "done", "succeeded", "satisfied", "verified"].contains(normalized)
         let style = statusStyle(for: normalized)
         return HStack(alignment: .top, spacing: 10) {
             Image(systemName: style.symbol).font(.body).foregroundStyle(style.tint).padding(.top, 1).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.body).foregroundStyle(isCompleted ? .secondary : .primary).strikethrough(isCompleted)
+                Text(title).font(.body).foregroundStyle(isCompleted ? .secondary : .primary)
+                    .strikethrough(isCompleted && task?.assignment == nil)
+                AppleTaskAssignmentLabel(detail: task?.assignmentDetail(locale: locale))
+                if task?.assignment != nil, let step = task?.current_step, !step.isEmpty, step != title {
+                    Text(verbatim: step).font(.subheadline).lineLimit(3)
+                }
                 status(state)
             }
         }

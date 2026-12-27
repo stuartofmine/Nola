@@ -12,13 +12,12 @@ import com.nola.ui.components.NolaDisclosureBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.nola.R
-import com.nola.ui.components.NolaCardCompact
 import com.nola.ui.components.nolaDisclosureEnter
 import com.nola.ui.components.nolaDisclosureExit
 
@@ -29,8 +28,8 @@ internal fun ModelConnectionsSection(
     connectHost: () -> Unit,
     manageHost: () -> Unit,
 ) {
-    var showAccountDetails by remember { mutableStateOf(false) }
-    NolaCardCompact {
+    var showAccountDetails by rememberSaveable { mutableStateOf(false) }
+    ConnectionFormGroup {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(stringResource(R.string.model_connections_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             TextButton(enabled = !state.connectionInventoryLoading, onClick = refresh) { Text(stringResource(R.string.model_connections_refresh)) }
@@ -39,35 +38,6 @@ internal fun ModelConnectionsSection(
             Text(stringResource(R.string.model_connections_loading))
         }
         if (state.connectionInventoryFailed) Text(stringResource(R.string.model_connections_failed), color = MaterialTheme.colorScheme.error)
-        Text(stringResource(R.string.model_connections_host_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (state.webHostUrl.isBlank() || state.webHostToken.isBlank()) {
-            TextButton(onClick = connectHost) { Text(stringResource(R.string.chat_setup_host)) }
-        } else if (isRelayLogicalOrigin(state.webHostUrl)) {
-            Text(stringResource(R.string.models_host_relay_manage), style = MaterialTheme.typography.bodyMedium)
-        } else {
-            TextButton(enabled = !state.openingHostManagement, onClick = manageHost) {
-                Text(stringResource(R.string.model_connections_host_manage))
-            }
-        }
-        NolaDisclosureBar(
-            title = stringResource(
-                if (showAccountDetails) R.string.canonical_hide_details
-                else R.string.model_connections_account_details
-            ),
-            expanded = showAccountDetails,
-            onToggle = { showAccountDetails = !showAccountDetails }
-        )
-        AnimatedVisibility(
-            visible = showAccountDetails,
-            enter = nolaDisclosureEnter(),
-            exit = nolaDisclosureExit(),
-        ) {
-            Text(
-                stringResource(R.string.model_connections_source_boundary),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
         state.connectionInventory?.let { inventory ->
             if (inventory.connections.isEmpty()) Text(stringResource(R.string.model_connections_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
             inventory.connections.forEach { connection ->
@@ -93,6 +63,33 @@ internal fun ModelConnectionsSection(
                         Text("${account.name} · $accountState", style = MaterialTheme.typography.bodyMedium)
                     }
                     connection.models.forEach { name -> Text(name, style = MaterialTheme.typography.bodyMedium) }
+                }
+            }
+        }
+        NolaDisclosureBar(
+            title = stringResource(
+                if (showAccountDetails) R.string.canonical_hide_details
+                else R.string.model_connections_account_details
+            ),
+            expanded = showAccountDetails,
+            onToggle = { showAccountDetails = !showAccountDetails }
+        )
+        AnimatedVisibility(
+            visible = showAccountDetails,
+            enter = nolaDisclosureEnter(),
+            exit = nolaDisclosureExit(),
+        ) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.model_connections_source_boundary), style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.model_connections_host_hint), style = MaterialTheme.typography.bodyMedium)
+                if (state.webHostUrl.isBlank() || state.webHostToken.isBlank()) {
+                    TextButton(onClick = connectHost) { Text(stringResource(R.string.chat_setup_host)) }
+                } else if (isRelayLogicalOrigin(state.webHostUrl)) {
+                    Text(stringResource(R.string.models_host_relay_manage), style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    TextButton(enabled = !state.openingHostManagement, onClick = manageHost) {
+                        Text(stringResource(R.string.model_connections_host_manage))
+                    }
                 }
             }
         }

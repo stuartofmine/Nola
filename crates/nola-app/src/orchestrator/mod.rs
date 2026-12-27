@@ -1304,6 +1304,7 @@ pub(crate) fn background_task_summaries(
             }.to_string();
             BackgroundTaskSummary {
                 verify_check_number: None,
+                assignment: None, claimed_by_node_id: None, model_source: None,
                 waiting_for_coordinator: false,
                 id: item.id, title: item.title,
                 role: item.expert_name.clone().unwrap_or_else(|| item.backend.clone()),

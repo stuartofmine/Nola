@@ -797,7 +797,7 @@ async function verifyToolDetails(page, snap) {
                     const panel = rect('.tool-detail-section');
                     return [
                         panel.left - rect('.tool-name').left,
-                        panel.right - rect('summary .disclosure-chevron').right,
+                        panel.right - rect('summary .tool-status').right,
                         rect('.tool-detail-head').left - rect('.tool-summary').left,
                         rect('.tool-detail-head').top - panel.top,
                         rect('.tool-summary').top - rect('.tool-detail-head').bottom - 8,
@@ -817,11 +817,10 @@ async function verifyReasoning(page, snap, results) {
     const disclosure = page.locator('.process-disclosure').last();
     const toggle = disclosure.locator('.process-trigger[aria-expanded]');
     await toggle.waitFor({ state: 'visible', timeout: 10_000 });
-    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
     const reasoningPre = disclosure.locator('.reasoning-prose');
     await reasoningPre.waitFor({ state: 'visible', timeout: 10_000 });
 
-    // Wait until live streaming reasoning genuinely overflows its 320px max-height viewport
+    // The reasoning preview should open itself and fit the available transcript.
     let liveReasoningMetrics = null;
     const sampleDeadline = Date.now() + 8_000;
     while (Date.now() < sampleDeadline) {
@@ -832,6 +831,7 @@ async function verifyReasoning(page, snap, results) {
             const rect = pre.getBoundingClientRect();
             return {
                 isStreaming: Boolean(stopBtn),
+                limit: parseFloat(getComputedStyle(pre).maxBlockSize),
                 height: rect.height,
                 width: rect.width,
                 scrollHeight: pre.scrollHeight,
@@ -854,8 +854,8 @@ async function verifyReasoning(page, snap, results) {
         'Expected live streaming reasoning box to overflow internally (scrollHeight > clientHeight + 40)',
     );
     assert.ok(
-        liveReasoningMetrics.height <= 321.5,
-        `Live reasoning box expanded beyond bounded 320px max-height: got ${liveReasoningMetrics.height}px`,
+        liveReasoningMetrics.isStreaming && liveReasoningMetrics.height <= liveReasoningMetrics.limit + 1.5,
+        `Live reasoning preview exceeded its adaptive limit: got ${liveReasoningMetrics.height}px`,
     );
     assert.ok(
         liveReasoningMetrics.height >= 80,
@@ -874,7 +874,7 @@ async function verifyReasoning(page, snap, results) {
     await waitForStreamComplete(page);
     const reasoningReplyText = await page.locator('.message.assistant .message-body').last().innerText();
     assert.match(reasoningReplyText, /LONG_REASONING_BOUNDED_OK/);
-    if (await toggle.getAttribute('aria-expanded') === 'true') await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     await disclosure.locator('.process-history').waitFor({ state: 'detached' });
     for (const reducedMotion of ['reduce', 'no-preference']) {
         await page.emulateMedia({ reducedMotion });

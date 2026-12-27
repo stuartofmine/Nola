@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import SwiftUI
 
+private let providerAddressExample = "https://api.example.com/v1"
+
 /// The model center keeps this draft alive when its pager releases an offscreen form.
 struct IOSModelSetupDraft {
     var endpoint = ""
@@ -159,16 +161,16 @@ struct IOSModelSetupForm: View {
                 .foregroundStyle(.primary)
 
             field(NSLocalizedString("model.connections.name", comment: "Connection name"), focused: focusedField == .name) {
-                TextField(NSLocalizedString("model.setup.name_hint", value: "Optional connection name", comment: "Optional connection name"), text: $draft.name)
+                TextField("model.connections.name", text: $draft.name,
+                          prompt: .nolaFieldPrompt(String(localized: "model.setup.name_hint")))
                     .focused($focusedField, equals: .name)
                     .submitLabel(.next).onSubmit { focusedField = .endpoint }
                     .accessibilityIdentifier("model.setup.name")
             }
 
             field(NSLocalizedString("model.connections.endpoint", comment: "API address"), focused: focusedField == .endpoint) {
-                TextField(text: Binding(get: { draft.endpoint }, set: changeEndpoint), prompt: Text(verbatim: "https://api.example.com/v1")) {
-                    Text(NSLocalizedString("model.connections.endpoint", comment: "API endpoint"))
-                }
+                TextField("model.connections.endpoint", text: Binding(get: { draft.endpoint }, set: changeEndpoint),
+                          prompt: .nolaFieldPrompt(providerAddressExample))
                     .keyboardType(.URL).focused($focusedField, equals: .endpoint)
                     .submitLabel(.next).onSubmit { focusedField = .key }
                     .accessibilityIdentifier("model.setup.endpoint")
@@ -176,12 +178,12 @@ struct IOSModelSetupForm: View {
             field(NSLocalizedString("model.setup.api_key", value: "API key", comment: "API key"), focused: focusedField == .key) {
                 HStack(spacing: 8) {
                     if showSecret {
-                        TextField(keyHint, text: $draft.secret)
+                        TextField("model.setup.api_key", text: $draft.secret, prompt: .nolaFieldPrompt(keyHint))
                             .focused($focusedField, equals: .key)
                             .submitLabel(.next).onSubmit { focusedField = .model }
                             .accessibilityIdentifier("model.setup.key")
                     } else {
-                        SecureField(keyHint, text: $draft.secret)
+                        SecureField("model.setup.api_key", text: $draft.secret, prompt: .nolaFieldPrompt(keyHint))
                             .focused($focusedField, equals: .key)
                             .submitLabel(.next).onSubmit { focusedField = .model }
                             .accessibilityIdentifier("model.setup.key")
@@ -191,7 +193,7 @@ struct IOSModelSetupForm: View {
                     } label: {
                         Image(systemName: showSecret ? "eye.slash" : "eye")
                             .foregroundStyle(.secondary)
-                            .frame(minWidth: 32, minHeight: 32)
+                            .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -317,7 +319,8 @@ struct IOSModelSetupForm: View {
                 }
 
                 field(NSLocalizedString("model.setup.model_id", value: "Default model ID", comment: "Default model ID"), focused: focusedField == .model) {
-                    TextField(NSLocalizedString("model.setup.model_hint", value: "Model ID from your service", comment: "Model ID hint"), text: $draft.modelID)
+                    TextField("model.setup.model_id", text: $draft.modelID,
+                              prompt: .nolaFieldPrompt(String(localized: "model.setup.model_hint")))
                         .focused($focusedField, equals: .model)
                         .submitLabel(.done).onSubmit { focusedField = nil }
                         .accessibilityIdentifier("model.setup.modelID")
@@ -443,7 +446,8 @@ struct IOSModelSetupForm: View {
     }
 
     private func save() {
-        guard !busy else { return }
+        guard !saveDisabled else { return }
+        cancelDiscovery()
         focusedField = nil
         busy = true; error = nil
         let service = self.service
@@ -493,6 +497,171 @@ struct IOSModelSetupForm: View {
                 draft = IOSModelSetupDraft()
                 onSaved(model)
             } catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+/// Edit the connection itself, not a second catalog entry for the same model.
+struct IOSManualProviderEditor: View {
+    let provider: IOSManualModelProvider
+    let service: IOSModelConnectionService
+    let onCommit: (Bool) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var endpoint: String
+    @State private var secret = ""
+    @State private var clearSecret = false
+    @State private var saving = false
+    @State private var confirmingDelete = false
+    @State private var confirmingDiscard = false
+    @State private var error: String?
+    @FocusState private var focus: Field?
+    private enum Field { case name, endpoint, key }
+
+    init(provider: IOSManualModelProvider, service: IOSModelConnectionService, onCommit: @escaping (Bool) -> Void) {
+        self.provider = provider
+        self.service = service
+        self.onCommit = onCommit
+        _name = State(initialValue: provider.connection.display_name)
+        _endpoint = State(initialValue: provider.connection.base_url)
+    }
+
+    private var address: String { endpoint.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var addressChanged: Bool { address != provider.connection.base_url }
+    private var needsReplacement: Bool {
+        addressChanged && provider.connection.hasBoundCredential && !clearSecret && secret.isEmpty
+    }
+    private var modified: Bool {
+        name != provider.connection.display_name || addressChanged || clearSecret || !secret.isEmpty
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("model.connections.name").font(.subheadline.weight(.medium))
+                    TextField("model.connections.name", text: $name,
+                              prompt: .nolaFieldPrompt(String(localized: "model.connections.name")))
+                        .focused($focus, equals: .name)
+                        .submitLabel(.next).onSubmit { focus = .endpoint }
+                        .accessibilityIdentifier("model.connection.name")
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("model.connections.endpoint").font(.subheadline.weight(.medium))
+                    TextField("model.connections.endpoint", text: $endpoint,
+                              prompt: .nolaFieldPrompt(providerAddressExample))
+                        .keyboardType(.URL).focused($focus, equals: .endpoint)
+                        .submitLabel(.done).onSubmit { focus = nil }
+                        .accessibilityIdentifier("model.connection.endpoint")
+                        .onChange(of: address) { _, _ in
+                            clearSecret = false
+                            error = secret.isEmpty ? nil : String(localized: "model.setup.key_cleared")
+                            secret = ""
+                        }
+                }
+                Text("model.connections.scope").font(.subheadline)
+            }
+            Section {
+                VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
+                    Text("model.setup.api_key").font(.subheadline.weight(.medium))
+                    SecureField("model.setup.api_key", text: $secret,
+                                prompt: .nolaFieldPrompt(String(localized: "model.setup.key_hint")))
+                        .focused($focus, equals: .key).submitLabel(.done).onSubmit { focus = nil }
+                        .disabled(clearSecret).privacySensitive()
+                        .accessibilityLabel(Text("model.setup.api_key"))
+                        .accessibilityIdentifier("model.connection.key")
+                }
+                if provider.connection.hasBoundCredential {
+                    Toggle("model.connections.remove_key", isOn: $clearSecret)
+                        .onChange(of: clearSecret) { _, remove in if remove { secret = "" } }
+                    if !clearSecret {
+                        Text(addressChanged ? LocalizedStringKey("model.setup.replace_secret") : LocalizedStringKey("model.connections.keep_key"))
+                            .font(.subheadline)
+                    }
+                }
+            }
+            if let error {
+                Section {
+                    Text(error).foregroundStyle(DesignTokens.dangerColor)
+                        .accessibilityIdentifier("model.connection.error")
+                }
+            }
+            Section {
+                Button(role: .destructive) {
+                    focus = nil
+                    confirmingDelete = true
+                } label: {
+                    Label("model.connections.delete", systemImage: "trash")
+                        .foregroundStyle(DesignTokens.dangerColor)
+                        .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightCompact, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("model.connection.remove")
+            }
+        }
+        .nolaGroupedSurface()
+        .listSectionSpacing(DesignTokens.spacing_lg)
+        .textInputAutocapitalization(.never).autocorrectionDisabled()
+        .scrollDismissesKeyboard(.interactively)
+        .disabled(saving)
+        .navigationTitle("model.connections.edit")
+        .navigationBarTitleDisplayMode(.inline)
+        .interactiveDismissDisabled(modified || saving)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button {
+                    focus = nil
+                    if modified { confirmingDiscard = true } else { dismiss() }
+                } label: {
+                    Label("common.cancel", systemImage: "xmark").labelStyle(.iconOnly)
+                }
+                .disabled(saving).accessibilityIdentifier("model.connection.close")
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button { commit(deleting: false) } label: {
+                    Label("common.save", systemImage: "checkmark").labelStyle(.iconOnly)
+                }
+                .disabled(saving || !modified || needsReplacement || address.isEmpty ||
+                          name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityIdentifier("model.connection.save")
+            }
+        }
+        .alert("model.setup.discard_title", isPresented: $confirmingDiscard) {
+            Button("model.setup.discard", role: .destructive) { dismiss() }
+            Button("model.setup.keep_editing", role: .cancel) {}
+        }
+        .alert("model.connections.delete", isPresented: $confirmingDelete) {
+            Button("model.connections.delete", role: .destructive) { commit(deleting: true) }
+                .accessibilityIdentifier("model.connection.remove.confirm")
+            Button("common.cancel", role: .cancel) {}
+                .accessibilityIdentifier("model.connection.remove.cancel")
+        } message: {
+            Text(verbatim: provider.connection.display_name + "\n" + String(localized: "model.connections.delete_hint"))
+        }
+    }
+
+    private func commit(deleting: Bool) {
+        guard !saving else { return }
+        saving = true
+        focus = nil
+        error = nil
+        let service = self.service, provider = self.provider, name = self.name, address = self.address
+        let key = secret, clear = clearSecret
+        Task { @MainActor in
+            defer { saving = false }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    if deleting { try service.deleteManualProvider(provider) }
+                    else {
+                        try service.updateManualProvider(provider, name: name, endpoint: address, secret: key, clearSecret: clear)
+                    }
+                }.value
+                secret = ""
+                onCommit(deleting)
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+            }
         }
     }
 }

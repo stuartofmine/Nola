@@ -5,6 +5,9 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+#[path = "service/sharing.rs"]
+mod sharing;
+
 #[cfg(unix)]
 #[path = "service/unix.rs"]
 mod platform;
@@ -15,6 +18,10 @@ mod platform;
 #[derive(Serialize, Deserialize)]
 struct Profile {
     args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bot_database: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    published: Vec<BotProfile>,
     enabled: bool,
     desktop: bool,
 }
@@ -30,23 +37,37 @@ struct Import {
     slots: Option<usize>,
     tasks: Option<String>,
     source: Option<String>,
+    #[serde(default)]
+    share_bots: Vec<sharing::Choice>,
 }
 
-fn profile_args(input: &[String], preview: bool) -> Result<Vec<String>, String> {
+fn read_input<T: serde::de::DeserializeOwned>() -> Result<T, String> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    std::io::stdin().take(16385).read_to_end(&mut bytes).map_err(err)?;
+    if bytes.len() > 16384 {
+        return Err("Pairing too large".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "Invalid pairing input".into())
+}
+
+fn profile(input: &[String], preview: bool, desktop: bool) -> Result<Profile, String> {
     let mut args = input.to_vec();
+    let mut publication = None;
     if args.first().is_some_and(|a| a == "--pair") && !preview {
         args = code::interactive(&args)?;
     }
     if args == ["--stdin"] {
-        let mut bytes = Zeroizing::new(Vec::new());
-        std::io::stdin()
-            .take(16385)
-            .read_to_end(&mut bytes)
-            .map_err(err)?;
-        if bytes.len() > 16384 {
-            return Err("Pairing too large".into());
+        let import: Import = read_input()?;
+        // Check the local owner's exact choices before consuming a one-time code.
+        if !import.share_bots.is_empty() {
+            if preview || !desktop { return Err(messages::options().into()); }
+            publication = Some(sharing::select(
+                import.share_bots,
+                import.source.as_deref().unwrap_or_default(),
+                import.tasks.as_deref().unwrap_or_default(),
+                None,
+            )?);
         }
-        let import: Import = serde_json::from_slice(&bytes).map_err(|_| "Invalid pairing input")?;
         if let Some(pin) = import.code {
             if !import.command.is_empty() || (!preview && import.fingerprint.is_none()) {
                 return Err("Invalid pairing".into());
@@ -102,7 +123,7 @@ fn profile_args(input: &[String], preview: bool) -> Result<Vec<String>, String> 
                 return Err("Incomplete pairing command".into());
             }
         }
-        let original = parse_worker_args(&args)?;
+        let original = parse_worker_args(&args, BotStore::Inspect)?;
         if !matches!(original.caps[0].as_str(), "gui" | "headless" | "default")
             || !original.token.starts_with("nola_wrk_")
             || original.token.len() != 57
@@ -122,10 +143,14 @@ fn profile_args(input: &[String], preview: bool) -> Result<Vec<String>, String> 
             args.extend(["--tasks".into(), import.tasks.ok_or("Missing task scope")?]);
         }
     }
+    if args.iter().any(|arg| arg == "--relay-stdin") {
+        return Err(messages::options().into());
+    }
     if args.iter().any(|arg| arg == "--once") {
         return Err("Services cannot use --once".into());
     }
-    let cfg = parse_worker_args(&args)?;
+    let store = if preview { BotStore::Inspect } else { BotStore::Local };
+    let cfg = parse_worker_args(&args, store)?;
     if cfg.pin.is_none() {
         return Err("Install requires a TLS pairing command".into());
     }
@@ -144,7 +169,8 @@ fn profile_args(input: &[String], preview: bool) -> Result<Vec<String>, String> 
     if cfg.config_path.is_some_and(|v| !v.is_absolute()) || !cfg.work_dir.is_absolute() {
         return Err("Service paths must be absolute".into());
     }
-    Ok(args)
+    let (bot_database, published) = publication.unwrap_or((cfg.bot_database, cfg.shared_bots));
+    Ok(Profile { args, bot_database, published, enabled: false, desktop })
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -253,17 +279,13 @@ pub(crate) fn desktop_worker_slots() -> Option<u64> {
 }
 
 fn summary(p: &Profile, live: bool) -> Result<Value, String> {
-    let cfg = parse_worker_args(&p.args)?;
+    let cfg = parse_worker_args(&p.args, BotStore::Inspect)?;
     let pin = cfg.pin.ok_or("Missing trust pin")?;
     let cert = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(&pin.certificate)
         .map_err(|_| "Invalid certificate")?;
-    let host = p
-        .args
-        .windows(2)
-        .find(|a| a[0] == "--host")
-        .map(|a| a[1].clone())
-        .unwrap_or_else(|| format!("https://{}", pin.address));
+    // Report the validated target, never an untrusted earlier --host argument.
+    let host = format!("https://{}", pin.address);
     let slots = if live { recent_busy_slots(&dir()?) } else { None };
     let connected = slots.is_some();
     Ok(
@@ -272,9 +294,13 @@ fn summary(p: &Profile, live: bool) -> Result<Value, String> {
     )
 }
 
-fn report() -> Result<u8, String> {
+fn report(desktop: bool) -> Result<u8, String> {
     let value = match load()? {
-        Some(p) => summary(&p, running()?)?,
+        Some(p) => {
+            let mut value = summary(&p, running()?)?;
+            if desktop { p.desktop_sharing(&mut value); }
+            value
+        },
         None => json!({"installed":false,"enabled":false,"running":false,"connected":false}),
     };
     println!("{value}");
@@ -296,14 +322,11 @@ pub(super) fn handle(args: &[String]) -> Result<u8, String> {
         rest.remove(0);
     }
     if action == "preview" {
-        let p = Profile {
-            args: profile_args(&rest, true)?,
-            enabled: false,
-            desktop,
-        };
+        let p = profile(&rest, true, desktop)?;
         // The proposed profile has not been installed. Only status reports a saved profile.
         let mut proposal = summary(&p, false)?;
         proposal["installed"] = Value::Bool(false);
+        p.desktop_sharing(&mut proposal);
         println!("{proposal}");
         return Ok(0);
     }
@@ -313,7 +336,7 @@ pub(super) fn handle(args: &[String]) -> Result<u8, String> {
             println!("{}", json!({"connected": busy.is_some(), "busy": busy.unwrap_or(0)}));
             return Ok(0);
         }
-        return report();
+        return report(desktop);
     }
     let gate = file("manage.lock")?;
     gate.try_lock()
@@ -329,12 +352,8 @@ pub(super) fn handle(args: &[String]) -> Result<u8, String> {
         } else {
             None
         };
-        let p = Profile {
-            args: profile_args(&rest, false)?,
-            enabled: false,
-            desktop,
-        };
-        let mut cfg = parse_worker_args(&p.args)?;
+        let p = profile(&rest, false, desktop)?;
+        let mut cfg = parse_worker_args(&p.args, BotStore::Inspect)?;
         #[cfg(windows)]
         if cfg.tasks != "models" {
             windows_sandbox::check()?;
@@ -349,14 +368,14 @@ pub(super) fn handle(args: &[String]) -> Result<u8, String> {
             vault()?.delete_secret(PROFILE).map_err(err)?;
             return Err(e);
         }
-        return report();
+        return report(desktop);
     }
-    if !rest.is_empty() {
+    if action != "share" && !rest.is_empty() {
         return Err("Unexpected service option".into());
     }
     let Some(mut p) = current else {
         if matches!(action, "stop" | "uninstall") {
-            return report();
+            return report(desktop);
         }
         return Err("Worker is not installed".into());
     };
@@ -364,8 +383,10 @@ pub(super) fn handle(args: &[String]) -> Result<u8, String> {
         return Err("Manage this service with nola worker".into());
     }
     match action {
+        "share" => p.update_sharing(desktop, &rest)?,
         "start" => {
             if !running()? {
+                p.startup()?;
                 p.enabled = true;
                 save(&p)?;
                 if let Err(e) = platform::start(&p) {
@@ -395,7 +416,7 @@ pub(super) fn handle(args: &[String]) -> Result<u8, String> {
         }
         _ => return Err("Unknown worker service action".into()),
     }
-    report()
+    report(desktop)
 }
 
 fn supervise(stop: Arc<AtomicBool>) -> Result<u8, String> {
@@ -424,7 +445,7 @@ fn supervise(stop: Arc<AtomicBool>) -> Result<u8, String> {
         let Some(p) = load()?.filter(|p| p.enabled) else {
             break;
         };
-        let mut cfg = parse_worker_args(&p.args)?;
+        let mut cfg = p.startup()?;
         cfg.health = Some(health.clone());
         if run_supervisor(cfg, stop.clone()).is_ok() {
             break;

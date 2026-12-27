@@ -2,6 +2,7 @@
 import { api, ApiError, registerChatHandoff, type ChatHandoffScope } from './api';
 import { conversationUrl, handoffStatus, type HandoffStatus } from './chatConversations';
 import { relayTransportRevision } from './relayTransport';
+import type { HandoffSource } from './handoffDirectory';
 
 function leaseKey() {
     // Non-secure LAN origins may expose getRandomValues without randomUUID.
@@ -12,11 +13,13 @@ function leaseKey() {
     return Array.from(bytes, (byte, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + byte.toString(16).padStart(2, '0')).join('');
 }
 
-function request(id: string, key: string | undefined, action?: 'acquire' | 'renew' | 'release', signal?: AbortSignal, keepalive = false) {
+function request(id: string, key: string | undefined, action?: 'acquire' | 'renew' | 'release', signal?: AbortSignal, keepalive = false, source?: HandoffSource) {
     return api<unknown>(conversationUrl(id) + '/handoff', {
         cache: 'no-store', signal, keepalive,
         ...(key ? { headers: { 'X-Nola-Handoff-Key': key } } : {}),
-        ...(action ? { method: 'POST', body: JSON.stringify({ action }) } : {}),
+        ...(action ? { method: 'POST', body: JSON.stringify({
+            action, expected_host_id: source?.hostId, expected_source_store_epoch: source?.epoch,
+        }) } : {}),
     });
 }
 
@@ -31,6 +34,7 @@ export class ChatHandoff {
     lost = $state(false);
     available = $state<boolean | undefined>();
     private scope?: ChatHandoffScope;
+    private source?: HandoffSource;
     private unregister?: () => void;
     private timer?: ReturnType<typeof setTimeout>;
     private expiry?: ReturnType<typeof setTimeout>;
@@ -169,12 +173,22 @@ export class ChatHandoff {
         }
     }
 
-    async change(action: 'acquire' | 'renew' | 'release') {
-        const scope = this.scope;
-        if (!scope || scope.transport !== relayTransportRevision() || this.busy || this.locked
-            || (action === 'acquire' ? this.owned : !this.owned)) return false;
-        const key = action === 'acquire' ? leaseKey() : scope.key;
+    async change(action: 'acquire' | 'renew' | 'release', selection?: {
+        id: string; source: HandoffSource; current: () => boolean;
+    }) {
+        let scope = this.scope;
+        const transport = relayTransportRevision();
+        const id = selection?.id ?? scope?.id;
+        // A paused background tab may still have a positive lock after the
+        // other client returned this chat. Only an explicit chooser action
+        // may ask Core for a fresh grant while that projection is stale.
+        const switching = selection && (id !== scope?.id || this.locked);
+        if (!id || this.busy || (scope && scope.transport !== transport)
+            || (selection && (action !== 'acquire' || !selection.current()))
+            || (!switching && (this.locked || (action === 'acquire' ? this.owned : !this.owned)))) return false;
+        const key = action === 'acquire' ? leaseKey() : scope?.key;
         if (!key) return false;
+        const source = selection?.source ?? this.source;
         this.busy = true;
         this.checking = false;
         this.transferring = action !== 'renew';
@@ -182,16 +196,28 @@ export class ChatHandoff {
         clearTimeout(this.timer);
         const started = performance.now();
         try {
-            const next = handoffStatus(await request(scope.id, key, action), scope.id);
-            if (scope.transport !== relayTransportRevision()) return false;
-            if (scope !== this.scope || this.locked) {
-                if (next?.owned) void request(scope.id, key, 'release').catch(() => {});
+            const next = handoffStatus(await request(id, key, action, undefined, false, source), id);
+            if (transport !== relayTransportRevision()) return false;
+            if (scope !== this.scope || (!switching && this.locked) || (selection && !selection.current())) {
+                if (next?.owned) void request(id, key, 'release', undefined, false, source).catch(() => {});
                 return false;
             }
             if (!next || (action === 'release' ? next.owned : !next.active || !next.owned)) {
                 throw new Error('chatConversations.invalidResponse');
             }
+            // Retain the previous chat (including its draft and lease) until
+            // Core has granted this exact selection. A failed claim never
+            // activates the requested chat or blocks the previous one.
+            if (switching) {
+                if (scope?.id === id) this.dispose();
+                this.bind(id);
+                scope = this.scope;
+                this.checking = false;
+            }
+            if (!scope) return false;
             clearTimeout(this.expiry);
+            this.available = true;
+            this.source = next.owned ? source : undefined;
             this.owned = next.owned;
             scope.key = next.owned ? key : undefined;
             if (next.owned) {
@@ -204,7 +230,7 @@ export class ChatHandoff {
             if (scope !== this.scope) return false;
             // A runner in another process can be busy without any handoff.
             // Keep its chat readable and allow another attempt once it finishes.
-            if (cause instanceof ApiError && cause.status === 409
+            if (!switching && cause instanceof ApiError && cause.status === 409
                 && (cause.code === 'conversation_locked' || cause.code === 'handoff_expired')) {
                 this.block(action !== 'acquire');
             }
@@ -216,7 +242,7 @@ export class ChatHandoff {
             if (scope === this.scope) {
                 this.busy = this.transferring = false;
                 this.schedule();
-                if (!this.visible && this.owned && action !== 'release') void this.returnFromChat();
+                if (!this.visible && this.owned && action !== 'release' && !selection) void this.returnFromChat();
             }
         }
     }
@@ -227,12 +253,14 @@ export class ChatHandoff {
         clearTimeout(this.expiry);
         this.unregister?.();
         const scope = this.scope;
+        const source = this.source;
+        this.source = undefined;
         this.scope = undefined;
         if (scope?.key && scope.transport === relayTransportRevision()) {
             const release = () => {
                 scope.blocked = true;
                 if (scope.key && scope.transport === relayTransportRevision()) {
-                    void request(scope.id, scope.key, 'release', undefined, true).catch(() => {});
+                    void request(scope.id, scope.key, 'release', undefined, true, source).catch(() => {});
                 }
                 scope.key = undefined;
             };

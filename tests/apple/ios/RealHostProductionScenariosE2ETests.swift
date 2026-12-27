@@ -822,7 +822,7 @@ final class RealHostProductionScenariosE2ETests: XCTestCase {
         XCTAssertEqual(dirRow.botReplyIdentity?.avatarImage, tinyJPEG)
 
         // 7. Run a REAL on-device CoreAgentTurnPump turn with UPPERCASE convUUID.uuidString
-        //    (exact same path as ChatManager+MessageExecution) then exit & re-enter via IOSOpeningHistory.read!
+        //    (exact same path as ChatManager+MessageExecution) then exit & re-enter via IOSOpeningHistory.start!
         let pumpReq: [String: Any] = [
             "conversation_id": convUUID.uuidString,
             "run_id": "ios-bot-turn-1",
@@ -866,8 +866,8 @@ final class RealHostProductionScenariosE2ETests: XCTestCase {
         pump.close()
         XCTAssertTrue(sawCompleted, "On-device Bot turn must complete")
 
-        // Exit & re-enter Bot conversation via IOSOpeningHistory.read (exact ChatView.openHistory path):
-        let reopened = try await IOSOpeningHistory.read(owner: convUUID, runtime: runtime)
+        // Exit & re-enter Bot conversation via IOSOpeningHistory.start (exact ChatView.openHistory path):
+        let reopened = try await IOSOpeningHistory.start(owner: convUUID, runtime: runtime).value
         XCTAssertEqual(reopened.messages.count, 2, "Re-entering Bot conversation must display both user and assistant messages, got: \(reopened.messages)")
         XCTAssertEqual(reopened.messages.first?.content, "Hello ArchitectBot")
         XCTAssertEqual(reopened.messages.last?.content, "ArchitectBot reporting in!")

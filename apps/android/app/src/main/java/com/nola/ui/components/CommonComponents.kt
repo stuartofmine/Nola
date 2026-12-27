@@ -5,13 +5,8 @@ import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.widget.Toast
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -23,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nola.R
+import com.nola.data.local.CorePresentationPolicy
 import com.nola.core.AgentCoreNative
 import com.nola.core.AgentPermissionInstruction
 import com.nola.core.normalizedPermissionInstruction
@@ -171,109 +168,32 @@ private fun hostToolTint(status: String, error: Boolean): Color = when (resolveH
     HostToolVisualKind.Completed -> NolaColors.success
 }
 
-internal fun thinkingExpandedAfterStatusChange(current: Boolean, finished: Boolean, userChangedExpansion: Boolean): Boolean =
-    if (userChangedExpansion) current else !finished
-
 internal val ThinkingBodyVisibleCharactersKey = SemanticsPropertyKey<Int>("ThinkingBodyVisibleCharacters")
 
 @Composable
-fun StreamingDotsIndicator(modifier: Modifier = Modifier) {
-    val ink = MaterialTheme.colorScheme.onSurfaceVariant
-    val phase = if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
-        rememberInfiniteTransition(label = "streaming-dots").animateFloat(
-            0f, 1f, infiniteRepeatable(tween(1260, easing = LinearEasing)), label = "streaming-dots-wave",
-        )
-    } else null
-    Canvas(modifier.padding(vertical = 6.dp).size(20.dp, 12.dp)) {
-        repeat(3) { index ->
-            val wave = phase?.let { (0.5 + 0.5 * kotlin.math.cos((it.value - index * 0.16) * 2 * Math.PI)).toFloat() } ?: 0.5f
-            drawCircle(
-                color = ink.copy(alpha = 0.32f + 0.60f * wave),
-                radius = 1.75.dp.toPx(),
-                center = Offset((3 + index * 7).dp.toPx(), center.y + (0.5f - wave) * 2.dp.toPx()),
-            )
-        }
-    }
-}
-
-@Composable
-private fun WaitingForReply(modifier: Modifier) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(stringResource(R.string.chat_thinking), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        StreamingDotsIndicator(Modifier.testTag("chat.assistant.streamingDots"))
-    }
-}
-
-@Composable
-fun ThinkingBlock(thinking: String, finished: Boolean, modifier: Modifier = Modifier, initiallyExpanded: Boolean = !finished) {
+fun ThinkingBlock(thinking: String, finished: Boolean, modifier: Modifier = Modifier, initiallyExpanded: Boolean? = null) {
+    val expandable = thinking.isNotBlank()
+    if (!expandable && finished) return
     val haptics = rememberNolaHaptics()
-    if (thinking.isBlank()) {
-        if (!finished) WaitingForReply(modifier.testTag("assistant.reasoning.block").semantics { this[ThinkingBodyVisibleCharactersKey] = 0 })
-        return
-    }
-    var expanded by remember { mutableStateOf(initiallyExpanded) }
-    var userChangedExpansion by remember { mutableStateOf(false) }
-    LaunchedEffect(finished) { expanded = thinkingExpandedAfterStatusChange(expanded, finished, userChangedExpansion) }
-    val pulseAlpha = if (!finished) {
-        rememberInfiniteTransition(label = "assistant-state-pulse")
-            .animateFloat(0.12f, 0.28f, infiniteRepeatable(tween(1_450), RepeatMode.Reverse), label = "assistant-state-alpha").value
-    } else 0.20f
-    val disclosureRotation by animateFloatAsState(if (expanded) 180f else 0f, disclosureTween(true), label = "thinking-disclosure-rotation")
-    val cardBackground by animateColorAsState(
-        when {
-            !finished -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-            expanded -> MaterialTheme.colorScheme.surfaceContainerHigh
-            else -> MaterialTheme.colorScheme.surfaceContainer
-        },
-        disclosureTween(true), label = "thinking-card-background",
+    var choice by rememberSaveable { mutableStateOf(initiallyExpanded) }
+    val phase = CorePresentationPolicy.replyActivity(
+        live = !finished, input = false, executing = false, answer = false,
+        thinking = expandable && !finished, history = expandable,
     )
-    val cardBorder by animateColorAsState(
-        if (!finished) MaterialTheme.colorScheme.primary.copy(alpha = 0.38f) else NolaColors.hairlineBorder,
-        disclosureTween(true), label = "thinking-card-border",
-    )
-    AnimatedVisibility(
-        visible = thinking.isNotEmpty(),
-        modifier = modifier.testTag("assistant.reasoning.block").semantics { this[ThinkingBodyVisibleCharactersKey] = if (expanded) thinking.length else 0 },
-        enter = nolaDisclosureEnter(true), exit = nolaDisclosureExit(true),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.lg)).background(cardBackground)
-                .border(BorderStroke(0.75.dp, cardBorder), RoundedCornerShape(NolaRadius.lg)).padding(horizontal = 10.dp, vertical = 4.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(
-                    role = Role.Button,
-                    onClickLabel = stringResource(if (expanded) R.string.common_collapse else R.string.common_expand),
-                ) { haptics.selection(); userChangedExpansion = true; expanded = !expanded }
-                    .heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (finished) {
-                    Icon(Icons.Filled.AutoAwesome, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
-                } else {
-                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = pulseAlpha))
-                }
-                Spacer(Modifier.width(8.dp))
-                AnimatedContent(
-                    targetState = finished,
-                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(150)) },
-                    label = "thinking-header-title",
-                    modifier = Modifier.weight(1f),
-                ) { isDone ->
-                    Text(
-                        text = stringResource(if (isDone) R.string.thinking_process else R.string.chat_thinking),
-                        style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
-                        color = if (isDone) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f) else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Icon(Icons.Filled.ExpandMore, null, Modifier.size(18.dp).graphicsLayer { rotationZ = disclosureRotation },
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    val label = if (phase == CorePresentationPolicy.ReplyActivity.Waiting) pendingReplyLabel()
+        else reasoningReplyLabel(phase != CorePresentationPolicy.ReplyActivity.Thinking)
+    val expanded = CorePresentationPolicy.replyDetailsOpen(phase, expandable, choice)
+    Column(modifier.fillMaxWidth().testTag("assistant.reasoning.block")
+        .semantics { this[ThinkingBodyVisibleCharactersKey] = if (expanded) thinking.length else 0 }) {
+        ReplyActivityLine(label, expanded = expanded, onToggle = if (!expandable) null else {
+            {
+                haptics.selection()
+                choice = !expanded
             }
-            AnimatedVisibility(visible = expanded, enter = nolaDisclosureEnter(true), exit = nolaDisclosureExit(true)) {
-                ThinkingBody(thinking, Modifier.padding(start = 24.dp, end = 6.dp, bottom = 8.dp), finished)
-            }
+        })
+        AnimatedVisibility(visible = expanded && expandable, enter = nolaDisclosureEnter(true), exit = nolaDisclosureExit(true)) {
+            ThinkingBody(thinking, Modifier.padding(start = 10.dp, end = 6.dp, bottom = 8.dp), finished,
+                preview = choice != true && !finished)
         }
     }
 }
@@ -281,7 +201,8 @@ fun ThinkingBlock(thinking: String, finished: Boolean, modifier: Modifier = Modi
 internal fun formatLiveThinkingPreview(thinking: String, finished: Boolean, maxChars: Int = 2400, maxLines: Int = 18): String {
     val trimmed = thinking.trim()
     if (trimmed.isEmpty() || finished) return trimmed
-    val tail = if (trimmed.length > maxChars) trimmed.takeLast(maxChars) else trimmed
+    val start = (trimmed.length - maxChars).coerceAtLeast(0)
+    val tail = trimmed.substring(if (start > 0 && trimmed.getOrNull(start)?.isLowSurrogate() == true) start + 1 else start)
     val lines = tail.split('\n')
     return when {
         lines.size > maxLines -> "…\n" + lines.takeLast(maxLines).joinToString("\n")
@@ -290,21 +211,38 @@ internal fun formatLiveThinkingPreview(thinking: String, finished: Boolean, maxC
     }
 }
 
-/** Shared public reasoning body. Bounded height with rolling bottom scroll during live runs. */
+// The transcript already excludes the composer and IME. Standalone readers
+// can use the current window when there is no transcript ancestor.
+internal val LocalReplyViewportHeight = compositionLocalOf<Dp?> { null }
+
 @Composable
-internal fun ThinkingBody(thinking: String, modifier: Modifier = Modifier, finished: Boolean = true) {
+private fun replyDetailLimit(): Dp {
+    val viewport = LocalReplyViewportHeight.current ?: LocalConfiguration.current.screenHeightDp.dp
+    return viewport * NolaReplyMotion.detailFraction
+}
+
+/** Scrolling the reader changes only follow intent, never the reply layout. */
+@Composable
+internal fun ThinkingBody(
+    thinking: String, modifier: Modifier = Modifier, finished: Boolean = true, preview: Boolean = !finished,
+) {
     val scrollState = rememberScrollState()
-    val displayText = remember(thinking, finished) { formatLiveThinkingPreview(thinking, finished) }
-    var followBottom by remember { mutableStateOf(true) }
-    LaunchedEffect(scrollState.isScrollInProgress, scrollState.value, scrollState.maxValue) {
-        if (scrollState.isScrollInProgress) followBottom = scrollState.maxValue == 0 || (scrollState.maxValue - scrollState.value) <= 24
-        else if (scrollState.maxValue > 0 && (scrollState.maxValue - scrollState.value) <= 24) followBottom = true
+    val displayText = remember(thinking, preview) { formatLiveThinkingPreview(thinking, finished = !preview) }
+    val style = MaterialTheme.typography.bodySmall
+    val linePx = with(LocalDensity.current) { style.lineHeight.roundToPx() }
+    if (!finished) LaunchedEffect(scrollState, linePx) {
+        var following = true
+        snapshotFlow {
+            val end = scrollState.maxValue
+            Triple(end, scrollState.isScrollInProgress, end - scrollState.value <= linePx)
+        }.collect { (end, scrolling, nearBottom) ->
+            if (end == Int.MAX_VALUE) return@collect
+            if (scrolling || nearBottom) following = nearBottom
+            if (!scrolling && following && end > scrollState.value) scrollState.scrollTo(end)
+        }
     }
-    LaunchedEffect(displayText.length, finished) {
-        if (!finished && followBottom && !scrollState.isScrollInProgress && scrollState.maxValue > 0) scrollState.scrollTo(scrollState.maxValue)
-    }
-    Box(modifier.fillMaxWidth().heightIn(max = if (finished) 240.dp else 180.dp).verticalScroll(scrollState)) {
-        Text(displayText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f))
+    Box(modifier.fillMaxWidth().heightIn(max = replyDetailLimit()).verticalScroll(scrollState)) {
+        Text(displayText, style = style, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f))
     }
 }
 
@@ -377,7 +315,9 @@ fun HostToolCard(
     Column(modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
         if (showHeader) Row(
             modifier = Modifier.fillMaxWidth().testTag("chat.tool.call")
-                .clickable(role = Role.Button, onClick = onToggle).heightIn(min = 48.dp).padding(vertical = 8.dp),
+                .clickable(role = Role.Button, onClick = onToggle,
+                    onClickLabel = stringResource(if (expanded) R.string.common_collapse else R.string.common_expand))
+                .minimumInteractiveComponentSize().padding(vertical = NolaSpacing.sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(icon, null, Modifier.size(hostToolGlyphSize), tint = tint)
@@ -396,7 +336,6 @@ fun HostToolCard(
                     )
                 }
             }
-            NolaDisclosureChevron(expanded, Modifier.size(18.dp), stringResource(if (expanded) R.string.common_collapse else R.string.common_expand), reasoning = true)
         }
         AnimatedVisibility(visible = expanded, enter = nolaDisclosureEnter(true), exit = nolaDisclosureExit(true)) {
             Column(Modifier.padding(start = if (showHeader) hostToolGlyphSize + iconGap else 0.dp)) {
@@ -486,7 +425,7 @@ internal fun ToolPayloadPanel(output: String, input: String, failed: Boolean, on
             SelectionContainer {
                 Text(
                     if (onRead != null && content.length > 2000) content.take(2000) + "…" else content,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = replyDetailLimit()).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
                     style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
                     color = if (failed && !showInput) MaterialTheme.colorScheme.error else ink,
                 )

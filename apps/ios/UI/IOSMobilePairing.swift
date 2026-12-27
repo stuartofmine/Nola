@@ -132,6 +132,7 @@ nonisolated struct IOSMobilePairingLink: Sendable, CustomStringConvertible {
 }
 
 struct IOSMobilePairingInput: View {
+    var showHandoffGuide = false
     let onRead: (IOSMobilePairingLink) -> Void
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
@@ -148,23 +149,34 @@ struct IOSMobilePairingInput: View {
     var body: some View {
         let controlsLayout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-        VStack(alignment: .leading, spacing: 10) {
-            Label("model.web_host.scan.direction", systemImage: "desktopcomputer")
-                .font(.headline)
-                .foregroundStyle(.primary)
-            Text("model.web_host.scan.role")
-                .font(.subheadline)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: DesignTokens.spacing_md) {
+            Label {
+                if showHandoffGuide {
+                    Text("navigation.directoryPairFirst").accessibilityIdentifier("connections.handoff.guide")
+                } else {
+                    Text("model.web_host.scan.direction")
+                }
+            } icon: {
+                Image(systemName: "laptopcomputer.and.iphone").accessibilityHidden(true)
+            }
+            .font(.headline)
+            .foregroundStyle(DesignTokens.contentColor)
+            .fixedSize(horizontal: false, vertical: true)
             Text("model.web_host.setup.start")
                 .font(.subheadline)
-                .foregroundStyle(.primary)
+                .foregroundStyle(DesignTokens.contentColor)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("model.web_host.first_steps")
             controlsLayout { controls }
                 .font(.subheadline.weight(.semibold))
                 .multilineTextAlignment(.center)
                 .disabled(requestingCamera || photo != nil)
+            HStack(alignment: .firstTextBaseline, spacing: DesignTokens.spacing_sm) {
+                Image(systemName: "checkmark.shield").accessibilityHidden(true)
+                Text("model.web_host.scan.role").fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.subheadline)
+            .foregroundStyle(DesignTokens.secondaryContentColor)
             if photo != nil {
                 HStack {
                     ProgressView("model.web_host.scan.reading")
@@ -186,7 +198,7 @@ struct IOSMobilePairingInput: View {
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, DesignTokens.spacing_sm)
         .photosPicker(isPresented: $choosingPhoto, selection: $photo, matching: .images, preferredItemEncoding: .current)
         .task(id: photo) {
             guard let photo else { return }
@@ -368,7 +380,10 @@ struct IOSComputerAddressField: UIViewRepresentable {
         field.delegate = context.coordinator
         field.addTarget(context.coordinator, action: #selector(Coordinator.edited), for: .editingChanged)
         field.accessibilityIdentifier = "model.web_host.url_field"
-        field.placeholder = String(localized: "model.web_host.url")
+        field.attributedPlaceholder = NSAttributedString(
+            string: String(localized: "model.web_host.url"),
+            attributes: [.foregroundColor: UIColor(DesignTokens.mutedContentColor)]
+        )
         field.textContentType = .URL
         field.keyboardType = .URL
         field.autocapitalizationType = .none

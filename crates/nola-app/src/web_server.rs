@@ -114,7 +114,8 @@ fn code_http_status(code: &str) -> u16 {
     match code {
         "storage_error" | "internal_error" => 500,
         "not_found" | "conversation_not_found" => 404,
-        "revision_conflict" | "conflict" | "conversation_exists" | "queued_message_stale"
+        "host_identity_mismatch" | "source_store_epoch_mismatch"
+        | "revision_conflict" | "conflict" | "conversation_exists" | "queued_message_stale"
         | "conversation_busy" | "conversation_locked" | "handoff_expired" | "side_question_busy" | "stale_run" => 409,
         "side_question_unavailable" => 422,
         "side_question_failed" => 502,
@@ -1500,6 +1501,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         // --- Conversations & Live Streaming Chat (v2 Native) ---
         (Method::Get, "/api/chat/conversations" | "/api/sessions") => {
             let is_sessions = path == "/api/sessions";
+            if !is_sessions && query_flag(query, "handoff_only") {
+                let args = json!({
+                    "handoff_only": true, "limit": parse_query_i64(query, "limit").map(|n| n.clamp(1, 500)),
+                    "offset": parse_query_i64(query, "offset").map(|n| n.max(0)),
+                    "expected_host_id": parse_query_str(query, "expected_host_id"),
+                    "expected_source_store_epoch": parse_query_str(query, "expected_source_store_epoch")
+                });
+                return core_err_msg(req, "list_root_conversations", args);
+            }
             let header_only = parse_query_str(query, "header_only").as_deref() == Some("true");
             let limit = parse_query_i64(query, "limit").map(|n| n.clamp(1, 500) as usize).unwrap_or(200);
             match crate::web_api::build_conversations_list_cached_bytes(&store, is_sessions, header_only, limit) {
@@ -1514,6 +1524,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 };
             }
             if is_conversations_list_read_post(&body) {
+                if body["handoff_only"] == true {
+                    return match crate::continuity::handoff_directory(&store, &body) {
+                        Ok(page) => reply_ok(req, &wrap_paired_result(&store, host_id, &body, page), crypto_tok),
+                        Err((code, msg)) => reply_err_msg(req, code_http_status(code), code, msg, crypto_tok),
+                    };
+                }
                 let limit = body.u64_any(&["limit"]).unwrap_or(200).clamp(1, 500) as usize;
                 return match store.list_root_sessions(limit) {
                     Ok(list) => {
@@ -2487,6 +2503,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         obj.insert("run_id".into(), json!(lt.run_id));
                         obj.insert("text".into(), json!(lt.text));
                         obj.insert("reasoning".into(), json!(lt.reasoning));
+                        obj.insert("reply_progress".into(), json!(lt.reply_progress));
                         obj.insert("toolCalls".into(), json!(lt.tool_calls.iter().map(|t| t.to_legacy_web_json()).collect::<Vec<_>>()));
                     }
                 }
@@ -2530,6 +2547,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         obj.insert("run_id".into(), json!(lt.run_id));
                         obj.insert("text".into(), json!(lt.text));
                         obj.insert("reasoning".into(), json!(lt.reasoning));
+                        obj.insert("reply_progress".into(), json!(lt.reply_progress));
                         obj.insert("toolCalls".into(), json!(lt.tool_calls.iter().map(|t| t.to_legacy_web_json()).collect::<Vec<_>>()));
                     }
                 }
@@ -2812,7 +2830,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     shell_pipeline.close_for_conversation(&id);
                     reply(req, 200, &json!({"ok": true, "deleted": true, "conversationId": id}));
                 }
-                Err(e) => reply(req, 500, &json!({"error": e.to_string()})),
+                Err(e) => {
+                    let (code, message) = crate::continuity::map_storage(e);
+                    reply_err_msg(req, code_http_status(code), code, message, crypto_tok);
+                }
             }
         }
 

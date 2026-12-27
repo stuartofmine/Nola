@@ -4,6 +4,7 @@
 
 use crate::config::{self, PRODUCT_SETTING_IMAGE_MODEL, PRODUCT_SETTING_SUBAGENT_ROUTING};
 use crate::execution_backends::PRODUCT_SETTING_EXTERNAL_MCP_BRIDGE;
+use crate::json_args::JsonValueExt;
 use nola_store::db::organization::{self, ARCHIVE_DAYS, GROUP_WORKSPACES, WORKSPACE_ORDER};
 use nola_store::{db::{next_product_setting_revision, product_setting_revision}, Store, StoreError, StoreTx};
 use serde_json::{json, Value};
@@ -134,6 +135,68 @@ fn project_model_slots(
     Ok(next)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChatDefaultModelSelection {
+    Automatic,
+    Profile(String),
+}
+
+pub(crate) fn parse_chat_default_model_config(raw: &str) -> Result<ChatDefaultModelSelection, String> {
+    let parsed: Value = serde_json::from_str(raw).map_err(|e| format!("invalid chat.default_model JSON: {e}"))?;
+    chat_default_selection(&parsed)
+}
+
+fn chat_default_selection(parsed: &Value) -> Result<ChatDefaultModelSelection, String> {
+    let Some(obj) = parsed.as_object() else { return Err("chat.default_model must be a JSON object".into()); };
+    if obj.len() != 2 || !obj.contains_key("version") || !obj.contains_key("selection") {
+        return Err("chat.default_model must contain exact keys 'version' and 'selection'".into());
+    }
+    if obj.i64_any(&["version"]) != Some(1) { return Err("chat.default_model version must be 1".into()); }
+    let Some(sel) = obj.get("selection").and_then(|v| v.as_object()) else {
+        return Err("chat.default_model selection must be a JSON object".into());
+    };
+    match sel.str_any(&["kind"]) {
+        Some("automatic") if sel.len() == 1 => Ok(ChatDefaultModelSelection::Automatic),
+        Some("profile") if sel.len() == 2 => {
+            let pid = sel.str_non_empty(&["profile_id"]).ok_or_else(|| {
+                    "chat.default_model profile selection requires non-empty 'profile_id'".to_string()
+                })?;
+            Ok(ChatDefaultModelSelection::Profile(pid.to_string()))
+        }
+        _ => Err("chat.default_model selection must be {kind:'automatic'} or {kind:'profile',profile_id}".into()),
+    }
+}
+
+fn persist_setting(
+    tx: &StoreTx<'_>, key: &str, value: &Value, value_json: &str, revision: u64, ts: i64,
+) -> Result<(), StoreError> {
+    tx.set_kv(&format!("product_setting:{key}"), &json!({
+        "__nola_setting": true, "key": key, "value": value, "value_json": value_json,
+        "revision": revision, "updated_at_ms": ts,
+    }))
+}
+
+/// Reset only an explicit default whose profile is being removed in this
+/// transaction. Re-read the choice under the writer lock so a concurrent
+/// change to another provider wins. Leave unrelated or unknown formats alone.
+pub(crate) fn reset_removed_chat_default<'a>(
+    tx: &StoreTx<'_>, removed: impl Iterator<Item = &'a str>, ts: i64,
+) -> Result<(), StoreError> {
+    const KEY: &str = "chat.default_model";
+    let mut removed = removed.peekable();
+    if removed.peek().is_none() { return Ok(()); }
+    let Some(raw) = tx.get_kv("product_setting:chat.default_model")? else { return Ok(()) };
+    let Some(value) = nola_store::db::unwrap_product_setting_value(&raw) else { return Ok(()) };
+    if let Ok(ChatDefaultModelSelection::Profile(id)) = chat_default_selection(value) {
+        if removed.any(|removed_id| removed_id == id) {
+            let next = next_product_setting_revision(Some(&raw))?;
+            let automatic = json!({"version": 1, "selection": {"kind": "automatic"}});
+            persist_setting(tx, KEY, &automatic, &automatic.to_string(), next, ts)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn write(
     store: &Store, key: &str, input: Option<(Value, String)>, expected: Option<u64>, checked: bool, ts: i64,
 ) -> Result<Value, (&'static str, String)> {
@@ -176,11 +239,8 @@ pub(crate) fn write(
             }
             let stored = if key != stored_key { compact.map(Value::from) } else { None };
             let persisted = stored.as_ref().unwrap_or(&val);
-            tx.set_kv(&name, &json!({
-                "__nola_setting":true, "key":stored_key, "value":persisted,
-                "value_json":if stored.is_some() { persisted.to_string() } else { val_json.clone() },
-                "revision":next, "updated_at_ms":ts
-            }))?;
+            let stored_json = stored.as_ref().map(Value::to_string);
+            persist_setting(tx, stored_key, persisted, stored_json.as_deref().unwrap_or(&val_json), next, ts)?;
             Ok(json!({"key":key, "value_json":val_json, "value":val, "revision":next, "updated_at_ms":ts, "ok":true}))
         } else {
             tx.set_kv(&name, &json!({"__nola_setting":true,"deleted":true,"revision":next,"updated_at_ms":ts}))?;

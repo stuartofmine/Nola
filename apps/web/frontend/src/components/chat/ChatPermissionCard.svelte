@@ -223,9 +223,8 @@
         line-height: 18px;
         overflow-wrap: anywhere;
         white-space: pre-wrap;
-        max-height: 180px;
+        max-block-size: var(--reply-detail-limit);
         overflow-y: auto;
-        overscroll-behavior: contain;
     }
     .permission-target code {
         flex: 1;
@@ -295,9 +294,8 @@
         overflow-wrap: anywhere;
         font-size: 12px;
         color: var(--muted);
-        max-height: 240px;
+        max-block-size: var(--reply-detail-limit);
         overflow-y: auto;
-        overscroll-behavior: contain;
     }
     .interactive-actions {
         display: flex;

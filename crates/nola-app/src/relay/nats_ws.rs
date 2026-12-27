@@ -13,10 +13,11 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::json;
 use url::Url;
 
-pub const DEFAULT_PUBLIC_RELAYS: [&str; 3] = [
-    "wss://r1.relay.nola.top/ws",
+pub const DEFAULT_PUBLIC_RELAYS: [&str; 4] = [
+    "wss://r1.relay.nola.top:8443/ws",
     "wss://r2.relay.nola.top/ws",
-    "wss://r3.relay.nola.top/ws",
+    "wss://r3.relay.nola.top:8443/ws",
+    "wss://r4.relay.nola.top:8443/ws",
 ];
 
 const MAX_WS_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
@@ -115,7 +116,7 @@ pub fn resolve_default_relays() -> Vec<String> {
     DEFAULT_PUBLIC_RELAYS.iter().map(|s| (*s).to_string()).collect()
 }
 
-/// Converts `wss://r1.relay.nola.top/ws` -> `https://r1.relay.nola.top` (or `ws://127.0.0.1:9001/ws` -> `http://127.0.0.1:9001`).
+/// Converts `wss://r1.relay.nola.top:8443/ws` -> `https://r1.relay.nola.top:8443` (or `ws://127.0.0.1:9001/ws` -> `http://127.0.0.1:9001`).
 pub fn relay_ws_to_http_origin(ws_url: &str) -> Result<String, String> {
     let parsed = Url::parse(ws_url).map_err(|e| format!("invalid relay ws url: {e}"))?;
     let scheme = match parsed.scheme() {

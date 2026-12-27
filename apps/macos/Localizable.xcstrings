@@ -2101,6 +2101,7 @@
       }
     },
     "%d of %d automations" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -13133,6 +13134,7 @@
       }
     },
     "Agent prompt" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -20135,6 +20137,7 @@
       }
     },
     "Automation Error" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -29957,6 +29960,7 @@
       }
     },
     "Choose, configure, and start local models independently." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -30015,6 +30019,7 @@
       }
     },
     "Choose…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -40183,6 +40188,7 @@
       }
     },
     "Data" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -41809,6 +41815,7 @@
       }
     },
     "Define what runs, when it runs, and which data it may use." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -41983,6 +41990,7 @@
       }
     },
     "Delete Automation?" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -42159,6 +42167,7 @@
       }
     },
     "Delete Local Model?" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -44437,6 +44446,7 @@
       }
     },
     "Download paused" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -44495,6 +44505,7 @@
       }
     },
     "Download Source" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -44612,6 +44623,7 @@
       }
     },
     "Downloading model" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -45133,6 +45145,7 @@
       }
     },
     "Edit" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -45249,6 +45262,7 @@
       }
     },
     "Edit Automation" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -47854,6 +47868,7 @@
       }
     },
     "Estimated download" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -52054,6 +52069,7 @@
       }
     },
     "Frequency" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -60695,6 +60711,7 @@
       }
     },
     "Local model ready" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -60753,6 +60770,7 @@
       }
     },
     "Local model storage" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -60870,6 +60888,7 @@
       }
     },
     "Local Models" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -129808,6 +129827,7 @@
       }
     },
     "Maximum data age" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -129866,6 +129886,7 @@
       }
     },
     "Maximum data age must be between 5 and 10,080 minutes." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -130799,6 +130820,7 @@
       }
     },
     "minutes" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -136785,6 +136807,7 @@
       }
     },
     "Name" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -137254,6 +137277,7 @@
       }
     },
     "New Automation" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -138543,6 +138567,7 @@
       }
     },
     "No Automations" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -139246,6 +139271,7 @@
       }
     },
     "No local model downloaded" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -139538,6 +139564,7 @@
       }
     },
     "No Matching Automations" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -140944,6 +140971,7 @@
       }
     },
     "No web sources" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -145031,6 +145059,7 @@
       }
     },
     "On data change" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -151402,6 +151431,7 @@
       }
     },
     "Parameters…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -151693,6 +151723,7 @@
       }
     },
     "Paused" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -161690,6 +161721,7 @@
       }
     },
     "Recommended for this Mac" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -161748,6 +161780,7 @@
       }
     },
     "Recommended memory" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -161923,6 +161956,7 @@
       }
     },
     "Recurring work, explicit workspaces, and visible run history" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -163158,6 +163192,7 @@
       }
     },
     "Reliability" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -165315,6 +165350,7 @@
       }
     },
     "Reset Filters" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -166360,6 +166396,7 @@
       }
     },
     "Retries after failure" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -166418,6 +166455,7 @@
       }
     },
     "Retries must be between 0 and 3." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -166822,6 +166860,7 @@
       }
     },
     "Reveal" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -168874,6 +168913,7 @@
       }
     },
     "Run History" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -168991,6 +169031,7 @@
       }
     },
     "Run Now" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -169224,6 +169265,7 @@
       }
     },
     "Run when selected data changes" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -170686,6 +170728,7 @@
       }
     },
     "Schedule a prompt to run daily or weekly in a selected workspace." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -171449,6 +171492,7 @@
       }
     },
     "Search automations" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -176083,6 +176127,7 @@
       }
     },
     "Skill" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -176434,7 +176479,6 @@
       }
     },
     "Skip" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -179131,6 +179175,7 @@
       }
     },
     "Starting" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -179418,6 +179463,7 @@
       }
     },
     "Status" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -185939,6 +185985,7 @@
       }
     },
     "The downloaded model files will be removed from this Mac." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -192587,6 +192634,7 @@
       }
     },
     "This removes the schedule and its future runs. Existing run history is kept." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -192821,6 +192869,7 @@
       }
     },
     "Time" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -193054,6 +193103,7 @@
       }
     },
     "Timeout must be between 1 and 720 minutes." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -200056,6 +200106,7 @@
       }
     },
     "Try another name, prompt, workspace, or status filter." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -204758,6 +204809,7 @@
       }
     },
     "View Run History" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -205801,6 +205853,7 @@
       }
     },
     "Weekday" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -208727,7 +208780,6 @@
       }
     },
     "Your message" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {

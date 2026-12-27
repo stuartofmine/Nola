@@ -185,9 +185,37 @@ nonisolated struct IOSOpeningHistory: Sendable {
     let window: IOSConversationProjectionWindowV1
     let messages: [ChatMessage]
 
-    static func read(owner: UUID, runtime: IOSApplicationRuntime, started: ContinuousClock.Instant = .now) async throws -> Self {
-        let worker = Task.detached(priority: .userInitiated) {
+    /// One transfer from the selected row to its destination. The worker can
+    /// run while SwiftUI builds the first navigation stack. It never caches a
+    /// page for a subsequent visit, or supplies a different Core revision.
+    @MainActor final class Request {
+        private let owner: UUID
+        private let revision: UInt64?
+        private var worker: Task<IOSOpeningHistory, Error>?
+
+        init(owner: UUID, revision: UInt64?, runtime: IOSApplicationRuntime, started: ContinuousClock.Instant) {
+            self.owner = owner
+            self.revision = revision
+            worker = IOSOpeningHistory.start(owner: owner, runtime: runtime, started: started)
+        }
+
+        deinit { worker?.cancel() }
+
+        func take(for id: UUID, revision: UInt64?) -> Task<IOSOpeningHistory, Error>? {
+            defer { worker = nil }
+            guard id == owner, revision == self.revision else {
+                worker?.cancel()
+                return nil
+            }
+            return worker
+        }
+    }
+
+    static func start(owner: UUID, runtime: IOSApplicationRuntime, started: ContinuousClock.Instant = .now) -> Task<Self, Error> {
+        Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
+            let reading = ContinuousClock.now
+            log.debug("Beginning read after \(String(describing: started.duration(to: reading)), privacy: .public)")
             let window = try runtime.loadConversationProjectionWindowV1(
                 id: owner.uuidString, beforeOrdinal: nil, limit: 80, contentByteLimit: 512_000)
             try Task.checkCancellation()
@@ -196,9 +224,8 @@ nonisolated struct IOSOpeningHistory: Sendable {
             }
             let readEnd = ContinuousClock.now
             let messages = IOSConversationProjectionPresenter.messages(from: window.projection)
-            log.debug("Read and decode \(String(describing: started.duration(to: readEnd)), privacy: .public), present \(String(describing: readEnd.duration(to: .now)), privacy: .public)")
+            log.debug("Read and decode \(String(describing: reading.duration(to: readEnd)), privacy: .public), present \(String(describing: readEnd.duration(to: .now)), privacy: .public)")
             return Self(started: started, owner: owner, window: window, messages: messages)
         }
-        return try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
     }
 }

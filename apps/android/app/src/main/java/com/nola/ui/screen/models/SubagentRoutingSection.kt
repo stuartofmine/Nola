@@ -61,29 +61,33 @@ internal data class SubagentRoutingModelOption(
 internal fun buildSubagentRoutingModelOptions(state: ModelsUiState): List<SubagentRoutingModelOption> {
     val seen = LinkedHashSet<String>()
     val options = mutableListOf<SubagentRoutingModelOption>()
-    fun addOption(id: String, displayName: String) {
+    fun addOption(id: String, displayName: String, modelName: String = id, endpointHost: String? = null) {
         val cleanId = id.trim()
         if (cleanId.isEmpty() || !seen.add(cleanId)) return
-        val cleanName = displayName.trim().ifEmpty { cleanId }
-        val label = if (cleanName.equals(cleanId, ignoreCase = true)) cleanId else "$cleanName · $cleanId"
+        // The stable routing key may still be the model's original name after
+        // an edit. Show the current model and the same host as Connections.
+        val label = listOfNotNull(displayName, modelName, endpointHost)
+            .map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+            .joinToString(" · ").ifEmpty { cleanId }
         options.add(SubagentRoutingModelOption(value = cleanId, label = label))
     }
     if (state.subagentRoutingUsesHost) {
         if (!state.activeHostOnline) return emptyList()
         state.hostModelProfiles.forEach { profile ->
             val id = profile.profileId.trim().ifEmpty { profile.modelName.trim() }
-            val displayName = profile.displayName.trim()
-                .ifEmpty { profile.modelName.trim() }
-                .ifEmpty { id }
-            addOption(id, displayName)
+            addOption(id, profile.displayName, profile.modelName)
         }
-        return options
+    } else {
+        state.configuredApiModels.forEach { addOption(it.selectionId, it.name, it.id, it.endpointHost) }
+        state.chatGptPlan?.takeIf { it.state == "connected" }?.models?.forEach { addOption(it.id, it.name) }
+        state.installedLocalModels.forEach { addOption(it.id, it.name) }
     }
-    state.configuredApiModels.forEach { addOption(it.profileId ?: it.id, it.name) }
-    state.officialModels.forEach { addOption(it.id, it.name) }
-    state.chatGptPlan?.takeIf { it.state == "connected" }?.models?.forEach { addOption(it.id, it.name) }
-    state.installedLocalModels.forEach { addOption(it.id, it.name) }
-    return options
+    // Two profiles may use the same model on different paths of one host.
+    // Keep them distinguishable without exposing endpoint paths or credentials.
+    val counts = options.groupingBy { it.label }.eachCount()
+    return options.map { option ->
+        if (counts.getValue(option.label) > 1) option.copy(label = "${option.label} · ${option.value}") else option
+    }
 }
 
 @Composable

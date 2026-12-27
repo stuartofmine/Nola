@@ -18,9 +18,24 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 internal class ConversationTarget(val id: String, val host: WebAgentProvider.Config? = null)
-internal data class ComputerDirectory(val hostId: String, val conversations: List<ComputerConversation>)
+/** A chooser never holds a token or the full Host profile (workspace, model names, etc.). */
+internal class ComputerSource(
+    val profileId: String, val hostId: String, val name: String, val address: String, val pin: String,
+    val alias: String?,
+) {
+    fun matches(config: WebAgentProvider.Config): Boolean = config.expectedHostId == hostId &&
+        config.hostBaseUrl == address && config.pinnedCertificateSha256 == pin
+}
+internal data class ComputerDirectory(
+    val source: ComputerSource,
+    val storeEpoch: String?,
+    val displayName: String,
+    val conversations: List<ComputerConversation>,
+    val nextOffset: Int?,
+)
 internal data class ConversationLock(
     val status: HandoffStatus? = null, val requiresHandoff: Boolean = false, val unavailable: Boolean = false,
+    val sourceHostId: String? = null, val computerName: String? = null,
 ) {
     val held: Boolean get() = status?.owned == true && !unavailable
     val blocked: Boolean get() = !held && (requiresHandoff || status?.active == true)
@@ -35,39 +50,77 @@ internal class ChatContinuity(
     private val scope: CoroutineScope,
     private val api: WebHostApiService,
     private val runtime: AndroidApplicationRuntime,
-    private val activeHost: suspend () -> WebAgentProvider.Config,
+    private val roster: suspend () -> List<ComputerSource>,
+    private val rememberName: suspend (ComputerSource, String) -> Unit,
+    private val savedHost: suspend (String) -> WebAgentProvider.Config?,
     private val route: suspend (String) -> ConversationTarget,
-    private val requiresHandoff: suspend (String) -> Boolean,
-    private val open: suspend (WebAgentProvider.Config, ComputerConversation) -> String,
+    private val bookmarkHostId: suspend (String) -> String?,
+    private val open: suspend (WebAgentProvider.Config, ComputerConversation, String?) -> String,
     private val relinquish: (String) -> Unit,
 ) {
     private val acquiring = Mutex()
-    @Volatile private var lease: HandoffLease? = null
+    // Keep the confirmed source label with the capability. The global default
+    // computer can be different and the directory need not stay in memory.
+    private class HeldChat(val token: HandoffLease, val computerName: String)
+    @Volatile private var heldChat: HeldChat? = null
+    private val lease: HandoffLease? get() = heldChat?.token
     val currentOwner = MutableStateFlow<String?>(null)
     val side = MutableStateFlow<SideQuestion?>(null)
     private var sideRequest: Job? = null
     val releaseFailed = MutableStateFlow(false)
+    val releasing = MutableStateFlow(false)
 
-    suspend fun directory(): ComputerDirectory {
-        val host = activeHost()
-        val list = api.computerConversations(host)
-        check(activeHost() == host)
-        return ComputerDirectory(host.expectedHostId, list)
+    suspend fun computers(): List<ComputerSource> = withContext(Dispatchers.IO) { roster() }
+
+    private suspend fun verifiedHost(
+        source: ComputerSource, previous: WebAgentProvider.Config? = null,
+    ): WebAgentProvider.Config = withContext(Dispatchers.IO) {
+        // Locale and time zone may change while a lease is live. Only the
+        // selected peer, its credentials and this client's identity bind it.
+        savedHost(source.profileId)?.takeIf {
+            source.matches(it) && (previous == null || (it.token == previous.token && it.clientId == previous.clientId))
+        } ?: throw WebHostStatusException(409, "host_identity_mismatch")
     }
 
-    suspend fun acquire(hostId: String, row: ComputerConversation): String = acquiring.withLock {
-        check(!row.locked && lease == null)
-        val host = activeHost()
-        check(host.expectedHostId == hostId)
+    suspend fun directory(source: ComputerSource, earlierThan: ComputerDirectory? = null): ComputerDirectory = withContext(Dispatchers.IO) {
+        val host = verifiedHost(source)
+        val offset = if (earlierThan == null) 0 else {
+            if (source !== earlierThan.source) throw WebHostStatusException(409, "host_identity_mismatch")
+            checkNotNull(earlierThan.nextOffset)
+        }
+        val page = api.computerConversations(host, offset, expectedEpoch = earlierThan?.storeEpoch)
+        verifiedHost(source, host)
+        if (earlierThan != null && earlierThan.storeEpoch != page.storeEpoch)
+            throw WebHostStatusException(409, "source_store_epoch_mismatch")
+        val reported = com.nola.data.local.datastore.computerLabel(page.hostName)
+        val name = source.alias ?: reported ?: source.name
+        if (earlierThan == null && source.alias == null && reported != null && reported != source.name) {
+            try {
+                rememberName(source, reported)
+            } catch (_: java.io.IOException) {
+                // This optional local label cache does not determine access.
+            }
+        }
+        val rows = if (earlierThan == null) page.conversations else {
+            // A chat can move between pages while the Host is active. Keep scroll
+            // position and let the latest page update its observed lock state.
+            (earlierThan.conversations + page.conversations).associateBy { it.id }.values.toList()
+        }
+        ComputerDirectory(source, page.storeEpoch, name, rows, page.nextOffset)
+    }
+
+    suspend fun acquire(directory: ComputerDirectory, row: ComputerConversation): String = acquiring.withLock {
+        check(!row.locked && lease == null && !releasing.value)
+        val host = verifiedHost(directory.source)
         // Include deep sleep when checking whether a retained foreground key is still usable.
-        val token = HandoffLease(host, row.id, android.os.SystemClock::elapsedRealtimeNanos)
+        val token = HandoffLease(host, row.id, android.os.SystemClock::elapsedRealtimeNanos, directory.storeEpoch)
         try {
             api.changeHandoff(token, "acquire")
-            check(activeHost() == host)
-            val id = open(host, row)
+            verifiedHost(directory.source, host)
+            val id = open(host, row, directory.storeEpoch)
             currentCoroutineContext().ensureActive()
             check(token.valid())
-            lease = token
+            heldChat = HeldChat(token, directory.displayName)
             currentOwner.value = id
             releaseFailed.value = false
             id
@@ -83,12 +136,15 @@ internal class ChatContinuity(
         val shouldRelease = token.valid() || unconfirmed && token.unconfirmed()
         api.forgetHandoff(token)
         if (!shouldRelease) return
+        releasing.value = true
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 withTimeout(5_000) { api.changeHandoff(token, "release") }
             } catch (_: Exception) {
                 // Without a heartbeat the Host releases it within one TTL.
                 releaseFailed.value = true
+            } finally {
+                releasing.value = false
             }
         }
     }
@@ -98,29 +154,35 @@ internal class ChatContinuity(
         if (id == null || id != currentOwner.value) return
         val token = lease
         currentOwner.value = null
-        lease = null
+        heldChat = null
         relinquish(id)
         if (token != null) discard(token)
     }
 
     fun owns(id: String) = currentOwner.value == id && lease?.valid() == true
+    fun ownerHostId(id: String?): String? = if (id != null && owns(id)) lease?.host?.expectedHostId else null
 
     suspend fun ensureWritable(id: String) {
-        if (requiresHandoff(id) && !owns(id)) throw WebHostStatusException(409, "handoff_expired")
+        if (bookmarkHostId(id) != null && !owns(id)) throw WebHostStatusException(409, "handoff_expired")
     }
 
     suspend fun observe(id: String, show: (ConversationLock) -> Unit) {
-        val current = lease?.takeIf { currentOwner.value == id }
-        if (current != null) {
+        val held = heldChat?.takeIf { currentOwner.value == id }
+        if (held != null) {
+            val current = held.token
             try {
                 if (!current.valid()) throw WebHostStatusException(409, "handoff_expired")
+                val source = computers().single { it.matches(current.host) }
+                verifiedHost(source, current.host)
                 var status = api.handoffStatus(current.host, current.conversation)
                 while (lease === current && status.owned && current.valid()) {
-                    show(ConversationLock(status, requiresHandoff = true))
+                    show(ConversationLock(status, requiresHandoff = true, sourceHostId = source.hostId,
+                        computerName = held.computerName))
                     // A phone may return from the background just before the deadline.
                     val delayMs = (current.remainingMs() - 5_000L).coerceIn(0L, 20_000L)
                     val lost = withTimeoutOrNull(delayMs) { current.invalidated.first { it } } == true
                     if (lost || !current.valid() || lease !== current) break
+                    verifiedHost(source, current.host)
                     status = api.changeHandoff(current, "renew")
                 }
                 if (!status.owned) current.invalidated.value = true
@@ -131,12 +193,13 @@ internal class ChatContinuity(
             }
             if (lease === current) {
                 leave(id)
-                show(ConversationLock(requiresHandoff = true, unavailable = true))
+                show(ConversationLock(requiresHandoff = true, unavailable = true, sourceHostId = current.host.expectedHostId))
             }
             return
         }
 
-        val protected = requiresHandoff(id)
+        val source = bookmarkHostId(id)
+        val protected = source != null
         var status: HandoffStatus? = null
         while (currentCoroutineContext().isActive) {
             try {
@@ -144,13 +207,13 @@ internal class ChatContinuity(
                 val observed = if (destination.host != null) api.handoffStatus(destination.host, destination.id)
                     else withContext(Dispatchers.IO) { runtime.conversationHandoff(id) }
                 status = observed.copy(owned = false)
-                show(ConversationLock(status, protected))
+                show(ConversationLock(status, protected, sourceHostId = source))
                 if (!observed.active && (destination.host == null || protected)) return
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 val legacy = failure is WebHostStatusException && failure.statusCode == 404
-                show(ConversationLock(status, protected, unavailable = !legacy))
+                show(ConversationLock(status, protected, unavailable = !legacy, sourceHostId = source))
                 if (legacy || protected) return
             }
             delay(if (status?.active == true) 5_000 else 15_000)

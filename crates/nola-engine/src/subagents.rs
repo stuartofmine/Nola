@@ -1182,7 +1182,7 @@ impl ToolHandler for SpawnAgentTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "spawn_agent".into(),
-                description: "Spawn a real child subagent (foreground or background=true) to execute an independent subtask, optionally targeting a saved Expert persona (inheriting its editable prompt, tool suite, and model) or running inside an isolated git worktree. When launching multiple subagents in parallel, set background=true on each call and then collect results with task_control(action='wait').".into(),
+                description: "Spawn a local subagent (foreground or background=true) to execute an independent subtask, optionally targeting a saved Expert persona (inheriting its editable prompt, tool suite, and model) or running inside an isolated git worktree. When launching multiple subagents in parallel, set background=true on each call and then collect results with task_control(action='wait').".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -1341,7 +1341,7 @@ impl ToolHandler for ListExecutionTargetsTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "list_execution_targets".into(),
-                description: "Discover available execution backends (Nola native and installed external CLI agents), configured model tiers (fast/balanced/strong), and saved callable experts so you can pick the right target for spawn_agent or delegate_expert.".into(),
+                description: "Discover local execution backends (Nola native and installed external CLI agents), configured model tiers (fast/balanced/strong), and saved callable experts for spawn_agent or delegate_expert. Discover child Bots and paired devices via verify_work action nodes.".into(),
                 parameters: json!({"type": "object", "properties": {}, "required": []}),
             },
             tier: ToolTier::Deferred, domain: CapabilityDomain::System, read_only: true,
@@ -1364,7 +1364,7 @@ impl ToolHandler for DelegateExpertTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "delegate_expert".into(),
-                description: "Invoke a saved Expert persona by its unique ID or an unambiguous name as a subagent with its configured system prompt, selected tool suite, and model override. Call list_experts first if you need to discover saved experts. If delegation fails, tell the user which expert did not complete and why before offering your own answer. Attribute only a completed expert result to that expert.".into(),
+                description: "Invoke a local saved Expert persona by its unique ID or an unambiguous name as a subagent with its configured system prompt, selected tool suite, and model override. Call list_experts first if you need to discover saved experts. If delegation fails, tell the user which expert did not complete and why before offering your own answer. Attribute only a completed expert result to that expert.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {

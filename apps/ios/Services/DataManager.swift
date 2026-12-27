@@ -576,8 +576,8 @@ public final class DataManager {
             "nola.llm",
             "com.nola.llm",
             "nola.cloud-model",
-            "nola.web-host.token",
-            "com.nola.web-host.identity",
+            ModelSelectionManager.webHostTokenService,
+            ModelSelectionManager.pairedWebHostIdentityService,
             "com.nola.datasource.imap",
             "nola.bing"
         ]

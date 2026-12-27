@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 mod coordination;
+pub(crate) mod delegation;
+use delegation::{Assignment, Batch, Directory};
 pub(crate) mod dialogue;
 mod questions;
 pub(crate) mod worker_protocol;
@@ -32,7 +34,7 @@ pub(crate) mod envelope;
 pub(crate) mod model;
 pub(crate) mod pairing;
 pub(crate) mod pair_code;
-pub(crate) use coordination::{background_tasks, register_verification_tool};
+pub(crate) use coordination::{background_tasks, register_mobile_verification_tool, register_verification_tool};
 
 pub const KIND_VERIFY_NODE: &str = "verify_node";
 pub const KIND_VERIFY_RUN: &str = "verify_run";
@@ -111,6 +113,8 @@ struct RegisteredNode {
     node: VerifyNodeRecord,
     #[serde(default)]
     registered_token_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Directory::is_empty")]
+    directory: Directory,
 }
 
 impl RegisteredNode {
@@ -127,8 +131,20 @@ fn authorization_active(view: &StoreSnapshot<'_>, worker: &VerifyWorkerTokenReco
 }
 
 impl VerifyNodeRecord {
+    fn supports_os(&self, os: &str) -> bool {
+        os.trim().eq_ignore_ascii_case("any") || os.trim().eq_ignore_ascii_case(&self.os)
+    }
+
+    fn supports_cap(&self, cap: &str) -> bool {
+        self.capabilities.iter().any(|c| c == "*" || c.eq_ignore_ascii_case(cap.trim()))
+    }
+
+    fn supports(&self, os: &str, cap: &str) -> bool {
+        self.supports_os(os) && self.supports_cap(cap)
+    }
+
     pub fn is_online(&self, now: i64) -> bool {
-        now.saturating_sub(self.last_heartbeat_ms) <= self.ttl_ms.max(1_000)
+        self.ttl_ms > 0 && now.saturating_sub(self.last_heartbeat_ms) <= self.ttl_ms.max(1_000)
     }
 }
 
@@ -161,6 +177,8 @@ pub struct VerifyJobRecord {
     pub run_id: String,
     pub epoch: u32,
     pub subtask_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<Assignment>,
     pub mode: VerifyTaskMode,
     pub access: VerifyAccessMode,
     pub target_os: String,
@@ -206,6 +224,27 @@ pub struct VerifyJobRecord {
     #[serde(default)]
     pub artifacts: Vec<VerifyArtifactRef>,
     pub updated_at_ms: i64,
+}
+
+impl VerifyJobRecord {
+    pub(crate) fn uses_model(&self) -> bool {
+        self.mode.uses_model(self.command.as_deref(), &self.goal)
+    }
+
+    /// A receipt only carries the public identity. Never echo a saved duty,
+    /// connection selection or registration on renew, complete or cancel.
+    pub(crate) fn receipt(mut self) -> Self {
+        if let Some(assignment) = &mut self.assignment {
+            assignment.for_display();
+        }
+        self.claimed_token_id = None;
+        self
+    }
+
+    pub(crate) fn task_only(&self) -> bool {
+        self.assignment.is_some() && self.uses_model() && self.touch_paths.is_empty()
+            && self.access == VerifyAccessMode::ReadOnly
+    }
 }
 
 fn is_zero(v: &u8) -> bool { *v == 0 }
@@ -389,6 +428,16 @@ pub fn upsert_worker_heartbeat_scoped(
     scope: WorkerScope,
     source: Option<&str>,
 ) -> Result<(VerifyNodeRecord, Vec<String>), (&'static str, String)> {
+    register_worker(store, worker, capabilities, max_slots, busy_slots, lockfile_hashes,
+                    scope, source, Directory::default())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn register_worker(
+    store: &Store, worker: &VerifyWorkerTokenRecord, capabilities: Vec<String>,
+    max_slots: usize, busy_slots: usize, lockfile_hashes: Vec<String>,
+    scope: WorkerScope, source: Option<&str>, directory: Directory,
+) -> Result<(VerifyNodeRecord, Vec<String>), (&'static str, String)> {
     let source = source.or(worker.secure_source.as_deref());
     if source.is_some_and(|s| !matches!(s, "worker" | "host" | "delegated"))
         || ((worker.secure_source.is_some() || source == Some("delegated"))
@@ -424,6 +473,7 @@ pub fn upsert_worker_heartbeat_scoped(
     let registration = RegisteredNode {
         node: rec,
         registered_token_id: Some(worker.token_id.clone()),
+        directory,
     };
     let accepted = store.with_write_tx(|tx| {
         if !authorization_active(&tx.snapshot(), worker)? { return Ok(false); }
@@ -453,30 +503,28 @@ pub fn list_nodes(store: &Store) -> Vec<VerifyNodeRecord> {
 
 // Validate eligibility and build the gate snapshot from the same heartbeats.
 fn validated_capabilities(
-    store: &Store, specs: &[SubtaskDispatchSpec],
+    store: &Store, specs: &[SubtaskDispatchSpec], batch: &Batch,
 ) -> Result<BTreeSet<String>, (&'static str, String)> {
-    let nodes = store.list_module_records::<VerifyNodeRecord>(KIND_VERIFY_NODE).map_err(storage_error)?;
+    let nodes = store.list_module_records::<RegisteredNode>(KIND_VERIFY_NODE).map_err(storage_error)?;
     let now = now_ms();
     for spec in specs {
-        let model = spec.mode == VerifyTaskMode::AgentLoop && spec.command.is_none() && !spec.goal.trim().is_empty();
-        let os = spec.target_os.trim();
-        let cap = spec.target_cap.trim();
-        let mut matching = nodes.iter().filter(|node| node.is_online(now)
-            && (os.eq_ignore_ascii_case("any") || os.eq_ignore_ascii_case(&node.os))
-            && node.capabilities.iter().any(|c| c == "*" || c.eq_ignore_ascii_case(cap))).peekable();
+        batch.check_target(spec, &nodes, now)?;
+        let model = spec.mode.uses_model(spec.command.as_deref(), &spec.goal);
+        let mut matching = nodes.iter().map(|r| &r.node)
+            .filter(|n| n.is_online(now) && n.supports(&spec.target_os, &spec.target_cap)).peekable();
         // Preserve unbound "any" queues when no matching worker is online yet.
         if matching.peek().is_some() && !matching.any(|node| node.task_scope.allows(model)) {
             return Err(("spawn_gate_rejected", "No matching online worker allows this task type".into()));
         }
     }
-    Ok(online_capabilities_for(&nodes, now))
+    Ok(online_capabilities_for(nodes.iter().map(|n| &n.node), now))
 }
 
 pub fn online_capability_set(store: &Store) -> BTreeSet<String> {
     online_capabilities_for(&list_nodes(store), now_ms())
 }
 
-fn online_capabilities_for(nodes: &[VerifyNodeRecord], now: i64) -> BTreeSet<String> {
+fn online_capabilities_for<'a>(nodes: impl IntoIterator<Item = &'a VerifyNodeRecord>, now: i64) -> BTreeSet<String> {
     let mut caps = BTreeSet::new();
     for node in nodes {
         if node.is_online(now) {
@@ -642,11 +690,11 @@ pub fn create_verify_run(
     store: &Store,
     input: CreateVerifyRunInput,
 ) -> Result<(VerifyRunRecord, Vec<VerifyJobRecord>), (&'static str, String)> {
-    create_run(store, input, false)
+    create_run(store, input, Batch::default())
 }
 
 fn create_run(
-    store: &Store, input: CreateVerifyRunInput, coordinated: bool,
+    store: &Store, input: CreateVerifyRunInput, mut batch: Batch,
 ) -> Result<(VerifyRunRecord, Vec<VerifyJobRecord>), (&'static str, String)> {
     // New runs have a unique id. Never block unrelated claims, heartbeats or
     // conversation deletion while Git packs a potentially large repository.
@@ -668,7 +716,7 @@ fn create_run(
         .map_err(|e| ("invalid_params", format!("invalid sandbox_path: {e}")))?;
 
     if !input.specs.is_empty() {
-        let online_caps = validated_capabilities(store, &input.specs)?;
+        let online_caps = validated_capabilities(store, &input.specs, &batch)?;
         let cluster = ClusterGateSnapshot {
             current_depth: input.current_depth,
             max_depth: input.max_depth.max(1),
@@ -684,7 +732,10 @@ fn create_run(
     let bundle_path = verify_artifacts_root(store)
         .join(&run_id)
         .join(format!("epoch-{epoch}.bundle"));
-    let snapshot_oid = preflight_and_bundle_snapshot(&sandbox_path, &bundle_path, sandbox_path != repo_root)?;
+    let needs_git = batch.requires_snapshot(&input.specs);
+    let snapshot_oid = if needs_git {
+        preflight_and_bundle_snapshot(&sandbox_path, &bundle_path, sandbox_path != repo_root)?
+    } else { String::new() };
 
     let phase = if input.specs.is_empty() {
         "CODING"
@@ -699,16 +750,16 @@ fn create_run(
         phase: phase.to_string(),
         repo_root: repo_root.to_string_lossy().to_string(),
         sandbox_path: sandbox_path.to_string_lossy().to_string(),
-        bundle_path: bundle_path.to_string_lossy().to_string(),
+        bundle_path: if needs_git { bundle_path.to_string_lossy().into_owned() } else { String::new() },
         updated_at_ms: now_ms(),
     };
     let mut jobs = Vec::with_capacity(input.specs.len());
     for spec in input.specs {
-        let job = make_job_record(&run, spec, input.lockfile_hash.clone(), coordinated.then_some(jobs.len() + 1));
+        let job = make_job_record(&run, spec, input.lockfile_hash.clone(), jobs.len() + 1, &mut batch);
         jobs.push(job);
     }
     let _guard = verify_mutation_guard();
-    if let Err(error) = save_batch(store, None, &run, &jobs, coordinated) {
+    if let Err(error) = save_batch(store, None, &run, &jobs, batch.coordinated) {
         // This uncommitted bundle belongs exclusively to the new run.
         let _ = fs::remove_file(&bundle_path);
         return Err(error);
@@ -769,6 +820,10 @@ pub(crate) fn dispatch_selected_run(
     let guard = verify_mutation_guard();
     let run = load_run(store, selection.id)?;
     selection.validate(&run)?;
+    if list_jobs_for_run(store, &run.run_id)?.iter().any(|j| j.epoch == run.epoch && j.assignment.is_some()) {
+        return Err(("invalid_phase", "Only the original coordinator may redispatch an assigned task.".into()));
+    }
+    let batch = Batch::default();
     // An isolated sandbox may be in the middle of patch application. A
     // clean project can be packed without blocking unrelated heartbeats.
     let _sandbox_guard = (run.repo_root != run.sandbox_path).then_some(guard);
@@ -776,9 +831,9 @@ pub(crate) fn dispatch_selected_run(
         current_depth,
         max_depth: max_depth.max(1),
         remaining_budget_usd,
-        online_caps: validated_capabilities(store, &specs)?,
+        online_caps: validated_capabilities(store, &specs, &batch)?,
     };
-    dispatch_from_record(store, &run, None, specs, cluster, lockfile_hash, false)
+    dispatch_from_record(store, &run, None, specs, cluster, lockfile_hash, batch)
 }
 
 fn dispatch_from_record(
@@ -788,7 +843,7 @@ fn dispatch_from_record(
     specs: Vec<SubtaskDispatchSpec>,
     cluster: ClusterGateSnapshot,
     lockfile_hash: Option<String>,
-    coordinated: bool,
+    mut batch: Batch,
 ) -> Result<(VerifyRunRecord, Vec<VerifyJobRecord>), (&'static str, String)> {
     SpawnGatekeeper::validate_batch(&specs, &cluster)
         .map_err(|reason| ("spawn_gate_rejected", reason))?;
@@ -805,18 +860,23 @@ fn dispatch_from_record(
     }
     let path = verify_artifacts_root(store).join(&run.run_id)
         .join(format!("epoch-{}-{}.bundle", run.epoch, new_id()));
-    run.snapshot_oid = preflight_and_bundle_snapshot(
-        Path::new(&run.sandbox_path), &path, run.sandbox_path != run.repo_root,
-    )?;
-    run.bundle_path = path.to_string_lossy().into_owned();
+    if batch.requires_snapshot(&specs) {
+        run.snapshot_oid = preflight_and_bundle_snapshot(
+            Path::new(&run.sandbox_path), &path, run.sandbox_path != run.repo_root,
+        )?;
+        run.bundle_path = path.to_string_lossy().into_owned();
+    } else {
+        run.snapshot_oid.clear();
+        run.bundle_path.clear();
+    }
     let mut jobs = Vec::with_capacity(specs.len());
     for spec in specs {
-        let job = make_job_record(&run, spec, lockfile_hash.clone(), coordinated.then_some(jobs.len() + 1));
+        let job = make_job_record(&run, spec, lockfile_hash.clone(), jobs.len() + 1, &mut batch);
         jobs.push(job);
     }
     run.phase = "VERIFYING".to_string();
     run.updated_at_ms = now_ms();
-    if let Err(error) = save_batch(store, Some(expected), &run, &jobs, coordinated) {
+    if let Err(error) = save_batch(store, Some(expected), &run, &jobs, batch.coordinated) {
         // The filename belongs to this dispatch alone.
         let _ = fs::remove_file(&path);
         return Err(error);
@@ -828,11 +888,17 @@ fn make_job_record(
     run: &VerifyRunRecord,
     spec: SubtaskDispatchSpec,
     lockfile_hash: Option<String>,
-    check_number: Option<usize>,
+    index: usize,
+    batch: &mut Batch,
 ) -> VerifyJobRecord {
-    let verify_check_number = check_number.filter(|n| spec.subtask_id == format!("check-{n}"))
-        .and_then(|n| u8::try_from(n).ok());
+    let assignment = batch.take(&spec.subtask_id);
+    // A named Bot or role already has a human-readable title. Number only
+    // anonymous checks. The subtask id still identifies every job on the wire.
+    let named = assignment.as_ref().is_some_and(|a| a.identity.name.is_some());
+    let verify_check_number = (batch.coordinated && !named).then_some(index)
+        .filter(|n| spec.subtask_id == format!("check-{n}")).and_then(|n| u8::try_from(n).ok());
     VerifyJobRecord {
+        assignment,
         verify_check_number,
         job_id: format!("vj_{}", new_id().replace('-', "")),
         run_id: run.run_id.clone(),
@@ -872,7 +938,7 @@ pub fn pull_next_worker_job(
     fenced: bool,
     model_source: Option<&str>,
 ) -> Result<Option<VerifyJobRecord>, (&'static str, String)> {
-    pull_worker_job_scoped(store,worker,slot_id,lockfile_hashes,fenced,model_source,"all",false)
+    pull_worker_job_scoped(store,worker,slot_id,lockfile_hashes,fenced,model_source,"all",false,false)
 }
 
 pub(crate) fn pull_worker_job_scoped(
@@ -884,6 +950,7 @@ pub(crate) fn pull_worker_job_scoped(
     model_source: Option<&str>,
     task_scope: &str,
     supports_questions: bool,
+    accepts_assignments: bool,
 ) -> Result<Option<VerifyJobRecord>, (&'static str, String)> {
     if !matches!(task_scope,"all"|"models"|"commands"){
         return Err(("invalid_params","Unknown worker task scope".into()));
@@ -894,12 +961,12 @@ pub(crate) fn pull_worker_job_scoped(
     }
     let _guard = verify_mutation_guard();
     let now = now_ms();
-    let node = store.get_module_record::<RegisteredNode>(KIND_VERIFY_NODE, &worker.node_id)
+    let registration = store.get_module_record::<RegisteredNode>(KIND_VERIFY_NODE, &worker.node_id)
         .map_err(storage_error)?
         .filter(|registration| registration.belongs_to(worker))
-        .map(|registration| registration.node)
-        .filter(|n| n.is_online(now) && slot_id < n.max_slots)
+        .filter(|r| r.node.is_online(now) && slot_id < r.node.max_slots)
         .ok_or(("worker_token_scope_denied", "Worker must register an active slot".into()))?;
+    let node = &registration.node;
     let candidate = store.with_read_snapshot(|view| {
         let jobs = view.list_module_records_matching::<VerifyJobRecord>(
             KIND_VERIFY_JOB, "$.status", &["queued", "running"],
@@ -921,14 +988,19 @@ pub(crate) fn pull_worker_job_scoped(
             let reclaimable = fenced && job.status == "running"
                 && job.lease_expires_at_ms > 0 && job.lease_expires_at_ms <= now;
             if job.cancel_requested || (job.status != "queued" && !reclaimable) { continue; }
-            let model = job.mode == VerifyTaskMode::AgentLoop && job.command.is_none() && !job.goal.trim().is_empty();
+            let model = job.uses_model();
+            if let Some(a) = &job.assignment {
+                if !fenced || !accepts_assignments || !a.can_resolve(&registration, model_source)
+                    || (model && model_source != node.model_source.as_deref()) {
+                    continue;
+                }
+            }
             if (model && (!fenced || !matches!(model_source, Some("host" | "worker" | "delegated"))))
                 || !node.task_scope.allows(model)
                 || (task_scope == "models" && !model) || (task_scope == "commands" && model)
             { continue; }
             let accepts = |cap: &String| cap == "*" || cap.eq_ignore_ascii_case(&job.target_cap);
-            if !(job.target_os.eq_ignore_ascii_case("any") || job.target_os.eq_ignore_ascii_case(&worker.os))
-                || !worker.allowed_caps.iter().any(accepts) || !node.capabilities.iter().any(accepts)
+            if !node.supports(&job.target_os, &job.target_cap) || !worker.allowed_caps.iter().any(accepts)
             { continue; }
             let epoch = match epochs.entry(job.run_id.clone()) {
                 std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
@@ -950,7 +1022,7 @@ pub(crate) fn pull_worker_job_scoped(
     let previous_lease_id = chosen.lease_id.take();
     chosen.claimed_by_node_id = Some(worker.node_id.clone());
     chosen.slot_id = Some(slot_id);
-    chosen.model_source = if chosen.mode == VerifyTaskMode::AgentLoop && chosen.command.is_none() && !chosen.goal.is_empty() {
+    chosen.model_source = if chosen.uses_model() {
         model_source.map(str::to_owned)
     } else { None };
     chosen.lease_id = fenced.then(new_id);
@@ -961,7 +1033,7 @@ pub(crate) fn pull_worker_job_scoped(
     chosen.lease_expires_at_ms = now + DEFAULT_JOB_LEASE_MS;
     chosen.updated_at_ms = now;
     let supports_questions = supports_questions && match chosen.model_source.as_deref() {
-        Some("host" | "delegated") => model::supports_questions(store),
+        Some("host" | "delegated") => model::supports_questions(store, &chosen),
         Some("worker") => true,
         _ => false,
     };
@@ -970,13 +1042,15 @@ pub(crate) fn pull_worker_job_scoped(
         // registration between the queue snapshot and lease publication.
         if !authorization_active(&tx.snapshot(), worker)?
             || !tx.get_module_record::<RegisteredNode>(KIND_VERIFY_NODE, &worker.node_id)?
-                .is_some_and(|row| row.belongs_to(worker) && row.node.last_heartbeat_ms == node.last_heartbeat_ms)
+                .is_some_and(|row| row.belongs_to(worker) && row.node.is_online(now)
+                    && row.node.last_heartbeat_ms == node.last_heartbeat_ms
+                    && row.directory.heartbeat_id == registration.directory.heartbeat_id)
             || !tx.get_module_record::<VerifyRunRecord>(KIND_VERIFY_RUN, &chosen.run_id)?
                 .is_some_and(|run| run.phase == "VERIFYING" && run.epoch == chosen.epoch)
         {
             return Ok(None);
         }
-        let Some(current) = tx.get_module_record::<VerifyJobRecord>(KIND_VERIFY_JOB, &chosen.job_id)? else {
+        let Some(mut current) = tx.get_module_record::<VerifyJobRecord>(KIND_VERIFY_JOB, &chosen.job_id)? else {
             return Ok(None);
         };
         if current.cancel_requested || !matches!(current.status.as_str(), "queued" | "running")
@@ -984,6 +1058,22 @@ pub(crate) fn pull_worker_job_scoped(
             || current.epoch != chosen.epoch || current.run_id != chosen.run_id
         {
             return Ok(None);
+        }
+        if let Some(a) = &current.assignment {
+            // A paused, deleted, or replaced Bot must not run a stale profile
+            // or be quietly substituted with a generic model reviewer.
+            if !a.current(&tx.snapshot(), &current, now)? {
+                current.status = "failed".into();
+                current.summary = "Assigned Bot changed or is no longer available".into();
+                current.lease_expires_at_ms = 0;
+                current.updated_at_ms = now;
+                questions::close(tx, &current)?;
+                tx.put_module_record(KIND_VERIFY_JOB, &current.job_id, &current)?;
+                if let Some(mut run) = tx.get_module_record::<VerifyRunRecord>(KIND_VERIFY_RUN, &current.run_id)? {
+                    finish_epoch(tx, &mut run, now)?;
+                }
+                return Ok(None);
+            }
         }
         questions::on_claim(tx, &mut chosen, supports_questions)?;
         tx.put_module_record(KIND_VERIFY_JOB, &chosen.job_id, &chosen)?;
@@ -1056,7 +1146,7 @@ pub fn verify_worker_bundle_access(
     }
     let owns_job = list_jobs_for_run(store, run_id)?
         .into_iter()
-        .any(|j| j.epoch == epoch && j.status == "running" && !j.cancel_requested
+        .any(|j| j.epoch == epoch && j.status == "running" && !j.cancel_requested && !j.task_only()
             && j.claimed_token_id.as_ref().is_none_or(|id| id == &worker.token_id)
             && j.lease_expires_at_ms > now_ms() && j.claimed_by_node_id.as_deref() == Some(worker.node_id.as_str()));
     if !owns_job {
@@ -1273,17 +1363,21 @@ pub fn apply_audited_worker_patch(
 
     let sandbox = PathBuf::from(&run.sandbox_path);
     let managed = sandbox == coordination::repair_path(store, &run.run_id, run.epoch);
+    let mut batch = Batch::default();
     let checks = if managed {
         let checks: Vec<_> = list_jobs_for_run(store, run_id)?.into_iter()
             .filter(|j| j.epoch.checked_add(1) == Some(run.epoch) && j.access == VerifyAccessMode::ReadOnly)
-            .map(|j| SubtaskDispatchSpec {
-                subtask_id: j.subtask_id, mode: j.mode, access: j.access, target_os: j.target_os,
-                target_cap: j.target_cap, goal: j.goal, touch_paths: Vec::new(), max_steps: 1,
-                hard_timeout_sec: j.hard_timeout_sec, command: j.command,
+            .map(|j| {
+                batch.preserve(j.subtask_id.clone(), j.assignment);
+                SubtaskDispatchSpec {
+                    subtask_id: j.subtask_id, mode: j.mode, access: j.access, target_os: j.target_os,
+                    target_cap: j.target_cap, goal: j.goal, touch_paths: j.touch_paths, max_steps: 1,
+                    hard_timeout_sec: j.hard_timeout_sec, command: j.command,
+                }
             }).collect();
-        let online_caps = validated_capabilities(store, &checks)?;
+        let online_caps = validated_capabilities(store, &checks, &batch)?;
         let cluster = ClusterGateSnapshot {
-            current_depth: 0, max_depth: 1, remaining_budget_usd: 0.0, online_caps,
+            current_depth: 0, max_depth: 1, remaining_budget_usd: DEFAULT_VERIFY_BATCH_BUDGET_USD, online_caps,
         };
         SpawnGatekeeper::validate_batch(&checks, &cluster).map_err(|e| ("spawn_gate_rejected", e))?;
         Some((checks, cluster))
@@ -1294,7 +1388,7 @@ pub fn apply_audited_worker_patch(
     run_git(&sandbox, &["apply", &patch_arg])
         .map_err(|e| ("git_apply_failed", e))?;
     if let Some((checks, cluster)) = checks {
-        if let Err(e) = dispatch_from_record(store, &run, None, checks, cluster, None, false) {
+        if let Err(e) = dispatch_from_record(store, &run, None, checks, cluster, None, batch) {
             run_git(&sandbox, &["apply", "--reverse", &patch_arg])
                 .map_err(|rollback| ("git_apply_failed", format!("{}; rollback failed: {rollback}", e.1)))?;
             return Err(e);
@@ -1537,6 +1631,14 @@ fn save_batch(
         if tx.get_module_record::<VerifyRunRecord>(KIND_VERIFY_RUN, &run.run_id)?.as_ref() != expected {
             return Ok(false);
         }
+        // Snapshot generation may have outlived the Bot or its pairing.
+        // Check the entire batch in this transaction, before publishing any job.
+        let now = now_ms();
+        for job in jobs {
+            if let Some(a) = &job.assignment {
+                if !a.current(&tx.snapshot(), job, now)? { return Ok(false); }
+            }
+        }
         tx.put_module_record(KIND_VERIFY_RUN, &run.run_id, run)?;
         for job in jobs {
             tx.put_module_record(KIND_VERIFY_JOB, &job.job_id, job)?;
@@ -1615,12 +1717,27 @@ fn list_jobs_for_run(store: &Store, run_id: &str) -> Result<Vec<VerifyJobRecord>
     Ok(jobs)
 }
 
+pub(crate) fn parse_control_specs(body: &Value) -> Result<Vec<SubtaskDispatchSpec>, (&'static str, String)> {
+    reject_unresolved_assignment(body)?;
+    parse_dispatch_specs(&body["specs"])
+}
+
+fn reject_unresolved_assignment(value: &Value) -> Result<(), (&'static str, String)> {
+    if ["assignment", "target_node_id", "bot_id", "role", "node_id", "node_bot"]
+        .iter().any(|key| value.get(*key).is_some())
+    {
+        return Err(("invalid_params", "Assigned tasks must be dispatched by the main conversation.".into()));
+    }
+    Ok(())
+}
+
 pub fn parse_dispatch_specs(val: &Value) -> Result<Vec<SubtaskDispatchSpec>, (&'static str, String)> {
     let Some(arr) = val.as_array() else {
         return Ok(Vec::new());
     };
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
+        reject_unresolved_assignment(item)?;
         let spec: SubtaskDispatchSpec = serde_json::from_value(item.clone())
             .map_err(|e| ("invalid_params", format!("invalid subtask spec: {e}")))?;
         out.push(spec);

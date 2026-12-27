@@ -5,13 +5,21 @@ nonisolated struct AppleHostConversation: Decodable, Identifiable, Hashable, Sen
     struct Handoff: Decodable, Hashable, Sendable { let active: Bool }
     let id: String
     let title, workspace_display_name, botName: String?
+    let updated_at_ms, created_at_ms: Int64?
+    let isPinned, isArchived: Bool?
     let handoff: Handoff?
 }
 
 nonisolated struct AppleHostMessageWindow: Decodable, Sendable {
     struct Row: Decodable, Sendable {
         let id, role: String
-        let content, reasoning: String?
+        let content, reasoning, status, runID: String?
+        let replyProgress: AppleReplyProgress?
+        let createdAtMs: Int64?
+        enum CodingKeys: String, CodingKey {
+            case id, role, content, reasoning, status, toolCalls, reply_attribution, createdAtMs
+            case replyProgress = "reply_progress", runID = "run_id"
+        }
         let toolCalls: [AppleLiveTurnToolCall]?
         let reply_attribution: AppleReplyAttribution?
     }
@@ -54,17 +62,52 @@ nonisolated struct AppleContinuityHost: Sendable {
     }
 
     func conversations() async throws -> [AppleHostConversation] {
-        struct List: Decodable, Sendable { let conversations: [AppleHostConversation] }
+        try await conversationPage(offset: 0).rows
+    }
+
+    struct DirectoryPage: Sendable {
+        let rows: [AppleHostConversation]
+        let next: Int?
+        let hostName, storeEpoch: String?
+    }
+
+    func conversationPage(offset: Int, expectedStoreEpoch: String? = nil) async throws -> DirectoryPage {
+        struct List: Decodable, Sendable {
+            let conversations: [AppleHostConversation]
+            let has_more: Bool?
+            let host_name, source_host_id, source_store_epoch: String?
+        }
+        struct Envelope: Decodable, Sendable {
+            let result: List
+            let source_store_epoch: String?
+        }
+        guard offset >= 0 else { throw AppleContinuityError.invalid }
+        var fields: [String: Any] = ["operation": "list", "expected_host_id": hostID,
+                                     "handoff_only": true, "offset": offset, "limit": AppleHostChatDirectory.pageSize]
+        fields["expected_source_store_epoch"] = expectedStoreEpoch
         let request = try AppleRemoteHostHTTP.makeRequest(
             url: endpoint.url(path: "chat/conversations"), method: "POST", token: endpoint.token,
             clientName: endpoint.clientName, timeout: 15,
-            jsonBody: ["operation": "list", "expected_host_id": hostID, "limit": 500],
-            encryptBody: true, clearAuthorizationHeader: true)
+            jsonBody: fields, encryptBody: true, clearAuthorizationHeader: true)
         let (data, response) = try await AppleBoundedHTTP.read(request, session: endpoint.session, limit: 16 << 20)
-        let result: List = try AppleRemoteHostHTTP.decodePairedReadResponse(
-            data: data, httpStatusCode: response.statusCode, token: endpoint.token, expectedHostID: hostID, envelope: .result)
+        if response.statusCode == 409 { throw AppleContinuityError.decode(data, token: endpoint.token) }
+        let envelope: Envelope = try AppleRemoteHostHTTP.decodePairedReadResponse(
+            data: data, httpStatusCode: response.statusCode, token: endpoint.token, expectedHostID: hostID, envelope: .sourceProjection)
+        let result = envelope.result
+        guard result.source_host_id == nil || result.source_host_id == hostID,
+              result.source_store_epoch == nil || result.source_store_epoch == envelope.source_store_epoch,
+              expectedStoreEpoch == nil || expectedStoreEpoch == envelope.source_store_epoch,
+              envelope.source_store_epoch?.isEmpty != true else { throw AppleContinuityError.unpaired }
+        // Older Hosts have no pagination marker. Count raw rows before
+        // deduplication so a reordered page cannot trap the cursor.
+        let count = result.conversations.count
+        guard result.has_more != true || (count > 0 && count <= Int.max - offset) else {
+            throw AppleContinuityError.invalid
+        }
         var seen = Set<String>()
-        return result.conversations.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
+        let rows = result.conversations.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
+        return DirectoryPage(rows: rows, next: result.has_more == true ? offset + count : nil,
+                             hostName: result.host_name, storeEpoch: envelope.source_store_epoch)
     }
 }
 
@@ -74,13 +117,15 @@ nonisolated struct AppleHostConversationClient: Sendable {
     let host: AppleContinuityHost
     let owner: String
     private let key: String?
+    private let storeEpoch: String?
 
-    init(host: AppleContinuityHost, owner: String, takeOver: Bool = false) throws {
+    init(host: AppleContinuityHost, owner: String, takeOver: Bool = false, storeEpoch: String? = nil) throws {
         guard !owner.isEmpty, owner != ".", owner != "..",
               owner.rangeOfCharacter(from: .controlCharacters.union(.whitespacesAndNewlines)
                 .union(CharacterSet(charactersIn: "/\\%?#"))) == nil else { throw AppleContinuityError.invalid }
         self.host = host
         self.owner = owner
+        self.storeEpoch = storeEpoch
         key = takeOver ? UUID().uuidString : nil
     }
 
@@ -117,7 +162,9 @@ nonisolated struct AppleHostConversationClient: Sendable {
 
     func status(_ action: String? = nil) async throws -> AppleConversationHandoff {
         guard action == nil || key != nil else { throw AppleContinuityError.expired }
-        let data = try await read(request("handoff", body: action.map { ["action": $0] }, timeout: 8))
+        var fields = action.map { ["action": $0] }
+        fields?["expected_source_store_epoch"] = storeEpoch
+        let data = try await read(request("handoff", body: fields, timeout: 8))
         let value = try AppleJSONCodec.decoder.decode(AppleConversationHandoff.self, from: data)
         guard value.source_host_id == host.hostID, AppleRemoteHostAPI.sameOwner(value.conversation_id, owner)
         else { throw AppleContinuityError.invalid }

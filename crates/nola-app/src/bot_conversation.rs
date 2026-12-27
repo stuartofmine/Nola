@@ -93,7 +93,7 @@ impl BotIdentity {
         Self::resolve_with(meta, settings, |id| bots::get_bot(store, id).map(Self::from_record))
     }
 
-    fn resolve_with(meta: &Value, settings: &Value, lookup: impl FnOnce(&str) -> Option<Self>) -> Self {
+    pub(crate) fn resolve_with(meta: &Value, settings: &Value, lookup: impl FnOnce(&str) -> Option<Self>) -> Self {
         let Some(id) = bots::metadata_bot_id(meta).or_else(|| bots::metadata_bot_id(settings))
         else {
             return Self::default();

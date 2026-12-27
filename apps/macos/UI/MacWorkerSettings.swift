@@ -2,10 +2,53 @@
 import SwiftUI
 
 nonisolated struct MacWorkerInfo: Decodable, Equatable, Sendable {
+    /// A grant refers to the exact local version the user reviewed. Never
+    /// serialize the catalog itself or infer consent from a matching name.
+    nonisolated struct Grant: Hashable, Sendable {
+        let id: String
+        let revision: Int64
+    }
+
+    nonisolated struct Bot: Decodable, Equatable, Identifiable, Sendable {
+        let id, name, duty: String
+        let revision: Int64
+        let changed: Bool?
+        var grant: Grant { Grant(id: id, revision: revision) }
+    }
+
     let installed, enabled, running, connected: Bool
     let host, fingerprint, source, tasks: String?
     let slots, busy: Int?
     let desktop: Bool?
+    let available_bots, shared_bots: [Bot]?
+    let share_read_failed: Bool?
+
+    func supportsSharing(tasks: String?) -> Bool {
+        source == "worker" && (tasks == "models" || tasks == "all")
+    }
+
+    var stopped: Bool { installed && desktop == true && !enabled && !running && !connected }
+    var canEditSharing: Bool { stopped && supportsSharing(tasks: tasks) && available_bots != nil && share_read_failed != true }
+
+    var availableGrants: Set<Grant> {
+        Set((available_bots ?? []).filter { $0.changed != true }.map(\.grant))
+    }
+
+    var approvedGrants: Set<Grant> {
+        guard canEditSharing else { return [] }
+        return Set((shared_bots ?? []).filter { $0.changed != true }.map(\.grant)).intersection(availableGrants)
+    }
+
+    func confirms(_ selection: Set<Grant>) -> Bool {
+        let published = shared_bots ?? []
+        return published.count == selection.count && published.allSatisfy { $0.changed != true && selection.contains($0.grant) }
+    }
+
+    func sharingPayload(_ selection: Set<Grant>) throws -> [[String: Any]] {
+        guard selection.count <= 16, Set(selection.map(\.id)).count == selection.count,
+              selection.isSubset(of: availableGrants) else { throw CocoaError(.coderInvalidValue) }
+        return selection.sorted { $0.id < $1.id }.map { ["id": $0.id, "revision": $0.revision] }
+    }
 
     static func request(_ action: String, data: Data? = nil, environment: MacAppEnvironment) async throws -> Self {
         try await withCheckedThrowingContinuation { continuation in
@@ -76,6 +119,72 @@ nonisolated struct MacWorkerInfo: Decodable, Equatable, Sendable {
     }
 }
 
+struct MacWorkerBotSelector: View {
+    let info: MacWorkerInfo
+    @Binding var selection: Set<MacWorkerInfo.Grant>
+    @Environment(\.locale) private var locale
+    private var workerLabel: AppleWorkerText { AppleWorkerText(locale) }
+
+    var body: some View {
+        let available = info.available_bots ?? []
+        let availableIDs = Set(available.map(\.id))
+        let approved = info.shared_bots ?? []
+        let changed = Set(approved.map(\.grant)).subtracting(info.approvedGrants)
+        let changedIDs = Set(changed.map(\.id))
+        LazyVStack(alignment: .leading, spacing: 10) {
+            Text(workerLabel("shareBotsIntro"))
+                .font(.body).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+            if available.isEmpty {
+                Text(workerLabel("shareUnavailable")).font(.body)
+            }
+            if selection.count >= 16 {
+                Label(workerLabel("shareLimit"), systemImage: "info.circle").font(.body)
+            }
+            ForEach(available) { bot in
+                let selected = selection.contains(bot.grant)
+                Toggle(isOn: Binding(get: { selection.contains(bot.grant) }, set: { value in
+                    if value {
+                        guard selection.count < 16 else { return }
+                        selection.insert(bot.grant)
+                    } else {
+                        selection.remove(bot.grant)
+                    }
+                })) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: bot.name).font(.body.weight(.medium))
+                        if changedIDs.contains(bot.id) && !selected {
+                            Label(workerLabel("shareChanged"), systemImage: "arrow.triangle.2.circlepath")
+                                .font(.callout).foregroundStyle(.primary)
+                        }
+                        if !bot.duty.isEmpty {
+                            Text(verbatim: bot.duty).font(.body).lineLimit(selected ? nil : 2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        let edited = Date(timeIntervalSince1970: Double(bot.revision) / 1000)
+                            .formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(locale))
+                        Text(workerLabel("shareUpdated", ["time": edited]))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .help(bot.id + " · " + String(bot.revision))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .toggleStyle(.checkbox)
+                .disabled(bot.changed == true || (!selected && selection.count >= 16))
+                .privacySensitive()
+                .accessibilityIdentifier("worker.receiver.bot." + bot.id)
+            }
+            ForEach(approved.filter { !availableIDs.contains($0.id) }) { bot in
+                Label(bot.name + " · " + workerLabel("shareMissing"), systemImage: "exclamationmark.circle")
+                    .font(.body).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .controlSize(.regular)
+        .padding(.horizontal, MacRowDisclosureStyle.plainInset)
+    }
+}
+
 struct MacWorkerSettings: View {
     var environment: MacAppEnvironment = .shared
     @Environment(\.locale) private var locale
@@ -93,6 +202,8 @@ struct MacWorkerSettings: View {
     @State private var revision = 0
     @State private var error = ""
     @State private var removing = false
+    @State private var sharingExpanded = false
+    @State private var shareDraft: Set<MacWorkerInfo.Grant>?
     private enum Field { case address, code }
     @FocusState private var focus: Field?
 
@@ -133,7 +244,7 @@ struct MacWorkerSettings: View {
                     Label(message, systemImage: "exclamationmark.triangle")
                         .font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 6)
-                    if readFailed {
+                    if readFailed || error == "shareFailed" {
                         Button(workerLabel("refresh")) { Task { await refresh() } }.disabled(checking || busy)
                     }
                 }
@@ -160,7 +271,7 @@ struct MacWorkerSettings: View {
                 catch { return }
             }
         }
-        .onDisappear { code = ""; preview = nil }
+        .onDisappear { code = ""; preview = nil; resetSharing() }
     }
 
     private var pollInterval: Int {
@@ -212,6 +323,7 @@ struct MacWorkerSettings: View {
 
     private var cancelButton: some View {
         Button(workerLabel("workerCancel")) {
+            resetSharing()
             preview = nil
             code = ""
             error = ""
@@ -227,7 +339,7 @@ struct MacWorkerSettings: View {
                 .foregroundStyle(info.connected ? Color.green : Color.primary)
         }
         .toggleStyle(.macSwitch)
-        .disabled(info.desktop != true)
+        .disabled(info.desktop != true || shareDraft != nil)
         if let source = info.source {
             connection(info, source: source)
             LabeledContent(workerLabel("taskScope"), value: workerLabel(
@@ -236,8 +348,123 @@ struct MacWorkerSettings: View {
             LabeledContent(workerLabel("workerSlots"), value: String(info.slots ?? 1))
         }
         if info.desktop == true {
+            if info.supportsSharing(tasks: info.tasks) {
+                if info.canEditSharing {
+                    sharingEditor(info)
+                } else if let approved = info.shared_bots {
+                    sharingSummary(approved, stopped: info.stopped)
+                }
+                if info.share_read_failed == true { sharingRetry(proposal: false) }
+            }
             Button(workerLabel("workerRemove"), role: .destructive) { removing = true }
         }
+    }
+
+    private func sharingRetry(proposal: Bool) -> some View {
+        HStack {
+            Label(workerLabel("shareReadFailed"), systemImage: "exclamationmark.triangle")
+                .font(.body).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button(workerLabel("refresh")) {
+                Task {
+                    if proposal { await perform("preview") }
+                    else { await refresh() }
+                }
+            }
+            .disabled(checking || busy)
+            .accessibilityIdentifier("worker.receiver.bots.retry")
+        }
+    }
+
+    private func sharedBotRow(_ bot: MacWorkerInfo.Bot, notice: String? = nil) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: bot.name).fontWeight(.medium)
+                if let notice { Text(notice) }
+            }
+        } icon: {
+            Image(systemName: notice == nil ? "checkmark.circle" : "exclamationmark.circle")
+        }
+        .font(.body)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func sharingSummary(_ approved: [MacWorkerInfo.Bot], stopped: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(workerLabel("shareBots"), systemImage: "person.2")
+                .font(.body.weight(.medium))
+            if approved.isEmpty {
+                Text(workerLabel("shareNone")).font(.body)
+            }
+            ForEach(approved) { bot in
+                sharedBotRow(bot, notice: bot.changed == true ? workerLabel("shareChanged") : nil)
+            }
+            if !stopped {
+                Text(workerLabel("shareStopHint"))
+                    .font(.body).fixedSize(horizontal: false, vertical: true)
+            } else if shareDraft != nil {
+                cancelSharingEdits
+            }
+        }
+        .accessibilityIdentifier("worker.receiver.approved")
+    }
+
+    private func sharingEditor(_ info: MacWorkerInfo) -> some View {
+        let approved = info.approvedGrants
+        let selected = shareDraft ?? approved
+        let retired = (info.shared_bots ?? []).filter { !approved.contains($0.grant) }
+        let selection = Binding<Set<MacWorkerInfo.Grant>>(
+            get: { shareDraft ?? approved },
+            set: { value in
+                shareDraft = value == approved ? nil : value
+                if error == "shareFailed" || error == "shareChanged" { error = "" }
+            }
+        )
+        return VStack(alignment: .leading, spacing: 10) {
+            DisclosureGroup(isExpanded: $sharingExpanded) {
+                MacWorkerBotSelector(info: info, selection: selection)
+            } label: {
+                Label(workerLabel("shareBots"), systemImage: "person.2").font(.body.weight(.medium))
+                Spacer(minLength: 4)
+                Text(selected.isEmpty ? workerLabel("shareNone") : "\(selected.count) / 16")
+                    .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .disclosureGroupStyle(MacRowDisclosureStyle(toggleIdentifier: "worker.receiver.bots", isPlain: true))
+            if !sharingExpanded {
+                let names = (info.available_bots ?? []).filter { selected.contains($0.grant) }.map(\.name)
+                if !names.isEmpty {
+                    Text(verbatim: names.joined(separator: " · ")).font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                let selectedIDs = Set(selected.map(\.id))
+                ForEach(retired.filter { !selectedIDs.contains($0.id) }) { bot in
+                    let available = info.available_bots?.contains { $0.id == bot.id } == true
+                    sharedBotRow(bot, notice: workerLabel(available ? "shareChanged" : "shareMissing"))
+                }
+            }
+            if info.canEditSharing && (shareDraft != nil || (!retired.isEmpty && sharingExpanded)) {
+                HStack {
+                    Spacer()
+                    if shareDraft != nil { cancelSharingEdits }
+                    Button(workerLabel("shareSave")) { Task { await perform("share") } }
+                        .buttonStyle(.nolaProminent)
+                        .accessibilityIdentifier("worker.receiver.bots.save")
+                }
+            }
+        }
+    }
+
+    private var cancelSharingEdits: some View {
+        Button(workerLabel("workerCancel")) {
+            shareDraft = nil
+            error = ""
+        }
+        .accessibilityIdentifier("worker.receiver.bots.cancel")
+    }
+
+    private func resetSharing() {
+        shareDraft = nil
+        sharingExpanded = false
     }
 
     @ViewBuilder
@@ -269,6 +496,9 @@ struct MacWorkerSettings: View {
                 Text(workerLabel("commandsOnly")).tag("commands")
                 Text(workerLabel("bothTasks")).tag("all")
             }
+            .onChange(of: scope) { _, value in
+                if !info.supportsSharing(tasks: value) { resetSharing() }
+            }
             Stepper(value: $slots, in: 1...32) {
                 LabeledContent(workerLabel("workerSlots"), value: String(slots))
             }
@@ -281,6 +511,10 @@ struct MacWorkerSettings: View {
                 }
                 Text(workerLabel("workerAuto")).foregroundStyle(.primary)
             }.font(.body).fixedSize(horizontal: false, vertical: true)
+            if info.supportsSharing(tasks: scope) {
+                if info.share_read_failed == true { sharingRetry(proposal: true) }
+                else if info.available_bots != nil { sharingEditor(info) }
+            }
             HStack {
                 Spacer()
                 cancelButton
@@ -299,6 +533,19 @@ struct MacWorkerSettings: View {
         do {
             let next = try await MacWorkerInfo.request("status", environment: environment)
             guard current == revision else { return }
+            if error == "shareFailed" { error = "" }
+            if let status, status.fingerprint != next.fingerprint || status.stopped != next.stopped
+                || status.source != next.source || status.tasks != next.tasks
+                || status.shared_bots?.map(\.grant) != next.shared_bots?.map(\.grant) {
+                if shareDraft != nil { error = "shareFailed" }
+                resetSharing()
+            } else if next.canEditSharing, let draft = shareDraft, !draft.isSubset(of: next.availableGrants) {
+                // An edit on another page can retire a grant mid-selection.
+                // Never substitute a new revision or reselect a removed Bot.
+                shareDraft = draft.intersection(next.availableGrants)
+                sharingExpanded = true
+                error = "shareChanged"
+            }
             if status != next { status = next }
             readFailed = false
             if next.installed {
@@ -311,8 +558,25 @@ struct MacWorkerSettings: View {
         }
     }
 
+    private func saveSharing() async throws {
+        guard let status, status.canEditSharing,
+              let fingerprint = status.fingerprint, fingerprint.count == 64, fingerprint.allSatisfy(\.isHexDigit)
+        else { throw CocoaError(.coderInvalidValue) }
+        let selection = shareDraft ?? status.approvedGrants
+        let fields: [String: Any] = [
+            "fingerprint": fingerprint, "share_bots": try status.sharingPayload(selection)
+        ]
+        let payload = try JSONSerialization.data(withJSONObject: fields)
+        let result = try await MacWorkerInfo.request("share", data: payload, environment: environment)
+        guard result.stopped, result.fingerprint == fingerprint, result.shared_bots != nil,
+              result.confirms(selection)
+        else { throw URLError(.badServerResponse) }
+        self.status = result
+        shareDraft = nil
+    }
+
     private func perform(_ action: String) async {
-        guard !busy && !readFailed else { return }
+        guard !busy && !readFailed, action != "start" || shareDraft == nil else { return }
         let pairing = action == "preview" || action == "install"
         guard !pairing || ready, action != "install" || preview != nil else { return }
         revision += 1
@@ -321,35 +585,60 @@ struct MacWorkerSettings: View {
         error = ""
         defer { busy = false }
         do {
-            let payload: Data? = pairing ? try JSONSerialization.data(withJSONObject: [
-                "address": address.trimmingCharacters(in: .whitespacesAndNewlines), "code": code,
-                "fingerprint": preview?.fingerprint ?? "", "source": preview?.source ?? "",
-                "tasks": scope, "slots": slots
-            ]) : nil
+            if action == "share" {
+                try await saveSharing()
+                return
+            }
+            let payload: Data?
+            var grants = Set<MacWorkerInfo.Grant>()
+            if pairing {
+                var fields: [String: Any] = [
+                    "address": address.trimmingCharacters(in: .whitespacesAndNewlines), "code": code,
+                    "fingerprint": preview?.fingerprint ?? "", "source": preview?.source ?? "",
+                    "tasks": scope, "slots": slots
+                ]
+                if action == "install", let preview, preview.supportsSharing(tasks: scope), preview.available_bots != nil {
+                    grants = shareDraft ?? []
+                    fields["share_bots"] = try preview.sharingPayload(grants)
+                }
+                payload = try JSONSerialization.data(withJSONObject: fields)
+            } else {
+                payload = nil
+            }
             let result = try await MacWorkerInfo.request(action, data: payload, environment: environment)
             if action == "preview" {
                 guard let pin = result.fingerprint, pin.count == 64, pin.allSatisfy(\.isHexDigit),
                       let source = result.source, ["worker", "host", "delegated"].contains(source),
                       result.host?.isEmpty == false else { throw URLError(.badServerResponse) }
                 guard !code.isEmpty else { return }
+                resetSharing()
                 preview = result
                 slots = result.slots ?? 1
                 scope = "models"
                 return
             }
             status = result
+            resetSharing()
             if action == "install" {
+                let expectedFingerprint = preview?.fingerprint
                 preview = nil
                 code = ""
+                guard result.installed, result.fingerprint == expectedFingerprint, result.confirms(grants) else {
+                    error = "shareFailed"
+                    return
+                }
                 do { status = try await MacWorkerInfo.request("start", environment: environment) }
                 catch { self.error = "workerStartFailed" }
             }
         } catch {
             if pairing {
+                resetSharing()
                 preview = nil
                 code = ""
                 focus = .code
                 self.error = action == "preview" ? "workerPreviewFailed" : "workerInstallFailed"
+            } else if action == "share" {
+                self.error = "shareFailed"
             } else {
                 self.error = "workerChangeFailed"
             }

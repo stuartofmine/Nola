@@ -1,363 +1,414 @@
 // SPDX-License-Identifier: Apache-2.0
 import SwiftUI
+import Observation
+
+/// The paired computer card supplies the source. Selecting still opens a
+/// directory, with a separate explicit confirmation before any acquisition.
+struct IOSHostConversationsEntry: View {
+    let action: () -> Void
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        let copy = AppleContinuityText(locale)
+        Button(action: action) {
+            HStack(spacing: DesignTokens.spacing_md) {
+                Image(systemName: "bubble.left.and.bubble.right")
+                    .font(.body).frame(width: DesignTokens.spacing_xl).accessibilityHidden(true)
+                Text(verbatim: copy("hostConversations")).font(.body.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: DesignTokens.spacing_xs)
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor)
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(DesignTokens.contentColor)
+            .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightCompact, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .accessibilityHint(Text(verbatim: copy("hostEntryHint")))
+        .buttonStyle(.nolaTactileControl)
+    }
+}
 
 /// Never materialize a Host-owned conversation as a new local UUID. In
 /// particular, a Mac session and an iOS draft can have the same visible ID.
 struct IOSHostConversationPicker: View {
+    var expectedEndpoint: URL? = nil
+    var expectedHostID: String? = nil
     let onConnect: () -> Void
+    private struct Selection: Identifiable {
+        let id = UUID()
+        let profile: IOSPairedHostProfile
+    }
+    @State private var selection: Selection?
+
+    var body: some View {
+        // Scope all rows, searches, in-flight reads and the store epoch to
+        // this selection. A late reply cannot repopulate another directory.
+        let chosenProfile = selection?.profile
+        IOSHostConversationDirectory(expectedEndpoint: chosenProfile?.baseURL ?? expectedEndpoint,
+                                     expectedHostID: chosenProfile?.hostID ?? expectedHostID,
+                                     chosenProfile: chosenProfile, onConnect: onConnect,
+                                     onChoose: { selection = Selection(profile: $0) })
+            .id(selection?.id)
+    }
+}
+
+private struct IOSHostConversationDirectory: View {
+    let expectedEndpoint: URL?
+    let expectedHostID: String?
+    let chosenProfile: IOSPairedHostProfile?
+    let onConnect: () -> Void
+    let onChoose: (IOSPairedHostProfile) -> Void
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var host: AppleContinuityHost?
-    @State private var rows: [AppleHostConversation] = []
+    @State private var hostName = ""
+    @State private var catalog = AppleHostChatDirectory()
     @State private var query = ""
+    private var rows: [AppleHostConversation] { catalog.rows }
+    private var nextOffset: Int? { catalog.nextOffset }
     @State private var loading = false
     @State private var error: String?
     @State private var selected: AppleHostConversation?
+    @State private var pairedComputers: [IOSPairedHostProfile] = []
+    @State private var choosingComputer = false
     private var copy: AppleContinuityText { AppleContinuityText(locale) }
-
-    private var matches: [AppleHostConversation] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return rows }
-        return rows.filter { row in
-            [row.id, row.title, row.workspace_display_name, row.botName].contains {
-                $0?.localizedCaseInsensitiveContains(needle) == true
-            }
-        }
+    private var visible: Bool { selected == nil && scenePhase == .active }
+    private var watchingLocks: Bool {
+        visible && !choosingComputer && rows.count <= AppleHostChatDirectory.pageSize
+            && rows.contains(where: { $0.handoff?.active == true })
     }
+
+    private var matches: [AppleHostConversation] { catalog.matching(query) }
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    if loading && rows.isEmpty {
-                        ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
-                    } else if let error {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(verbatim: copy(error))
-                            if error == "connectHost" {
-                                Button("model.web_host.title", action: onConnect)
-                                    .frame(minHeight: 44)
-                                    .accessibilityIdentifier("chat.handoff.connect")
-                            } else {
-                                Button(copy("retry")) { Task { await load() } }.frame(minHeight: 44)
-                            }
-                        }
-                    } else if rows.isEmpty {
-                        Text(verbatim: copy("hostEmpty"))
-                    } else if matches.isEmpty {
-                        Text("chat.history.no_results")
-                    } else {
-                        ForEach(matches) { row in conversation(row) }
+            Group {
+                if host != nil {
+                    directory
+                } else if let error {
+                    disconnected(error)
+                } else {
+                    VStack(spacing: 18) {
+                        ProgressView { if !hostName.isEmpty { Text(verbatim: hostName) } }
+                        if pairedComputers.count > 1 { switchButton }
                     }
-                } header: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if let host { Label(host.displayName, systemImage: "desktopcomputer").font(.headline) }
-                        Text(verbatim: copy("hostHint")).font(.subheadline)
-                    }
-                    .foregroundStyle(.primary).textCase(nil).padding(.vertical, 8)
                 }
             }
-            .listStyle(.insetGrouped)
-            .searchable(text: $query, prompt: Text("chat.history.search"))
-            .navigationTitle(copy("hostConversations"))
+            .navigationTitle(copy("hostTitle"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(copy("close")) { dismiss() }.accessibilityIdentifier("chat.handoff.close")
                 }
             }
-            .refreshable { await load() }
-            .task(id: selected?.id) {
-                guard selected == nil else { return }
-                await load()
-                // A returned conversation must become selectable again even
-                // if the user leaves this list open on the second phone.
-                while !Task.isCancelled, selected == nil, rows.contains(where: { $0.handoff?.active == true }) {
+            .navigationDestination(item: $selected) { row in
+                if let host { IOSHostHandoffView(host: host, hostName: hostName, storeEpoch: catalog.storeEpoch, row: row) }
+            }
+            .navigationDestination(isPresented: $choosingComputer) { computerList }
+            .task(id: visible) {
+                if visible, error != "hostChanged" { await load() }
+            }
+            // Tie polling to the actual directory, including an initial load
+            // that failed offline and only succeeded on a manual retry.
+            .task(id: watchingLocks) {
+                while !Task.isCancelled, watchingLocks {
                     do { try await Task.sleep(for: .seconds(12)) } catch { return }
                     await load()
                 }
             }
-            .navigationDestination(item: $selected) { row in
-                if let host { IOSHostHandoffView(host: host, row: row) }
+        }
+    }
+
+    private var switchButton: some View {
+        Button(copy("switchHost")) {
+            pairedComputers = AppleContinuityHost.directoryProfiles()
+            if pairedComputers.count > 1 { choosingComputer = true }
+            else { onConnect() }
+        }
+        .font(.subheadline.weight(.medium)).buttonStyle(.borderless)
+        .accessibilityIdentifier("chat.handoff.switch")
+    }
+
+    private func computerDetail(_ profile: IOSPairedHostProfile) -> String {
+        if let url = profile.baseURL, !AppleHostConnectionSetup.isRelayLogicalOrigin(url),
+           let name = url.host {
+            let address = url.port.map { "\(name):\($0)" } ?? name
+            if address != profile.computerName { return address }
+        }
+        // A relay's internal address is not a user-facing device name.
+        return String(profile.hostID.suffix(8))
+    }
+
+    private var computerList: some View {
+        List {
+            Section {
+                ForEach(pairedComputers) { profile in
+                    let current = (host?.hostID ?? expectedHostID) == profile.hostID
+                    Button {
+                        if current && host?.stillSelected == true { choosingComputer = false }
+                        else { onChoose(profile) }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "desktopcomputer").accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: profile.computerName).font(.headline)
+                                Text(verbatim: computerDetail(profile)).font(.subheadline)
+                                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                            }
+                            Spacer(minLength: 8)
+                            if current {
+                                Image(systemName: "checkmark").foregroundStyle(DesignTokens.contentColor)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(current ? .isSelected : [])
+                    .accessibilityIdentifier("chat.handoff.computer." + profile.hostID)
+                }
+            } header: {
+                Text("navigation.directoryComputerHint").font(.subheadline).textCase(nil)
+                    .foregroundStyle(DesignTokens.contentColor)
+            }
+            Section {
+                Button(action: onConnect) {
+                    Label("model.host.add_host", systemImage: "plus")
+                }
+                .accessibilityIdentifier("chat.handoff.connect")
             }
         }
+        .navigationTitle(copy("switchHost"))
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden()
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("common.cancel") { choosingComputer = false }
+                    .accessibilityIdentifier("chat.handoff.computer.cancel")
+            }
+        }
+    }
+
+    private func disconnected(_ reason: String) -> some View {
+        ContentUnavailableView {
+            Label(hostName.isEmpty ? copy("hostTitle") : hostName, systemImage: "desktopcomputer")
+        } description: {
+            Text(verbatim: copy(reason)).font(.body).foregroundStyle(DesignTokens.contentColor)
+        } actions: {
+            if reason == "connectHost" {
+                Button(copy("connectAction"), action: onConnect)
+                    .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 16))
+                    .accessibilityIdentifier("chat.handoff.connect")
+                if pairedComputers.count > 1 { switchButton }
+            } else {
+                Button(reason == "hostChanged" ? String(localized: "verify.refresh") : copy("retry")) {
+                    Task { await load() }
+                }
+                .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 16))
+                .disabled(loading)
+                .accessibilityIdentifier("chat.handoff.refresh")
+                switchButton
+            }
+        }
+    }
+
+    private var directory: some View {
+        let filtered = matches
+        return List {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    Label(hostName, systemImage: "desktopcomputer")
+                        .font(.headline).lineLimit(2).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    switchButton
+                }
+                Text(verbatim: copy("hostHint"))
+                    .font(.subheadline).foregroundStyle(DesignTokens.contentColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                IOSHubSearchField(searchText: $query, prompt: copy("hostSearch"), identifier: "chat.handoff.search")
+                    .padding(.top, DesignTokens.spacing_sm)
+            }
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
+            .listRowSeparator(.hidden)
+
+            Section {
+                if let error {
+                    HStack {
+                        Label(copy(error), systemImage: "exclamationmark.triangle")
+                            .font(.subheadline)
+                        Spacer(minLength: 8)
+                        Button(copy("retry")) { Task { await load() } }
+                            .buttonStyle(.borderless).disabled(loading)
+                    }
+                }
+                if rows.isEmpty && error == nil {
+                    if loading {
+                        ProgressView().frame(maxWidth: .infinity)
+                    } else {
+                        Text(verbatim: copy("hostEmpty"))
+                    }
+                } else if filtered.isEmpty && !rows.isEmpty {
+                    HStack {
+                        Text("chat.history.no_results")
+                        Spacer(minLength: 8)
+                        Button("chat.history.search.clear") { query = "" }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                ForEach(filtered) { row in conversation(row) }
+                if nextOffset != nil {
+                    Button {
+                        Task { await load(earlier: true) }
+                    } label: {
+                        HStack {
+                            if loading { ProgressView().controlSize(.small) }
+                            Text(verbatim: copy("loadEarlier"))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .disabled(loading).accessibilityIdentifier("chat.handoff.earlier")
+                }
+            }
+            .listRowBackground(DesignTokens.surfaceColor)
+        }
+        .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable { await load() }
     }
 
     private func conversation(_ row: AppleHostConversation) -> some View {
         let locked = row.handoff?.active == true
+        let title = row.displayTitle ?? copy("untitled")
+        let showID = row.displayTitle == nil || catalog.repeatedTitles.contains(title)
         return Button { selected = row } label: {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(verbatim: row.title.flatMap { $0.isEmpty ? nil : $0 } ?? row.id)
-                        .font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
-                    let detail = [row.botName, row.workspace_display_name].compactMap { $0 }.filter { !$0.isEmpty }
-                    if !detail.isEmpty {
-                        Text(verbatim: detail.joined(separator: " · ")).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if row.isPinned == true {
+                        Image(systemName: "pin.fill").font(.footnote)
+                            .accessibilityLabel(Text("chat.conversations.section.pinned"))
+                    } else if row.isArchived == true {
+                        Image(systemName: "archivebox").font(.footnote)
                     }
-                    if locked { Label(copy("locked"), systemImage: "lock.fill").font(.subheadline).foregroundStyle(.primary) }
+                    Text(verbatim: title).font(.body.weight(.semibold)).lineLimit(2)
+                    Spacer(minLength: 0)
+                    if let date = row.changedAt {
+                        Text(date, format: .relative(presentation: .named, unitsStyle: .abbreviated))
+                            .font(.footnote).foregroundStyle(DesignTokens.secondaryContentColor)
+                            .lineLimit(1).layoutPriority(1)
+                    }
+                    if !locked {
+                        Image(systemName: "chevron.forward")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(DesignTokens.secondaryContentColor)
+                            .accessibilityHidden(true)
+                    }
                 }
-                Spacer(minLength: 0)
-                if !locked {
-                    Text(verbatim: copy("takeOver")).font(.subheadline.weight(.medium))
-                        .foregroundStyle(DesignTokens.primaryColor)
+                if !row.summary.isEmpty || showID {
+                    let details = [showID ? "#" + row.id.suffix(8) : "", row.summary].filter { !$0.isEmpty }
+                    Text(verbatim: details.joined(separator: " · "))
+                        .font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(2)
+                }
+                if locked {
+                    Label(copy("locked"), systemImage: "lock.fill").font(.subheadline.weight(.medium))
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightCompact, alignment: .leading)
+            .contentShape(Rectangle())
+            .foregroundStyle(DesignTokens.contentColor)
         }
-        .buttonStyle(.plain).disabled(locked || loading)
+        // A locked chat still needs a legible title, project and lock reason.
+        // Avoid the additional dimming applied by the system plain style.
+        .buttonStyle(.nolaTactileCard).disabled(locked)
+        .accessibilityValue(Text(verbatim: locked ? "" : copy("available")))
         .accessibilityIdentifier("chat.handoff.select." + row.id)
     }
 
-    private func load() async {
-        guard !loading, selected == nil else { return }
-        loading = true
-        error = nil
-        defer { loading = false }
-        do {
-            let current = try AppleContinuityHost.active()
-            let list = try await current.conversations()
-            guard !Task.isCancelled, selected == nil else { return }
-            guard current.stillSelected else { throw AppleContinuityError.unpaired }
-            host = current
-            rows = list
-        } catch {
-            if !Task.isCancelled {
-                host = nil
-                rows = []
-                self.error = IOSConversationActions.failure(error, fallback: "loadFailed")
+    private func displayName(_ current: AppleContinuityHost, reported: String?) -> String {
+        let url = current.endpoint.baseURL
+        let address = url.host.map { host in url.port.map { "\(host):\($0)" } ?? host }
+        if let saved = pairedComputers.first(where: { $0.hostID == current.hostID }),
+           let base = saved.baseURL, AppleHostConnectionSetup.sameEndpoint(base, url) {
+            let savedName = saved.computerName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !savedName.isEmpty && pairedComputers.contains(where: {
+                $0.id != saved.id && $0.computerName.localizedCaseInsensitiveCompare(savedName) == .orderedSame
+            }) {
+                return savedName + " · " + computerDetail(saved)
             }
+            if !savedName.isEmpty, savedName != url.absoluteString, savedName != address, savedName != url.host {
+                return savedName
+            }
+        }
+        return IOSPairedHostProfile.computerName(for: url, reported: reported)
+    }
+
+    private func load(earlier: Bool = false) async {
+        guard !loading, visible, !earlier || nextOffset != nil else { return }
+        loading = true
+        defer { loading = false }
+        var resolved = false
+        do {
+            if !earlier { pairedComputers = AppleContinuityHost.directoryProfiles() }
+            let current: AppleContinuityHost
+            if let host { current = host }
+            else if let chosenProfile { current = try .directoryHost(chosenProfile) }
+            else if let expectedEndpoint, let expectedHostID, !pairedComputers.isEmpty {
+                guard let target = pairedComputers.first(where: { profile in
+                    profile.hostID == expectedHostID &&
+                        profile.baseURL.map { AppleHostConnectionSetup.sameEndpoint($0, expectedEndpoint) } == true
+                }) else { throw AppleContinuityError.unpaired }
+                current = try .directoryHost(target)
+            } else { current = try .active() }
+            resolved = true
+            guard current.stillSelected, expectedHostID == nil || current.hostID == expectedHostID,
+                  expectedEndpoint.map({ AppleHostConnectionSetup.sameEndpoint($0, current.endpoint.baseURL) }) != false
+            else { throw AppleContinuityError.unpaired }
+            if host == nil { hostName = displayName(current, reported: nil) }
+            let next = try await catalog.loading(current, earlier: earlier)
+            guard !Task.isCancelled, visible else { return }
+            hostName = displayName(current, reported: next.reportedName)
+            host = current
+            catalog = next
+            error = nil
+        } catch {
+            guard !Task.isCancelled, visible else { return }
+            var reason = IOSConversationActions.failure(error, fallback: "loadFailed")
+            if reason == "connectHost" || host?.stillSelected != true {
+                if host != nil || (resolved && reason == "connectHost") { reason = "hostChanged" }
+                if reason == "hostChanged" || reason == "connectHost" {
+                    hostName = chosenProfile?.computerName ?? ""
+                }
+                host = nil
+                catalog = AppleHostChatDirectory()
+            }
+            self.error = reason
         }
     }
 }
 
-@MainActor @Observable private final class IOSHostHandoffSession {
-    let actions = IOSConversationActions()
-    private(set) var client: AppleHostConversationClient?
-    private(set) var starting = false
-    private(set) var releasing = false
-    private(set) var failure: String?
-    private(set) var warning: String?
-    private(set) var snapshot: AppleConversationRuntimeSnapshot?
-    private(set) var messages: [ChatMessage] = []
-    private(set) var before: Int64?
-    private(set) var loadingEarlier = false
-    private(set) var sending = false
-    private(set) var changing = false
-    var draft = "" {
-        didSet {
-            guard oldValue != draft else { return }
-            draftVersion = UUID()
-            if ConversationComposerDraftStore.isTemporaryQuestion(draft) {
-                if beforeSideQuestion == nil { beforeSideQuestion = oldValue }
-            } else {
-                beforeSideQuestion = nil
-            }
-        }
-    }
-    private var beforeSideQuestion: String?
-    private var draftVersion = UUID()
-    private var pendingVersion: UUID?
-    private var generation = UUID()
-    private var readID = UUID()
-    private var deadline: ContinuousClock.Instant = .now
-    private var renewal: Task<Void, Never>?
-    private var polling: Task<Void, Never>?
-    private var writer: Task<Void, Never>?
-    private var transport: Task<Void, Never>?
+extension IOSConversationActions: AppleHandoffActions {
+    func bindHandoff(_ client: AppleHostConversationClient?) { bind(client.map(IOSConversationSource.host)) }
 
-    var active: Bool { client != nil && snapshot != nil && !releasing }
-    var busy: Bool { snapshot?.activeRunID != nil || sending }
-    var draftInFlight: Bool { pendingVersion == draftVersion }
-    var pending: AppleRuntimePendingInteraction? {
-        guard let snapshot, let first = snapshot.pendingInteractions.first,
-              AppleRemoteHostAPI.sameOwner(first.conversationID, snapshot.conversationID),
-              first.runId == nil || first.runId == snapshot.activeRunID else { return nil }
-        return first
+    static func render(_ row: AppleHostMessageWindow.Row, id: UUID) -> ChatMessage {
+        var metadata = ["nola.canonicalMessageID": row.id]
+        metadata[ChatConversationSurfaceMeta.stateKey] = row.status
+        return ChatMessage(id: id, role: row.role == "user" ? .user : .assistant, content: row.content ?? "",
+            thinking: row.reasoning ?? "", thinkingFinished: true, hostToolEvents: IOSHostHandoffSession.tools(row.toolCalls ?? []),
+            metadata: metadata, replyAttribution: row.reply_attribution,
+            replyProgress: row.status == "completed" ? row.replyProgress : nil)
     }
+}
 
-    func acquire(host: AppleContinuityHost, row: AppleHostConversation) async {
-        guard !starting, client == nil, !releasing else { return }
-        starting = true
-        failure = nil
-        warning = nil
-        let attempt = UUID()
-        generation = attempt
-        defer { if generation == attempt { starting = false } }
-        do {
-            guard host.stillSelected else { throw AppleContinuityError.unpaired }
-            let candidate = try AppleHostConversationClient(host: host, owner: row.id, takeOver: true)
-            let start = ContinuousClock.now
-            let grant: AppleConversationHandoff
-            do {
-                grant = try await candidate.status("acquire")
-            } catch {
-                // Even a lost response can leave the lease alive. The same
-                // key can only retire this attempt, never another phone's.
-                if !(error is AppleContinuityError), (error as? URLError)?.code != .resourceUnavailable {
-                    Self.relinquish(candidate)
-                }
-                throw error
-            }
-            guard grant.active, grant.owned else { throw AppleContinuityError.locked }
-            guard grant.ttl_ms > 0 else {
-                Self.relinquish(candidate)
-                throw AppleContinuityError.expired
-            }
-            guard generation == attempt, !Task.isCancelled, host.stillSelected else {
-                Self.relinquish(candidate)
-                throw AppleContinuityError.expired
-            }
-            client = candidate
-            deadline = start.advanced(by: .milliseconds(min(60_000, grant.ttl_ms)))
-            actions.bind(.host(candidate))
-            renewal = Task { [weak self] in
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for: .seconds(20)) } catch { return }
-                    guard let self, let client = self.authorized(attempt) else { return }
-                    let sent = ContinuousClock.now
-                    do {
-                        let renewed = try await client.status("renew")
-                        guard self.generation == attempt else { return }
-                        guard renewed.active, renewed.owned, renewed.ttl_ms > 0 else { throw AppleContinuityError.expired }
-                        self.deadline = sent.advanced(by: .milliseconds(min(60_000, renewed.ttl_ms)))
-                    } catch {
-                        if self.generation == attempt { self.end(reason: IOSConversationActions.failure(error)) }
-                        return
-                    }
-                }
-            }
-            try await refresh(attempt, history: true)
-            guard generation == attempt else { return }
-            polling = Task { [weak self] in
-                while !Task.isCancelled {
-                    let delay = self?.busy == true ? 850 : 4_000
-                    do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
-                    guard let self, self.generation == attempt else { return }
-                    do { try await self.refresh(attempt) }
-                    catch { self.report(error, attempt: attempt, fallback: "loadFailed") }
-                }
-            }
-        } catch {
-            guard generation == attempt else { return }
-            end(reason: IOSConversationActions.failure(error))
-        }
-    }
+private typealias IOSHostHandoffSession = AppleHostHandoffSession<IOSConversationActions>
 
-    private func authorized(_ attempt: UUID) -> AppleHostConversationClient? {
-        guard generation == attempt, let client else { return nil }
-        guard ContinuousClock.now < deadline, client.host.stillSelected else {
-            end(reason: "expired")
-            return nil
-        }
-        return client
-    }
-
-    private static func relinquish(_ client: AppleHostConversationClient) {
-        Task { _ = try? await client.status("release") }
-    }
-
-    @discardableResult
-    private func detach(reason: String?) -> AppleHostConversationClient? {
-        let owned = client
-        generation = UUID()
-        renewal?.cancel()
-        polling?.cancel()
-        transport?.cancel()
-        writer?.cancel()
-        renewal = nil; polling = nil; writer = nil; transport = nil
-        actions.bind(nil)
-        client = nil
-        snapshot = nil
-        messages = []
-        before = nil
-        failure = reason
-        starting = false
-        sending = false
-        pendingVersion = nil
-        changing = false
-        loadingEarlier = false
-        return owned
-    }
-
-    func end(reason: String? = nil) {
-        if let owned = detach(reason: reason) { Self.relinquish(owned) }
-    }
-
-    func release() async -> Bool {
-        guard !releasing else { return false }
-        guard let owned = detach(reason: nil) else { return true }
-        releasing = true
-        defer { releasing = false }
-        do {
-            let state = try await owned.status("release")
-            guard !state.owned else { throw AppleContinuityError.invalid }
-            return true
-        } catch {
-            failure = IOSConversationActions.failure(error)
-            return false
-        }
-    }
-
-    private func report(_ error: Error, attempt: UUID, fallback: String) {
-        guard generation == attempt else { return }
-        let key = IOSConversationActions.failure(error, fallback: fallback)
-        if key == "expired" || key == "locked" || key == "connectHost" { end(reason: key) }
-        else if warning != "uncertain" { warning = key }
-    }
-
-    func retryRead(userInitiated: Bool = false) async {
-        let attempt = generation
-        do { try await refresh(attempt, history: true, clearWarning: userInitiated) }
-        catch { report(error, attempt: attempt, fallback: "loadFailed") }
-    }
-
-    private func refresh(_ attempt: UUID, history: Bool = false, clearWarning: Bool = false) async throws {
-        guard let owner = authorized(attempt) else { return }
-        let request = UUID()
-        readID = request
-        let next = try await owner.snapshot()
-        guard generation == attempt, readID == request else { return }
-        if history || snapshot?.activeRunID != next.activeRunID {
-            let page = try await owner.history()
-            guard generation == attempt, readID == request else { return }
-            let rows = Self.bubbles(page)
-            if let first = rows.first, let overlap = messages.firstIndex(where: { $0.id == first.id }) {
-                messages = Array(messages.prefix(overlap)) + rows
-            } else {
-                messages = rows
-                before = page.beforeOrdinal
-            }
-        }
-        snapshot = next
-        if clearWarning || warning == "loadFailed" { warning = nil }
-    }
-
-    func loadEarlier() async {
-        let attempt = generation
-        guard !loadingEarlier, let cursor = before, let client = authorized(attempt) else { return }
-        loadingEarlier = true
-        defer { if generation == attempt { loadingEarlier = false } }
-        do {
-            let page = try await client.history(before: cursor)
-            guard generation == attempt, before == cursor else { return }
-            let current = Set(messages.map(\.id))
-            messages.insert(contentsOf: Self.bubbles(page).filter { !current.contains($0.id) }, at: 0)
-            before = page.beforeOrdinal
-        } catch { report(error, attempt: attempt, fallback: "loadFailed") }
-    }
-
-    private static func bubbles(_ page: AppleHostMessageWindow) -> [ChatMessage] {
-        var seen = Set<UUID>()
-        return page.messages.compactMap { row in
-            let id = AppleCanonicalMessageIdentity.stableUUID(for: row.id)
-            guard !row.id.isEmpty, seen.insert(id).inserted, row.role == "assistant" || row.role == "user" else { return nil }
-            return ChatMessage(id: id, role: row.role == "user" ? .user : .assistant, content: row.content ?? "",
-                thinking: row.reasoning ?? "", thinkingFinished: true, hostToolEvents: tools(row.toolCalls ?? []),
-                replyAttribution: row.reply_attribution)
-        }
-    }
-
-    private static func tools(_ calls: [AppleLiveTurnToolCall]) -> [HostAgentToolEvent] {
+private extension AppleHostHandoffSession where Actions == IOSConversationActions {
+    static func tools(_ calls: [AppleLiveTurnToolCall]) -> [HostAgentToolEvent] {
         calls.compactMap { call in
             let status: HostAgentToolEvent.Status
             switch call.effectiveStatus {
@@ -372,92 +423,38 @@ struct IOSHostConversationPicker: View {
         }
     }
 
-    static func json(_ value: AppleCoreJSONValue?) -> String {
-        guard let value, let data = try? AppleJSONCodec.encoder.encode(value) else { return "" }
-        return String(decoding: data, as: UTF8.self)
-    }
-
     var live: ChatMessage? {
         guard let snapshot, let turn = snapshot.liveTurn, turn.runID == snapshot.activeRunID else { return nil }
-        return ChatMessage(id: AppleCanonicalMessageIdentity.stableUUID(for: turn.runID + ":assistant"),
-            role: .assistant, content: turn.text, thinking: turn.reasoning, thinkingFinished: !turn.text.isEmpty,
-            hostToolEvents: Self.tools(turn.toolCalls), replyAttribution: turn.replyAttribution)
-    }
-
-    func send(locale: Locale, queued: AppleQueuedMessageItem? = nil) {
-        let attempt = generation
-        guard let client = authorized(attempt), !changing, !draftInFlight, warning != "uncertain" else { return }
-        let version = draftVersion
-        var text = queued?.content ?? draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        if queued == nil, let parsed = ComposerCommand.parseIOSInput(draft), parsed.command == .btw {
-            guard !parsed.argument.isEmpty else { warning = "sideEmpty"; return }
-            let originalDraft = beforeSideQuestion ?? ""
-            warning = nil
-            actions.ask(parsed.argument) {
-                if self.generation == attempt && self.draftVersion == version { self.draft = originalDraft }
-            }
-            return
-        }
-        if queued == nil && text.hasPrefix("//") { text.removeFirst() }
-        guard !sending, snapshot?.activeRunID == nil else {
-            if queued == nil {
-                let content = text
-                mutate { current in
-                    try await current.enqueue(content)
-                    if self.generation == attempt && self.draftVersion == version { self.draft = "" }
-                }
-            }
-            return
-        }
-        guard queued == nil || queued == snapshot?.queuedMessages.first else { return }
-        sending = true
-        pendingVersion = queued == nil ? version : nil
-        warning = nil
-        let content = text
-        transport = Task { [self] in
-            defer { if generation == attempt { sending = false; pendingVersion = nil; transport = nil } }
-            do {
-                try await client.send(content, queuedID: queued?.id, locale: locale.identifier) { [weak self] in
-                    guard let self, self.generation == attempt else { return }
-                    if queued == nil, self.draftVersion == version { self.draft = "" }
-                    Task { await self.retryRead() }
-                }
-            } catch {
-                report(error, attempt: attempt, fallback: "uncertain")
-            }
-            guard generation == attempt else { return }
-            await retryRead()
-        }
-    }
-
-    func mutate(stopping: Bool = false, _ body: @escaping @MainActor (AppleHostConversationClient) async throws -> Void) {
-        let attempt = generation
-        guard let client = authorized(attempt), !changing, stopping || warning != "uncertain" else { return }
-        changing = true
-        warning = nil
-        writer = Task {
-            defer { if generation == attempt { changing = false; writer = nil } }
-            do {
-                try await body(client)
-                try await refresh(attempt, history: true)
-            } catch { report(error, attempt: attempt, fallback: "uncertain") }
-        }
+        return ChatMessage(id: Self.liveID(turn.runID),
+            role: .assistant, content: turn.text, thinking: turn.reasoning,
+            thinkingFinished: turn.replyProgress.map { $0.activeReasoningStartUTF16 == nil }
+                ?? (!turn.text.isEmpty || !turn.toolCalls.isEmpty),
+            hostToolEvents: Self.tools(turn.toolCalls), replyAttribution: turn.replyAttribution,
+            replyProgress: turn.replyProgress)
     }
 }
 
 private struct IOSHostHandoffView: View {
     let host: AppleContinuityHost
+    let hostName: String
+    let storeEpoch: String?
     let row: AppleHostConversation
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
     @State private var session = IOSHostHandoffSession()
-    @State private var confirmDiscard = false
+    @State private var requested = false
+    @State private var confirmLeave = false
+    @State private var showingActions = false
     @FocusState private var focused: Bool
     private var copy: AppleContinuityText { AppleContinuityText(locale) }
+    private var title: String { row.displayTitle ?? copy("untitled") }
+    private var reviewing: Bool {
+        !session.active && !session.starting && !session.releasing && session.failure == nil
+    }
 
     private func leave() {
+        guard session.active else { dismiss(); return }
         Task { if await session.release() { dismiss() } }
     }
 
@@ -467,66 +464,170 @@ private struct IOSHostHandoffView: View {
                 transcript
                     .safeAreaInset(edge: .bottom, spacing: 0) { composer }
                     .modifier(IOSConversationActionPresentation(actions: session.actions))
+            } else if session.starting || session.releasing {
+                ProgressView(copy(session.releasing ? "releasing" : "takingOver"))
             } else if let reason = session.failure {
-                VStack(spacing: 12) {
-                    Image(systemName: reason == "locked" ? "lock.fill" : "desktopcomputer").font(.largeTitle)
-                    Text(verbatim: copy(reason)).font(.headline)
-                    if reason == "locked" { Text(verbatim: copy("lockedHint")).font(.subheadline) }
-                    if reason != "upgradeHost" && reason != "connectHost" {
-                        Button(copy("takeOver")) { Task { await session.acquire(host: host, row: row) } }
-                            .buttonStyle(.borderedProminent)
-                            .accessibilityIdentifier("chat.handoff.retry")
-                    }
-                }
-                .padding(24).multilineTextAlignment(.center)
-                .accessibilityIdentifier("chat.handoff.inactive")
+                inactive(reason)
             } else {
-                ProgressView(copy(session.releasing ? "release" : "takingOver"))
+                confirmation
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(DesignTokens.chatBackgroundColor)
         .navigationBarBackButtonHidden()
-        .navigationTitle(row.title ?? row.id)
+        .navigationTitle(reviewing ? copy("confirmTitle") : title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button {
                     focused = false
-                    if session.draft.isEmpty { leave() } else { confirmDiscard = true }
+                    if session.active || !session.draft.isEmpty { confirmLeave = true }
+                    else { dismiss() }
                 } label: {
                     if session.active {
                         Text(verbatim: copy("release"))
+                    } else if reviewing {
+                        Text("common.cancel")
                     } else {
                         Label("common.back", systemImage: "chevron.backward")
                     }
                 }
                 .disabled(session.releasing)
-                .accessibilityIdentifier("chat.handoff.release")
+                .accessibilityIdentifier(reviewing ? "chat.handoff.cancel" : "chat.handoff.release")
             }
             if session.active {
                 ToolbarItem(placement: .primaryAction) {
-                    Menu { IOSConversationActionButtons(actions: session.actions) } label: {
-                        Label("chat.more_settings.title", systemImage: "ellipsis.circle")
+                    Button {
+                        focused = false
+                        showingActions = true
+                    } label: {
+                        Label("More", systemImage: "ellipsis.circle")
                     }
                     .accessibilityIdentifier("chat.handoff.more")
+                    .confirmationDialog("More", isPresented: $showingActions, titleVisibility: .hidden) {
+                        IOSConversationActionButtons(actions: session.actions)
+                        Button("common.cancel", role: .cancel) {}
+                    }
                 }
             }
         }
-        .interactiveDismissDisabled(session.starting || session.releasing || !session.draft.isEmpty)
-        .alert("common.discard_changes", isPresented: $confirmDiscard) {
-            Button("common.cancel", role: .cancel) {}
-            Button("common.discard", role: .destructive, action: leave)
-                .accessibilityIdentifier("chat.handoff.discard")
+        .interactiveDismissDisabled(session.active || session.starting || session.releasing || !session.draft.isEmpty)
+        .alert(session.draft.isEmpty ? copy("release") : copy("discardDraft"),
+               isPresented: $confirmLeave) {
+            Button("common.cancel", role: .cancel) {}.accessibilityIdentifier("chat.handoff.keep")
+            if session.draft.isEmpty {
+                Button(copy("release"), action: leave).accessibilityIdentifier("chat.handoff.return")
+            } else {
+                Button(session.active ? copy("discardAndRelease") : String(localized: "common.discard"),
+                       role: .destructive, action: leave)
+                    .accessibilityIdentifier("chat.handoff.discard")
+            }
+        } message: {
+            if session.active { Text(verbatim: copy("releaseHint")) }
         }
-        .task {
-            guard session.failure == nil, scenePhase != .background else { return }
-            await session.acquire(host: host, row: row)
+        .task(id: requested) {
+            guard requested else { return }
+            defer { requested = false }
+            guard scenePhase == .active, !Task.isCancelled else { return }
+            await session.acquire(host: host, storeEpoch: storeEpoch, row: row)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { session.end(reason: "expired") }
+            if phase == .background, !reviewing { session.end(reason: "expired") }
         }
         .onDisappear { session.end() }
+    }
+
+    private var confirmation: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Label(hostName, systemImage: "desktopcomputer").font(.headline)
+                    Divider()
+                    Text(verbatim: title).font(.title3.weight(.semibold)).lineLimit(4)
+                    if !row.summary.isEmpty {
+                        Text(verbatim: row.summary).font(.subheadline)
+                    }
+                    if let date = row.changedAt {
+                        confirmationDetail(copy("recent")) {
+                            Text(date, format: .dateTime.year().month().day().hour().minute())
+                        }
+                    }
+                    confirmationDetail(copy("conversationID")) {
+                        Text(verbatim: row.id)
+                            .font(.footnote.monospaced())
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(18)
+                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card))
+                Label {
+                    Text(verbatim: copy("confirmHint")).font(.body).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "lock").foregroundStyle(DesignTokens.secondaryContentColor)
+                }
+                Button { requested = true } label: {
+                    Text(verbatim: copy("takeOver")).font(.headline)
+                        .frame(maxWidth: .infinity).contentShape(Rectangle())
+                }
+                .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 16))
+                .disabled(requested)
+                .accessibilityIdentifier("chat.handoff.confirm")
+            }
+            .padding(20)
+        }
+    }
+
+    // Keep the full identifier selectable. A two-column LabeledContent
+    // truncates UUIDs, even when there is room on the line below.
+    private func confirmationDetail(_ title: String, @ViewBuilder value: () -> some View) -> some View {
+        let label = Text(verbatim: title)
+        let detail = value().foregroundStyle(DesignTokens.secondaryContentColor)
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                label.fixedSize()
+                Spacer(minLength: 12)
+                detail.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                label
+                detail
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.subheadline)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func inactive(_ reason: String) -> some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                Image(systemName: reason == "locked" ? "lock.fill" : "desktopcomputer")
+                    .font(.largeTitle).accessibilityHidden(true)
+                Text(verbatim: copy(reason)).font(.headline)
+                if reason == "locked" { Text(verbatim: copy("lockedHint")).font(.body) }
+                if !session.draft.isEmpty {
+                    Text(verbatim: session.draft).font(.body).textSelection(.enabled)
+                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card))
+                }
+                if session.returnUnconfirmed {
+                    Button(copy("retry")) { Task { if await session.release() { dismiss() } } }
+                        .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 16))
+                        .accessibilityIdentifier("chat.handoff.retryReturn")
+                } else if ["upgradeHost", "hostChanged", "connectHost", "releaseFailed", "locked"].contains(reason) {
+                    Button(copy("chooseOther")) {
+                        if session.draft.isEmpty { dismiss() } else { confirmLeave = true }
+                    }
+                    .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 16))
+                } else {
+                    Button(copy("takeOver")) { requested = true }
+                        .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 16))
+                        .accessibilityIdentifier("chat.handoff.retry")
+                }
+            }
+            .padding(24).frame(maxWidth: .infinity).multilineTextAlignment(.center)
+        }
+        .accessibilityIdentifier("chat.handoff.inactive")
     }
 
     private var transcript: some View {
@@ -541,23 +642,25 @@ private struct IOSHostHandoffView: View {
                     Text("chat.history.no_messages").foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .center)
                 }
-                ForEach(session.messages) { message in
-                    bubble(message, live: false)
+                let live = session.live
+                ForEach(session.transcriptRows(live: live)) { message in
+                    bubble(message, live: live?.id == message.id)
                 }
-                if let live = session.live, live.id != session.messages.last?.id {
-                    bubble(live, live: true)
-                } else if session.busy {
-                    ProgressView().controlSize(.small)
+                if live == nil && ChatAssistantPresentation.waitingForFirstPart(
+                    live: session.draftInFlight || session.snapshot?.activeRunID != nil, input: session.pending != nil
+                ) {
+                    IOSReplyWaitingDot()
                 }
             }
             .padding(16)
         }
-        .defaultScrollAnchor(.bottom)
+        .defaultScrollAnchor(session.messages.isEmpty && !session.busy ? .center : .bottom)
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .top) {
-            Label(copy("inControl") + " · " + host.displayName, systemImage: "lock.open.fill")
+            Label(copy("inControl") + " · " + hostName, systemImage: "iphone")
                 .font(.footnote.weight(.medium)).foregroundStyle(.primary)
-                .frame(maxWidth: .infinity).padding(.vertical, 8)
+                .lineLimit(2).multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity).padding(.vertical, 8).padding(.horizontal, 12)
                 .background(.thinMaterial)
                 .accessibilityIdentifier("chat.handoff.active")
         }
@@ -566,7 +669,10 @@ private struct IOSHostHandoffView: View {
 
     private func bubble(_ message: ChatMessage, live: Bool) -> some View {
         ChatBubble(conversationID: nil, message: message, isLatestAssistant: live, isStreaming: live,
-            isRetrieving: false, pendingHostPermissionRequest: nil, onHostPermissionDecision: { _, _ in },
+            isRetrieving: false, pendingHostPermissionRequest: nil,
+            hasPendingUserQuestion: live && session.pending?.kind == "user_question",
+            hasHandoffApproval: live && session.pending?.kind == "approval",
+            onHostPermissionDecision: { _, _ in },
             surfaceInteractionsEnabled: false, readOnlyHistoryOwner: row.id)
     }
 
@@ -600,7 +706,8 @@ private struct IOSHostHandoffView: View {
                 .disabled(session.changing || session.warning == "uncertain")
             }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("chat.input.placeholder", text: $session.draft, axis: .vertical)
+                TextField("chat.input.placeholder", text: $session.draft,
+                          prompt: .nolaFieldPrompt(L10n.chatInputPlaceholder), axis: .vertical)
                     .focused($focused).lineLimit(1...4).padding(.horizontal, 14)
                     .frame(minHeight: 44)
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
@@ -618,16 +725,17 @@ private struct IOSHostHandoffView: View {
                 }
                 let side = ComposerCommand.parseIOSInput(session.draft)?.command == .btw
                 let enqueue = session.busy && !side
+                let canSend = !session.changing && !session.draftInFlight && session.warning != "uncertain"
+                    && !session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Button {
                     focused = false
                     session.send(locale: locale)
                 } label: {
                     Image(systemName: side ? "questionmark" : enqueue ? "text.badge.plus" : "arrow.up")
                         .font(.body.weight(.bold)).frame(width: 44, height: 44)
-                        .foregroundStyle(.white).background(DesignTokens.primaryColor, in: Circle())
+                        .foregroundStyle(DesignTokens.onActionColor).background(DesignTokens.actionColor, in: Circle())
                 }
-                .disabled(session.changing || session.draftInFlight || session.warning == "uncertain"
-                    || session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!canSend).opacity(canSend ? 1 : 0.4)
                 .accessibilityLabel(side ? copy("ask") : enqueue ? AppleQueueCopy.queueSend : String(localized: "chat.send"))
                 .accessibilityIdentifier("chat.handoff.send")
             }
@@ -685,7 +793,9 @@ private struct IOSHandoffInteraction: View {
                 }
                 .frame(maxHeight: 146)
                 HStack {
-                    TextField("chat.input.placeholder", text: $answer, axis: .vertical).lineLimit(1...3).textFieldStyle(.roundedBorder)
+                    TextField("chat.input.placeholder", text: $answer,
+                              prompt: .nolaFieldPrompt(L10n.chatInputPlaceholder), axis: .vertical)
+                        .lineLimit(1...3).textFieldStyle(.roundedBorder)
                     Button("chat.send") {
                         let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
                         session.mutate { try await $0.resolve(pending, answer: text) }

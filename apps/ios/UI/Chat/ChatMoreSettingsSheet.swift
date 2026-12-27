@@ -134,8 +134,9 @@ struct ChatMoreSettingsSheet: View {
                     Image(systemName: "circle.hexagongrid").foregroundStyle(DesignTokens.primaryColor).frame(width: 24)
                     VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
                         Text(tr("chat.more_settings.scope.current", "Context and memory", comment: "Current conversation settings entry")).foregroundStyle(.primary)
-                        if let contextUsage {
-                            Text("\(formattedTokenCount(contextUsage.totalTokens)) / \(formattedTokenCount(contextUsage.estimatedTokenLimit)) · \(contextUsage.percentage)%")
+                        if let contextUsage, contextUsage.hasCommittedTokenTotals {
+                            let estimate = contextUsage.contextIsEstimated ? "≈ " : ""
+                            Text(verbatim: "\(estimate)\(formattedTokenCount(contextUsage.totalTokens)) / \(formattedTokenCount(contextUsage.estimatedTokenLimit)) · \(contextUsage.percentage)%")
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                             ProgressView(value: Double(contextUsage.percentage), total: 100)
                                 .tint(contextUsage.percentage >= autoCompactTriggerPercent ? DesignTokens.warningColor : DesignTokens.primaryColor)

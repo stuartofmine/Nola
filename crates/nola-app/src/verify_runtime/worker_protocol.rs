@@ -3,7 +3,7 @@
 //! The transport never chooses a conversation or resolves a user interaction.
 
 use super::{
-    model, upsert_worker_heartbeat_scoped, worker_question, VerifyWorkerTokenRecord, WorkerScope,
+    model, register_worker, worker_question, VerifyWorkerTokenRecord, WorkerScope,
 };
 use nola_store::Store;
 use serde_json::{json, Value};
@@ -31,6 +31,28 @@ pub(crate) fn worker_heartbeat(
     body: &Value,
     identity_verified: bool,
 ) -> Result<Value, (&'static str, String)> {
+    // A delayed stop must never withdraw a newer supervisor, even if it
+    // uses the same pairing or registered in the same millisecond.
+    if let Some(id) = body.get("withdraw_heartbeat") {
+        let id = id.as_str().filter(|s| !s.is_empty())
+            .ok_or_else(|| ("invalid_params", "Missing heartbeat ID".to_owned()))?;
+        let _guard = super::verify_mutation_guard();
+        let withdrawn = store.with_write_tx(|tx| {
+            let Some(mut row) = tx.get_module_record::<super::RegisteredNode>(
+                super::KIND_VERIFY_NODE, &worker.node_id,
+            )? else { return Ok(false); };
+            if row.directory.heartbeat_id.as_deref() != Some(id) || !row.belongs_to(worker)
+                || !super::authorization_active(&tx.snapshot(), worker)? {
+                return Ok(false);
+            }
+            row.directory = super::Directory::default();
+            row.node.ttl_ms = 0;
+            row.node.busy_slots = 0;
+            tx.put_module_record(super::KIND_VERIFY_NODE, &worker.node_id, &row)?;
+            Ok(true)
+        }).map_err(super::storage_error)?;
+        return Ok(json!({"ok":true,"withdrawn":withdrawn}));
+    }
     let max_slots = body["max_slots"].as_u64().unwrap_or(1) as usize;
     let busy_slots = body["busy_slots"].as_u64().unwrap_or(0) as usize;
     let mut scope = body
@@ -50,7 +72,9 @@ pub(crate) fn worker_heartbeat(
         }
         scope = WorkerScope::Models;
     }
-    let (node, cancel_job_ids) = upsert_worker_heartbeat_scoped(
+    let directory = super::Directory::heartbeat(body)?;
+    let heartbeat = directory.heartbeat_id.clone();
+    let (node, cancel_job_ids) = register_worker(
         store,
         worker,
         str_vec(&body["capabilities"]),
@@ -59,8 +83,14 @@ pub(crate) fn worker_heartbeat(
         str_vec(&body["lockfile_hashes"]),
         scope,
         body["model_source"].as_str(),
+        directory,
     )?;
-    Ok(json!({"ok": true, "node": node, "cancel_job_ids": cancel_job_ids}))
+    let mut result = json!({"ok": true, "node": node, "cancel_job_ids": cancel_job_ids,
+                            "assignment_protocol":1, "independent_bundles":true});
+    if let Some(id) = heartbeat {
+        result["heartbeat_id"] = json!(id);
+    }
+    Ok(result)
 }
 
 pub(crate) enum JobEndpoint<'a> {

@@ -72,7 +72,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -114,7 +113,6 @@ import io.noties.markwon.ext.tables.TableTheme
 import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -189,6 +187,22 @@ fun MarkdownRenderer(
 }
 
 @Composable
+internal fun replyProseStyle(): androidx.compose.ui.text.TextStyle {
+    val readingFont = com.nola.ui.theme.LocalNolaReadingFont.current
+    val proseFamily = when (readingFont) {
+        com.nola.data.local.datastore.ReadingFontPreference.System -> FontFamily.Default
+        com.nola.data.local.datastore.ReadingFontPreference.Serif -> FontFamily.Serif
+        com.nola.data.local.datastore.ReadingFontPreference.Mono -> FontFamily.Monospace
+    }
+    return MaterialTheme.typography.bodyLarge.copy(
+        fontFamily = proseFamily,
+        fontSize = if (readingFont == com.nola.data.local.datastore.ReadingFontPreference.Mono) 15.5.sp else 17.sp,
+        lineHeight = 28.sp,
+        letterSpacing = 0.1.sp,
+    )
+}
+
+@Composable
 private fun MarkdownTextSegments(
     text: String,
     replyProse: Boolean,
@@ -211,22 +225,11 @@ private fun MarkdownTextSegments(
     // Always keep the same Column + key(segment.id) tree regardless of whether a
     // code block or table has appeared yet, so earlier prose blocks never unmount
     // and lose their measured height mid-stream.
-    val readingFont = com.nola.ui.theme.LocalNolaReadingFont.current
-    val proseFamily = when (readingFont) {
-        com.nola.data.local.datastore.ReadingFontPreference.System -> FontFamily.Default
-        com.nola.data.local.datastore.ReadingFontPreference.Serif -> FontFamily.Serif
-        com.nola.data.local.datastore.ReadingFontPreference.Mono -> FontFamily.Monospace
-    }
-    val proseTextStyle = if (replyProse) {
-        MaterialTheme.typography.bodyLarge.copy(
-            fontFamily = proseFamily,
-            fontSize = if (readingFont == com.nola.data.local.datastore.ReadingFontPreference.Mono) 15.5.sp else 17.sp,
-            lineHeight = 28.sp,
-            letterSpacing = 0.1.sp,
-        )
-    } else {
-        MaterialTheme.typography.bodyLarge
-    }
+    val proseTextStyle = if (replyProse) replyProseStyle() else MaterialTheme.typography.bodyLarge
+    // Existing blocks belong to the first presentation, including a restored
+    // stream. Newly appended paragraphs keep their own stable key on commit.
+    val initialBlocks = remember { segments.size }
+    val mountedAt = remember { android.os.SystemClock.uptimeMillis() }
     Column(
         modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(0.dp),
@@ -242,6 +245,13 @@ private fun MarkdownTextSegments(
             }
             if (topGap > 0.dp) Spacer(Modifier.height(topGap))
             key(segment.id) {
+                val appended = remember {
+                    revealAppendedText && streamInProgress && index > 0 && index >= initialBlocks &&
+                        index == segments.lastIndex && android.os.SystemClock.uptimeMillis() - mountedAt >= NolaReplyMotion.handoffMs
+                }
+                val entrance = if (appended) rememberReplyEntrance(
+                    visible = true, live = streamInProgress, owner = segment.id, appended = true,
+                ) else Modifier
                 val structured = remember(segment.markdown) {
                     val source = segment.markdown.trimStart()
                     if (source.startsWith("```") || source.startsWith("~~~") ||
@@ -250,10 +260,10 @@ private fun MarkdownTextSegments(
                     } else null
                 }
                 when (structured) {
-                    is MarkdownBlock.CodeBlock -> StreamingStructuredBlockEntrance(enabled = revealAppendedText && streamInProgress) {
+                    is MarkdownBlock.CodeBlock -> Box(entrance) {
                         MarkdownCodeBlock(structured)
                     }
-                    is MarkdownBlock.Table -> StreamingStructuredBlockEntrance(enabled = revealAppendedText && streamInProgress) {
+                    is MarkdownBlock.Table -> Box(entrance) {
                         MarkdownTable(structured)
                     }
                     else -> {
@@ -269,40 +279,12 @@ private fun MarkdownTextSegments(
                             textStyle = proseTextStyle,
                             revealAppendedText = revealAppendedText,
                             streamInProgress = streamInProgress,
-                            modifier = segmentModifier,
+                            modifier = segmentModifier.then(entrance),
                         )
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun StreamingStructuredBlockEntrance(
-    enabled: Boolean,
-    content: @Composable () -> Unit,
-) {
-    val shouldAnimate = remember { enabled && android.animation.ValueAnimator.areAnimatorsEnabled() }
-    if (!shouldAnimate) {
-        content()
-        return
-    }
-    val progress = remember { androidx.compose.animation.core.Animatable(0f) }
-    LaunchedEffect(Unit) {
-        progress.animateTo(
-            targetValue = 1f,
-            animationSpec = androidx.compose.animation.core.tween(durationMillis = 220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-        )
-    }
-    Box(
-        modifier = Modifier.graphicsLayer {
-            val p = progress.value
-            alpha = 0.55f + 0.45f * p
-            translationY = (1f - p) * 2.5.dp.toPx()
-        },
-    ) {
-        content()
     }
 }
 
@@ -1474,53 +1456,86 @@ private class MeasuredMarkdownTextView(
     }
 
     fun resetForReuse() {
-        removeCallbacks(inkFrame)
+        clearAppends()
         removeCallbacks(notifyContentHeightRunnable)
-        ink.clear()
         currentRenderKey = null
         currentRenderer = null
         reportedContentHeight = 0
         pendingContentHeight = 0
-        acceptedText = ""
-        streamWasInProgress = false
-        completedAt = null
         onFormulaClick = null
         onContentHeightChanged = null
         pressedLinkSpan = null
         text = ""
     }
-    private var acceptedText = ""
-    private data class Ink(val start: Int, val end: Int, val time: Long,
-                           val position: Float, val precedingTime: Long?)
-    private val ink = mutableListOf<Ink>()
-    private var streamWasInProgress = false
-    private var completedAt: Long? = null
-    private fun remaining(segment: Ink, now: Long) = WaterSurfaceReveal.remaining(
-        now - segment.time, segment.position, completedAt?.let { now - it },
-        segment.precedingTime?.let { now - it })
-    private val inkFrame = object : Runnable {
-        override fun run() {
-            val now = android.os.SystemClock.uptimeMillis()
-            ink.removeAll { remaining(it, now) <= 0f }
-            val spans = text as? android.text.Spannable
-            spans?.getSpans(0, spans.length, WaterInk::class.java)
-                ?.filter { remaining(it.ink, now) <= 0f }?.forEach { spans.removeSpan(it) }
-            invalidate()
-            if (ink.isNotEmpty() && isAttachedToWindow) postOnAnimation(this)
-        }
-    }
-    private inner class WaterInk(val ink: Ink) : android.text.style.CharacterStyle() {
+
+    // A single non-metric span per accepted delta. No glyph offsets, frame-time
+    // text replacement or extra shaping pass, and no mutation of cached history.
+    private class AppendedText(val start: Int, val end: Int, val created: Long) : android.text.style.CharacterStyle() {
+        var settled = false
         override fun updateDrawState(paint: android.text.TextPaint) {
-            val remaining = remaining(ink, android.os.SystemClock.uptimeMillis())
-            // Draw only, leaving line measurement and scroll anchors unchanged.
-            paint.baselineShift += (remaining * 1.8f * resources.displayMetrics.density).roundToInt()
-            val alphaScale = WaterSurfaceReveal.initialAlpha +
-                (1f - WaterSurfaceReveal.initialAlpha) * (1f - remaining)
-            paint.alpha = (paint.alpha * alphaScale).toInt().coerceIn(0, 255)
+            if (settled) return
+            val elapsed = android.os.SystemClock.uptimeMillis() - created
+            if (elapsed >= NolaReplyMotion.appendMs) return
+            val t = androidx.compose.animation.core.LinearOutSlowInEasing.transform(elapsed.toFloat() / NolaReplyMotion.appendMs)
+            val alpha = NolaReplyMotion.appendOpacity + (1f - NolaReplyMotion.appendOpacity) * t
+            paint.alpha = (paint.alpha * alpha).roundToInt()
         }
     }
+
+    private val appends = ArrayDeque<AppendedText>()
+    private var appendAfter = 0L
+    private val visibleBounds = android.graphics.Rect()
+
+    private fun clearAppends() {
+        if (appends.isEmpty()) return
+        appends.forEach { it.settled = true }
+        appends.clear()
+        invalidate()
+    }
+
+    private fun visibleTail(): Boolean {
+        val lines = layout ?: return false
+        return isShown && lines.lineCount > 0 && getLocalVisibleRect(visibleBounds) &&
+            lines.getLineTop(lines.lineCount - 1) < visibleBounds.bottom
+    }
+
+    private fun fadeVisibleAppend(rendered: android.text.Spanned): android.text.Spanned {
+        val old = text
+        val now = android.os.SystemClock.uptimeMillis()
+        if (old.isEmpty()) appendAfter = now + NolaReplyMotion.appendMs
+        if (now < appendAfter || rendered.length <= old.length || !visibleTail() || !rendered.startsWith(old)) {
+            clearAppends()
+            return rendered
+        }
+        // If the new text extends the old trailing grapheme, settle that cluster
+        // and start at the first whole new character. Never split emoji or marks.
+        val boundary = android.icu.text.BreakIterator.getCharacterInstance(java.util.Locale.ROOT)
+        boundary.setText(rendered.toString())
+        val from = if (boundary.isBoundary(old.length)) old.length else boundary.following(old.length)
+        if (from !in 0 until rendered.length) {
+            clearAppends()
+            return rendered
+        }
+        if (from != old.length) clearAppends()
+        while (appends.isNotEmpty() && now - appends.first().created >= NolaReplyMotion.appendMs) appends.removeFirst()
+        appends.addLast(AppendedText(from, rendered.length, now))
+        val spans = rendered as? android.text.Spannable ?: android.text.SpannableString(rendered)
+        appends.forEach { spans.setSpan(it, it.start, it.end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+        return spans
+    }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        super.onDraw(canvas)
+        val latest = appends.lastOrNull() ?: return
+        if (android.os.SystemClock.uptimeMillis() - latest.created < NolaReplyMotion.appendMs && visibleTail()) {
+            postInvalidateOnAnimation()
+        } else {
+            clearAppends()
+        }
+    }
+
     override fun onDetachedFromWindow() {
-        removeCallbacks(inkFrame)
+        clearAppends()
         removeCallbacks(notifyContentHeightRunnable)
         super.onDetachedFromWindow()
     }
@@ -1578,23 +1593,9 @@ private class MeasuredMarkdownTextView(
         revealAppendedText: Boolean,
         streamInProgress: Boolean,
     ) {
-        val now = android.os.SystemClock.uptimeMillis()
-        if (streamInProgress) completedAt = null
-        else if (streamWasInProgress) completedAt = now
-        streamWasInProgress = streamInProgress
-        if (!revealAppendedText) {
-            ink.clear(); removeCallbacks(inkFrame)
-            val spans = text as? android.text.Spannable
-            spans?.getSpans(0, spans.length, WaterInk::class.java)?.forEach { spans.removeSpan(it) }
-        }
-        if (currentRenderKey == renderKey) {
-            if (ink.isNotEmpty()) {
-                removeCallbacks(inkFrame)
-                postOnAnimation(inkFrame)
-                invalidate()
-            }
-            return
-        }
+        val animateAppend = revealAppendedText && streamInProgress
+        if (!animateAppend) clearAppends()
+        if (currentRenderKey == renderKey) return
         currentRenderKey = renderKey
         val cacheKey = if (!streamInProgress) "${System.identityHashCode(markwon)}:$markdown" else null
         val cachedParsed = cacheKey?.let { StaticMarkdownSpannedCache.get(it) }
@@ -1649,72 +1650,12 @@ private class MeasuredMarkdownTextView(
                 removeSpan(formula)
             }
         }
-        markwon.setParsedMarkdown(this, rendered)
+        markwon.setParsedMarkdown(this, if (animateAppend) fadeVisibleAppend(rendered) else rendered)
         // Markwon replaces the selection movement method on every render.
         movementMethod = if (isTextSelectable) android.text.method.ArrowKeyMovementMethod.getInstance() else null
         isClickable = isTextSelectable
         isLongClickable = isTextSelectable
         pressedLinkSpan = null
-        val next = text.toString()
-        val maxPrefix = min(acceptedText.length, next.length)
-        var commonPrefix = 0
-        while (commonPrefix < maxPrefix && acceptedText[commonPrefix] == next[commonPrefix]) {
-            commonPrefix++
-        }
-        if (commonPrefix > 0 && commonPrefix < next.length && Character.isLowSurrogate(next[commonPrefix])) {
-            commonPrefix--
-        }
-        val canRevealAppend = revealAppendedText &&
-            (streamInProgress || acceptedText.isNotEmpty()) &&
-            android.animation.ValueAnimator.areAnimatorsEnabled() &&
-            next.length > commonPrefix &&
-            commonPrefix >= (acceptedText.length - 12).coerceAtLeast(0)
-        if (canRevealAppend) {
-            ink.removeAll { remaining(it, now) <= 0f || it.start >= commonPrefix }
-            for (idx in ink.indices) {
-                val seg = ink[idx]
-                if (seg.end > commonPrefix) {
-                    ink[idx] = seg.copy(end = commonPrefix)
-                }
-            }
-            ink.removeAll { it.end <= it.start }
-            val start = commonPrefix
-            val precedingTime = ink.lastOrNull()?.time
-            val boundaries = android.icu.text.BreakIterator.getCharacterInstance(java.util.Locale.ROOT)
-            boundaries.setText(next)
-            // A combining mark / ZWJ continuation can extend the previous delta's
-            // last grapheme. Settle that cluster instead of splitting its shaping.
-            var index = if (start == 0 || boundaries.isBoundary(start)) start else {
-                ink.clear()
-                boundaries.following(start)
-            }
-            val ranges = mutableListOf<Pair<Int, Int>>()
-            while (index in 0 until next.length) {
-                var end = index
-                repeat(2) {
-                    val following = boundaries.following(end)
-                    if (following != android.icu.text.BreakIterator.DONE) end = following
-                }
-                if (end <= index) break
-                ranges.add(index to end)
-                index = end
-            }
-            val additions = ranges.takeLast(WaterSurfaceReveal.maximumSegments)
-            if (additions.size < ranges.size) ink.clear()
-            additions.forEachIndexed { position, (from, to) ->
-                ink.add(Ink(from, to, now, position.toFloat() / maxOf(1, additions.size - 1), precedingTime))
-            }
-            if (ink.size > WaterSurfaceReveal.maximumSegments) {
-                ink.subList(0, ink.size - WaterSurfaceReveal.maximumSegments).clear()
-            }
-        } else ink.clear()
-        acceptedText = next
-        if (ink.isNotEmpty()) {
-            val spans = android.text.SpannableString(text)
-            for (segment in ink) spans.setSpan(WaterInk(segment), segment.start, segment.end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            setText(spans, BufferType.SPANNABLE)
-            removeCallbacks(inkFrame); postOnAnimation(inkFrame)
-        }
         requestLayout()
     }
 
@@ -1977,8 +1918,7 @@ fun SmoothStreamingMarkdownRenderer(
     isStreaming: Boolean = true,
     revealOnFirstComposition: Boolean = false,
 ) {
-    var hasStreamed by remember { mutableStateOf(isStreaming || revealOnFirstComposition) }
-    LaunchedEffect(isStreaming) { if (isStreaming) hasStreamed = true }
+    val hasStreamed = remember { isStreaming || revealOnFirstComposition }
     // Keep the same TextView, paragraph grouping and keys through the last frame.
     // Closed-fence Mermaid/SVG blocks render during streaming while unclosed fences
     // remain markdown code text until closed.

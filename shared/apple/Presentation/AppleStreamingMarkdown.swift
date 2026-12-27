@@ -227,23 +227,36 @@ enum AppleInlineReferenceStyle {
     }
 }
 
+/// A single, quiet placeholder at the future first line of the reply.
 struct AppleReplyWaitingDots: View {
     let label: Text
     @Environment(\.scenePhase) private var scenePhase
+
+    @State private var appeared = false
+
     var body: some View {
-        let animates = scenePhase == .active
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animates)) { timeline in
-            let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.26) / 1.26
-            HStack(spacing: 4) {
-                ForEach(0..<3, id: \.self) { index in
-                    let wave = animates ? cos((phase - Double(index) * 0.16) * 2 * .pi) : 0
-                    Circle().frame(width: 4, height: 4).opacity(0.62 + 0.30 * wave).offset(y: -wave)
+        // An em space carries the same line metrics as the reply's first
+        // character, including the current reading font and dynamic type.
+        Text(verbatim: "\u{2003}")
+            .foregroundStyle(.clear)
+            .overlay {
+                let dot = Circle().fill(.primary).scaleEffect(NolaReplyMotion.dotEm)
+                if appeared && scenePhase == .active {
+                    dot.phaseAnimator([true, false]) { view, inhale in
+                        view.scaleEffect(inhale ? 1 : NolaReplyMotion.pulseScale)
+                            .opacity(inhale ? 1 : NolaReplyMotion.pulseOpacity)
+                    } animation: { _ in .easeInOut(duration: NolaReplyMotion.pulse / 2) }
+                } else if appeared {
+                    dot
                 }
-            }.foregroundStyle(.secondary)
-        }
-        .frame(width: 20, height: 28)
-        .accessibilityElement(children: .ignore).accessibilityLabel(label)
-        .accessibilityIdentifier("chat.assistant.processing")
+            }
+            .task {
+                do { try await Task.sleep(for: .seconds(NolaReplyMotion.delay)) } catch { return }
+                withAnimation(.easeOut(duration: NolaReplyMotion.leave)) { appeared = true }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .accessibilityIdentifier("chat.assistant.processing")
     }
 }
 
@@ -674,12 +687,11 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
 }
 
 nonisolated enum AppleStreamingRevealTiming {
-    static let duration = 0.42
-    static let completionDuration = 0.12
+    static let duration = NolaReplyMotion.append
+    static let completionDuration = NolaReplyMotion.leave
     static let maximumAnimatedCharacters = 384
     static let glyphsPerDraw = 3
-    static let initialOpacity = 0.14
-    static let rise: CGFloat = 2.5
+    static let initialOpacity = NolaReplyMotion.appendOpacity
     static func remaining(elapsed: TimeInterval, position: Double, completionElapsed: TimeInterval? = nil, precedingElapsed: TimeInterval? = nil) -> Double {
         let elapsed = if let completionElapsed {
             max(0, elapsed - completionElapsed) +
@@ -791,7 +803,6 @@ private struct ApplePhraseTextRenderer: TextRenderer {
                             precedingElapsed: preceding[mark.id].map { now.timeIntervalSince($0) })
                         var ink = context
                         ink.opacity *= 1 - (1 - AppleStreamingRevealTiming.initialOpacity) * remaining
-                        ink.translateBy(x: 0, y: AppleStreamingRevealTiming.rise * remaining)
                         ink.draw(glyphs)
                     }
                 } else { context.draw(run) }

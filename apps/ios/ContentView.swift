@@ -10,19 +10,24 @@ struct ContentView: View {
     @AppStorage("onboarding.guide.version") private var guideVersion = 0
     @AppStorage("onboarding.modelSetupRequested") private var modelSetupRequested = false
 
+    @AppStorage("onboarding.modelSetupSection") private var setupSection = IOSModelSetupSection.service
+
     var onWorkspaceAppear: () -> Void = {}
 
     var body: some View {
         if completed {
             MainTabView().onAppear(perform: onWorkspaceAppear)
         } else {
-            OnboardingView(chooseModel: { modelSetupRequested = true }, skip: finish)
-                .sheet(isPresented: $modelSetupRequested) {
-                    ModelsView { model in
-                        container.chatManager.selectModel(model, persistAsDefault: false)
-                        finish()
-                    }
+            OnboardingView(choose: { section in
+                setupSection = section
+                modelSetupRequested = true
+            }, skip: finish)
+            .sheet(isPresented: $modelSetupRequested) {
+                ModelsView(initialSection: setupSection) { model in
+                    container.chatManager.selectModel(model, persistAsDefault: false)
+                    finish()
                 }
+            }
         }
     }
 

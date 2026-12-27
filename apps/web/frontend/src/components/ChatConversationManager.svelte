@@ -9,6 +9,7 @@
     import { api } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { textTranscript } from '../lib/conversationTranscript';
+    import ChatHandoffLock from './ChatHandoffLock.svelte';
     import { pushToast } from '../lib/toast';
     import { parseChatConversation, conversationUrl, conversationTitleRequest, conversationBranchRequest, conversationTruncateRequest, parseConversationExport, sameConversationOperation, displayConversationTitle, workspaceDisplayName, isConversationAutoArchived, conversationPinRequest, conversationPinConfirmed, type ConversationOperationOwner } from '../lib/chatConversations';
     import type { ConfirmationHandle } from '../lib/confirmation';
@@ -17,6 +18,7 @@
     import { dismissibleDisclosure } from '../lib/dismissibleDisclosure';
     import { locale, t } from '../lib/i18n';
     import { isImeComposingKeyEvent } from '../lib/ime';
+    import { mobileWorkspaceFilters } from '../lib/mobileWorkspace';
     import { listV2Conversations } from '../lib/v2Chat';
     import { readWebPreferences } from '../lib/webPreferences';
     import { refreshCorePreferences, saveCorePreference, readWorkspaceOrder } from '../lib/corePreferences';
@@ -26,15 +28,18 @@
     import PrototypeIcon from './PrototypeIcon.svelte';
 
     interface Change { type: 'created' | 'renamed' | 'deleted' | 'branched' | 'truncated' | 'refreshed'; conversationId: string; conversation?: ChatConversation }
-    interface Props { activeLocked?: boolean; creationPermissionProfile?: ChatConversation['permissionProfile']; activePreview?: string; layout?: 'page' | 'sidebar'; highlightSelection?: boolean; navigationDisabled?: boolean; activeId: string | null; generation: number; busy?: boolean; hasMessages?: boolean; canBranchDuringMaintenance?: boolean; showHistoryActions?: boolean; selectedMessageId?: string | null; messageIds?: string[]; writing?: boolean; confirm?: ConfirmationHandle['ask']; onselect: (conversation: ChatConversation, created?: boolean) => void; onchange?: (event: Change) => void }
+    interface Props { onhandoff?: () => void; hostName?: string; activeLocked?: boolean; creationPermissionProfile?: ChatConversation['permissionProfile']; activePreview?: string; layout?: 'page' | 'sidebar'; highlightSelection?: boolean; navigationDisabled?: boolean; activeId: string | null; generation: number; busy?: boolean; hasMessages?: boolean; canBranchDuringMaintenance?: boolean; showHistoryActions?: boolean; selectedMessageId?: string | null; messageIds?: string[]; writing?: boolean; confirm?: ConfirmationHandle['ask']; onselect: (conversation: ChatConversation, created?: boolean) => void; onchange?: (event: Change) => void }
 
     const acceptsWorkspaceUnload = workspaceUnloadScope(), COLLAPSED_WS_KEY = 'nola.web.collapsedWorkspaces.v1';
-    let { activeLocked, creationPermissionProfile, activePreview = '', layout = 'sidebar', highlightSelection = true, navigationDisabled = false, activeId, generation, busy = false, hasMessages = false, canBranchDuringMaintenance = false, showHistoryActions = true, selectedMessageId = null, messageIds = [], writing = $bindable(false), confirm, onselect, onchange }: Props = $props();
+    let { onhandoff, hostName, activeLocked, creationPermissionProfile, activePreview = '', layout = 'sidebar', highlightSelection = true, navigationDisabled = false, activeId, generation, busy = false, hasMessages = false, canBranchDuringMaintenance = false, showHistoryActions = true, selectedMessageId = null, messageIds = [], writing = $bindable(false), confirm, onselect, onchange }: Props = $props();
 
-    let createButton: HTMLButtonElement, listElement: HTMLDivElement, searchInput: HTMLInputElement;
+    let createButton = $state<HTMLButtonElement>();
+    let listElement: HTMLDivElement;
+    let searchInput = $state<HTMLInputElement>();
     export function focusCreateEntry() { createButton?.focus(); }
     let confirmation = $state<ConfirmationHandle>(), conversations = $state<ChatConversation[]>(cachedConversations), loaded = $state(cachedConversationsLoaded), loading = $state(false);
-    let query = $state(''), error = $state(''), renameError = $state(''), loadError = $state(''), title = $state('');
+    const filters = mobileWorkspaceFilters(untrack(() => layout === 'page'));
+    let query = $state(filters?.conversationQuery ?? ''), error = $state(''), renameError = $state(''), loadError = $state(''), title = $state('');
     let editingTarget = $state<{ id: string; baseline: string; expectedRevision: number } | null>(null);
     const editing = $derived(editingTarget?.id ?? null);
     let renameInput = $state<HTMLInputElement>(), renameOpener: HTMLElement | undefined, renameCompositionEndMs = 0;
@@ -257,6 +262,10 @@
         }
         return true;
     }
+    async function pickHandoff() {
+        if (metadataLocked || (editing && !await finishRenameForNavigation())) return;
+        onhandoff?.();
+    }
     async function selectConversation(conversation: ChatConversation) {
         if (metadataLocked || (editing && !await finishRenameForNavigation())) return;
         onselect(conversation);
@@ -308,7 +317,13 @@
         void refreshCorePreferences('conversations').catch(() => {
             if (!disposed && !error) error = 'settings.readFailed';
         });
-        return () => { disposed = true; exportController?.abort(); loadController?.abort(); window.removeEventListener('nola:preferences-changed', onPrefsChanged); };
+        return () => {
+            if (filters) filters.conversationQuery = query;
+            disposed = true;
+            exportController?.abort();
+            loadController?.abort();
+            window.removeEventListener('nola:preferences-changed', onPrefsChanged);
+        };
     });
     export async function mutateMessage(operation: 'branch' | 'truncate', messageId: string, captured: ConversationOperationOwner) { if (current(captured) && messageIds.includes(messageId)) return await mutate(operation, messageId); }
     export async function createConversation() {
@@ -410,12 +425,39 @@
 
 <svelte:window onbeforeunload={e => { if (acceptsWorkspaceUnload(e) && renameDirty) { e.preventDefault(); e.returnValue = ''; } }} />
 {#if !confirm}<ConfirmationDialog bind:this={confirmation} />{/if}
-{#snippet createEntry()}
-    <button type="button" bind:this={createButton} class="new-conversation" data-conversation-nav class:icon-only={layout === 'sidebar'} aria-label={t($locale, 'shell.conversations.new')} title={t($locale, 'shell.conversations.new')} disabled={navigationDisabled || writing} onclick={() => createConversation()}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>{#if layout !== 'sidebar'}<span>{t($locale, 'shell.conversations.new')}</span>{/if}</button>
+{#snippet computerEntry()}
+    {#if onhandoff}
+        {@const label = [t($locale, 'chatConversations.computerChats'), hostName].filter(Boolean).join(' · ')}
+        <button type="button" class="list-action handoff-entry" data-testid="computer-chats" data-conversation-nav
+            aria-label={label} title={label} disabled={metadataLocked} onclick={pickHandoff}>
+            <PrototypeIcon name="host" size={20} />
+        </button>
+    {/if}
 {/snippet}
 <section class="conversation-manager" class:page-list={layout === 'page'} class:sidebar-list={layout === 'sidebar'} aria-label={t($locale, 'chatInspector.list.conversations')}>
-    {#if layout === 'page'}<header class="list-heading"><h1>{t($locale, 'chatInspector.list.conversations')}</h1>{@render createEntry()}</header>{/if}
-    <div class="search-row"><label class="conversation-search"><span class="sr-only">{t($locale, 'chatConversations.search')}</span><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg><input type="search" bind:this={searchInput} bind:value={query} placeholder={t($locale, 'chatConversations.search')} title={t($locale, 'chatConversations.localSearch')} /></label></div>
+    {#if layout === 'page'}
+        <header class="list-heading mobile-root-heading">
+            <h1>{t($locale, 'chatInspector.list.conversations')}</h1>
+            <div class="list-actions">
+                {@render computerEntry()}
+                <button type="button" bind:this={createButton} class="list-action new-conversation" data-conversation-nav
+                    aria-label={t($locale, 'shell.conversations.new')} title={t($locale, 'shell.conversations.new')}
+                    disabled={navigationDisabled || writing} onclick={() => createConversation()}>
+                    <PrototypeIcon name="edit" size={19} />
+                </button>
+            </div>
+        </header>
+    {/if}
+    {#if layout === 'sidebar' || conversations.length || query}
+        <div class="search-row">
+            <label class="conversation-search">
+                <span class="sr-only">{t($locale, 'chatConversations.search')}</span>
+                <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+                <input type="search" bind:this={searchInput} bind:value={query} placeholder={t($locale, 'chatConversations.search')} title={t($locale, 'chatConversations.localSearch')} />
+            </label>
+            {#if layout === 'sidebar'}{@render computerEntry()}{/if}
+        </div>
+    {/if}
     {#if error}<p class="error" role="alert">{t($locale, error)}</p>{/if}
     {#if loadError}
         <div class="empty-state" role="alert">
@@ -423,7 +465,7 @@
             <button type="button" class="clear-search-btn" disabled={loading} onclick={() => refresh()}>{t($locale, 'chatConversations.refresh')}</button>
         </div>
     {/if}
-    {#if loading}<p role="status" class:sr-only={loaded || conversations.length > 0}>{t($locale, 'chatConversations.loading')}</p>{/if}
+    {#if loading}<p class="initial-load-status" role="status" class:sr-only={loaded || conversations.length > 0}>{t($locale, 'chatConversations.loading')}</p>{/if}
     {#snippet conversationRow(conversation: ChatConversation)}
         {@const protectedRow = handoffLocked(conversation)}
         <div class="conversation-row" class:is-editing={editing === conversation.conversationId} role="group" data-conversation-id={conversation.conversationId} oncontextmenu={e => openRowContextMenu(e, conversation)}>
@@ -438,7 +480,10 @@
                 <button type="button" class="conversation" data-conversation-nav aria-current={highlightSelection && activeId === conversation.conversationId ? 'true' : undefined} disabled={navigationDisabled || writing} onclick={() => selectConversation(conversation)}>
                     <span class="sr-only">{t($locale, 'chatConversations.open')} </span>
                     <span class="conversation-heading">
-                        {#if protectedRow}<span class="lock-mark" role="img" aria-label={t($locale, 'chatConversations.locked')}>🔒</span>{/if}
+                        {#if protectedRow}
+                            <span class="lock-mark" role="img" aria-label={t($locale, 'chatConversations.locked')}
+                                title={t($locale, 'chatConversations.locked')}><ChatHandoffLock /></span>
+                        {/if}
                         {#if conversation.isPinned}<svg class="pin-indicator" aria-label={t($locale, 'chatConversations.pinned')} viewBox="0 0 16 16"><path d="M9.8 2.2 13.8 6.2 11.5 8.5l.8 2.2-1.1 1.1-3-3-3.4 3.4-.8-.8 3.4-3.4-3-3 1.1-1.1 2.2.8z" /></svg>{/if}
                         {#if conversation.botId}
                             {@const botDisplayName = conversation.botName || 'Bot'}
@@ -576,21 +621,40 @@
             {/if}
         {/if}
     </div>
-    {#if !loading && !loadError && !visible.length}
+    {#if layout === 'page' && loaded && !loadError && !conversations.length && !query}
+        <div class="empty-state first-conversation">
+            <PrototypeIcon name="chat" size={32} />
+            <strong>{t($locale, 'chatConversations.firstTitle')}</strong>
+            <p>{t($locale, 'chatConversations.firstPrompt')}</p>
+            <button type="button" class="start-chat" data-conversation-nav
+                disabled={navigationDisabled || writing} onclick={() => createConversation()}>
+                <PrototypeIcon name="edit" size={18} />
+                {t($locale, 'shell.conversations.new')}
+            </button>
+        </div>
+    {:else if loaded && !loading && !loadError && !visible.length}
         <div class="empty-state">
             <p role="status">{t($locale, query.trim() ? 'chatConversations.empty' : 'chatConversations.noConversations')}</p>
             {#if query.trim()}
-                <button type="button" class="clear-search-btn" onclick={() => { query = ''; searchInput.focus(); }}>{t($locale, 'memoryCenter.clearSearch')}</button>
+                <button type="button" class="clear-search-btn" onclick={() => { query = ''; searchInput?.focus(); }}>{t($locale, 'memoryCenter.clearSearch')}</button>
             {/if}
         </div>
     {/if}
 </section>
 <style>
     .conversation-manager { display: grid; gap: 12px; min-width: 0; }
-    .list-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
-    .list-heading h1 { font-size: 28px; line-height: 36px; font-weight: 650; margin: 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .new-conversation { display: inline-flex; align-items: center; justify-content: flex-start; gap: 6px; min-height: 44px; max-width: 100%; flex-shrink: 0; padding: 6px 10px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); text-align: start; }
-    .new-conversation span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .list-heading, .list-actions { display: flex; align-items: center; }
+    .list-heading { justify-content: space-between; gap: 8px; min-width: 0; }
+    .list-heading h1 { font-size: 1.375rem; line-height: 1.25; font-weight: 650; margin: 0; min-width: 0; overflow-wrap: anywhere; }
+    .list-actions { flex: none; gap: 2px; }
+    .list-action {
+        display: inline-grid; place-items: center; flex: none; min-width: 44px; min-height: 44px;
+        padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--content);
+        box-shadow: none; transition: background-color var(--motion-fast) ease, transform var(--motion-fast) ease;
+    }
+    @media (hover: hover) { .list-action:hover:not(:disabled) { background: var(--row-hover); } }
+    .list-action:active:not(:disabled) { transform: scale(.94); background: var(--row-hover); }
+    .sidebar-list .handoff-entry { color: var(--muted); }
     svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; }
     .search-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
     .sidebar-list .search-row { position: sticky; top: 0; z-index: 4; background: var(--sidebar-bg); padding: 2px 0 6px; }
@@ -647,8 +711,8 @@
     .page-list { display: grid; gap: 8px; }
     .page-list .conversation-search { height: 44px; background: var(--surface); border-radius: 16px; }
     .page-list .conversation-search:hover { background: var(--surface-elevated); } .page-list .conversation-search:not(:focus-within) { border-color: transparent; }
-    .page-list .conversation-search input { font-size: 16px; min-width: 0; } .page-list .list-heading { min-height: 44px; flex-wrap: wrap; } .page-list .list-heading h1 { white-space: normal; overflow-wrap: anywhere; }
-    .page-list .new-conversation { flex: 0 0 auto; max-width: 100%; padding-inline: 4px; } .page-list .conversation-list { max-height: none; overflow: visible; gap: 3px; }
+    .page-list .conversation-search input { font-size: 16px; min-width: 0; }
+    .page-list .conversation-list { max-height: none; overflow: visible; gap: 3px; }
     .page-list .conversation-row { border-bottom: 0; border-radius: 16px; border: 1px solid var(--glass-rim); background: color-mix(in srgb, var(--surface) 84%, transparent); box-shadow: var(--glass-inset-highlight); transition: background-color 140ms ease, border-color 140ms ease; }
     .page-list .conversation-row:hover { background: color-mix(in srgb, var(--surface) 88%, transparent); }
     .page-list .conversation-row .conversation { padding: 14px; border-radius: 15px; gap: 4px; min-height: 68px; align-content: start; }
@@ -663,12 +727,22 @@
     .sidebar-list .list-heading { min-height: 28px; padding-inline: 10px 0; flex-wrap: nowrap; gap: 6px; }
     .sidebar-list .conversation-search { height: 36px; padding-left: 11px; gap: 7px; } .sidebar-list .conversation-search > svg { width: 15px; height: 15px; } .sidebar-list .conversation-search input { min-height: 0; height: 100%; font-size: 13px; }
     .sidebar-list .group-title { margin-left: 12px; margin-top: 4px; }
-    .sidebar-list .new-conversation.icon-only { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; min-width: 30px; min-height: 30px; padding: 0; border-radius: 999px; color: var(--muted); }
-    .sidebar-list .new-conversation.icon-only:hover:not(:disabled) { background: var(--composer-pill-hover-bg); color: var(--content); }
-    .sidebar-list .new-conversation svg { width: 15px; height: 15px; }
     .sidebar-list .row-actions { top: 6px; right: 4px; } .sidebar-list .row-actions > summary { width: 32px; height: 32px; min-width: 32px; min-height: 32px; padding: 0; }
     .empty-state { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 16px 10px; text-align: center; }
     .empty-state p { margin: 0; font-size: 14px; line-height: 1.5; text-wrap: balance; }
+    .first-conversation { flex: 1; justify-content: center; color: var(--content-muted); }
+    .first-conversation strong { font-size: 1.0625rem; color: var(--content); }
+    .first-conversation p { font-size: .9375rem; }
+    .first-conversation .start-chat {
+        display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+        min-height: 44px; font-size: 1rem; color: var(--content); font-weight: 600;
+        border: none; background: transparent; box-shadow: none; border-radius: 999px;
+    }
+    .first-conversation .start-chat:active { background: var(--row-selected); }
+    @media (max-width: 760px) {
+        .page-list { display: flex; flex-direction: column; flex: 1; }
+        .page-list .conversation-list:empty { display: none; }
+    }
     @media (pointer: coarse), (max-width: 760px) {
         .empty-state .clear-search-btn, .conversation-search { min-height: 44px; }
     }
@@ -680,7 +754,7 @@
     .row-actions > summary:hover:not([aria-disabled='true']) { background: var(--composer-pill-hover-bg); color: var(--content); }
     .row-actions > summary::-webkit-details-marker { display: none; } .row-actions > summary[aria-disabled='true'] { color: var(--muted); background: var(--panel); cursor: not-allowed; }
     .page-list .row-actions { top: 24px; right: 8px; } .page-list .row-actions > summary { width: 40px; height: 40px; min-width: 40px; min-height: 40px; color: var(--muted); }
-    .conversation-heading .lock-mark { flex: none; font-size: 14px; }
+    .conversation-heading .lock-mark { display: inline-flex; flex: none; align-self: center; }
     .row-action-buttons { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; width: max-content; max-width: min(245px, calc(100vw - 32px)); min-width: 148px; max-height: min(400px, 55dvh); overflow-y: auto; scroll-padding-block: 6px; display: flex; flex-direction: column; gap: 2px; padding: 5px; border-radius: 12px; background: var(--dialog-bg, var(--surface)); border: 1px solid var(--dialog-border, var(--border)); box-shadow: var(--shadow-float); backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter); }
     .history-actions { display: flex; flex-direction: column; gap: 2px; width: 100%; border-top: 1px solid var(--hairline); padding-top: 4px; margin-top: 2px; }
     .history-actions p { width: 100%; padding: 4px 10px; font-size: 11.5px; } .menu-divider { height: 1px; background: var(--hairline); margin: 2px 4px; }
@@ -708,7 +782,7 @@
     @media (hover: none) { .sidebar-list .conversation { padding-right: 44px; } }
     @media (max-width: 760px) { .page-list .conversation-heading > span { font-size: 16px; line-height: 23px; } }
     @media (max-width: 760px), (pointer: coarse) {
-        .sidebar-list .conversation, .sidebar-list .new-conversation { min-height: 44px; } .sidebar-list .conversation-search { height: 44px; }
+        .sidebar-list .conversation { min-height: 44px; } .sidebar-list .conversation-search { height: 44px; }
         .sidebar-list .row-actions { top: 0; right: 0; } .sidebar-list .row-actions > summary { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
     }
 </style>

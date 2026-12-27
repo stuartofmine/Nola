@@ -61,6 +61,13 @@ final class IOSRealModelE2ETests: XCTestCase {
         return dir
     }
 
+    private func applyVisualAppearance(to app: XCUIApplication) {
+        if let appearance = ProcessInfo.processInfo.environment["NOLA_IOS_VISUAL_APPEARANCE"],
+           ["light", "dark"].contains(appearance) {
+            app.launchArguments += ["-nola.appearance", appearance]
+        }
+    }
+
     private func saveEvidenceScreenshot(_ filename: String) {
         let screenshot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: screenshot)
@@ -85,6 +92,9 @@ final class IOSRealModelE2ETests: XCTestCase {
         }
         let database = root.appendingPathComponent("history.db")
         app.launchArguments = ["-ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        if let appearance = ProcessInfo.processInfo.environment["NOLA_IOS_VISUAL_APPEARANCE"], ["light", "dark"].contains(appearance) {
+            app.launchArguments += ["-nola.appearance", appearance]
+        }
         app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = runID
         app.launchEnvironment["NOLA_REAL_IOS_UI_DATABASE_PATH"] = database.path
         app.launch()
@@ -127,40 +137,109 @@ final class IOSRealModelE2ETests: XCTestCase {
             let answer = app.otherElements["chat.assistant.bubble"].firstMatch
             XCTAssertTrue(answer.exists || answer.waitForExistence(timeout: 15))
             print("5000 rows, pass \(pass), tap through accessibility detection: \(ProcessInfo.processInfo.systemUptime - started)s")
-            XCTAssertTrue(app.descendants(matching: .any)
-                .matching(NSPredicate(format: "label CONTAINS %@", "4999")).firstMatch.isHittable)
-            // The preceding question alone can be visible while the last reply is offscreen.
+            let question = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS %@", "请总结文档第 4999 节。")).firstMatch
+            // Save the viewport before asserting, so a wrong first page can
+            // be inspected even when the preceding question is offscreen.
             let latest = app.descendants(matching: .any)
                 .matching(NSPredicate(format: "label CONTAINS %@", "第 5000 条回复")).firstMatch
             let visible = latest.wait(for: \.isHittable, toEqual: true, timeout: 3)
             saveEvidenceScreenshot("history-\(pass)-opened.png")
             XCTAssertTrue(visible, "Latest answer should appear without a swipe")
-            if pass == 2 {
+            XCTAssertTrue(question.isHittable, "The final question should share the opening viewport")
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                let connections = rootTabButton("connections", in: app)
+                XCTAssertFalse(connections.exists && connections.isHittable, "The tab bar must leave the chat viewport")
+            }
+            if pass == 1 {
+                // The editor only needs the selected row and the Core revision.
+                // Dismissing it and visiting context must leave the history intact.
+                let edits = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.message.edit."))
+                let edit = try XCTUnwrap(edits.allElementsBoundByIndex.last(where: { $0.isHittable }))
+                edit.tap()
+                let editor = app.textViews["chat.message.editor"]
+                XCTAssertTrue(editor.waitForExistence(timeout: 8))
+                XCTAssertTrue((editor.value as? String)?.contains("4999") == true)
+                saveEvidenceScreenshot("history-editor.png")
+                app.buttons["chat.message.editor.cancel"].tap()
+                XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
+                app.buttons["chat.topbar.more"].tap()
+                let settings = app.buttons["chat.conversation.settings"]
+                XCTAssertTrue(settings.waitForExistence(timeout: 5))
+                settings.tap()
+                let context = app.buttons["chat.more_settings.context"]
+                XCTAssertTrue(context.waitForExistence(timeout: 8))
+                saveEvidenceScreenshot("history-settings.png")
+                context.tap()
+                let save = app.buttons["chat.context.save"]
+                XCTAssertTrue(save.waitForExistence(timeout: 8))
+                XCTAssertFalse(save.isEnabled)
+                let historyTokens = app.staticTexts["chat.context.tokens.history"]
+                XCTAssertTrue(historyTokens.waitForExistence(timeout: 10))
+                XCTAssertFalse(historyTokens.label.isEmpty)
+                XCTAssertNotEqual(historyTokens.label, "0", "The Core estimate must include the imported messages")
+                saveEvidenceScreenshot("history-context.png")
+                for (pane, title) in [("knowledge", "知识"), ("tools", "工具"), ("overview", "概览")] {
+                    let tab = app.buttons["chat-context-pane-" + pane]
+                    XCTAssertTrue(tab.waitForExistence(timeout: 5))
+                    XCTAssertEqual(tab.label, title)
+                    tab.tap()
+                    XCTAssertTrue(tab.wait(for: \.isSelected, toEqual: true, timeout: 5))
+                    if pane != "overview" { saveEvidenceScreenshot("history-context-" + pane + ".png") }
+                }
+                XCTAssertFalse(save.isEnabled)
+                // An unchanged, embedded context uses the native back button.
+                let back = app.navigationBars.buttons.allElementsBoundByIndex.first {
+                    $0.isHittable && $0.isEnabled && $0.identifier != "chat.context.save"
+                }
+                try XCTUnwrap(back).tap()
+                let close = app.buttons["chat-settings-close"]
+                XCTAssertTrue(close.waitForExistence(timeout: 5))
+                close.tap()
+                XCTAssertTrue(latest.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            } else {
                 let earlier = app.buttons["chat.history.loadEarlier"]
                 let viewport = app.scrollViews["chat.timeline.viewport"]
-                func scrollToEarlier() {
+                // Reaching the beginning loads the next page when scrolling
+                // becomes idle. Tapping the old header during that transition
+                // races the prepend and can scroll away from the reading anchor.
+                func pageBoundary(_ ordinal: Int, captureReadingPosition: Bool = false) -> CGRect {
+                    let row = app.descendants(matching: .any).matching(
+                        NSPredicate(format: "label CONTAINS %@", "请总结文档第 \(ordinal) 节。")
+                    ).firstMatch
                     let start = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.14))
                     let end = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.91))
-                    for _ in 0..<40 {
-                        if earlier.exists && earlier.isHittable { break }
-                        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(rawValue: 2400), thenHoldForDuration: 0)
+                    for swipe in 0..<40 {
+                        if row.exists && row.isHittable { break }
+                        start.press(forDuration: 0.05, thenDragTo: end,
+                                    withVelocity: XCUIGestureVelocity(rawValue: 2400), thenHoldForDuration: 0)
+                        if swipe == 0 && captureReadingPosition {
+                            saveEvidenceScreenshot("history-before-paging.png")
+                        }
                     }
+                    XCTAssertTrue(earlier.wait(for: \.isHittable, toEqual: false, timeout: 5))
+                    XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 5),
+                                  "Loading history moved row \(ordinal) off screen")
+                    XCTAssertTrue(viewport.frame.intersects(row.frame))
+                    return row.frame
                 }
-                scrollToEarlier()
-                let found = earlier.waitForExistence(timeout: 4)
-                saveEvidenceScreenshot("history-before-paging.png")
-                XCTAssertTrue(found && earlier.isHittable)
-                earlier.tap()
-                let anchor = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "4921")).firstMatch
-                let anchored = anchor.wait(for: \.isHittable, toEqual: true, timeout: 5)
+                let first = pageBoundary(4921, captureReadingPosition: true)
                 saveEvidenceScreenshot("history-anchor.png")
-                XCTAssertTrue(anchored)
-                scrollToEarlier()
-                XCTAssertTrue(app.descendants(matching: .any)
-                    .matching(NSPredicate(format: "label CONTAINS %@", "4841")).firstMatch.waitForExistence(timeout: 5))
+                let second = pageBoundary(4841)
+                XCTAssertEqual(first.minY, second.minY, accuracy: first.height / 2,
+                               "The two page boundaries should keep the same reading position")
                 saveEvidenceScreenshot("history-after-paging.png")
             }
-            app.buttons["chat.navigation.back"].tap()
+            if pass == 1, UIDevice.current.userInterfaceIdiom == .phone {
+                let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5))
+                edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.5)))
+            } else {
+                app.buttons["chat.navigation.back"].tap()
+            }
+            XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                XCTAssertTrue(rootTabButton("connections", in: app).isHittable, "Returning must restore tab navigation")
+            }
         }
         #else
         throw XCTSkip("Requires an isolated simulator database")
@@ -222,7 +301,7 @@ final class IOSRealModelE2ETests: XCTestCase {
 
     #if targetEnvironment(simulator)
     @MainActor
-    private func launchDirectoryHost(chinese: Bool = true) throws -> XCUIApplication {
+    private func launchDirectoryHost(chinese: Bool = true, includeSecondComputer: Bool = false) throws -> XCUIApplication {
         let env = ProcessInfo.processInfo.environment
         guard let port = env["NOLA_UI_TEST_HOST_PORT"].flatMap(UInt16.init),
               let token = env["NOLA_UI_TEST_HOST_TOKEN"],
@@ -233,13 +312,16 @@ final class IOSRealModelE2ETests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-ui-testing", "-ui-testing-real-chat-host", "-AppleLanguages",
                                chinese ? "(zh-Hans)" : "(en)", "-AppleLocale", chinese ? "zh_CN" : "en_US"]
-        if let appearance = env["NOLA_IOS_VISUAL_APPEARANCE"], ["light", "dark"].contains(appearance) {
-            app.launchArguments += ["-nola.appearance", appearance]
-        }
+        applyVisualAppearance(to: app)
         app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = UUID().uuidString
         app.launchEnvironment["NOLA_REAL_WEB_AGENT_HOST_URL"] = "http://127.0.0.1:\(port)"
         app.launchEnvironment["NOLA_REAL_WEB_AGENT_HOST_TOKEN"] = token
         app.launchEnvironment["NOLA_REAL_WEB_AGENT_HOST_ID"] = identity
+        if includeSecondComputer {
+            for name in ["NOLA_UI_TEST_OTHER_HOST_PORT", "NOLA_UI_TEST_OTHER_HOST_ID", "NOLA_UI_TEST_OTHER_HOST_TOKEN"] {
+                app.launchEnvironment[name] = env[name]
+            }
+        }
         app.launch()
         tapRootTab("chat", in: app)
         return app
@@ -307,18 +389,64 @@ final class IOSRealModelE2ETests: XCTestCase {
     }
 
     @MainActor
+    func testWelcomeConnectionChoices() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["-ui-testing", "-ui-testing-onboarding", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        applyVisualAppearance(to: app)
+        app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = "welcome-\(UUID().uuidString)"
+        app.launch()
+        let skip = app.buttons["onboarding.skip"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 15))
+        let choices = [("computer", 2), ("chooseModel", 0), ("local", 1)]
+        for (choice, _) in choices {
+            let row = app.buttons["onboarding." + choice]
+            XCTAssertTrue(row.isHittable)
+            XCTAssertGreaterThanOrEqual(row.frame.height, 44)
+        }
+        saveEvidenceScreenshot("ios-welcome.png")
+        for (choice, section) in choices {
+            app.buttons["onboarding." + choice].tap()
+            let destination = app.buttons["model.setup.source.\(section)"]
+            XCTAssertTrue(destination.waitForExistence(timeout: 10))
+            XCTAssertTrue(destination.wait(for: \.isSelected, toEqual: true, timeout: 5))
+            let close = app.buttons["model.setup.close"]
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(skip.waitForExistence(timeout: 5))
+        }
+        skip.tap()
+        XCTAssertTrue(app.buttons["chat.conversations.new"].waitForExistence(timeout: 10))
+        #endif
+    }
+
+    @MainActor
     func testCompactNavigationAndLibrary() throws {
         #if targetEnvironment(simulator)
         continueAfterFailure = false
         let app = XCUIApplication()
         defer { app.terminate() }
         app.launchArguments = ["-ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        applyVisualAppearance(to: app)
         app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = UUID().uuidString
         app.launch()
-        for (tab, entry) in [("chat", "chat.conversations.new"), ("activity", "activity.plans"),
+        for (tab, entry) in [("chat", "chat.conversations.new"), ("connections", "model.setup.source.2"),
+                             ("activity", "activity.plans"),
                              ("information", "information.knowledge"), ("settings", "settings.category.general")] {
             tapRootTab(tab, in: app)
             XCTAssertTrue(app.buttons[entry].waitForExistence(timeout: 10))
+            if tab == "activity" || tab == "information" {
+                for (segment, label) in [("activity", "活动"), ("information", "资料")] {
+                    let item = app.buttons["workspace." + segment]
+                    XCTAssertTrue(item.isHittable)
+                    XCTAssertEqual(item.label, label)
+                    let textWidth = (label as NSString).size(withAttributes: [.font: UIFont.preferredFont(forTextStyle: .subheadline)]).width
+                    XCTAssertGreaterThanOrEqual(item.frame.width, textWidth + 2 * 10)
+                    XCTAssertGreaterThanOrEqual(item.frame.height, 44)
+                }
+            }
             if tab == "information" {
                 for key in ["knowledge", "memory", "sources"] {
                     let row = app.buttons["information." + key]
@@ -328,17 +456,217 @@ final class IOSRealModelE2ETests: XCTestCase {
                 XCTAssertFalse(app.buttons["information.hero.attention"].exists)
             }
             saveEvidenceScreenshot("page-" + tab + ".png")
+            if tab == "connections" {
+                XCTAssertTrue(app.buttons[entry].isSelected)
+                XCTAssertTrue(app.buttons["model.web_host.scan"].waitForExistence(timeout: 6))
+                app.buttons["model.setup.source.0"].tap()
+                XCTAssertTrue(app.textFields["model.setup.endpoint"].waitForExistence(timeout: 6))
+                saveEvidenceScreenshot("page-models.png")
+            }
         }
-        for (key, page) in [("settings.category.agents", "experts"), ("settings.category.agent", "skills"),
-                            ("settings.models", "models")] {
+        XCTAssertFalse(app.buttons["settings.models"].exists)
+        tapRootTab("workspace", in: app)
+        XCTAssertTrue(app.buttons["information.knowledge"].waitForExistence(timeout: 6))
+        // Keep the search and activity filter independently while switching
+        // between two pages sharing the same workspace tab.
+        let search = app.textFields["information.search"]
+        search.tap()
+        search.typeText("71244")
+        tapRootTab("activity", in: app)
+        let attention = app.buttons["activity.source.attention"]
+        XCTAssertTrue(attention.waitForExistence(timeout: 6))
+        XCTAssertGreaterThanOrEqual(attention.frame.height, 44)
+        attention.tap()
+        tapRootTab("information", in: app)
+        XCTAssertTrue(search.waitForExistence(timeout: 6))
+        XCTAssertEqual(search.value as? String, "71244")
+        app.buttons["information.search.clear"].tap()
+        tapRootTab("activity", in: app)
+        XCTAssertTrue(attention.waitForExistence(timeout: 6) && attention.isSelected)
+        tapRootTab("connections", in: app)
+        XCTAssertTrue(app.textFields["model.setup.endpoint"].waitForExistence(timeout: 6))
+        tapRootTab("information", in: app)
+        let computerShortcut = app.buttons["information.host"]
+        XCTAssertTrue(computerShortcut.waitForExistence(timeout: 6))
+        computerShortcut.tap()
+        XCTAssertTrue(app.buttons["model.web_host.scan"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["model.setup.source.2"].isSelected)
+        tapRootTab("settings", in: app)
+        for (key, page, searchID) in [("settings.category.agents", "experts", "experts.search"),
+                                      ("settings.category.agent", "skills", "intelligence.capabilities.search")] {
             let row = app.buttons[key]
             XCTAssertTrue(row.waitForExistence(timeout: 6))
             row.tap()
             let back = app.navigationBars.buttons.firstMatch
             XCTAssertTrue(back.waitForExistence(timeout: 6))
+            let field = app.textFields[searchID]
+            XCTAssertTrue(field.waitForExistence(timeout: 6))
+            XCTAssertTrue(field.isHittable)
             saveEvidenceScreenshot("page-" + page + ".png")
+            field.tap()
+            field.typeText("71244")
+            let clear = app.buttons[searchID + ".clear"]
+            XCTAssertTrue(clear.waitForExistence(timeout: 6))
+            XCTAssertEqual(field.value as? String, "71244")
+            clear.tap()
+            XCTAssertTrue(clear.waitForNonExistence(timeout: 6))
             back.tap()
         }
+        #endif
+    }
+
+    @MainActor
+    func testProviderDraftAndOfflineEdit() throws {
+        try exerciseProviderEditor(german: false)
+    }
+
+    @MainActor
+    func testGermanProviderDraftAndOfflineEdit() throws {
+        try exerciseProviderEditor(german: true)
+    }
+
+    @MainActor
+    private func exerciseProviderEditor(german: Bool) throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        let endpoint = "https://example.invalid/v1"
+        let connectionName = "Studio"
+        let modelID = "studio-offline"
+        let evidence = german ? "ios-de-provider-" : "ios-provider-"
+        app.launchArguments = ["-ui-testing", "-AppleLanguages", german ? "(de)" : "(zh-Hans)",
+                               "-AppleLocale", german ? "de_DE" : "zh_CN"]
+        applyVisualAppearance(to: app)
+        app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = evidence + UUID().uuidString
+        func openProviders(captureLanding: Bool = false) {
+            app.launch()
+            tapRootTab("connections", in: app)
+            let providers = app.buttons["model.setup.source.0"]
+            XCTAssertTrue(providers.waitForExistence(timeout: 8))
+            if captureLanding {
+                XCTAssertTrue(app.buttons["model.web_host.scan"].waitForExistence(timeout: 6))
+                let pasteTitle = app.staticTexts["model.web_host.paste_title"]
+                let paste = app.descendants(matching: .any)["model.web_host.paste_setup"]
+                XCTAssertTrue(pasteTitle.waitForExistence(timeout: 6))
+                let initialTitle = pasteTitle.frame
+                XCTAssertTrue(paste.waitForExistence(timeout: 6))
+                XCTAssertEqual(pasteTitle.frame.height, initialTitle.height, accuracy: 1)
+                XCTAssertGreaterThan(paste.frame.minX, pasteTitle.frame.maxX)
+                XCTAssertLessThanOrEqual(paste.frame.maxX, app.frame.maxX)
+                saveEvidenceScreenshot(evidence + "landing.png")
+            }
+            providers.tap()
+        }
+
+        // No catalog discovery, inference, credentials or paired Host. Both
+        // launches use the same freshly allocated Core store in the simulator.
+        openProviders(captureLanding: german)
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "model.connection.edit."))
+        let add = app.buttons["model.connection.add"]
+        XCTAssertTrue(app.textFields["model.setup.endpoint"].waitForExistence(timeout: 8))
+        XCTAssertFalse(add.exists)
+        XCTAssertEqual(rows.count, 0)
+        let name = app.textFields["model.setup.name"]
+        let address = app.textFields["model.setup.endpoint"]
+        let model = app.textFields["model.setup.modelID"]
+        name.tap()
+        name.typeText(connectionName)
+        address.tap()
+        address.typeText(endpoint)
+        for _ in 0..<4 where !model.isHittable { app.swipeUp() }
+        XCTAssertTrue(model.isHittable)
+        model.tap()
+        model.typeText(modelID + "\n")
+        tapRootTab("workspace", in: app)
+        XCTAssertTrue(app.buttons["workspace.activity"].waitForExistence(timeout: 6))
+        if german {
+            XCTAssertTrue(app.buttons["workspace.information"].isHittable)
+            saveEvidenceScreenshot(evidence + "workbench.png")
+        }
+        tapRootTab("connections", in: app)
+        XCTAssertTrue(model.waitForExistence(timeout: 6))
+        XCTAssertEqual(name.value as? String, connectionName)
+        XCTAssertEqual(address.value as? String, endpoint)
+        XCTAssertEqual(model.value as? String, modelID)
+        let save = app.buttons["model.setup.save"]
+        for _ in 0..<4 where !save.isHittable { app.swipeUp() }
+        XCTAssertTrue(save.isHittable && save.isEnabled)
+        XCTAssertEqual(save.label, german ? "Speichern und verwenden" : "保存并使用")
+        saveEvidenceScreenshot(evidence + "draft.png")
+        save.tap()
+        let row = rows.firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertTrue(row.label.contains(connectionName))
+        let identity = row.identifier
+        for _ in 0..<4 where !row.isHittable { app.swipeDown() }
+        XCTAssertTrue(row.isHittable)
+        row.tap()
+        let editName = app.textFields["model.connection.name"]
+        let editAddress = app.textFields["model.connection.endpoint"]
+        let update = app.buttons["model.connection.save"]
+        XCTAssertTrue(editName.waitForExistence(timeout: 6))
+        XCTAssertEqual(editName.value as? String, connectionName)
+        XCTAssertEqual(editAddress.value as? String, endpoint)
+        XCTAssertTrue(app.secureTextFields["model.connection.key"].exists)
+        XCTAssertFalse(update.isEnabled)
+        func typeAtEnd(_ field: XCUIElement, _ suffix: String) {
+            // A tap on the center of a URL can put the insertion point within it.
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+            field.typeText(suffix)
+        }
+        typeAtEnd(editName, "2")
+        typeAtEnd(editAddress, "?")
+        update.tap()
+        XCTAssertTrue(app.staticTexts["model.connection.error"].waitForExistence(timeout: 6))
+        XCTAssertEqual(editName.value as? String, connectionName + "2")
+        XCTAssertEqual(editAddress.value as? String, endpoint + "?")
+        typeAtEnd(editAddress, XCUIKeyboardKey.delete.rawValue + "/edited\n")
+        XCTAssertEqual(editAddress.value as? String, endpoint + "/edited")
+        update.tap()
+        XCTAssertTrue(editAddress.waitForNonExistence(timeout: 8))
+        app.terminate()
+
+        openProviders()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(row.identifier, identity)
+        XCTAssertTrue(row.label.contains(connectionName + "2"))
+        XCTAssertTrue(add.waitForExistence(timeout: 6))
+        XCTAssertFalse(address.exists)
+        saveEvidenceScreenshot(evidence + "saved.png")
+        add.tap()
+        XCTAssertTrue(address.waitForExistence(timeout: 6))
+        XCTAssertEqual(rows.count, 1)
+        add.tap()
+        XCTAssertTrue(address.waitForNonExistence(timeout: 6))
+        row.tap()
+        XCTAssertTrue(editAddress.waitForExistence(timeout: 6))
+        XCTAssertEqual(editName.value as? String, connectionName + "2")
+        XCTAssertEqual(editAddress.value as? String, endpoint + "/edited")
+        saveEvidenceScreenshot(evidence + "edit.png")
+        let remove = app.buttons["model.connection.remove"].firstMatch
+        remove.tap()
+        let keep = app.alerts.firstMatch.buttons["model.connection.remove.cancel"].firstMatch
+        XCTAssertTrue(keep.waitForExistence(timeout: 5))
+        keep.tap()
+        XCTAssertTrue(editAddress.waitForExistence(timeout: 6))
+        remove.tap()
+        let confirm = app.alerts.firstMatch.buttons["model.connection.remove.confirm"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(editAddress.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(row.waitForNonExistence(timeout: 8))
+        // The same catalog refresh validates the saved default via Core.
+        // A dangling selected profile must not be mistaken for an empty list.
+        XCTAssertFalse(app.staticTexts["model.connection.readError"].exists)
+        XCTAssertTrue(app.textFields["model.setup.endpoint"].exists)
+        tapRootTab("chat", in: app)
+        app.buttons["chat.conversations.new"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["chat.configureModel"].firstMatch.waitForExistence(timeout: 8))
+        #else
+        throw XCTSkip("Requires an isolated iOS simulator")
         #endif
     }
 
@@ -376,28 +704,106 @@ final class IOSRealModelE2ETests: XCTestCase {
         XCTAssertTrue(app.secureTextFields["model.web_host.token_field"].firstMatch.waitForExistence(timeout: 5))
     }
 
-    func testHostValidationStaysAboveKeyboard() throws {
+    private func openAdditionalPairingMethods(in app: XCUIApplication) {
+        let add = app.buttons["model.host.add_host"].firstMatch
+        let scan = app.buttons["model.web_host.scan"].firstMatch
+        let photo = app.buttons["model.web_host.photo"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 6))
+        XCTAssertFalse(scan.exists || photo.exists || app.staticTexts["model.web_host.first_steps"].exists)
+        for _ in 0..<4 where !add.isHittable { app.swipeDown() }
+        XCTAssertTrue(add.isHittable)
+        add.tap()
+        XCTAssertTrue(scan.waitForExistence(timeout: 6) && scan.isHittable && photo.isHittable)
+        let back = app.buttons["model.host.add_close"].firstMatch
+        XCTAssertTrue(back.isHittable)
+        XCTAssertEqual(back.label, "返回已配对的电脑")
+        XCTAssertTrue(app.buttons["model.host.add_direct"].firstMatch.isHittable)
+    }
+
+    @MainActor
+    private func isolatedConversation(port targetPort: UInt16, token access: String, path suffix: String,
+                                      body: [String: Any]? = nil, status: Int = 200,
+                                      handoffKey: String? = nil) async throws -> [String: Any] {
+        let base = "http://127.0.0.1:\(targetPort)/api/chat/conversations"
+        var request = URLRequest(url: try XCTUnwrap(URL(string: base + suffix)), timeoutInterval: 15)
+        request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
+        if let handoffKey { request.setValue(handoffKey, forHTTPHeaderField: "X-Nola-Handoff-Key") }
+        if let body {
+            request.httpMethod = "POST"
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, status)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    @MainActor
+    func testHostValidationStaysAboveKeyboard() async throws {
         #if targetEnvironment(simulator)
         continueAfterFailure = false
         let app = XCUIApplication()
         defer { app.terminate() }
         app.launchArguments = ["-ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        applyVisualAppearance(to: app)
         app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = "ios-host-validation-\(UUID().uuidString)"
         app.launch()
-        tapRootTab("settings", in: app)
-        app.buttons["settings.models"].tap()
-        app.buttons["model.setup.source.2"].tap()
-        try verifyManualHostEntry(in: app)
+        tapRootTab("connections", in: app)
+        XCTAssertTrue(app.buttons["model.setup.source.2"].waitForExistence(timeout: 6))
+        guard try verifyManualHostEntry(in: app) else { return }
+        let env = ProcessInfo.processInfo.environment
+        if env["NOLA_UI_TEST_HANDOFF"] == "1",
+           let port = env["NOLA_UI_TEST_HOST_PORT"].flatMap(UInt16.init), let token = env["NOLA_UI_TEST_HOST_TOKEN"] {
+            let created = try await isolatedConversation(port: port, token: token, path: "",
+                body: ["title": "Pair-" + UUID().uuidString.prefix(8), "permissionProfile": "cautious"])
+            let owner = try XCTUnwrap((created["conversationId"] ?? created["id"]) as? String)
+            let directory = app.buttons["model.host.active.conversations"].firstMatch
+            XCTAssertTrue(directory.isHittable, "The verified computer must offer handoff without scrolling or reopening")
+            directory.tap()
+            let row = app.buttons["chat.handoff.select." + owner]
+            XCTAssertTrue(row.waitForExistence(timeout: 12))
+            saveEvidenceScreenshot("ios-connected-directory.png")
+            XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 4))
+            row.tap()
+            let confirm = app.buttons["chat.handoff.confirm"]
+            XCTAssertTrue(confirm.waitForExistence(timeout: 6))
+            confirm.tap()
+            let input = app.descendants(matching: .any)["chat.handoff.input"].firstMatch
+            XCTAssertTrue(input.waitForExistence(timeout: 16))
+            let acquired = try await isolatedConversation(port: port, token: token, path: "/\(owner)/handoff")
+            XCTAssertEqual(acquired["active"] as? Bool, true)
+            app.buttons["chat.handoff.release"].tap()
+            let release = app.alerts.firstMatch.buttons["chat.handoff.return"].firstMatch
+            XCTAssertTrue(release.waitForExistence(timeout: 5))
+            release.tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 12))
+            let returned = try await isolatedConversation(port: port, token: token, path: "/\(owner)/handoff")
+            XCTAssertEqual(returned["active"] as? Bool, false)
+            app.buttons["chat.handoff.close"].tap()
+            XCTAssertTrue(directory.waitForExistence(timeout: 8))
+        }
+        openAdditionalPairingMethods(in: app)
+        XCTAssertFalse(app.buttons["model.web_host.forget_pairing"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["model.host.active.conversations"].firstMatch.exists)
+        saveEvidenceScreenshot("ios-connected-add-computer.png")
+        app.buttons["model.host.add_close"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["model.web_host.scan"].firstMatch.waitForNonExistence(timeout: 5))
+        let active = app.buttons["model.host.active.conversations"].firstMatch
+        XCTAssertTrue(active.waitForExistence(timeout: 6) && active.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        forgetTestHost(in: app)
         #endif
     }
 
-    private func verifyManualHostEntry(in app: XCUIApplication) throws {
-        XCTAssertTrue(app.buttons["model.web_host.scan"].firstMatch.waitForExistence(timeout: 8))
+    private func verifyManualHostEntry(in app: XCUIApplication) throws -> Bool {
+        let entry = app.buttons.matching(NSPredicate(format: "identifier IN %@",
+            ["model.web_host.scan", "model.host.add_host"])).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 8))
         let add = app.buttons["model.host.add_host"].firstMatch
         if add.exists {
             // Existing pairings can survive a previous interrupted test. Add
             // the isolated host without editing or removing a saved address.
-            add.tap()
+            openAdditionalPairingMethods(in: app)
+            app.buttons["model.host.add_direct"].firstMatch.tap()
             let field = app.textFields["model.web_host.url_field"].firstMatch
             XCTAssertTrue(field.waitForExistence(timeout: 5) && field.isHittable)
         } else {
@@ -421,25 +827,33 @@ final class IOSRealModelE2ETests: XCTestCase {
         address.typeText(endpoint)
         XCTAssertTrue(error.waitForNonExistence(timeout: 3))
         XCTAssertEqual(address.value as? String, endpoint)
-        app.buttons["model.setup.close"].tap()
+        app.buttons["model.setup.source.0"].tap()
         let keep = app.alerts.firstMatch.buttons["model.setup.keep_editing"].firstMatch
         XCTAssertTrue(keep.waitForExistence(timeout: 4))
         keep.tap()
         XCTAssertEqual(address.value as? String, endpoint)
-        guard testPort != nil else { return }
+        guard testPort != nil else { return false }
         let token = try XCTUnwrap(ProcessInfo.processInfo.environment["NOLA_UI_TEST_HOST_TOKEN"])
         let tokenField = app.secureTextFields["model.web_host.token_field"].firstMatch
         for _ in 0..<3 where !tokenField.isHittable { app.swipeUp() }
         XCTAssertTrue(tokenField.isHittable)
         tokenField.tap()
         tokenField.typeText(token + "\n")
-        // Adding the computer card above the form must leave confirmation
-        // visible without requiring the user to scroll back to it.
+        // The verified card and its action should be visible immediately.
         let verified = app.descendants(matching: .any)["model.web_host.verified"].firstMatch
         XCTAssertTrue(verified.waitForExistence(timeout: 20),
                       "The local Rust host must verify the entered address. \(error.exists ? error.label : "")")
         XCTAssertTrue(app.frame.contains(verified.frame))
+        let directory = app.buttons["model.host.active.conversations"].firstMatch
+        XCTAssertTrue(directory.waitForExistence(timeout: 8))
+        let ready = directory.wait(for: \.isHittable, toEqual: true, timeout: 4)
         saveEvidenceScreenshot("ios-connected-test-host.png")
+        XCTAssertTrue(ready, "The handoff row must be tappable after verification. \(directory.frame), viewport \(app.frame)")
+        return true
+    }
+
+    private func forgetTestHost(in app: XCUIApplication) {
+        let verified = app.descendants(matching: .any)["model.web_host.verified"].firstMatch
         let forget = app.buttons["model.web_host.forget_pairing"].firstMatch
         for _ in 0..<4 where !forget.isHittable { app.swipeUp() }
         XCTAssertTrue(forget.isHittable)
@@ -472,9 +886,8 @@ final class IOSRealModelE2ETests: XCTestCase {
         app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = "ios-mobile-qr-" + installation.uuidString
         defer { app.terminate() }
         func openComputerSettings() {
-            tapRootTab("settings", in: app)
-            app.buttons["settings.models"].tap()
-            app.buttons["model.setup.source.2"].tap()
+            tapRootTab("connections", in: app)
+            XCTAssertTrue(app.buttons["model.setup.source.2"].waitForExistence(timeout: 6))
         }
         let scan = app.buttons["model.web_host.scan"].firstMatch
         let photo = app.buttons["model.web_host.photo"].firstMatch
@@ -591,9 +1004,8 @@ final class IOSRealModelE2ETests: XCTestCase {
             }
             waitForSockets("reconnected")
             let add = app.buttons["model.host.add_host"].firstMatch
-            for _ in 0..<4 where !add.isHittable { app.swipeDown() }
-            XCTAssertTrue(add.isHittable)
-            add.tap()
+            openAdditionalPairingMethods(in: app)
+            app.buttons["model.host.add_direct"].firstMatch.tap()
             XCTAssertTrue(address.waitForExistence(timeout: 5) && address.isHittable)
             let origin = "http://127.0.0.1:\(port)"
             address.typeText(origin)
@@ -835,9 +1247,7 @@ final class IOSRealModelE2ETests: XCTestCase {
         XCTAssertTrue(saveContext.waitForExistence(timeout: 5))
         XCTAssertFalse(saveContext.isEnabled, "Opening context without edits must not write conversation data")
         func openKnowledgePane() {
-            let panes = app.segmentedControls["chat-context-pane-picker"].firstMatch
-            XCTAssertTrue(panes.waitForExistence(timeout: 5))
-            let knowledge = panes.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "chat-context-pane-knowledge", "知识")).firstMatch
+            let knowledge = app.buttons["chat-context-pane-knowledge"]
             XCTAssertTrue(knowledge.waitForExistence(timeout: 5))
             knowledge.tap()
         }
@@ -972,10 +1382,8 @@ final class IOSRealModelE2ETests: XCTestCase {
         XCTAssertFalse(app.buttons["experts.search.clear"].exists)
         app.navigationBars.buttons.firstMatch.tap()
 
-        let modelsButton = app.buttons["settings.models"]
-        for _ in 0..<4 where !modelsButton.isHittable { app.swipeUp() }
-        XCTAssertTrue(modelsButton.waitForExistence(timeout: 8), "Settings must expose Models entry")
-        modelsButton.tap()
+        tapRootTab("connections", in: app)
+        app.buttons["model.setup.source.0"].tap()
 
         let endpointField = app.textFields["model.setup.endpoint"]
         XCTAssertTrue(endpointField.waitForExistence(timeout: 8), "Models screen must render endpoint input")
@@ -985,12 +1393,15 @@ final class IOSRealModelE2ETests: XCTestCase {
             let sourceTab = app.buttons["model.setup.source.\(sourceIdx)"]
             XCTAssertTrue(sourceTab.waitForExistence(timeout: 4) && sourceTab.isHittable)
             sourceTab.tap()
+            if sourceIdx == 0 {
+                let discard = app.alerts.firstMatch.buttons["model.setup.discard"].firstMatch
+                if discard.waitForExistence(timeout: 2) { discard.tap() }
+            }
             XCTAssertTrue(sourceTab.isSelected, "Tapping a source must select it")
             if sourceIdx == 1 { saveEvidenceScreenshot("ios-xcuitest-local-models.png") }
             if sourceIdx == 2 {
-                XCTAssertTrue(app.buttons["model.web_host.scan"].waitForExistence(timeout: 5))
                 saveEvidenceScreenshot("ios-xcuitest-host.png")
-                try verifyManualHostEntry(in: app)
+                if try verifyManualHostEntry(in: app) { forgetTestHost(in: app) }
             }
         }
         app.terminate()
@@ -1076,32 +1487,82 @@ final class IOSRealModelE2ETests: XCTestCase {
               let token = env["NOLA_UI_TEST_HOST_TOKEN"], !token.isEmpty else {
             throw XCTSkip("Requires a dedicated disposable Host")
         }
-        func host(_ suffix: String, _ body: [String: Any]? = nil, status: Int = 200) async throws -> [String: Any] {
-            let base = "http://127.0.0.1:\(port)/api/chat/conversations"
-            var request = URLRequest(url: try XCTUnwrap(URL(string: base + suffix)), timeoutInterval: 15)
-            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-            if let body {
-                request.httpMethod = "POST"
-                request.httpBody = try JSONSerialization.data(withJSONObject: body)
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let extraPort = env["NOLA_UI_TEST_OTHER_HOST_PORT"].flatMap(UInt16.init)
+        let extraToken = env["NOLA_UI_TEST_OTHER_HOST_TOKEN"]
+        let extraID = env["NOLA_UI_TEST_OTHER_HOST_ID"]
+        let hasSecond = env.keys.contains { $0.hasPrefix("NOLA_UI_TEST_OTHER_HOST_") }
+        if hasSecond {
+            guard let extraPort, extraPort > 0, extraPort != port,
+                  let extraID, !extraID.isEmpty, extraID != env["NOLA_UI_TEST_HOST_ID"],
+                  extraToken?.isEmpty == false else {
+                XCTFail("Provide two distinct isolated Hosts with complete credentials")
+                return
             }
-            let (data, response) = try await URLSession.shared.data(for: request)
-            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, status)
-            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         }
-        let tag = "Handoff-" + String(UUID().uuidString.prefix(8))
-        let created = try await host("", ["title": tag, "permissionProfile": "cautious"])
-        let owner = try XCTUnwrap((created["conversationId"] ?? created["id"]) as? String)
+        func host(_ suffix: String, _ body: [String: Any]? = nil, status: Int = 200,
+                  handoffKey: String? = nil, second: Bool = false) async throws -> [String: Any] {
+            let targetPort = try XCTUnwrap(second ? extraPort : port)
+            let access = try XCTUnwrap(second ? extraToken : token)
+            return try await isolatedConversation(port: targetPort, token: access, path: suffix, body: body,
+                                                  status: status, handoffKey: handoffKey)
+        }
+        let restored = env["NOLA_UI_TEST_HISTORY_ID"]
+        let tag = env["NOLA_UI_TEST_HISTORY_TITLE"] ?? ("Handoff-" + String(UUID().uuidString.prefix(8)))
+        let other = try await host("", ["title": "规划下周迭代", "permissionProfile": "cautious"])
+        let otherID = try XCTUnwrap((other["conversationId"] ?? other["id"]) as? String)
+        let owner: String
+        if let restored {
+            owner = restored
+        } else {
+            let created = try await host("", ["title": tag, "permissionProfile": "cautious"])
+            owner = try XCTUnwrap((created["conversationId"] ?? created["id"]) as? String)
+        }
         XCTAssertNotNil(UUID(uuidString: owner))
-        let app = try launchDirectoryHost(chinese: env["NOLA_UI_TEST_HOST_LANGUAGE"] != "en")
+        let app = try launchDirectoryHost(chinese: env["NOLA_UI_TEST_HOST_LANGUAGE"] != "en", includeSecondComputer: hasSecond)
         defer { app.terminate() }
         let pick = app.buttons["chat.conversations.host"]
         XCTAssertTrue(pick.waitForExistence(timeout: 10))
+        XCTAssertTrue(pick.isHittable)
+        let create = app.buttons["chat.conversations.new"].firstMatch
+        XCTAssertTrue(create.isHittable)
+        XCTAssertEqual(pick.frame.midY, create.frame.midY, accuracy: 2)
+        XCTAssertGreaterThanOrEqual(pick.frame.width, 44)
+        XCTAssertLessThanOrEqual(pick.frame.maxX, create.frame.minX + 1)
+        saveEvidenceScreenshot("ios-handoff-entry.png")
+        let otherKey = UUID().uuidString
+        let held = try await host("/\(otherID)/handoff", ["action": "acquire"], handoffKey: otherKey)
+        XCTAssertEqual(held["owned"] as? Bool, true)
         pick.tap()
         let row = app.buttons["chat.handoff.select." + owner]
         XCTAssertTrue(row.waitForExistence(timeout: 15), app.debugDescription)
+        let unavailable = app.buttons["chat.handoff.select." + otherID]
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 5))
+        XCTAssertFalse(unavailable.isEnabled)
         saveEvidenceScreenshot("ios-handoff-host.png")
+        let search = app.textFields["chat.handoff.search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText(restored == nil ? "handoff" : "nola")
+        XCTAssertTrue(unavailable.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(row.isEnabled)
+        saveEvidenceScreenshot("ios-handoff-search.png")
         row.tap()
+        let confirm = app.buttons["chat.handoff.confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
+        let confirmedID = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", owner)).firstMatch
+        XCTAssertTrue(confirmedID.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirmedID.isHittable)
+        saveEvidenceScreenshot("ios-handoff-confirm.png")
+        let before = try await host("/\(owner)/handoff")
+        XCTAssertEqual(before["active"] as? Bool, false)
+        app.buttons["chat.handoff.cancel"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        let otherRelease = try await host("/\(otherID)/handoff", ["action": "release"], handoffKey: otherKey)
+        XCTAssertEqual(otherRelease["active"] as? Bool, false)
+        row.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+        confirm.tap()
         func element(_ identifier: String) -> XCUIElement {
             app.descendants(matching: .any).matching(identifier: identifier).firstMatch
         }
@@ -1112,6 +1573,13 @@ final class IOSRealModelE2ETests: XCTestCase {
         XCTAssertEqual(lease["owned"] as? Bool, false)
         let blocked = try await host("/\(owner)/queue", ["mode": "queue", "content": "blocked"], status: 409)
         XCTAssertEqual(blocked["error"] as? String, "conversation_locked")
+        if restored != nil {
+            let marker = try XCTUnwrap(env["NOLA_UI_TEST_HISTORY_MARKER"])
+            let prior = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", marker, marker)).firstMatch
+            XCTAssertTrue(prior.waitForExistence(timeout: 8) && app.frame.intersects(prior.frame),
+                          "The previous message must be visible after takeover")
+        }
         saveEvidenceScreenshot("ios-handoff-active.png")
 
         // The default path is model-free. Only the dedicated OpenAI Host run
@@ -1137,12 +1605,24 @@ final class IOSRealModelE2ETests: XCTestCase {
         field.tap()
         field.typeText(draft)
         app.buttons["chat.handoff.more"].tap()
-        app.buttons["chat.side.open"].tap()
+        // UIKit may expose native actions by their spoken title only.
+        let side = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+            "chat.side.open", env["NOLA_UI_TEST_HOST_LANGUAGE"] == "en" ? "Side question" : "临时提问")).firstMatch
+        XCTAssertTrue(side.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(element("chat.id.copy").exists || app.buttons["复制会话 ID"].exists || app.buttons["Copy conversation ID"].exists)
+        saveEvidenceScreenshot("ios-handoff-actions.png")
+        side.tap()
         let question = element("chat.side.question")
         XCTAssertTrue(question.waitForExistence(timeout: 10))
+        let submit = app.buttons["chat.side.submit"]
+        XCTAssertTrue(submit.waitForExistence(timeout: 5))
+        XCTAssertFalse(submit.isEnabled)
         question.tap()
         question.typeText("SIDE-ONLY")
+        XCTAssertTrue(submit.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         saveEvidenceScreenshot("ios-handoff-side.png")
+        XCTAssertTrue(submit.isHittable)
         app.buttons["chat.side.close"].tap()
         XCTAssertTrue(field.waitForExistence(timeout: 8))
         XCTAssertEqual(field.value as? String, draft)
@@ -1155,7 +1635,8 @@ final class IOSRealModelE2ETests: XCTestCase {
         let history = try await host("/\(owner)/messages?window_only=true")
         let rows = try XCTUnwrap(history["messages"] as? [[String: Any]])
         XCTAssertFalse(rows.contains { ($0["content"] as? String)?.contains("SIDE-ONLY") == true })
-        XCTAssertEqual(rows.filter { $0["role"] as? String == "user" }.count, withModel ? 1 : 0)
+        let expectedUsers = (restored == nil ? 0 : 1) + (withModel ? 1 : 0)
+        XCTAssertEqual(rows.filter { $0["role"] as? String == "user" }.count, expectedUsers)
         let runtime = try await host("/\(owner)/runtime-snapshot")
         XCTAssertTrue((runtime["queued_messages"] as? [[String: Any]] ?? []).isEmpty)
         if env["NOLA_UI_TEST_HANDOFF_RENEW"] == "1" {
@@ -1165,15 +1646,83 @@ final class IOSRealModelE2ETests: XCTestCase {
                                  try XCTUnwrap(lease["expires_at_ms"] as? Int64))
         }
         app.buttons["chat.handoff.release"].tap()
-        let discard = app.alerts.buttons["chat.handoff.discard"]
+        let discard = app.alerts.firstMatch.buttons["chat.handoff.discard"].firstMatch
         XCTAssertTrue(discard.waitForExistence(timeout: 5), app.debugDescription)
+        saveEvidenceScreenshot("ios-handoff-release.png")
+        app.alerts.firstMatch.buttons["chat.handoff.keep"].firstMatch.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        XCTAssertEqual(field.value as? String, draft)
+        let retained = try await host("/\(owner)/handoff")
+        XCTAssertEqual(retained["active"] as? Bool, true)
+        app.buttons["chat.handoff.release"].tap()
+        XCTAssertTrue(discard.waitForExistence(timeout: 5))
         discard.tap()
         XCTAssertTrue(row.waitForExistence(timeout: 12), app.debugDescription)
         let released = try await host("/\(owner)/handoff")
         XCTAssertEqual(released["active"] as? Bool, false)
         let accepted = try await host("/\(owner)/queue", ["mode": "queue", "content": "after return"])
         XCTAssertEqual((accepted["item"] as? [String: Any])?["content"] as? String, "after return")
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        let close = app.buttons["chat.handoff.close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 6) && close.isHittable)
+        XCTAssertTrue(search.waitForExistence(timeout: 6) && search.isHittable)
+        XCTAssertEqual(search.value as? String, restored == nil ? "handoff" : "nola")
         saveEvidenceScreenshot("ios-handoff-returned.png")
+        if let extraID, let extraPort {
+            let otherHostChat = try await host("", ["title": tag, "permissionProfile": "cautious"], second: true)
+            let remoteID = try XCTUnwrap((otherHostChat["conversationId"] ?? otherHostChat["id"]) as? String)
+            let otherRow = app.buttons["chat.handoff.select." + remoteID]
+            let chooser = app.buttons["chat.handoff.switch"].firstMatch
+            let remote = app.buttons["chat.handoff.computer." + extraID]
+            chooser.tap()
+            XCTAssertTrue(remote.waitForExistence(timeout: 6))
+            XCTAssertTrue(remote.label.contains(String(extraPort)), "Same-name computers must show a disambiguating address")
+            saveEvidenceScreenshot("ios-handoff-computers.png")
+            app.buttons["chat.handoff.computer.cancel"].tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 6))
+            chooser.tap()
+            XCTAssertTrue(remote.waitForExistence(timeout: 6))
+            remote.tap()
+            XCTAssertTrue(otherRow.waitForExistence(timeout: 12), app.debugDescription)
+            XCTAssertFalse(row.exists)
+            saveEvidenceScreenshot("ios-handoff-second-host.png")
+            otherRow.tap()
+            XCTAssertTrue(confirm.waitForExistence(timeout: 6))
+            app.buttons["chat.handoff.cancel"].tap()
+            XCTAssertTrue(otherRow.waitForExistence(timeout: 6))
+            let beforeAcquisition = try await host("/\(remoteID)/handoff", second: true)
+            XCTAssertEqual(beforeAcquisition["active"] as? Bool, false)
+            otherRow.tap()
+            XCTAssertTrue(confirm.waitForExistence(timeout: 6))
+            confirm.tap()
+            XCTAssertTrue(field.waitForExistence(timeout: 15))
+            let acquired = try await host("/\(remoteID)/handoff", second: true)
+            let original = try await host("/\(owner)/handoff")
+            XCTAssertEqual(acquired["active"] as? Bool, true)
+            XCTAssertEqual(original["active"] as? Bool, false)
+            app.buttons["chat.handoff.release"].tap()
+            let returnButton = app.alerts.firstMatch.buttons["chat.handoff.return"].firstMatch
+            XCTAssertTrue(returnButton.waitForExistence(timeout: 5))
+            returnButton.tap()
+            XCTAssertTrue(otherRow.waitForExistence(timeout: 12))
+            let returned = try await host("/\(remoteID)/handoff", second: true)
+            XCTAssertEqual(returned["active"] as? Bool, false)
+        }
+        app.buttons["chat.handoff.close"].tap()
+        tapRootTab("connections", in: app)
+        let throughComputer = app.buttons["model.host.active.conversations"].firstMatch
+        XCTAssertTrue(throughComputer.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(throughComputer.isHittable)
+        XCTAssertTrue(app.buttons["model.host.active.switch_workspace"].firstMatch.isHittable)
+        XCTAssertTrue(app.buttons["model.host.active.view_models"].firstMatch.isHittable)
+        saveEvidenceScreenshot("ios-handoff-connections.png")
+        throughComputer.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.isEnabled)
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 5))
+        XCTAssertTrue(unavailable.isEnabled, "The released conversation must be available from Connections")
+        app.buttons["chat.handoff.close"].tap()
         #else
         throw XCTSkip("Requires an isolated simulator database")
         #endif
@@ -1391,6 +1940,7 @@ final class IOSRealModelE2ETests: XCTestCase {
         )).firstMatch
         XCTAssertTrue(running.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertFalse(running.label.contains("marker.txt"))
+        XCTAssertFalse(toolPayload("arguments", in: app).exists, "A tool alone must not auto-open its payload.")
         saveEvidenceScreenshot("ios-command-running.png")
         if env["NOLA_UI_TEST_CANCEL_COMMAND"] == "1" {
             let stop = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
@@ -1526,6 +2076,31 @@ final class IOSRealModelE2ETests: XCTestCase {
         XCTAssertTrue(field.waitForNonExistence(timeout: 15), app.debugDescription)
     }
 
+    /// Opt in only for a real Host model which streams public reasoning.
+    /// Exercise the already-running turn without making another model request.
+    private func inspectLiveReasoning(in app: XCUIApplication, choice: String) {
+        let activity = app.buttons["chat.execution.process.toggle"]
+        let summary = app.descendants(matching: .any).matching(identifier: "chat.assistant.thinking").firstMatch
+        // A fast reasoning segment can open and close between XCTest's
+        // default polling intervals. Capture it before reading other controls.
+        let deadline = ContinuousClock.now + .seconds(60)
+        while !summary.exists && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.06) }
+        guard ContinuousClock.now < deadline else {
+            XCTFail("No public reasoning was visible while streaming.")
+            return
+        }
+        saveEvidenceScreenshot("ios-reasoning-streaming.png")
+        XCTAssertEqual(app.buttons.matching(identifier: "chat.execution.process.toggle").count, 1)
+        XCTAssertFalse(toolPayload("arguments", in: app).exists)
+        if choice == "auto" { return }
+        activity.tap()
+        XCTAssertTrue(summary.waitForNonExistence(timeout: 4))
+        if choice == "open" {
+            activity.tap()
+            XCTAssertTrue(summary.waitForExistence(timeout: 4))
+        }
+    }
+
     func testPairedHostReplySurvivesReopeningConversation() throws {
         let env = ProcessInfo.processInfo.environment
         guard let port = env["NOLA_UI_TEST_HOST_PORT"].flatMap(UInt16.init),
@@ -1558,6 +2133,11 @@ final class IOSRealModelE2ETests: XCTestCase {
         let prompt = expertPrompt ?? "Tell me a fact about the Moon."
         composer.typeText(prompt)
         app.buttons["chat.composer.send"].tap()
+        let reasoningChoice = env["NOLA_UI_TEST_REASONING"]
+        if let reasoningChoice {
+            XCTAssertTrue(["auto", "open", "close"].contains(reasoningChoice))
+            inspectLiveReasoning(in: app, choice: reasoningChoice)
+        }
         let secondAnswer = env["NOLA_UI_TEST_SECOND_ANSWER"]
         if let answer = env["NOLA_UI_TEST_QUESTION_ANSWER"] {
             answerLiveQuestionAfterSwitchingConversations(in: app, answer: answer, secondAnswer: secondAnswer, chinese: chinese)
@@ -1581,6 +2161,15 @@ final class IOSRealModelE2ETests: XCTestCase {
         }
         let stop = app.buttons.matching(identifier: "chat.composer.send").matching(NSPredicate(format: "label == %@", chinese ? "中止生成" : "Stop generation")).firstMatch
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: stop)], timeout: 12), .completed)
+        if let reasoningChoice {
+            let summary = app.descendants(matching: .any).matching(identifier: "chat.assistant.thinking").firstMatch
+            if reasoningChoice == "open" {
+                XCTAssertTrue(summary.exists, "An explicitly opened process should remain visible through completion.")
+            } else {
+                XCTAssertTrue(summary.waitForNonExistence(timeout: 4))
+            }
+            saveEvidenceScreenshot("ios-reasoning-answered.png")
+        }
         if let action = surfaceAction {
             XCTAssertTrue(action.isHittable)
             saveEvidenceScreenshot("ios-host-surface.png")
@@ -1601,6 +2190,38 @@ final class IOSRealModelE2ETests: XCTestCase {
             saveEvidenceScreenshot("ios-host-reopen-failure.png")
             XCTFail(app.debugDescription)
             return
+        }
+        if reasoningChoice != nil {
+            let summary = app.descendants(matching: .any).matching(identifier: "chat.assistant.thinking").firstMatch
+            let activity = app.buttons["chat.execution.process.toggle"]
+            XCTAssertTrue(activity.waitForExistence(timeout: 5))
+            XCTAssertFalse(summary.exists, "Reopened history starts collapsed.")
+            activity.tap()
+            XCTAssertTrue(summary.waitForExistence(timeout: 4), "Public reasoning must remain available in history.")
+            saveEvidenceScreenshot("ios-reasoning-history.png")
+            activity.tap()
+            XCTAssertTrue(summary.waitForNonExistence(timeout: 4))
+        }
+        if let progress = env["NOLA_UI_TEST_PROGRESS_TEXT"] {
+            let note = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@",
+                "chat.execution.progress", progress)).firstMatch
+            XCTAssertFalse(answerContaining(progress).exists)
+            XCTAssertFalse(note.exists)
+            let activity = app.buttons["chat.execution.process.toggle"]
+            activity.tap()
+            XCTAssertTrue(note.waitForExistence(timeout: 5))
+            saveEvidenceScreenshot("ios-progress-history.png")
+            activity.tap()
+            XCTAssertTrue(note.waitForNonExistence(timeout: 4))
+            let rawButton = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'chat.message.raw.'")).firstMatch
+            XCTAssertTrue(rawButton.waitForExistence(timeout: 4))
+            rawButton.tap()
+            let markdown = app.descendants(matching: .any).matching(identifier: "chat.message.raw.text").firstMatch
+            XCTAssertTrue(markdown.waitForExistence(timeout: 5))
+            let shown = markdown.label + (markdown.value as? String ?? "")
+            XCTAssertTrue(shown.contains(expected))
+            XCTAssertFalse(shown.contains(progress))
+            app.buttons["chat.message.raw.close"].tap()
         }
         if surfaceAction != nil {
             // UIKit normalizes whitespace in the accessibility label of a
@@ -1718,12 +2339,9 @@ final class IOSRealModelE2ETests: XCTestCase {
         app.launchEnvironment["NOLA_REAL_IOS_UI_DATABASE_PATH"] = database.path
         app.launch()
 
-        // 1. Open Settings -> Models and configure the real model
-        tapRootTab("settings", in: app)
-        let modelsButton = app.buttons["settings.models"]
-        XCTAssertTrue(modelsButton.waitForExistence(timeout: 10))
-        for _ in 0..<4 where !modelsButton.isHittable { app.swipeUp() }
-        modelsButton.tap()
+        // 1. Open Connections → Providers and configure the real model.
+        tapRootTab("connections", in: app)
+        app.buttons["model.setup.source.0"].tap()
 
         let endpointField = app.textFields["model.setup.endpoint"]
         XCTAssertTrue(endpointField.waitForExistence(timeout: 8))
@@ -1763,10 +2381,6 @@ final class IOSRealModelE2ETests: XCTestCase {
             return
         }
         saveEvidenceScreenshot("ios-01-models.png")
-
-        if app.navigationBars.buttons.element(boundBy: 0).exists {
-            app.navigationBars.buttons.element(boundBy: 0).tap()
-        }
 
         if let sourceURL = config.sampleSourceURL {
             tapRootTab("information", in: app)
@@ -2100,10 +2714,10 @@ final class IOSRealModelE2ETests: XCTestCase {
         let byID = app.buttons.matching(identifier: "tab.\(tab)").firstMatch
         if byID.exists { return byID }
         let titles: [String: [String]] = [
-            "chat": ["Chat", "对话"],
-            "activity": ["Activity", "活动", "动态"],
-            "information": ["Library", "Information", "资料", "资料库", "信息"],
-            "settings": ["Settings", "设置"],
+            "chat": ["Chat", "对话", "Chatten"],
+            "connections": ["Connections", "连接", "연결", "Verbindungen"],
+            "workspace": ["Workspace", "工作台", "워크스페이스", "Arbeitsraum"],
+            "settings": ["Settings", "设置", "설정", "Einstellungen"],
         ]
         for title in titles[tab] ?? [] {
             let tabBarButton = app.tabBars.buttons[title].firstMatch
@@ -2143,6 +2757,13 @@ final class IOSRealModelE2ETests: XCTestCase {
     }
 
     private func tapRootTab(_ tab: String, in app: XCUIApplication, timeout: TimeInterval = 10) {
+        if tab == "activity" || tab == "information" {
+            let section = app.buttons["workspace." + tab].firstMatch
+            if !section.exists || !section.isHittable { tapRootTab("workspace", in: app, timeout: timeout) }
+            XCTAssertTrue(section.waitForExistence(timeout: timeout))
+            if !section.isSelected { section.tap() }
+            return
+        }
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
             let button = rootTabButton(tab, in: app)

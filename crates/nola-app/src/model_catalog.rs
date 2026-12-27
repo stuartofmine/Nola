@@ -221,6 +221,7 @@ pub fn infer_model_capabilities(
     declared: Option<&ModelCapabilities>,
 ) -> ModelCapabilities {
     if let Some(c) = declared { return c.clone(); }
+    const REASONING_IDS: &[&str] = &["o1", "o3", "o4"];
     const REASONING_PREFIXES: &[&str] = &[
         "o1-", "o3-", "o4-", "gpt-5", "gpt-6", "qwq", "qwen3", "qwen-3", "qwen3.5",
         "claude-3-7", "claude-3.7", "claude-4", "claude-opus-4", "claude-sonnet-4",
@@ -243,7 +244,7 @@ pub fn infer_model_capabilities(
     ];
     let lower = model_id.trim().to_ascii_lowercase();
     let base = lower.rsplit('/').next().unwrap_or(lower.as_str());
-    let reasoning = matches!(base, "o1" | "o3" | "o4")
+    let reasoning = REASONING_IDS.contains(&base)
         || REASONING_PREFIXES.iter().any(|p| base.starts_with(p))
         || REASONING_SUBSTRS.iter().any(|s| base.contains(s));
     let image_input = VISION_SUBSTRS.iter().any(|s| base.contains(s))

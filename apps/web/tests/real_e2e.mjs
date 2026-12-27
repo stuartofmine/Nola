@@ -930,15 +930,20 @@ async function run() {
         await page.locator('.mobile-primary-navigation').waitFor({ state: 'visible' });
 
         const mobileNav = page.locator('.mobile-primary-navigation');
-        for (const [route, content] of Object.entries({
-            '/activity': '.management-content', '/data-sources': '.information-navigation',
-            '/settings': '.settings-container', '/conversations': '.conversation-list-page',
-        })) {
-            const link = mobileNav.locator(`a[href="${route}"]`);
+        for (const [route, content, root, section] of [
+            ['/connections', '.connections-page', '[data-mobile-root=connections]'],
+            ['/models', '.models-toolbar', '[data-mobile-root=connections]', 'models'],
+            ['/activity', '.management-content', '[data-mobile-root=workspace]'],
+            ['/data-sources', '.information-navigation', '[data-mobile-root=workspace]', 'library'],
+            ['/settings', '.settings-container', 'a[href="/settings"]'],
+            ['/conversations', '.conversation-list-page', 'a[href="/conversations"]'],
+        ]) {
+            const link = section ? page.locator(`[data-mobile-section="${section}"]`) : mobileNav.locator(root);
             await link.click();
             await page.waitForFunction(path => location.pathname === path, route);
             await page.locator(content).waitFor({ state: 'visible' });
-            await page.locator(`.mobile-primary-navigation a[href="${route}"][aria-current="page"]`).waitFor();
+            await mobileNav.locator(root + '[aria-current="page"]').waitFor();
+            if (section) await page.locator(`[data-mobile-section="${section}"][aria-current="page"]`).waitFor();
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
         }
         await page.goto(chatUrlAfterTurn1, { waitUntil: 'networkidle' });
@@ -953,7 +958,7 @@ async function run() {
         await page.locator('.settings-container').waitFor({ state: 'visible' });
         await page.waitForTimeout(250);
         await recordShot(page, 'web-11-mobile-settings.png');
-        stages.mobile = { ok: true, viewport: '390x844', pagesVisited: ['/conversations', '/activity', '/data-sources', '/settings', '/chat', '/models'] };
+        stages.mobile = { ok: true, viewport: '390x844', pagesVisited: ['/conversations', '/connections', '/activity', '/data-sources', '/settings', '/chat', '/models'] };
 
         videoPath = await page.video()?.path();
     } catch (err) {

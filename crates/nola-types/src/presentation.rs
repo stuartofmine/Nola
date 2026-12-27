@@ -2,6 +2,56 @@
 //! Shared presentation policy. Regenerate client bindings with generate_command_contract.py.
 //! Only credential keys apply to structured review payloads. Broader diagnostic
 //! filters must never hide the command or document being approved.
+
+/// Presentation only. The runtime and ordered journal own all facts. A tool
+/// can follow a preamble and an input request can interrupt a running tool.
+/// The same ordered match is emitted for the native and web renderers.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReplyFacts {
+    pub live: bool,
+    pub input: bool,
+    pub executing: bool,
+    pub answer: bool,
+    pub thinking: bool,
+    pub history: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplyActivity {
+    Settled,
+    Input,
+    Executing,
+    Answer,
+    Thinking,
+    Waiting,
+}
+
+/// Only live public reasoning follows the stream automatically. A reader's
+/// explicit choice lasts for the message, including the final handoff.
+pub const AUTO_REVEAL_ACTIVITY: ReplyActivity = ReplyActivity::Thinking;
+
+impl ReplyActivity {
+    pub fn details_open(self, has_reasoning: bool, choice: Option<bool>) -> bool {
+        choice.unwrap_or(has_reasoning && self == AUTO_REVEAL_ACTIVITY)
+    }
+}
+
+impl ReplyFacts {
+    pub const fn activity(self) -> ReplyActivity {
+        match self {
+            Self { live: false, .. } => ReplyActivity::Settled,
+            Self { input: true, .. } => ReplyActivity::Input,
+            Self {
+                executing: true, ..
+            } => ReplyActivity::Executing,
+            Self { answer: true, .. } => ReplyActivity::Answer,
+            Self { thinking: true, .. } => ReplyActivity::Thinking,
+            Self { history: true, .. } => ReplyActivity::Settled,
+            _ => ReplyActivity::Waiting,
+        }
+    }
+}
+
 /// Conversation directory preferences. Zero disables automatic archiving.
 pub const DEFAULT_ARCHIVE_DAYS: u16 = 7;
 pub const MAX_ARCHIVE_DAYS: u16 = 365;

@@ -1,6 +1,9 @@
 <script lang="ts">
     import { onMount, tick, untrack } from 'svelte';
     import { workspacePageLocation } from '../lib/workspacePageLocation';
+    import { navigateWorkspace } from '../lib/workspaceNavigation';
+    import { parseVerifyAssignment } from '../lib/v2Chat';
+    import VerifyAssignmentDetails from './VerifyAssignmentDetails.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { api, apiResponse, apiErrorFromPayload, ApiError, errorMessage } from '../lib/api';
@@ -35,6 +38,8 @@
         target_cap: string;
         status: string;
         waiting_for_coordinator?: boolean;
+        assignment?: unknown;
+        verify_check_number?: number;
         goal?: string;
         touch_paths?: string[];
         command?: string;
@@ -255,6 +260,15 @@
         if (!runs.length) return null;
         return runs.find(r => r.run.run_id === selectedRunId) ?? null;
     });
+    // The manual form selects a capability group. It cannot preserve a
+    // coordinator's role, Bot or pinned device, even on a second dispatch.
+    const assignedRun = $derived(selectedEntry?.jobs.some(job => job.epoch === selectedEntry?.run.epoch && job.assignment != null) ?? false);
+    // A task link opens the receipt even when a project is attached. Starting
+    // a separate project check is optional. Toggling it preserves the draft.
+    let composeFor = $state('');
+    const viewingReceipt = $derived(assignedRun && composeFor !== selectedRunId);
+    const showTaskForm = $derived(!showPair && !viewingReceipt && (runsLoaded || runsUnavailable)
+        && (!linkedRun || !!selectedEntry || runsUnavailable));
 
     function supports(node: VerifyNode, model: boolean) {
         const scope = node.task_scope ?? (node.os === 'windows' ? 'models' : 'all');
@@ -310,7 +324,7 @@
     async function confirmDispatch(retryId?: string) {
         const origin = conversationId;
         const run = retryId ? selectedEntry?.run : undefined;
-        if (retryId && retryId !== run?.run_id) return false;
+        if (retryId && (retryId !== run?.run_id || assignedRun)) return false;
         const folder = run?.sandbox_path || run?.repo_root || repoRoot;
         const entry = () => JSON.stringify([repoRoot, targetNames, selectedTargets, modelTask, goal, paths, verifyCommand,
             retryId && selectedEntry?.run.sandbox_path, retryId && selectedEntry?.run.repo_root,
@@ -334,7 +348,7 @@
         await refresh(true);
         await tick();
         if (disposed || !location.active() || origin !== conversationId || document.hidden) return false;
-        if (missingInput || state !== entry()) {
+        if (missingInput || state !== entry() || (retryId && assignedRun)) {
             errorBanner = t($locale, retryId ? 'verifyRuntime.stale' : 'verifyRuntime.targetsChanged');
             return false;
         }
@@ -349,13 +363,13 @@
     }
 
     let launchForm = $state<HTMLDivElement>();
-    function canReuse(job: VerifyJob) {
+    function hasTaskInput(job: VerifyJob) {
         if (job.access !== 'read_only') return false;
-        return job.mode === 'agent_loop' ? !!job.goal?.trim() && !!job.touch_paths?.length : !!job.command?.trim();
+        return job.mode === 'agent_loop' ? !!job.goal?.trim() && (job.assignment != null || !!job.touch_paths?.length) : !!job.command?.trim();
     }
 
     async function reuseJob(job: VerifyJob) {
-        if (!canReuse(job) || actionBusy || startingRun || !location.active()) return;
+        if (assignedRun || !hasTaskInput(job) || actionBusy || startingRun || !location.active()) return;
         const model = job.mode === 'agent_loop';
         const nextGoal = job.goal ?? '';
         const nextPaths = job.touch_paths?.join('\n') ?? '';
@@ -367,7 +381,7 @@
             description: t($locale, 'verifyRuntime.updateDraftBody'),
             confirmLabel: t($locale, 'verifyRuntime.updateDraft'),
         })) return;
-        if (disposed || !location.active() || !selectedEntry?.jobs.some(row => row.job_id === job.job_id)) return;
+        if (disposed || assignedRun || !location.active() || !selectedEntry?.jobs.some(row => row.job_id === job.job_id)) return;
         if (showPair) togglePairing();
         selectKind(model);
         if (model) {
@@ -387,15 +401,19 @@
         return `nola worker --pair ${paired.host} --model-source ${modelSource}`;
     });
 
+    function awaitingClaim(phase: string, jobs: VerifyJob[]): boolean {
+        return phase === 'VERIFYING' && jobs.length > 0 && jobs.every(job => job.status === 'queued');
+    }
+
     function runLabel(entry: VerifyRunEntry): string {
         const current = entry.jobs.filter(job => job.epoch === entry.run.epoch);
         if (entry.run.phase === 'CODING' && !current.length) return t($locale, 'verifyRuntime.notDispatched');
-        if (entry.run.phase === 'VERIFYING' && current.length && current.every(job => job.status === 'queued')) {
+        if (awaitingClaim(entry.run.phase, current)) {
             return t($locale, 'verifyRuntime.awaitingClaim');
         }
         if (entry.run.phase === 'CODING' && current.length && current.every(job =>
             job.mode === 'agent_loop' && job.access === 'read_only' && job.status === 'completed')) {
-            return t($locale, 'verifyRuntime.reviewDone');
+            return t($locale, entry.run.snapshot_oid ? 'verifyRuntime.reviewDone' : 'verifyRuntime.job.completed');
         }
         return phaseLabel(entry.run.phase);
     }
@@ -688,14 +706,15 @@
 
     function runName(entry: VerifyRunEntry) {
         const job = entry.jobs.find(job => job.epoch === entry.run.epoch);
-        const folder = folderOf(entry.run)?.split(/[/\\]/).filter(Boolean).at(-1);
-        return [folder, job?.command || job?.goal].filter(Boolean).join(' · ') || entry.run.run_id.slice(0, 11);
+        const folder = entry.run.snapshot_oid && folderOf(entry.run)?.split(/[/\\]/).filter(Boolean).at(-1);
+        return [folder, parseVerifyAssignment(job?.assignment)?.name || job?.command || job?.goal].filter(Boolean).join(' · ') || entry.run.run_id.slice(0, 11);
     }
 
     async function runAction(action: 'APPROVE' | 'REQUEST_CHANGES' | 'CANCEL') {
-        const run = selectedEntry?.run;
+        const entry = selectedEntry;
+        const run = entry?.run;
         const cancel = action === 'CANCEL';
-        if (!run || actionBusy || startingRun || runsUnavailable || !location.active()
+        if (!entry || !run || (!cancel && !run.snapshot_oid) || actionBusy || startingRun || runsUnavailable || !location.active()
             || run.conversation_id !== conversationId
             || run.phase !== (cancel ? 'VERIFYING' : 'AWAITING_APPROVAL')) return;
         actionBusy = true;
@@ -711,9 +730,9 @@
                 description: t($locale, cancel ? 'verifyRuntime.stopNotice'
                     : action === 'APPROVE' ? 'verifyRuntime.reviewNote' : 'verifyRuntime.changesNotice'),
                 details: [
-                    {label: t($locale, 'verifyRuntime.taskFolder'), value: folderOf(run)},
+                    ...(run.snapshot_oid ? [{label: t($locale, 'verifyRuntime.taskFolder'), value: folderOf(run)}] : []),
                     {label: t($locale, 'verifyRuntime.epoch', {epoch: run.epoch}),
-                        value: t($locale, 'verifyRuntime.snapshot', {oid: run.snapshot_oid})},
+                        value: run.snapshot_oid ? t($locale, 'verifyRuntime.snapshot', {oid: run.snapshot_oid}) : runName(entry)},
                     ...(feedback ? [{label, value: feedback}] : []),
                 ],
                 confirmLabel: label,
@@ -839,7 +858,10 @@
                     if (focusLinkedRun) void tick().then(() => {
                         if (disposed || !location.active() || conversationId !== owner) return;
                         resultsHeader?.focus({ preventScroll: true });
-                        resultsHeader?.scrollIntoView({ block: 'start' });
+                        // In receipt view there is no form to skip. Keep the
+                        // device heading and the actions visible as well.
+                        const top = viewingReceipt ? resultsHeader?.closest('.verify-workbench') : resultsHeader;
+                        top?.scrollIntoView({ block: 'start' });
                     });
                 },
                 failed() { runsUnavailable = true; },
@@ -895,14 +917,23 @@
                     </span>
                 {/if}
             </div>
-            <p class="verify-subtitle">{t($locale, showPair && pairMode === 'relay'
-                ? 'settings.connections.share.worker.requireCLI' : conversationId ? 'verifyRuntime.subtitle' : 'verifyRuntime.setupIntro')}</p>
+            {#if showPair || !conversationId || showTaskForm}
+                <p class="verify-subtitle">{t($locale, showPair && pairMode === 'relay'
+                    ? 'settings.connections.share.worker.requireCLI' : showPair || !conversationId ? 'verifyRuntime.setupIntro' : 'verifyRuntime.subtitle')}</p>
+            {/if}
         </div>
         <div class="verify-header-actions">
             {#if conversationId}
+                {#if !showPair && assignedRun && (repoRoot || goal || files || verifyCommand)}
+                    <button type="button" class="v-btn v-btn-ghost show-project-check"
+                        aria-expanded={showTaskForm}
+                        onclick={() => (composeFor = viewingReceipt ? selectedRunId : '')}>
+                        {t($locale, viewingReceipt ? 'verifyRuntime.newTask' : 'verifyRuntime.results')}
+                    </button>
+                {/if}
                 <button type="button" class="v-btn" class:v-btn-primary={available === showPair} class:v-btn-ghost={available !== showPair}
                     aria-expanded={showPair} disabled={minting} onclick={togglePairing}>
-                    {t($locale, !showPair ? 'verifyRuntime.pairWorker' : available ? 'verifyRuntime.toDispatch' : 'verifyRuntime.closePair')}
+                    {t($locale, !showPair ? 'verifyRuntime.pairWorker' : available && !viewingReceipt ? 'verifyRuntime.toDispatch' : 'verifyRuntime.closePair')}
                 </button>
             {/if}
             <button type="button" class="v-btn v-btn-ghost" disabled={loading} onclick={() => void refresh()}>
@@ -1147,9 +1178,9 @@
         </div>
     {/if}
     {#if conversationId}
-    {#if !showPair && hostInfo && !available && !goal && !files && !verifyCommand}
+    {#if showTaskForm && hostInfo && !available && !goal && !files && !verifyCommand}
         <div class="verify-empty" role="status">{t($locale, 'verifyRuntime.noNodes')}</div>
-    {:else if !showPair && (hostInfo || goal || files || verifyCommand)}
+    {:else if showTaskForm && (hostInfo || goal || files || verifyCommand)}
     <div class="nodes-launch-bar" bind:this={launchForm}>
         <div class="step-line">
             <strong class="pair-step"><span>1</span>{t($locale, 'verifyRuntime.taskKind')}</strong>
@@ -1249,6 +1280,7 @@
         {@const approvedRecord = selectedEntry.approvals.find(a => a.action === 'APPROVE' && a.verified_ref
             && a.epoch === activeRun.epoch && a.expected_oid === activeRun.snapshot_oid)}
         {@const jobs = selectedEntry.jobs.filter(j => j.epoch === activeRun.epoch)}
+        {@const singleQueuedAssignment = assignedRun && jobs.length === 1 && awaitingClaim(activeRun.phase, jobs)}
         {#if runs.length > 1}
         <div class="runs-tabs" bind:this={runTabs} role="group" aria-label={t($locale, 'verifyRuntime.history')}>
             {#each runs as entry (entry.run.run_id)}
@@ -1268,22 +1300,37 @@
 
         {/if}
         <div class="run-detail-card">
-            <div class="task-directory">
-                <span>{t($locale, 'verifyRuntime.taskFolder')}</span>
-                <bdi dir="ltr">{folderOf(activeRun)}</bdi>
-            </div>
+            {#if activeRun.snapshot_oid}
+                <div class="task-directory">
+                    <span>{t($locale, 'verifyRuntime.taskFolder')}</span>
+                    <bdi dir="ltr">{folderOf(activeRun)}</bdi>
+                </div>
+            {:else if assignedRun}
+                <div class="launch-note no-snapshot">{t($locale, 'verifyRuntime.assignmentNoFiles')}</div>
+            {/if}
             <div class="run-meta-bar">
                 <div class="run-meta-pills">
-                    <span class="phase-pill {phaseTone(activeRun.phase)}">{runLabel(selectedEntry)}</span>
+                    {#if !singleQueuedAssignment || runs.length === 1}
+                        <span class="phase-pill {phaseTone(activeRun.phase)}">{runLabel(selectedEntry)}</span>
+                    {/if}
                     <span class="meta-chip">{t($locale, 'verifyRuntime.epoch', { epoch: activeRun.epoch })}</span>
-                    <code class="meta-chip">{t($locale, 'verifyRuntime.snapshot', { oid: activeRun.snapshot_oid.slice(0, 8) })}</code>
+                    {#if activeRun.snapshot_oid}
+                        <code class="meta-chip">{t($locale, 'verifyRuntime.snapshot', { oid: activeRun.snapshot_oid.slice(0, 8) })}</code>
+                    {/if}
                 </div>
                 {#if activeRun.phase === 'FAILED' || activeRun.phase === 'CODING'}
-                    <button type="button" class="v-btn v-btn-primary verify-retry"
-                        disabled={actionBusy || !ready}
-                        onclick={() => void startVerifyRun(activeRun.run_id)}>
-                        {t($locale, jobs.length ? 'verifyRuntime.recheck' : 'verifyRuntime.checkSaved')}
-                    </button>
+                    {#if assignedRun}
+                        <button type="button" class="v-btn v-btn-ghost verify-back"
+                            onclick={() => navigateWorkspace('/chat?conversation=' + encodeURIComponent(activeRun.conversation_id))}>
+                            {t($locale, 'verifyRuntime.backToConversation')}
+                        </button>
+                    {:else}
+                        <button type="button" class="v-btn v-btn-primary verify-retry"
+                            disabled={actionBusy || !ready}
+                            onclick={() => void startVerifyRun(activeRun.run_id)}>
+                            {t($locale, jobs.length ? 'verifyRuntime.recheck' : 'verifyRuntime.checkSaved')}
+                        </button>
+                    {/if}
                 {:else if activeRun.phase === 'VERIFYING'}
                     <button type="button" class="v-btn v-btn-danger-ghost" disabled={actionBusy || runsUnavailable} onclick={() => void runAction('CANCEL')}>
                         {t($locale, 'verifyRuntime.cancelRun')}
@@ -1292,7 +1339,7 @@
             </div>
 
             {#if activeRun.phase === 'FAILED' || activeRun.phase === 'CODING'}
-                <div class="launch-note">{t($locale, 'verifyRuntime.snapshotRetry')}</div>
+                <div class="launch-note">{t($locale, assignedRun ? 'verifyRuntime.assignmentRetry' : 'verifyRuntime.snapshotRetry')}</div>
             {:else if jobs.some(job => job.status === 'running' && job.waiting_for_coordinator)}
                 <div class="launch-note coordinator-hint" role="status">{t($locale, 'verifyRuntime.coordinatorHint')}</div>
             {/if}
@@ -1300,35 +1347,43 @@
             <!-- Per-Node Job Grid -->
             <div class="jobs-grid">
                 {#each jobs as job (job.job_id)}
+                    {@const assignment = parseVerifyAssignment(job.assignment)}
                     <article class="job-card">
                         <div class="job-head">
                             <div class="job-title">
+                                {#if assignment?.name}<strong class="job-assignee"><bdi>{assignment.name}</bdi></strong>{/if}
                                 <span class="job-os os-{job.target_os.toLowerCase()}">{osDisplay(job.target_os, $locale)}</span>
                                 <span class="job-cap">{capabilityName(job.target_cap)}</span>
-                                {#if job.claimed_by_node_id}
-                                    <strong>{job.claimed_by_node_id}</strong>
-                                    {#if job.model_source}<span>{t($locale, 'verifyRuntime.' + job.model_source + 'Model')}</span>{/if}
-                                {/if}
                                 <span class="job-mode" class:mode-fixer={job.mode === 'agent_loop'}>
-                                    {job.mode === 'agent_loop'
+                                    {!activeRun.snapshot_oid && assignment ? t($locale, 'verifyRuntime.modelsOnly') : job.mode === 'agent_loop'
                                         ? t($locale, job.access === 'read_only' ? 'verifyRuntime.modelCheck' : 'verifyRuntime.modeFixer')
                                         : t($locale, 'verifyRuntime.modeDeterministic')}
                                 </span>
                             </div>
-                            <div class="job-status-group">
-                                {#if job.exit_code !== null && job.exit_code !== undefined}
-                                    <span class="meta-chip">{t($locale, 'verifyRuntime.exitCode', { code: job.exit_code })}</span>
-                                {/if}
-                                <span class="phase-pill {jobTone(job.status)}">{jobStatusLabel(job)}</span>
-                            </div>
+                            {#if !singleQueuedAssignment}
+                                <div class="job-status-group">
+                                    {#if job.exit_code !== null && job.exit_code !== undefined}
+                                        <span class="meta-chip">{t($locale, 'verifyRuntime.exitCode', { code: job.exit_code })}</span>
+                                    {/if}
+                                    <span class="phase-pill {jobTone(job.status)}">{jobStatusLabel(job)}</span>
+                                </div>
+                            {/if}
                         </div>
 
-                        {#if canReuse(job)}
-                            <div class="reuse-row">
+                        {#if assignment || job.claimed_by_node_id || job.model_source}
+                            <div class="job-identity">
+                                <VerifyAssignmentDetails {assignment} checkNumber={job.verify_check_number}
+                                    claimedByNodeId={job.claimed_by_node_id} modelSource={job.model_source} />
+                            </div>
+                        {/if}
+                        {#if hasTaskInput(job)}
+                            <div class="reuse-row" class:assigned={assignedRun}>
                                 <span title={job.goal || job.command}>{job.goal || job.command}</span>
-                                <button class="v-btn v-btn-ghost v-btn-sm" type="button"
-                                    disabled={!available || showPair || actionBusy || startingRun}
-                                    onclick={() => void reuseJob(job)}>{t($locale, 'verifyRuntime.usePrevious')}</button>
+                                {#if !assignedRun}
+                                    <button class="v-btn v-btn-ghost v-btn-sm" type="button"
+                                        disabled={!available || showPair || actionBusy || startingRun}
+                                        onclick={() => void reuseJob(job)}>{t($locale, 'verifyRuntime.usePrevious')}</button>
+                                {/if}
                             </div>
                         {/if}
                         {#if job.summary && !(job.status === 'running' && job.summary === job.status)}
@@ -1396,7 +1451,7 @@
                     <span class="verified-check" aria-hidden="true">✓</span>
                     <span>{t($locale, 'verifyRuntime.verifiedBranchReady', { ref: approvedRecord.verified_ref })}</span>
                 </div>
-            {:else if activeRun.phase === 'AWAITING_APPROVAL'}
+            {:else if activeRun.snapshot_oid && activeRun.phase === 'AWAITING_APPROVAL'}
                 <div class="approval-bar">
                     <input
                         type="text"
@@ -1504,7 +1559,7 @@
         background: var(--group-bg);
         color: var(--content);
     }
-    .verify-subtitle { margin: 0; font-size: var(--text-body, 0.9375rem); color: var(--muted); line-height: 1.55; }
+    .verify-subtitle { margin: 0; font-size: var(--text-body, 0.9375rem); color: var(--content); line-height: 1.55; }
     .verify-header-actions { display: flex; align-items: center; gap: 8px; }
 
     .verify-alert {
@@ -1748,6 +1803,8 @@
     }
     .job-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .job-title, .job-status-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
+    .job-assignee { max-width: 100%; font-size: 15px; color: var(--content); }
+    .job-identity { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
     .job-os { font-size: 13.5px; font-weight: 600; color: var(--content); }
     .job-cap, .job-mode {
         font-size: 11px;
@@ -1867,9 +1924,11 @@
         .verify-header { flex-direction: column; align-items: stretch; gap: 10px; }
         .verify-title-row { flex-wrap: wrap; }
         .verify-title-row h3 { font-size: 16px; }
-        .verify-subtitle { font-size: 12.5px; line-height: 1.45; }
+        .verify-subtitle { font-size: .875rem; line-height: 1.5; }
         .verify-header-actions { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-        .verify-header-actions .v-btn { height: 40px; border-radius: 11px; font-size: 13px; }
+        .verify-header-actions .v-btn { min-height: 40px; border-radius: 11px; font-size: 13px; }
+        .verify-header-actions:has(.show-project-check) { display: flex; }
+        .verify-header-actions:has(.show-project-check) .v-btn { flex: 1 1 auto; height: auto; white-space: normal; }
 
         .pair-field { flex: auto; }
         .pair-field input, .pair-field select, .command-input, .feedback-input {
@@ -2086,9 +2145,11 @@
     .launch-note { line-height: 1.5; }
     .launch-row > .launch-note { flex: 1 1 170px; }
     .verify-header .verify-header-actions button:only-child { grid-column: 1 / -1; }
-    .results-header { font-size: 14px; margin: 4px 0 0; line-height: 1.45; scroll-margin-top: 80px; }
+    .verify-workbench, .results-header { scroll-margin-top: 80px; }
+    .results-header { font-size: 14px; margin: 4px 0 0; line-height: 1.45; }
     .reuse-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
     .reuse-row span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .reuse-row.assigned span { white-space: pre-wrap; overflow-wrap: anywhere; }
     .node-pills .node-chip { text-align: start; justify-content: flex-start; }
     .node-pills .node-slots { width: 100%; font-size: 12px; line-height: 1.5; }
     .pair-field select { appearance: auto; }

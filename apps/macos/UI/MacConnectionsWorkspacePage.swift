@@ -247,6 +247,14 @@ final class MacConnectionSharing {
     }
 }
 
+extension MacSavedRemoteHost {
+    /// Show the shortcut for known identities, even when a reachability
+    /// probe is pending. The panel validates the endpoint and credential.
+    nonisolated var hasConversationIdentity: Bool {
+        hostID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+}
+
 /// Manages remote Nola Server connection state, saved hosts roster, Bonjour LAN scan,
 /// and Keychain-backed verification directly inside the unified "连接" peer workspace tab.
 @MainActor
@@ -274,6 +282,7 @@ final class MacHostConnectionController {
     var verificationRevision = 0
 
     let configurationStore: MacRemoteHostConfigurationStore
+    private let hostService: MacRemoteHostService
     let pasteboard: NSPasteboard
     private var verificationTask: Task<Void, Never>?
 
@@ -282,6 +291,7 @@ final class MacHostConnectionController {
         pasteboard: NSPasteboard = .general
     ) {
         self.configurationStore = configurationStore
+        self.hostService = MacRemoteHostService(configurationStore: configurationStore)
         self.pasteboard = pasteboard
     }
 
@@ -445,7 +455,7 @@ final class MacHostConnectionController {
         connectionState = .checking
         let config = MacRemoteHostConfiguration(baseURL: url, token: loaded.display.token, expectedHostID: loaded.display.hostID)
         do {
-            let report = try await MacRemoteHostService.shared.testConnection(configuration: config)
+            let report = try await hostService.testConnection(configuration: config)
             guard !Task.isCancelled, rev == verificationRevision else { return }
             activeWorkspaceRoot = report.workspaceRoot ?? report.defaultWorkspaceDir
             activeWorkspaceIsScratch = report.isScratchWorkspace
@@ -497,7 +507,7 @@ final class MacHostConnectionController {
                 connectionState = .failed(macHostLocalized("mac.settings.host.invalid", "Enter a valid Host URL and access token."))
                 return
             }
-            let report = try await MacRemoteHostService.shared.testConnection(configuration: draft)
+            let report = try await hostService.testConnection(configuration: draft)
             guard !Task.isCancelled, rev == verificationRevision else { return }
             // A different hostname can still point to this Mac's managed server.
             guard !rejectSelf(report.hostID) else { return }
@@ -536,9 +546,10 @@ final class MacHostConnectionController {
     private func probeInactiveHosts() {
         let ids = savedHosts.filter { $0.id != activeSavedHostID }.map(\.id)
         guard !ids.isEmpty else { return }
+        let service = hostService
         Task {
             await withTaskGroup(of: MacSavedHostProbeResult.self) { group in
-                for id in ids { group.addTask { await MacRemoteHostService.shared.probeSavedHost(id: id) } }
+                for id in ids { group.addTask { await service.probeSavedHost(id: id) } }
                 for await res in group { hostProbeResults[res.hostID] = res }
             }
             reloadRoster()
@@ -548,7 +559,7 @@ final class MacHostConnectionController {
     private func loadModels(config: MacRemoteHostConfiguration, rev: Int) async {
         isLoadingModels = true
         defer { if rev == verificationRevision { isLoadingModels = false } }
-        if let catalog = try? await MacRemoteHostService.shared.fetchRemoteModelCatalog(configuration: config),
+        if let catalog = try? await hostService.fetchRemoteModelCatalog(configuration: config),
            !Task.isCancelled, rev == verificationRevision {
             remoteModelCatalog = catalog
         }
@@ -564,9 +575,10 @@ private func macHostLocalized(_ key: String, _ fallback: String) -> String {
 }
 
 private let macOfficialRelayDefaults: Set<String> = [
-    "wss://r1.relay.nola.top/ws",
+    "wss://r1.relay.nola.top:8443/ws",
     "wss://r2.relay.nola.top/ws",
-    "wss://r3.relay.nola.top/ws",
+    "wss://r3.relay.nola.top:8443/ws",
+    "wss://r4.relay.nola.top:8443/ws",
 ]
 
 /// Only the local host owns this secret. Never ask a connected browser
@@ -651,6 +663,7 @@ struct MacConnectionsWorkspacePage: View {
     var requestedSection: MacConnectionsSection = .sharing
     var sectionRequestRevision: Int = 0
     var onSectionChanged: ((MacConnectionsSection) -> Void)? = nil
+    private let onOpenHostChats: ((String) -> Void)?
 
     @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var colorScheme
@@ -678,7 +691,7 @@ struct MacConnectionsWorkspacePage: View {
 
     // Remote connect state machine
     @State private var remoteMode: RemoteConnectMode = .quick
-    @State private var hostController = MacHostConnectionController()
+    @State private var hostController: MacHostConnectionController
     @StateObject private var lanHostBrowser = AppleLanHostBrowser()
     @State private var hostPendingRemoval: MacSavedRemoteHost?
     @State private var pasteHint: String?
@@ -698,6 +711,8 @@ struct MacConnectionsWorkspacePage: View {
         initialRemoteModeRaw: String? = nil,
         initialCliGuideExpanded: Bool = false,
         initialShowsLanDiscovery: Bool = false,
+        hostConfigurationStore: MacRemoteHostConfigurationStore = .shared,
+        onOpenHostChats: ((String) -> Void)? = nil,
         onSectionChanged: ((MacConnectionsSection) -> Void)? = nil
     ) {
         self.managedServer = managedServer ?? .shared
@@ -708,6 +723,7 @@ struct MacConnectionsWorkspacePage: View {
         self.requestedSection = section
         self.sectionRequestRevision = sectionRequestRevision
         self.initialShowsLanDiscovery = initialShowsLanDiscovery
+        self.onOpenHostChats = onOpenHostChats
         self.onSectionChanged = onSectionChanged
         _activeSection = State(initialValue: section)
         _advancedShareExpanded = State(initialValue: initialAdvancedShareExpanded)
@@ -715,7 +731,7 @@ struct MacConnectionsWorkspacePage: View {
         if let raw = initialRemoteModeRaw, let mode = RemoteConnectMode(rawValue: raw) {
             _remoteMode = State(initialValue: mode)
         }
-        let controller = MacHostConnectionController()
+        let controller = MacHostConnectionController(configurationStore: hostConfigurationStore)
         if initialShowsLanDiscovery {
             controller.showsLanDiscovery = true
         }
@@ -1923,6 +1939,7 @@ struct MacConnectionsWorkspacePage: View {
                 Text(relayLabel("connections.remote.step1Title"))
                     .font(cardTitleFont)
                     .foregroundStyle(.primary)
+                    .accessibilityIdentifier("connections.remote.setup")
 
                 HStack {
                     HStack(spacing: 4) {
@@ -1988,43 +2005,15 @@ struct MacConnectionsWorkspacePage: View {
             }
             ForEach(hostController.savedHosts) { host in
                 let isActive = host.id == hostController.activeSavedHostID
-                let probe = hostController.hostProbeResults[host.id]
-                let isOnline = isActive ? hostController.isConnected : probe?.reachability == .online
-                HStack(spacing: 12) {
-                    Image(systemName: isActive ? "desktopcomputer" : "laptopcomputer")
-                        .font(.system(size: 18))
-                        .foregroundStyle(isOnline ? .green : .secondary)
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 8) {
-                            Text(host.displayName).font(controlFont.weight(.semibold))
-                            if isActive {
-                                Text(relayLabel("connections.remote.activeHostBadge"))
-                                    .font(metaFont.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 2)
-                                    .background(Color.primary.opacity(0.08), in: Capsule())
-                            }
-                        }
-                        Text(verbatim: host.baseURLString)
-                            .font(codeFont)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        savedHostInfo(host, active: isActive)
+                        savedHostActions(host, active: isActive).fixedSize()
                     }
-                    Spacer()
-                    if !isActive {
-                        Button(macHostLocalized("Switch", "Switch")) { hostController.switchToSavedHost(host) }
-                            .buttonStyle(MacActionButtonStyle())
-                            .controlSize(.regular)
+                    VStack(alignment: .leading, spacing: 10) {
+                        savedHostInfo(host, active: isActive)
+                        savedHostActions(host, active: isActive)
                     }
-                    Button(role: .destructive) { hostPendingRemoval = host } label: {
-                        Image(systemName: "trash")
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(String(localized: "Remove Host"))
-                    .accessibilityHint(Text(verbatim: host.displayName))
                 }
                 .padding(14)
                 .background(Color.primary.opacity(isActive ? 0.06 : 0.03), in: RoundedRectangle(cornerRadius: 12))
@@ -2037,6 +2026,57 @@ struct MacConnectionsWorkspacePage: View {
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func savedHostInfo(_ host: MacSavedRemoteHost, active: Bool) -> some View {
+        let online = active ? hostController.isConnected : hostController.hostProbeResults[host.id]?.reachability == .online
+        return HStack(spacing: 12) {
+            Image(systemName: active ? "desktopcomputer" : "laptopcomputer")
+                .font(.system(size: 18))
+                .foregroundStyle(online ? .green : .secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(verbatim: host.displayName).font(controlFont.weight(.semibold))
+                        .lineLimit(2).truncationMode(.middle)
+                    if active {
+                        Text(relayLabel("connections.remote.activeHostBadge"))
+                            .font(metaFont.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 8).padding(.vertical, 2)
+                            .background(Color.primary.opacity(0.08), in: Capsule())
+                    }
+                }
+                Text(verbatim: host.baseURLString)
+                    .font(codeFont).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func savedHostActions(_ host: MacSavedRemoteHost, active: Bool) -> some View {
+        HStack(spacing: 10) {
+            if host.hasConversationIdentity, let onOpenHostChats {
+                Button { onOpenHostChats(host.id) } label: {
+                    Label(AppleContinuityText(locale)("hostTitle"), systemImage: "bubble.left.and.bubble.right")
+                }
+                .buttonStyle(MacActionButtonStyle())
+                .accessibilityHint(Text(verbatim: host.displayName))
+                .accessibilityIdentifier("connections.hostChats." + host.id)
+            }
+            if !active {
+                Button(macHostLocalized("Switch", "Switch")) { hostController.switchToSavedHost(host) }
+                    .buttonStyle(MacActionButtonStyle())
+            }
+            Button(role: .destructive) { hostPendingRemoval = host } label: {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel(String(localized: "Remove Host"))
+            .accessibilityHint(Text(verbatim: host.displayName))
+        }
+        .controlSize(.regular)
     }
 
     private var quickConnectCards: some View {

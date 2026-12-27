@@ -96,8 +96,8 @@ internal fun HostQrActions(
     }
 
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        FilledTonalButton(
-            onClick = ::openCamera, enabled = enabled,
+        Button(
+            onClick = ::openCamera, enabled = enabled, shape = MaterialTheme.shapes.medium,
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("models.host.scan"),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
         ) {
@@ -105,8 +105,8 @@ internal fun HostQrActions(
             Spacer(Modifier.width(6.dp))
             Text(stringResource(R.string.models_host_scan), textAlign = TextAlign.Center)
         }
-        OutlinedButton(
-            onClick = ::choosePhoto, enabled = enabled,
+        FilledTonalButton(
+            onClick = ::choosePhoto, enabled = enabled, shape = MaterialTheme.shapes.medium,
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("models.host.photo"),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
         ) {

@@ -68,7 +68,8 @@ internal data class ActivityDetail(val entry: ActivityEntry, val explanation: St
     val source_conversation_id: String?, val review_in_source: Boolean, val result_text: String? = null, val result_has_more: Boolean = false,
     val execution_host_id: String?, val context_scope: String)
 internal data class ActivityState(val entries: List<ActivityEntry> = emptyList(), val cursor: ActivityCursor? = null,
-    val loading: Boolean = false, val loadingMore: Boolean = false, val hasLoaded: Boolean = false, val failedRequest: ActivityQuery? = null) {
+    val loading: Boolean = false, val loadingMore: Boolean = false, val hasLoaded: Boolean = false, val failedRequest: ActivityQuery? = null,
+    val pendingCount: Int = entries.count { it.needs_response }) {
     val failed: Boolean get() = failedRequest != null
 }
 internal data class ActivityDetailState(val entry: ActivityEntry, val detail: ActivityDetail? = null,
@@ -126,6 +127,8 @@ internal class ActivityViewModel internal constructor(
     private var detailGeneration = 0L
     private var lastLoadedAt = 0L
 
+    fun resumeCurrent() = resume(query.source, query.needs_response, query.query, query.section)
+
     fun resume(source: String?, needsResponse: Boolean, search: String, section: String? = null) {
         val requested = ActivityQuery(source, needsResponse, search.trim(), null, 40, section = section)
         if (requested == query && (mutableState.value.loading || listJob?.isActive == true ||
@@ -140,9 +143,10 @@ internal class ActivityViewModel internal constructor(
         query = requested
         listGeneration++
         listJob?.cancel()
-        mutableState.value = if (cached != null) {
-            ActivityState(entries = cached.entries, cursor = cached.next_cursor, hasLoaded = true, loading = true)
-        } else ActivityState(loading = true)
+        mutableState.value = ActivityState(
+            entries = cached?.entries.orEmpty(), cursor = cached?.next_cursor, hasLoaded = cached != null,
+            loading = true, pendingCount = mutableState.value.pendingCount,
+        )
         load(query, append = false)
     }
 
@@ -172,9 +176,14 @@ internal class ActivityViewModel internal constructor(
                 lastLoadedAt = elapsedRealtime()
                 val nextEntries = if (append) (mutableState.value.entries + page.entries).distinctBy { it.run_id } else page.entries
                 queryCache.put(query, ActivityPage(entries = nextEntries, next_cursor = page.next_cursor))
+                // A running-only or automation page cannot clear the Workspace
+                // badge. Keep the last Core result that covered pending items.
+                val coversPending = input.source == null && input.query.isBlank() &&
+                    (input.section == null || input.section == "attention")
                 mutableState.value = ActivityState(
                     entries = nextEntries,
                     cursor = page.next_cursor,
+                    pendingCount = if (coversPending) nextEntries.count { it.needs_response } else mutableState.value.pendingCount,
                     hasLoaded = true)
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) {

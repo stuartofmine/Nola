@@ -44,6 +44,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.nola.R
+import com.nola.core.AgentCoreTaskHandle
+import com.nola.core.TaskAssignment
 import com.nola.data.remote.dto.VerifyDecision
 import com.nola.data.remote.dto.VerifyNodes
 import com.nola.data.remote.dto.VerifyRun
@@ -90,7 +92,8 @@ private data class VerifyAction(val run: VerifyRun, val decision: VerifyDecision
 @Composable
 internal fun VerifyNodesStatusIndicator(
     target: ChatViewModel.HostConversationTarget, viewModel: ChatViewModel,
-    chooseConversation: () -> Unit, conversationActive: Boolean, chooseProject: () -> Unit,
+    chooseConversation: () -> Unit, conversationActive: Boolean,
+    chooseComputer: (() -> Unit)? = null, chooseProject: () -> Unit,
 ) {
     val draft = remember(target) { WorkerTaskDraft() }
     var page by remember(target) { mutableStateOf(VerifyPage.Runs) }
@@ -276,7 +279,9 @@ internal fun VerifyNodesStatusIndicator(
                 title = { Text(copy(titleKey)) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(copy("snapshot", "oid" to run.snapshotOid.take(12)), fontFamily = FontFamily.Monospace)
+                        if (run.snapshotOid.isNotBlank()) {
+                            Text(copy("snapshot", "oid" to run.snapshotOid.take(12)), fontFamily = FontFamily.Monospace)
+                        }
                         (run.sandboxPath ?: run.repoRoot)?.let { SecondaryCopy(it) }
                         Text(copy(notice), Modifier.testTag("worker.task.notice"))
                     }
@@ -311,6 +316,9 @@ internal fun VerifyNodesStatusIndicator(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (chooseComputer != null && !actionBusy) item("computer-chats") {
+                ComputerChatsEntry({ close(); chooseComputer() }, Modifier.testTag("chat.verify.handoff"))
+            }
             if (actionFailed) item("action-error") {
                 Text(stringResource(R.string.verify_action_error), color = MaterialTheme.colorScheme.error)
             }
@@ -366,7 +374,7 @@ internal fun VerifyNodesStatusIndicator(
                     visible == null -> if (!runsFailed) item("loading") { LoadingIndicatorRow() }
                     visible.isEmpty() -> if (!runsFailed) item("empty") { SecondaryCopy(stringResource(R.string.verify_no_runs)) }
                     else -> items(visible, key = { "check-" + it.run.id }) { entry ->
-                        RunCard(entry, fresh = !runsFailed && !nodeFailed, canDecide = !actionBusy && !refreshDecision && !actionFailed) { run, decision ->
+                        VerifyRunCard(entry, fresh = !runsFailed && !nodeFailed, canDecide = !actionBusy && !refreshDecision && !actionFailed) { run, decision ->
                             confirming = VerifyAction(run, decision)
                         }
                     }
@@ -392,6 +400,48 @@ internal fun SecondaryCopy(text: String) {
 internal fun numberedVerifyCheck(number: Int?): String? {
     if (number == null || number !in 1..16) return null
     return rememberWorkerPairingStrings()("numberedCheck", "number" to number.toString())
+}
+
+@Composable
+internal fun AgentCoreTaskHandle.taskHeading(): String? =
+    assignment?.displayName ?: numberedVerifyCheck(verifyCheckNumber) ?: displayTitle
+
+@Composable
+internal fun TaskAssignmentInfo(task: AgentCoreTaskHandle) {
+    TaskAssignmentInfo(task.assignment, task.claimedByNodeId, task.modelSource, task.verifyCheckNumber)
+}
+
+/** A requested device is not a receipt. Show the executor only after Core reports a claim. */
+@Composable
+private fun TaskAssignmentInfo(
+    assignment: TaskAssignment?, claimedByNodeId: String?, modelSource: String?, checkNumber: Int?,
+) {
+    if (assignment == null && claimedByNodeId.isNullOrBlank() && modelSource.isNullOrBlank()) return
+    val copy = rememberWorkerPairingStrings()
+    val check = if (assignment?.displayName != null) numberedVerifyCheck(checkNumber) else null
+    val target = assignment?.targetNodeId?.trim()?.takeIf(String::isNotEmpty)
+    val claimed = claimedByNodeId?.trim()?.takeIf(String::isNotEmpty)
+    val details = listOfNotNull(
+        when (assignment?.kind) {
+            "bot" -> copy("assignmentBot")
+            "role" -> copy("assignmentRole")
+            "node_bot" -> copy("assignmentNodeBot")
+            else -> null
+        },
+        check,
+        target?.takeUnless { it == claimed }?.let { copy("assignmentTarget") + " " + it },
+        claimed?.let { copy("assignmentClaimed") + " " + it },
+        when (modelSource) {
+            "worker", "host", "delegated" -> copy(modelSource + "Model")
+            else -> null
+        },
+    )
+    if (details.isNotEmpty()) {
+        Text(
+            details.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 @Composable
@@ -465,18 +515,20 @@ private fun WorkerCard(node: VerifyNodes.Node) {
 }
 
 @Composable
-private fun RunCard(
+internal fun VerifyRunCard(
     entry: VerifyRunSummary, fresh: Boolean, canDecide: Boolean, decide: (VerifyRun, VerifyDecision?) -> Unit,
 ) {
     val run = entry.run
     val workerCopy = rememberWorkerPairingStrings()
     val jobs = entry.jobs.filter { it.epoch == run.epoch }
+    val awaitingClaim = run.phase == "VERIFYING" && jobs.isNotEmpty() && jobs.all { it.status == "queued" }
+    val singleQueuedAssignment = awaitingClaim && jobs.singleOrNull()?.assignment != null
     val label = when {
         run.phase == "CODING" && jobs.isEmpty() -> workerCopy("notDispatched")
-        run.phase == "VERIFYING" && jobs.isNotEmpty() && jobs.all { it.status == "queued" } -> workerCopy("awaitingClaim")
+        awaitingClaim -> workerCopy("awaitingClaim")
         run.phase == "CODING" && jobs.all {
             it.mode == "agent_loop" && it.access == "read_only" && it.status == "completed"
-        } -> workerCopy("reviewDone")
+        } -> workerCopy(if (run.snapshotOid.isBlank()) "job.completed" else "reviewDone")
         else -> stringResource(verificationStatus(run.phase))
     }
     CheckCard {
@@ -491,7 +543,7 @@ private fun RunCard(
             }
             SecondaryCopy(stringResource(R.string.verify_epoch, run.epoch))
         }
-        SelectionContainer {
+        if (run.snapshotOid.isNotBlank()) SelectionContainer {
             Text(
                 stringResource(R.string.verify_snapshot, run.snapshotOid.take(12)),
                 style = MaterialTheme.typography.bodySmall,
@@ -500,15 +552,16 @@ private fun RunCard(
         }
         jobs.forEach { job ->
             key(job.id) {
-                val checkTitle = numberedVerifyCheck(job.verifyCheckNumber)
+                val checkTitle = job.assignment?.displayName ?: numberedVerifyCheck(job.verifyCheckNumber)
                 Text(
                     listOfNotNull(
                         checkTitle,
                         job.targetOs.takeUnless { it.equals("any", ignoreCase = true) }?.let(::verifyOsName),
-                        job.claimedByNodeId, stringResource(verificationStatus(job.status)),
+                        if (singleQueuedAssignment && checkTitle != null) null else stringResource(verificationStatus(job.status)),
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.titleSmall,
                 )
+                TaskAssignmentInfo(job.assignment, job.claimedByNodeId, job.modelSource, job.verifyCheckNumber)
                 if (fresh && run.phase == "VERIFYING" && job.status == "running" && job.waitingForCoordinator) {
                     WorkerCoordinatorNotice()
                 }
@@ -552,7 +605,7 @@ private fun RunCard(
         val branch = entry.verifiedBranch
         if (branch != null) {
             SelectionContainer { Text(branch, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
-        } else if (run.phase == "AWAITING_APPROVAL") {
+        } else if (run.phase == "AWAITING_APPROVAL" && run.snapshotOid.isNotBlank()) {
             Text(stringResource(R.string.verify_review_note), style = MaterialTheme.typography.bodyMedium)
             Button(
                 onClick = { decide(run, VerifyDecision.APPROVE) },
@@ -565,7 +618,11 @@ private fun RunCard(
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(stringResource(R.string.verify_request_changes_btn)) }
         } else if (run.phase == "VERIFYING" || run.phase == "FIXING") {
-            OutlinedButton(onClick = { decide(run, null) }, enabled = fresh && canDecide, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { decide(run, null) },
+                enabled = fresh && canDecide,
+                modifier = Modifier.fillMaxWidth().testTag("worker.task.cancelRun"),
+            ) {
                 Text(workerCopy("cancelRun"), color = MaterialTheme.colorScheme.error)
             }
         }

@@ -18,7 +18,9 @@ use serde_json::{json, Value};
 
 use crate::relay::crypto::{derive_blob_key, open_blob_bytes};
 use crate::relay::local_proxy::RelayPeerSession;
+use crate::relay::nats_ws::relay_ws_to_http_origin;
 use crate::relay::{default_tailcat_helper_path, parse_relay_pairing_url};
+use super::messages;
 
 pub(super) struct WorkerRelayClient {
     pub(super) session: Arc<RelayPeerSession>,
@@ -33,16 +35,16 @@ impl WorkerRelayClient {
         tailcat_helper: Option<PathBuf>,
         tailcat_helper_sha256: Option<String>,
     ) -> Result<Self, String> {
-        let pairing = parse_relay_pairing_url(raw_uri)?;
+        let pairing = parse_relay_pairing_url(raw_uri).map_err(|_| messages::pairing())?;
         if pairing.role != "worker" {
-            return Err(format!("expected worker relay pairing, got role '{}'", pairing.role));
+            return Err(messages::pairing().into());
         }
         let worker_token = pairing
             .worker_token
             .clone()
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "relay worker pairing URI missing wt (worker_token)".to_string())?;
-        let session = RelayPeerSession::connect(pairing)?;
+            .ok_or_else(messages::pairing)?;
+        let session = RelayPeerSession::connect(pairing).map_err(|_| messages::request())?;
         Ok(Self {
             session,
             worker_token,
@@ -58,17 +60,20 @@ impl WorkerRelayClient {
         )
     }
 
-    pub(super) fn rpc(&self, kind: &str, mut body: Value, timeout: Duration) -> Result<Value, String> {
+    fn rpc_reply(&self, kind: &str, mut body: Value, timeout: Duration) -> Result<Value, String> {
         if let Some(obj) = body.as_object_mut() {
             obj.insert("kind".into(), json!(kind));
             obj.insert("worker_token".into(), json!(self.worker_token));
         }
-        let reply = self
-            .session
-            .request_unary(self.results_subject(), body, timeout)?;
+        self.session
+            .request_unary(self.results_subject(), body, timeout)
+            .map_err(|_| messages::request().into())
+    }
+
+    pub(super) fn rpc(&self, kind: &str, body: Value, timeout: Duration) -> Result<Value, String> {
+        let reply = self.rpc_reply(kind, body, timeout)?;
         if reply.get("ok") == Some(&Value::Bool(false)) {
-            let err = reply["error"].as_str().unwrap_or("worker relay rpc rejected");
-            return Err(err.to_string());
+            return Err(messages::request().into());
         }
         Ok(reply)
     }
@@ -127,12 +132,15 @@ impl WorkerRelayClient {
         model_source: &str,
         max_slots: usize,
         busy_slots: usize,
+        bots: &[crate::verify_runtime::delegation::Profile],
     ) -> Result<Value, String> {
         self.rpc(
             "worker.heartbeat",
             json!({
                 "reported_os": Self::current_worker_os(),
                 "capabilities": caps,
+                "assignment_protocol":1,
+                "shared_bots":bots,
                 "command_sandbox": if cfg!(windows) && task_scope != "models" { Some("srt-win-v1") } else { None },
                 "task_scope": task_scope,
                 "model_source": model_source,
@@ -156,6 +164,7 @@ impl WorkerRelayClient {
                 "reported_os": Self::current_worker_os(),
                 "slot_id": slot_id,
                 "question_protocol": 1,
+                "assignment_protocol":1,
                 "model_source": model_source,
                 "task_scope": task_scope,
                 "lockfile_hashes": [],
@@ -206,7 +215,7 @@ impl WorkerRelayClient {
         exit_code: Option<i32>,
         summary: &str,
     ) -> Result<(), String> {
-        self.rpc(
+        let reply = self.rpc_reply(
             "worker.complete",
             json!({
                 "job_id": job_id,
@@ -217,7 +226,18 @@ impl WorkerRelayClient {
             }),
             Duration::from_secs(15),
         )?;
-        Ok(())
+        if reply["ok"] == true {
+            return Ok(());
+        }
+        // Cancellation can win between the last heartbeat and completion.
+        // Confirm with the same lease. Never retry the model or its receipt.
+        let code = reply["error"].as_str().and_then(|e| e.split(':').next());
+        if code == Some("stale_lease")
+            && self.renew_job(job_id, lease_id).is_ok_and(|v| v["cancel"] == true)
+        {
+            return Ok(());
+        }
+        Err(messages::request().into())
     }
 
     /// 2-phase `AllowClient` `nola-tailcat` bundle fetch with automatic lazy encrypted HTTP Blob fallback.
@@ -230,12 +250,9 @@ impl WorkerRelayClient {
         bundle_path: &Path,
     ) -> Result<(), String> {
         // Phase 1: If nola-tailcat helper is available, launch bundle_client to get ephemeral nodekey.
-        let mut tailcat_proc: Option<(Child, std::process::ChildStdin, BufReader<std::process::ChildStdout>, String)> = None;
-        if let Some(ref helper) = self.tailcat_helper {
-            if let Ok(started) = start_tailcat_bundle_client(helper, self.tailcat_helper_sha256.as_deref()) {
-                tailcat_proc = Some(started);
-            }
-        }
+        let tailcat_proc = self.tailcat_helper.as_deref().and_then(|helper| {
+            start_tailcat_bundle_client(helper, self.tailcat_helper_sha256.as_deref()).ok()
+        });
         let client_pubkey = tailcat_proc.as_ref().map(|(_, _, _, pk)| pk.clone());
 
         let claim = self.rpc(
@@ -256,8 +273,8 @@ impl WorkerRelayClient {
             .unwrap_or_default();
 
         // Phase 2: Try nola-tailcat P2P direct bundle stream first (0 bytes relay blob traffic).
-        if let (Some((mut child, mut stdin, mut stdout, _)), Some(tc_src)) = (
-            tailcat_proc.take(),
+        if let (Some((child, mut stdin, mut stdout, _)), Some(tc_src)) = (
+            tailcat_proc,
             data_sources.iter().find(|s| s["type"] == "tailcat"),
         ) {
             let abs_out = if bundle_path.is_absolute() {
@@ -296,12 +313,11 @@ impl WorkerRelayClient {
                 if ev["event"] == "fetched" {
                     Ok(())
                 } else {
-                    Err(format!("tailcat bundle_fetch fallback: {ev}"))
+                    Err("tailcat bundle_fetch fallback".into())
                 }
             })();
             drop(stdin);
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(child);
             if p2p_ok.is_ok() {
                 if let Some(ref lid) = bundle_lease_id {
                     let _ = self.rpc(
@@ -312,10 +328,6 @@ impl WorkerRelayClient {
                 }
                 return Ok(());
             }
-        } else if let Some((mut child, stdin, _, _)) = tailcat_proc.take() {
-            drop(stdin);
-            let _ = child.kill();
-            let _ = child.wait();
         }
 
         // Phase 3: Automatic lazy encrypted HTTP Blob fallback on P2P timeout / < 200 KB/s degradation.
@@ -325,7 +337,9 @@ impl WorkerRelayClient {
             .ok_or_else(|| "no relay_blob_lazy fallback source provided".to_string())?;
         let blob_id = blob_src["blob_id"]
             .as_str()
-            .ok_or_else(|| "missing fallback blob_id".to_string())?;
+            .filter(|id| !id.is_empty() && id.len() <= 96 &&
+                id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
+            .ok_or_else(messages::blob_source)?;
 
         let ready = self.rpc(
             "worker.blob_request",
@@ -339,15 +353,19 @@ impl WorkerRelayClient {
             }),
             Duration::from_secs(60),
         )?;
-        let http_origin = ready["relay_http_origin"]
-            .as_str()
-            .ok_or_else(|| "missing relay_http_origin in blob.ready".to_string())?;
+        // The host may have failed over to any paired relay. Never send the
+        // worker's bearer token to an origin chosen solely by a response.
+        let http_origin = self.session.pairing.relays.iter()
+            .filter_map(|relay| relay_ws_to_http_origin(relay).ok())
+            .find(|origin| ready["relay_http_origin"].as_str() == Some(origin.as_str()))
+            .ok_or_else(messages::blob_source)?;
         let expected_sha = ready["sha256"].as_str().unwrap_or("");
         let blob_url = format!("{http_origin}/blobs/{}/{blob_id}", self.session.pairing.room_id);
         let auth_token = self.session.auth_token()?;
 
         let client = reqwest::blocking::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| e.to_string())?;
@@ -355,11 +373,11 @@ impl WorkerRelayClient {
             .get(&blob_url)
             .header("Authorization", format!("Bearer {auth_token}"))
             .send()
-            .map_err(|e| format!("relay blob download failed: {e}"))?;
+            .map_err(|_| messages::request())?;
         if !resp.status().is_success() {
             return Err(format!("relay blob download returned {}", resp.status()));
         }
-        let sealed = resp.bytes().map_err(|e| format!("read relay blob: {e}"))?;
+        let sealed = resp.bytes().map_err(|_| messages::request())?;
         let blob_key = derive_blob_key(&self.session.session_key, blob_id)?;
         let plain = open_blob_bytes(&blob_key, &self.session.pairing.room_id, blob_id, &sealed)?;
         if !expected_sha.is_empty() && sha256_hex(&plain) != expected_sha {
@@ -376,19 +394,33 @@ impl WorkerRelayClient {
     }
 }
 
+// std::process::Child does not reap on drop. Claim errors, failed identity
+// handshakes and blob-only replies must clean up the helper as well.
+struct BundleHelper(Child);
+
+impl Drop for BundleHelper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+type BundleClient = (BundleHelper, std::process::ChildStdin, BufReader<std::process::ChildStdout>, String);
+
 fn start_tailcat_bundle_client(
     helper_path: &Path,
     expected_sha256: Option<&str>,
-) -> Result<(Child, std::process::ChildStdin, BufReader<std::process::ChildStdout>, String), String> {
+) -> Result<BundleClient, String> {
     let mut cmd = crate::web_server::verified_tailcat_command_pub(helper_path, expected_sha256)?;
-    let mut child = cmd
+    let child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("spawn nola-tailcat bundle_client: {e}"))?;
-    let mut stdin = child.stdin.take().ok_or("missing bundle_client stdin")?;
-    let stdout = child.stdout.take().ok_or("missing bundle_client stdout")?;
+    let mut child = BundleHelper(child);
+    let mut stdin = child.0.stdin.take().ok_or("missing bundle_client stdin")?;
+    let stdout = child.0.stdout.take().ok_or("missing bundle_client stdout")?;
     let mut reader = BufReader::new(stdout);
     let init = json!({ "version": 1, "kind": "bundle_client" });
     serde_json::to_writer(&mut stdin, &init).map_err(|e| e.to_string())?;
@@ -404,9 +436,7 @@ fn start_tailcat_bundle_client(
         .map_err(|e| e.to_string())?;
     let parsed: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
     if parsed["event"] != "identity" {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(format!("bundle_client identity failed: {parsed}"));
+        return Err("bundle_client identity failed".into());
     }
     let pk = parsed["clientPublicKey"]
         .as_str()

@@ -283,6 +283,21 @@ struct NolaApp: App {
         else {
             return
         }
+        #if targetEnvironment(simulator)
+        if isRunningUITests, baseURL.host == "127.0.0.1",
+           let port = environment["NOLA_UI_TEST_OTHER_HOST_PORT"].flatMap(UInt16.init), port > 0,
+           let otherURL = URL(string: "http://127.0.0.1:\(port)"), otherURL != baseURL,
+           let otherID = environment["NOLA_UI_TEST_OTHER_HOST_ID"], otherID != hostID,
+           let otherToken = environment["NOLA_UI_TEST_OTHER_HOST_TOKEN"],
+           ModelSelectionManager.installEphemeralWebHostCredential(token: otherToken, identity: otherID, for: otherURL) {
+            // Same-name devices must remain distinguishable without persisting
+            // a second computer or making it the app's default model.
+            AppleContinuityHost.temporaryDirectoryProfiles = [
+                IOSPairedHostProfile(id: hostID, hostID: hostID, displayName: "Studio", baseURLString: rawURL),
+                IOSPairedHostProfile(id: otherID, hostID: otherID, displayName: "Studio", baseURLString: otherURL.absoluteString)
+            ]
+        }
+        #endif
         let model = environment["NOLA_REAL_LLM_MODEL"] ?? "agent-host"
         let hostModel = ModelSelectionManager.webBackendModel(baseURL: rawURL, token: token)
         let provider = WebAgentProvider(config: .init(

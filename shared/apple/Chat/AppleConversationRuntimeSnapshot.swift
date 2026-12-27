@@ -174,7 +174,38 @@ nonisolated struct AppleLiveTurnUsage: Codable, Equatable, Sendable {
     }
 }
 
+/// UTF-16 offsets apply only to the accompanying, unmodified Core strings.
+nonisolated struct AppleReplyProgress: Codable, Equatable, Sendable {
+    let activeReasoningStartUTF16: Int?
+    let textBeforeToolsUTF16: Int
+
+    enum CodingKeys: String, CodingKey {
+        case activeReasoningStartUTF16 = "active_reasoning_start_utf16"
+        case textBeforeToolsUTF16 = "text_before_tools_utf16"
+    }
+
+    private func boundary(_ offset: Int, in text: String) -> String.Index? {
+        let units = text.utf16
+        guard offset >= 0, let position = units.index(units.startIndex, offsetBy: offset, limitedBy: units.endIndex) else { return nil }
+        return String.Index(position, within: text)
+    }
+
+    func activeReasoning(in reasoning: String) -> String? {
+        guard let offset = activeReasoningStartUTF16, let index = boundary(offset, in: reasoning),
+              reasoning[index...].contains(where: { !$0.isWhitespace }) else { return nil }
+        return String(reasoning[index...])
+    }
+
+    func split(_ text: String) -> (progress: String, answer: String)? {
+        guard textBeforeToolsUTF16 > 0, let index = boundary(textBeforeToolsUTF16, in: text),
+              text[..<index].contains(where: { !$0.isWhitespace }),
+              text[index...].contains(where: { !$0.isWhitespace }) else { return nil }
+        return (String(text[..<index]), String(text[index...]))
+    }
+}
+
 nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
+    let replyProgress: AppleReplyProgress?
     let runID, model: String; let executionBackend, resolvedModel, reasoningEffort: String?; let replyAttribution: AppleReplyAttribution?
     let text, reasoning: String; let stage, stageDetail, compactionNotice: String?; let usage: AppleLiveTurnUsage?
     let uiSurfaces, expertReplies: [AppleCanonicalJSONValue]?; let stepCount: UInt32
@@ -182,6 +213,7 @@ nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case model, text, reasoning, stage, usage, runID = "run_id", executionBackend = "execution_backend"
+        case replyProgress = "reply_progress"
         case resolvedModel = "resolved_model", reasoningEffort = "reasoning_effort", replyAttribution = "reply_attribution"
         case stageDetail = "stage_detail", compactionNotice = "compaction_notice", uiSurfaces = "ui_surfaces"
         case expertReplies = "expert_replies", stepCount = "step_count", stageTimeline = "stage_timeline"
@@ -192,7 +224,8 @@ nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
          replyAttribution: AppleReplyAttribution? = nil, text: String, reasoning: String, stage: String? = nil, stageDetail: String? = nil,
          compactionNotice: String? = nil, usage: AppleLiveTurnUsage? = nil, uiSurfaces: [AppleCanonicalJSONValue]? = nil,
          expertReplies: [AppleCanonicalJSONValue]? = nil, stepCount: UInt32 = 0, stageTimeline: [AppleLiveTurnStageEvent] = [],
-         toolCalls: [AppleLiveTurnToolCall] = [], startedAtMs: Int64, updatedAtMs: Int64) {
+         toolCalls: [AppleLiveTurnToolCall] = [], startedAtMs: Int64, updatedAtMs: Int64, replyProgress: AppleReplyProgress? = nil) {
+        self.replyProgress = replyProgress
         self.runID = runID; self.model = model; self.executionBackend = executionBackend; self.resolvedModel = resolvedModel
         self.reasoningEffort = reasoningEffort; self.replyAttribution = replyAttribution; self.text = text; self.reasoning = reasoning
         self.stage = stage; self.stageDetail = stageDetail; self.compactionNotice = compactionNotice; self.usage = usage
@@ -206,6 +239,7 @@ nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
         executionBackend = try c.decodeIfPresent(String.self, forKey: .executionBackend); resolvedModel = try c.decodeIfPresent(String.self, forKey: .resolvedModel)
         reasoningEffort = try c.decodeIfPresent(String.self, forKey: .reasoningEffort); replyAttribution = try c.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttribution)
         text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""; reasoning = try c.decodeIfPresent(String.self, forKey: .reasoning) ?? ""
+        replyProgress = try c.decodeIfPresent(AppleReplyProgress.self, forKey: .replyProgress)
         stage = try c.decodeIfPresent(String.self, forKey: .stage); stageDetail = try c.decodeIfPresent(String.self, forKey: .stageDetail)
         compactionNotice = try c.decodeIfPresent(String.self, forKey: .compactionNotice); usage = try c.decodeIfPresent(AppleLiveTurnUsage.self, forKey: .usage)
         uiSurfaces = try c.decodeIfPresent([AppleCanonicalJSONValue].self, forKey: .uiSurfaces); expertReplies = try c.decodeIfPresent([AppleCanonicalJSONValue].self, forKey: .expertReplies)
@@ -218,6 +252,8 @@ nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
 
 nonisolated public struct AppleBackgroundTaskSummary: Codable, Equatable, Identifiable, Sendable {
     public let verifyCheckNumber: Int?
+    public let assignment: AppleTaskAssignment?
+    public let claimedByNodeID, modelSource: String?
     public let waitingForCoordinator: Bool
     public let id, title, role, status, kind: String; public let summary, activeTool: String?; public let steps: UInt32
     public let parentTaskId, childSessionId, worktreePath, branch, executionBackend, resolvedModel, reasoningEffort: String?
@@ -226,6 +262,7 @@ nonisolated public struct AppleBackgroundTaskSummary: Codable, Equatable, Identi
 
     enum CodingKeys: String, CodingKey {
         case verifyCheckNumber = "verify_check_number"
+        case assignment, claimedByNodeID = "claimed_by_node_id", modelSource = "model_source"
         case waitingForCoordinator = "waiting_for_coordinator"
         case id, title, role, status, kind, summary, steps, branch, activeTool = "active_tool", parentTaskId = "parent_task_id"
         case childSessionId = "child_session_id", worktreePath = "worktree_path", executionBackend = "execution_backend"
@@ -235,8 +272,12 @@ nonisolated public struct AppleBackgroundTaskSummary: Codable, Equatable, Identi
     public init(id: String, title: String, role: String, status: String, kind: String, summary: String? = nil, activeTool: String? = nil,
                 steps: UInt32 = 0, parentTaskId: String? = nil, childSessionId: String? = nil, worktreePath: String? = nil, branch: String? = nil,
                 executionBackend: String? = nil, resolvedModel: String? = nil, reasoningEffort: String? = nil, updatedAtMs: Int64 = 0,
-                waitingForCoordinator: Bool = false, verifyCheckNumber: Int? = nil) {
+                waitingForCoordinator: Bool = false, verifyCheckNumber: Int? = nil,
+                assignment: AppleTaskAssignment? = nil, claimedByNodeID: String? = nil, modelSource: String? = nil) {
         self.verifyCheckNumber = verifyCheckNumber
+        self.assignment = assignment
+        self.claimedByNodeID = claimedByNodeID
+        self.modelSource = modelSource
         self.waitingForCoordinator = waitingForCoordinator
         self.id = id; self.title = title; self.role = role; self.status = status; self.kind = kind; self.summary = summary
         self.activeTool = activeTool; self.steps = steps; self.parentTaskId = parentTaskId; self.childSessionId = childSessionId
@@ -248,6 +289,9 @@ nonisolated public struct AppleBackgroundTaskSummary: Codable, Equatable, Identi
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id); title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         verifyCheckNumber = try c.decodeIfPresent(Int.self, forKey: .verifyCheckNumber)
+        assignment = try c.decodeIfPresent(AppleTaskAssignment.self, forKey: .assignment)
+        claimedByNodeID = try c.decodeIfPresent(String.self, forKey: .claimedByNodeID)
+        modelSource = try c.decodeIfPresent(String.self, forKey: .modelSource)
         waitingForCoordinator = try c.decodeIfPresent(Bool.self, forKey: .waitingForCoordinator) ?? false
         role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""; status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""; summary = try c.decodeIfPresent(String.self, forKey: .summary)
@@ -498,10 +542,22 @@ nonisolated struct AppleInspectorTaskList: Decodable, Equatable, Sendable {
         let id, owner_session_id, state: String
         let waiting_for_coordinator: Bool?
         let verify_check_number: Int?
+        let assignment: AppleTaskAssignment?
+        let claimed_by_node_id, model_source: String?
 
         func displayTitle(locale: Locale) -> String? {
-            guard let number = verify_check_number else { return title }
-            return AppleWorkerText(locale)("numberedCheck", ["number": String(number)])
+            AppleWorkerText(locale).taskTitle(assignment, check: verify_check_number) ?? title
+        }
+
+        func assignmentDetail(locale: Locale) -> String? {
+            AppleWorkerText(locale).assignmentDetail(assignment, check: verify_check_number,
+                                                    claimedBy: claimed_by_node_id, modelSource: model_source)
+        }
+
+        // Older task lists also project the worker's OS/capability into expert_name.
+        var displayedExpertName: String? {
+            guard assignment == nil, verify_check_number == nil, claimed_by_node_id == nil, model_source == nil else { return nil }
+            return expert_name
         }
 
         let current_step, kind, title, expert_id, expert_name, execution_backend, resolved_model, reasoning_effort: String?
@@ -513,9 +569,13 @@ nonisolated struct AppleInspectorTaskList: Decodable, Equatable, Sendable {
             kind: String? = nil, title: String? = nil, expert_id: String? = nil, expert_name: String? = nil,
             execution_backend: String? = nil, resolved_model: String? = nil, reasoning_effort: String? = nil,
             progress: Double? = nil, lineage: Lineage? = nil, waiting_for_coordinator: Bool? = nil,
-            verify_check_number: Int? = nil
+            verify_check_number: Int? = nil, assignment: AppleTaskAssignment? = nil,
+            claimed_by_node_id: String? = nil, model_source: String? = nil
         ) {
             self.verify_check_number = verify_check_number
+            self.assignment = assignment
+            self.claimed_by_node_id = claimed_by_node_id
+            self.model_source = model_source
             self.waiting_for_coordinator = waiting_for_coordinator
             self.id = id; self.owner_session_id = owner_session_id; self.state = state; self.current_step = current_step
             self.kind = kind; self.title = title; self.expert_id = expert_id; self.expert_name = expert_name
@@ -548,9 +608,10 @@ nonisolated struct AppleHostTaskListItem: Decodable, Equatable, Sendable {
     let id, title, kind, status: String
     let waiting_for_coordinator: Bool?
     let verify_check_number: Int?
+    let assignment: AppleTaskAssignment?
+    let claimed_by_node_id, model_source: String?
     func displayTitle(locale: Locale) -> String? {
-        guard let number = verify_check_number else { return title }
-        return AppleWorkerText(locale)("numberedCheck", ["number": String(number)])
+        AppleWorkerText(locale).taskTitle(assignment, check: verify_check_number) ?? title
     }
     let role, summary, parent_task_id, child_session_id, execution_backend, resolved_model, reasoning_effort: String?
     var routingPillText: String? { appleTaskRoutingPillText(executionBackend: execution_backend, resolvedModel: resolved_model) }

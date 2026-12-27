@@ -1437,11 +1437,13 @@ nonisolated final class MacApplicationPort:
     func taskGuidanceTransport(path: String, payload: Data, conversationID: String, parentRunID: String, coreSessionID: String? = nil) throws -> Data {
         let intent = try JSONDecoder().decode(AppleTaskGuidanceIntent.self, from: payload)
         struct Projection: Decodable {
-            let core_session_id: String; let task_projection: AgentCoreTaskProjection
+            let conversation_id, core_session_id: String
+            let task_projection: AppleLocalTaskProjection
         }
         let projection: Projection = try executeRPC("load_conversation_task_projection_v1", ["conversation_id": conversationID])
-        guard coreSessionID == nil || projection.core_session_id == coreSessionID,
-              let task = projection.task_projection.tasks[intent.taskId],
+        let owned = try projection.task_projection.ownedTasks(for: conversationID)
+        guard projection.conversation_id == conversationID, coreSessionID == nil || projection.core_session_id == coreSessionID,
+              let task = owned.tasks[intent.taskId],
               task.ownerSessionId == projection.core_session_id else {
             throw AppleTaskGuidanceOutbox.Failure.invalidOwner
         }

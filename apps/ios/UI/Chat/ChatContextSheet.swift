@@ -84,7 +84,6 @@ nonisolated struct IOSContextRingSegment: Identifiable, Equatable, Sendable {
 nonisolated struct IOSContextRingModel: Equatable, Sendable {
     let totalTokens, tokenLimit, percentage: Int
     let segments: [IOSContextRingSegment]
-    let remainingTokens: Int
 
     static func compactTokens(_ value: Int) -> String {
         let safe = max(0, value)
@@ -94,39 +93,25 @@ nonisolated struct IOSContextRingModel: Equatable, Sendable {
     }
 
     static func build(from usage: ConversationContextUsage) -> IOSContextRingModel {
-        let limit = max(usage.estimatedTokenLimit, 1), total = max(usage.totalTokens, 0), pct = min(max(usage.percentage, 0), 100)
-        let rawSys = max(0, usage.userPreferencesTokens + usage.uploadedDocumentsTokens + usage.supplementalTokens)
-        let rawTools = max(0, usage.mcpServersTokens + usage.uploadedSkillsTokens)
-        let rawMem = max(0, usage.sessionMemoryTokens + usage.longTermMemoryTokens)
-        let rawHist = max(0, usage.activeMessageTokens)
-        let rawSum = rawSys + rawTools + rawMem + rawHist
-
-        let (sysT, toolT, memT, histT): (Int, Int, Int, Int) = {
-            if usage.hasEstimatedBreakdown && rawSum > 0 {
-                if total > 0 && rawSum != total {
-                    let s = Double(total) / Double(rawSum)
-                    let a = Int((Double(rawSys) * s).rounded()), b = Int((Double(rawTools) * s).rounded()), c = Int((Double(rawMem) * s).rounded())
-                    return (a, b, c, max(0, total - a - b - c))
-                }
-                return (rawSys, rawTools, rawMem, rawHist)
-            }
-            if total > 0 {
-                let a = Int((Double(total) * 0.15).rounded()), b = Int((Double(total) * 0.15).rounded()), c = Int((Double(total) * 0.10).rounded())
-                return (a, b, c, max(0, total - a - b - c))
-            }
-            return (0, 0, 0, 0)
-        }()
-
-        let effectiveTotal = max(total, sysT + toolT + memT + histT), denom = Double(max(limit, effectiveTotal, 1))
-        var cursor = 0.0, built: [IOSContextRingSegment] = []
-        for (kind, count) in [(IOSContextRingSegment.Kind.system, sysT), (.tools, toolT), (.memory, memT), (.history, histT)] {
-            let fraction = count > 0 ? min(Double(count) / denom, max(0, 1 - cursor)) : 0
-            let end = min(1, cursor + fraction)
-            built.append(.init(kind: kind, tokens: count, startFraction: cursor, endFraction: end))
-            cursor = end
+        let total = usage.totalTokens, limit = usage.estimatedTokenLimit
+        let summary = Self(totalTokens: total, tokenLimit: limit, percentage: usage.percentage, segments: [])
+        // An older host can provide a total without a breakdown. Never
+        // manufacture percentages or mix in a different local transcript.
+        guard let counts = usage.coreBreakdown else { return summary }
+        let parts: [(IOSContextRingSegment.Kind, UInt64)] = [
+            (.system, counts.system), (.tools, counts.tools), (.memory, counts.memory), (.history, counts.history),
+        ]
+        let denominator = Double(max(limit, total, 1))
+        var cursor = 0
+        var segments: [IOSContextRingSegment] = []
+        for (kind, count) in parts {
+            guard let tokens = Int(exactly: count), tokens <= total - cursor else { return summary }
+            let start = Double(cursor) / denominator
+            cursor += tokens
+            segments.append(.init(kind: kind, tokens: tokens, startFraction: start, endFraction: Double(cursor) / denominator))
         }
-        return .init(totalTokens: effectiveTotal, tokenLimit: usage.estimatedTokenLimit, percentage: pct,
-                     segments: built, remainingTokens: max(0, usage.estimatedTokenLimit - effectiveTotal))
+        guard cursor == total else { return summary }
+        return Self(totalTokens: total, tokenLimit: limit, percentage: usage.percentage, segments: segments)
     }
 }
 
@@ -155,18 +140,19 @@ nonisolated struct IOSPromptCacheRatePresentation: Equatable, Sendable {
 struct ChatConversationScopeSummary: View {
     let symbol, title, detail, scopeLabel: String
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(DesignTokens.primaryColor)
-                .frame(width: 36, height: 36)
-                .background(DesignTokens.primaryColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol).font(.body.weight(.medium)).foregroundStyle(DesignTokens.primaryColor)
+                Text(title).font(.headline).foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Text(scopeLabel).font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(DesignTokens.rowFillColor, in: Capsule())
             }
-            Spacer(minLength: 8)
-            Text(scopeLabel).font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
-                .padding(.horizontal, 8).padding(.vertical, 5)
-                .background(DesignTokens.primaryColor.opacity(0.09), in: Capsule())
+            Text(detail).font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 4).accessibilityElement(children: .combine)
     }
@@ -174,7 +160,17 @@ struct ChatConversationScopeSummary: View {
 
 struct ChatContextSheet: View {
     enum DisplayMode { case context, skills }
-    enum ContextPane: String, CaseIterable, Hashable { case overview, knowledge, tools }
+    enum ContextPane: String, CaseIterable, Hashable {
+        case overview, knowledge, tools
+
+        var title: String {
+            switch self {
+            case .overview: String(localized: "chat.context.pane.overview")
+            case .knowledge: String(localized: "chat.context.pane.knowledge")
+            case .tools: String(localized: "chat.context.pane.tools")
+            }
+        }
+    }
     private enum SkillVisualCategory: String, CaseIterable, Identifiable {
         case documents, data, design, communication, automation, research, workspace, custom
         var id: String { rawValue }
@@ -311,13 +307,16 @@ struct ChatContextSheet: View {
                 }
                 if displayMode == .context {
                     Section {
-                        Picker(String(localized: "chat.context.pane.picker"), selection: $selectedContextPane) {
-                            ForEach(ContextPane.allCases, id: \.self) { pane in
-                                Text(String(localized: String.LocalizationValue("chat.context.pane.\(pane.rawValue)")))
-                                    .tag(pane).accessibilityIdentifier("chat-context-pane-\(pane.rawValue)")
-                            }
-                        }
-                        .pickerStyle(.segmented).accessibilityIdentifier("chat-context-pane-picker")
+                        NolaSlidingTabs(
+                            items: ContextPane.allCases, selected: selectedContextPane,
+                            title: { $0.title }, identifier: { "chat-context-pane-\($0.rawValue)" },
+                            select: { selectedContextPane = $0 }
+                        )
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel(Text("chat.context.pane.picker"))
+                        .accessibilityIdentifier("chat-context-pane-picker")
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
                     }
                 }
                 if displayMode == .context && selectedContextPane == .overview { overviewPaneSections }
@@ -390,7 +389,7 @@ struct ChatContextSheet: View {
 
     private var sheetSubtitle: String {
         displayMode == .context
-            ? NSLocalizedString("chat.context.sheet.subtitle", value: "Review context usage, organize session memory, and maintain long-term memory and user preferences across conversations.", comment: "Chat context sheet subtitle")
+            ? String(localized: "chat.context.sheet.subtitle")
             : String(localized: "chat.context.skills.sheet_subtitle")
     }
 
@@ -408,10 +407,13 @@ struct ChatContextSheet: View {
         }
         Section {
             if let contextUsage {
-                let ring = IOSContextRingModel.build(from: contextUsage)
                 let cachePresentation = IOSPromptCacheRatePresentation.build(from: contextUsage)
                 VStack(alignment: .leading, spacing: 14) {
-                    contextStructureRingCard(ring: ring, hasCommittedTotals: contextUsage.hasCommittedTokenTotals)
+                    if contextUsage.hasCommittedTokenTotals {
+                        contextStructureRingCard(usage: contextUsage)
+                    } else {
+                        Text("chat.context.metric.occupancy_unknown").font(.subheadline)
+                    }
                     promptCacheHitRateCard(cachePresentation, promptCacheStatus: contextUsage.promptCacheStatus)
                     contextDiagnosticsDisclosure(usage: contextUsage, cache: cachePresentation)
                     if let lastCompactedAt = contextUsage.lastCompactedAt {
@@ -513,6 +515,11 @@ struct ChatContextSheet: View {
         }
     }
 
+    private var localMCPInstructions: String {
+        String(format: String(localized: "chat.context.mcp.local.footer"),
+               String(localized: "common.settings"), String(localized: "personal.capabilities.title"))
+    }
+
     @ViewBuilder
     private var toolsPaneSections: some View {
         Section {
@@ -525,10 +532,10 @@ struct ChatContextSheet: View {
             if !hostMCPServers.isEmpty && !mcpServers.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(String(localized: "chat.context.mcp.host.footer"))
-                    Text(String(localized: "chat.context.mcp.local.footer"))
+                    Text(localMCPInstructions)
                 }
             } else {
-                Text(!hostMCPServers.isEmpty ? String(localized: "chat.context.mcp.host.footer") : String(localized: "chat.context.mcp.local.footer"))
+                Text(!hostMCPServers.isEmpty ? String(localized: "chat.context.mcp.host.footer") : localMCPInstructions)
             }
         }
 
@@ -715,44 +722,66 @@ struct ChatContextSheet: View {
         .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true)).accessibilityIdentifier("chat.context.diagnostics")
     }
 
-    private func contextStructureRingCard(ring: IOSContextRingModel, hasCommittedTotals: Bool) -> some View {
-        HStack(alignment: .center, spacing: 16) {
-            ZStack {
-                Circle().stroke(Color.secondary.opacity(0.14), lineWidth: 12)
-                ForEach(ring.segments) { seg in
-                    if seg.endFraction - seg.startFraction > 0.002 {
-                        Circle().trim(from: seg.startFraction, to: seg.endFraction)
-                            .stroke(ringSegmentColor(seg.kind), style: StrokeStyle(lineWidth: 12, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                    }
-                }
-                VStack(spacing: 2) {
-                    Text("\(ring.percentage)%").font(.title3.weight(.bold).monospacedDigit())
-                        .foregroundStyle(ring.percentage >= 80 ? DesignTokens.warningColor : DesignTokens.contentColor)
-                    Text("\(IOSContextRingModel.compactTokens(ring.totalTokens)) / \(IOSContextRingModel.compactTokens(ring.tokenLimit))")
-                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
-                }.padding(.horizontal, 8)
-            }.frame(width: 112, height: 112).accessibilityElement(children: .combine).accessibilityIdentifier("chat.context.ring")
-
-            VStack(alignment: .leading, spacing: 8) {
-                LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 8) {
-                    ForEach(ring.segments) { seg in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Circle().fill(ringSegmentColor(seg.kind)).frame(width: 8, height: 8)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(NSLocalizedString(seg.kind.titleKey, value: seg.kind.defaultTitle, comment: "Context ring legend segment"))
-                                    .font(.caption2.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
-                                Text(IOSContextRingModel.compactTokens(seg.tokens))
-                                    .font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(.primary).lineLimit(1)
-                            }
+    private func contextStructureRingCard(usage: ConversationContextUsage) -> some View {
+        let ring = IOSContextRingModel.build(from: usage)
+        let total = IOSContextRingModel.compactTokens(ring.totalTokens)
+        let limit = IOSContextRingModel.compactTokens(ring.tokenLimit)
+        return VStack(alignment: .leading, spacing: 12) {
+            LabeledContent {
+                Text(verbatim: "\(total) / \(limit)").monospacedDigit()
+                    .accessibilityIdentifier("chat.context.tokens")
+            } label: {
+                Text(String(localized: usage.contextIsEstimated
+                    ? "chat.context.metric.estimated_request" : "chat.context.metric.measured_request"))
+            }
+            .font(.subheadline)
+            if ring.segments.isEmpty {
+                ProgressView(value: Double(ring.percentage), total: 100)
+            } else {
+                let dial = ZStack {
+                    Circle().strokeBorder(Color.secondary.opacity(0.14), lineWidth: 10)
+                    ForEach(ring.segments) { segment in
+                        if segment.endFraction > segment.startFraction {
+                            Circle().inset(by: 5)
+                                .trim(from: segment.startFraction, to: segment.endFraction)
+                                .stroke(ringSegmentColor(segment.kind), lineWidth: 10)
+                                .rotationEffect(.degrees(-90))
                         }
                     }
+                    Text(verbatim: "\(ring.percentage)%")
+                        .font(.title3.weight(.bold).monospacedDigit()).lineLimit(1)
+                        .foregroundStyle(ring.percentage >= 80 ? DesignTokens.warningColor : DesignTokens.contentColor)
                 }
-                if !hasCommittedTotals {
-                    Label(String(localized: "chat.context.metric.occupancy_unknown"), systemImage: "info.circle").font(.caption2).foregroundStyle(.secondary)
+                .aspectRatio(1, contentMode: .fit)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("chat.context.ring")
+                let legend = VStack(spacing: 8) {
+                    ForEach(ring.segments) { segment in
+                        HStack(spacing: 8) {
+                            Circle().fill(ringSegmentColor(segment.kind)).frame(width: 8, height: 8)
+                            Text(NSLocalizedString(segment.kind.titleKey, value: segment.kind.defaultTitle,
+                                                   comment: "Context ring legend segment"))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                            Spacer(minLength: 4)
+                            Text(verbatim: IOSContextRingModel.compactTokens(segment.tokens))
+                                .fontWeight(.medium).monospacedDigit()
+                                .accessibilityIdentifier("chat.context.tokens." + segment.kind.rawValue)
+                        }
+                        .font(.subheadline)
+                    }
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }.padding(.vertical, 4)
+                // Let the legend determine the chart height and adapt to Dynamic Type.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 20) {
+                        dial
+                        legend
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    legend
+                }
+            }
+        }
+        .padding(.vertical, 4)
     }
 
     @ViewBuilder
@@ -1206,12 +1235,13 @@ struct ChatContextSheet: View {
                         Circle().fill(activeTask?.isActive == true ? DesignTokens.actionColor : Color.secondary.opacity(0.45)).frame(width: 7, height: 7)
                         Text(focusEyebrow).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                         Spacer()
-                        if let expert = activeTask?.expert_name, !expert.isEmpty {
+                        if let expert = activeTask?.displayedExpertName, !expert.isEmpty {
                             Text("@\(expert)").font(.caption2.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
                                 .padding(.horizontal, 7).padding(.vertical, 2).background(DesignTokens.rowFillColor, in: Capsule())
                         }
                     }
                     Text(focusTitle).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(3)
+                    AppleTaskAssignmentLabel(detail: activeTask?.assignmentDetail(locale: locale))
                     if activeTask?.awaitingCoordinator == true {
                         IOSCoordinatorWaitStatus()
                     } else if let focusDetail {
@@ -1277,7 +1307,8 @@ struct ChatContextSheet: View {
                                                     Text(task.localizedStateLabel).font(.caption2).foregroundStyle(task.isActive ? DesignTokens.actionColor : .secondary)
                                                 }
                                             }
-                                            if let expert = task.expert_name, !expert.isEmpty {
+                                            AppleTaskAssignmentLabel(detail: task.assignmentDetail(locale: locale))
+                                            if let expert = task.displayedExpertName, !expert.isEmpty {
                                                 Text(String(format: NSLocalizedString("inspector.subagent.delegated_from_main", value: "@%@ · Delegated from main session", comment: "Subagent delegated from main session"), expert))
                                                     .font(.caption2).foregroundStyle(.secondary)
                                             }
@@ -1324,7 +1355,8 @@ struct ChatContextSheet: View {
                                 id: $0.id, owner_session_id: event.conversationId, state: $0.status, current_step: $0.summary,
                                 kind: $0.kind, title: $0.title, expert_name: $0.role, execution_backend: $0.execution_backend,
                                 resolved_model: $0.resolved_model, reasoning_effort: $0.reasoning_effort,
-                                waiting_for_coordinator: $0.waiting_for_coordinator, verify_check_number: $0.verify_check_number)
+                                waiting_for_coordinator: $0.waiting_for_coordinator, verify_check_number: $0.verify_check_number,
+                                assignment: $0.assignment, claimed_by_node_id: $0.claimed_by_node_id, model_source: $0.model_source)
                         }
                         planTodos = items.filter { $0.kind == "todo" }.map { IOSPlanTodoNode(id: $0.id, content: $0.title, status: $0.status) }
                     } else if let projection = event.projection {
@@ -1333,7 +1365,8 @@ struct ChatContextSheet: View {
                                 id: $0.id, owner_session_id: $0.ownerSessionId, state: $0.state.rawValue, current_step: $0.currentStep,
                                 kind: $0.kind.rawValue, title: $0.lineage?.title, execution_backend: $0.executionBackend,
                                 resolved_model: $0.resolvedModel, reasoning_effort: $0.reasoningEffort, progress: $0.progress,
-                                waiting_for_coordinator: $0.waitingForCoordinator, verify_check_number: $0.verifyCheckNumber)
+                                waiting_for_coordinator: $0.waitingForCoordinator, verify_check_number: $0.verifyCheckNumber,
+                                assignment: $0.assignment, claimed_by_node_id: $0.claimedByNodeID, model_source: $0.modelSource)
                         }
                         planTodos = []
                     }
@@ -1382,7 +1415,7 @@ private extension AppleInspectorTaskList.Item {
     var awaitingCoordinator: Bool { isActive && waiting_for_coordinator == true }
 
     func focusTitle(locale: Locale) -> String {
-        for candidate in [displayTitle(locale: locale), lineage?.title, expert_name] {
+        for candidate in [displayTitle(locale: locale), lineage?.title, displayedExpertName] {
             if let text = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { return text }
         }
         return NSLocalizedString("inspector.subagent.default_title", value: "Subagent Task", comment: "Default delegated subagent task title")
