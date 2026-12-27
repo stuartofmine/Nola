@@ -22,26 +22,31 @@ import os
 import UIKit
 
 struct MainTabView: View {
+    @SceneStorage("main.selectedTab") private var selectedTabRawValue = NolaTab.chat.rawValue
+
+    var body: some View {
+        IOSMainTabs(selectedTabRawValue: $selectedTabRawValue)
+    }
+}
+
+struct IOSMainTabs: View {
+    @Binding var selectedTabRawValue: String
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
     @Environment(\.layoutDirection) private var layoutDirection
     @EnvironmentObject var container: ServiceContainer
-    @SceneStorage("main.selectedTab") private var selectedTabRawValue = NolaTab.chat.rawValue
-    @State private var overrideSelectedTab: NolaTab?
-    @State private var managementDestination: IOSWorkspaceDestination?
-    @State private var modelConfigurationFromChat = false
-    @State private var modelConfigurationOwner: UUID?
+    private struct ChatModelSetup: Identifiable {
+        let id = UUID()
+        let section: IOSModelSetupSection
+        let owner: UUID?
+    }
+    @State private var chatModelSetup: ChatModelSetup?
     @State private var informationPath: [IOSWorkspaceDestination] = []
     @State private var informationRequests: [IOSInformationNavigationRequest] = []
     @State private var historySelection: IOSReadOnlyConversationHistory.Selection?
     @State private var requestedConversationID: UUID?
-    @State private var pendingNotifDeepLink: String? = nil
-
-    init(initialTab: NolaTab? = nil) {
-        _overrideSelectedTab = State(initialValue: initialTab)
-    }
 
     var body: some View {
         Group {
@@ -67,6 +72,10 @@ struct MainTabView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaOpenChatTab)) { note in
             if let exactID = note.object as? String {
+                if AppleActivityConversation.isAutomation(exactID) {
+                    historySelection = .init(id: exactID)
+                    return
+                }
                 guard let id = UUID(uuidString: exactID) else { return }
                 guard id.uuidString.caseInsensitiveCompare(exactID) == .orderedSame else {
                     historySelection = .init(id: exactID)
@@ -78,14 +87,13 @@ struct MainTabView: View {
             }
             select(.chat)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .nolaOpenModelTab)) { _ in
-            pendingNotifDeepLink = nil
-            modelConfigurationFromChat = true
-            modelConfigurationOwner = container.chatManager.currentConversationId
-            managementDestination = .models
+        .onReceive(NotificationCenter.default.publisher(for: .nolaOpenModelTab)) { note in
+            chatModelSetup = ChatModelSetup(
+                section: note.object as? IOSModelSetupSection ?? .service,
+                owner: container.chatManager.currentConversationId
+            )
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaOpenSettingsTab)) { _ in
-            pendingNotifDeepLink = nil
             select(.settings)
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaOpenWorkspace)) { note in
@@ -98,14 +106,14 @@ struct MainTabView: View {
             IOSReadOnlyConversationHistory(selection: selection, runtime: container.applicationRuntime)
                 .environmentObject(container)
         }
-        .sheet(item: $managementDestination, onDismiss: { pendingNotifDeepLink = nil; modelConfigurationFromChat = false; modelConfigurationOwner = nil }) { destination in
-            IOSWorkspaceManagementSheet(destination: destination,
-                notificationKey: destination == .records ? pendingNotifDeepLink : nil,
+        .sheet(item: $chatModelSetup) { request in
+            IOSWorkspaceManagementSheet(destination: .models, initialModelSection: request.section, notificationKey: nil,
                 onModelConfigured: { model in
-                    guard modelConfigurationFromChat, modelConfigurationOwner == container.chatManager.currentConversationId else { return }
+                    guard chatModelSetup?.id == request.id,
+                          request.owner == container.chatManager.currentConversationId else { return }
                     NotificationCenter.default.post(name: .nolaModelConfigured, object: model,
-                        userInfo: ["owner": modelConfigurationOwner?.uuidString ?? "unsent"])
-                    managementDestination = nil
+                        userInfo: ["owner": request.owner?.uuidString ?? "unsent"])
+                    chatModelSetup = nil
                 }).environmentObject(container).toggleStyle(NolaSwitchToggleStyle())
         }
     }
@@ -173,16 +181,11 @@ struct MainTabView: View {
 
     private var selectedTabBinding: Binding<NolaTab> {
         Binding(
-            get: { overrideSelectedTab ?? NolaTab(rawValue: selectedTabRawValue) ?? .chat },
+            get: { NolaTab(rawValue: selectedTabRawValue) ?? .chat },
             set: { nextTab in
-                let current = overrideSelectedTab ?? NolaTab(rawValue: selectedTabRawValue) ?? .chat
-                guard nextTab != current else { return }
+                guard nextTab != (NolaTab(rawValue: selectedTabRawValue) ?? .chat) else { return }
                 NolaHaptics.selection()
-                if overrideSelectedTab != nil {
-                    overrideSelectedTab = nextTab
-                } else {
-                    selectedTabRawValue = nextTab.rawValue
-                }
+                select(nextTab)
             }
         )
     }
@@ -193,11 +196,7 @@ struct MainTabView: View {
     }
 
     private func select(_ tab: NolaTab) {
-        if overrideSelectedTab != nil {
-            overrideSelectedTab = tab
-        } else {
-            selectedTabRawValue = tab.rawValue
-        }
+        selectedTabRawValue = tab.rawValue
     }
 }
 
@@ -266,77 +265,62 @@ struct ChatNavigationView<RootFooter: View>: View {
     @EnvironmentObject private var container: ServiceContainer
     @Binding var requestedConversationID: UUID?
     @ViewBuilder let rootFooter: () -> RootFooter
-    @State private var path: [UUID] = []
+    private enum Destination: Hashable {
+        case compose
+        case conversation(UUID)
+    }
+    @State private var path: [Destination] = []
     @State private var readingPositions = ChatReadingPositions()
     @State private var search = ""
     @State private var expertContinuation: IOSExpertHistoryContinuation?
 
-    @State private var selection: Task<Void, Never>?
-    @State private var initialHistory: IOSOpeningHistory?
-
-    private func selectConversation(_ id: UUID) {
+    private func selectConversation(_ id: UUID?) {
+        guard path.isEmpty else { return }
         let started = ContinuousClock.now
-        selection?.cancel()
-        selection = nil
         expertContinuation = nil
-        initialHistory = nil
         // Fast first, slow later: push the conversation route immediately on the tap frame
         // so navigation starts with zero delay, then let ChatView load & gracefully reveal messages.
         if container.chatManager.currentConversationId != id {
             container.chatManager.currentConversationId = id
         }
-        guard path.isEmpty else { return }
         IOSOpeningHistory.log.debug("Selection to push \(String(describing: started.duration(to: .now)), privacy: .public)")
-        path.append(id)
+        path.append(id.map(Destination.conversation) ?? .compose)
     }
 
     var body: some View {
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 ChatConversationsList(search: $search, onSelect: selectConversation, onContinueExpert: { request in
-                    selection?.cancel()
-                    initialHistory = nil
                     expertContinuation = request
                     container.chatManager.currentConversationId = request.parentID
-                    path = [request.parentID]
+                    path = [.conversation(request.parentID)]
                 })
                 // Dock the floating capsule cleanly below the list so it never
                 // occludes rows, while still travelling with the root on push/pop.
                 rootFooter()
             }
-            .navigationDestination(for: UUID.self) { id in
-                ChatView(readingPositions: readingPositions, expertHistoryContinuation: expertContinuation,
-                         history: initialHistory?.owner == id ? initialHistory : nil) {
-                    guard path.last == id else { return }
+            .navigationDestination(for: Destination.self) { destination in
+                ChatView(readingPositions: readingPositions, expertHistoryContinuation: expertContinuation) {
+                    guard path.last == destination else { return }
                     path.removeLast()
                 }
-                    .id(id)
-                    .onAppear {
-                        guard let history = initialHistory, history.owner == id else { return }
-                        IOSOpeningHistory.log.debug("Selection to appear \(String(describing: history.started.duration(to: .now)), privacy: .public)")
-                        initialHistory = nil
-                    }
+                    .id(destination)
                     .toolbar(.hidden, for: .tabBar)
             }
         }
-        .onDisappear { selection?.cancel() }
         .onChange(of: path, initial: true) { _, value in
             if value.isEmpty {
                 expertContinuation = nil
-                initialHistory = nil
             }
         }
         .onChange(of: requestedConversationID, initial: true) { _, id in
             guard let id else { return }
-            selection?.cancel()
-            initialHistory = nil
             expertContinuation = nil
             container.chatManager.currentConversationId = id
-            path = [id]
+            path = [.conversation(id)]
             requestedConversationID = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaSearchConversations)) { note in
-            selection?.cancel()
             search = note.object as? String ?? ""
             path = []
         }

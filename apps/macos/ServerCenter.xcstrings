@@ -474,7 +474,6 @@
       }
     },
     "mac.settings.server.copy_address" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -533,7 +532,6 @@
       }
     },
     "mac.settings.server.copy_setup" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -592,7 +590,6 @@
       }
     },
     "mac.settings.server.copy_token" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -769,7 +766,6 @@
       }
     },
     "mac.settings.server.manual_copy" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -828,7 +824,6 @@
       }
     },
     "mac.settings.server.permission_mode" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -2126,7 +2121,6 @@
       }
     },
     "mac.settings.server.tailcat.title" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {

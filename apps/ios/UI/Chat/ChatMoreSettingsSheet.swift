@@ -8,7 +8,6 @@ struct ChatMoreSettingsSheet: View {
     let contextUsage: ConversationContextUsage?
     let hostComputerUseStatus: WebAgentProvider.HostComputerUseStatus?
     let hostNativeBrowserStatus: WebAgentProvider.HostNativeBrowserStatus?
-    let pairedHostIdentity: String?
     let conversationGenerationOverride: IOSConversationGenerationOverride
     let onSaveGenerationOverride: (IOSConversationGenerationOverride) throws -> Void
     @Binding var hybridDeviceToolsEnabled: Bool
@@ -22,7 +21,7 @@ struct ChatMoreSettingsSheet: View {
     @Binding var responseStyle: PromptResponseStyle?
     let onOpenContextSettings: () -> Void
     let onOpenSkillLibrary: () -> Void
-    let onForgetHostPairing: () throws -> Void
+    let onForgetHostPairing: (IOSHostPairingTarget) throws -> Void
     var promptTemplates: [PromptTemplate] = []
     var selectedPromptTemplateID: UUID? = nil
     var onSelectPromptTemplate: (UUID?) throws -> Void = { _ in }
@@ -32,7 +31,8 @@ struct ChatMoreSettingsSheet: View {
     var onDismissSheet: (() -> Void)? = nil
     var executionBackendPicker: AnyView? = nil
 
-    @State private var showForgetPairingConfirmation = false
+    @State private var hostCheck: (url: URL, pairing: IOSHostPairingTarget?)?
+    @State private var pairingToForget: IOSHostPairingTarget?
     @State private var statusMessage: String?
     @State private var errorMessage: String?
     @State private var showPersonalIntelligence = false
@@ -47,6 +47,12 @@ struct ChatMoreSettingsSheet: View {
     }
 
     private func hostDisplayName(_ url: URL) -> String {
+        if let profile = IOSPairedHostRoster.profile(forBaseURL: url.absoluteString) {
+            return profile.computerName
+        }
+        if AppleHostConnectionSetup.isRelayLogicalOrigin(url) {
+            return String(localized: "model.center.host_models")
+        }
         guard let host = url.host, !host.isEmpty else { return url.absoluteString }
         return url.port.map { "\(host):\($0)" } ?? host
     }
@@ -88,6 +94,16 @@ struct ChatMoreSettingsSheet: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { settingsStatusBanner }
+        .task(id: selectedModel?.baseURL) {
+            hostCheck = nil
+            guard let model = selectedModel, model.isWebBackend,
+                  let rawURL = model.baseURL, let url = URL(string: rawURL) else { return }
+            let target = await Task.detached(priority: .userInitiated) {
+                model.pairedHostConnection.map { IOSHostPairingTarget(url: $0.baseURL, hostID: $0.hostID) }
+            }.value
+            guard !Task.isCancelled else { return }
+            hostCheck = (url, target)
+        }
         .task(id: statusMessage) {
             guard statusMessage != nil else { return }
             try? await Task.sleep(for: .seconds(2.6))
@@ -249,10 +265,9 @@ struct ChatMoreSettingsSheet: View {
     private var executionSection: some View {
         Section {
             if selectedModel?.isWebBackend == true {
-                Text(String(localized: "execution.scope.host")).font(.callout).foregroundStyle(.secondary)
-                if let executionBackendPicker { executionBackendPicker }
-                if let rawURL = selectedModel?.baseURL, let url = URL(string: rawURL) {
-                    let verified = pairedHostIdentity?.isEmpty == false
+                Text(String(localized: "execution.scope.host")).font(.callout).foregroundStyle(.primary)
+                if let rawURL = selectedModel?.baseURL, let url = URL(string: rawURL), hostCheck?.url == url {
+                    let verified = hostCheck?.pairing != nil
                     HStack(alignment: .center, spacing: 12) {
                         Image(systemName: verified ? "desktopcomputer.and.macbook" : "exclamationmark.triangle")
                             .font(.system(size: 17, weight: .semibold)).foregroundStyle(verified ? DesignTokens.successColor : .orange)
@@ -260,9 +275,7 @@ struct ChatMoreSettingsSheet: View {
                             .background((verified ? DesignTokens.successColor : DesignTokens.warningColor).opacity(0.10), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                         VStack(alignment: .leading, spacing: 3) {
                             Text(hostDisplayName(url)).font(.subheadline.weight(.semibold)).lineLimit(1)
-                            Text(url.scheme?.lowercased() == "https"
-                                ? tr("chat.host_pairing.transport.system_https", "System HTTPS", comment: "System HTTPS transport status")
-                                : tr("chat.host_pairing.transport.encrypted_lan", "Encrypted LAN bridge", comment: "Encrypted LAN bridge transport status"))
+                            Text(iosTransportTitle(IOSPairedHostRoster.transportLabel(for: url)))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 6)
@@ -274,30 +287,41 @@ struct ChatMoreSettingsSheet: View {
                     }
                     .padding(.vertical, 6).listRowSeparator(.hidden).accessibilityElement(children: .combine).accessibilityIdentifier("chat.host.connection.summary")
                 }
-                Toggle(tr("chat.more_settings.hybrid_device_tools", "Allow host to request device tools", comment: "Hybrid device tools toggle"), isOn: $hybridDeviceToolsEnabled)
-                Text(tr("chat.more_settings.hybrid_device_tools.hint", "Each request still requires approval. Device results may be returned to this host session only.", comment: "Hybrid device tools toggle hint"))
-                    .font(.caption).foregroundStyle(.secondary)
-                if hybridDeviceToolsEnabled {
-                    Toggle(isOn: $hybridFilesEnabled) { Label(tr("chat.hybrid.files", "Selected files", comment: "Hybrid files capability"), systemImage: "doc") }
-                    Toggle(isOn: $hybridClipboardEnabled) { Label(tr("chat.hybrid.clipboard", "Clipboard", comment: "Hybrid clipboard capability"), systemImage: "doc.on.clipboard") }
-                    Toggle(isOn: $hybridLocationEnabled) { Label(tr("chat.hybrid.location", "Approximate location", comment: "Hybrid location capability"), systemImage: "location") }
-                    Toggle(isOn: $hybridCalendarEnabled) { Label(tr("chat.hybrid.calendar", "Calendar", comment: "Hybrid calendar capability"), systemImage: "calendar") }
-                    Text(tr("chat.hybrid.capabilities.hint", "Only selected capabilities are shown to the host model. Every action still requires confirmation.", comment: "Hybrid capability list hint"))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if let pairedHostIdentity, !pairedHostIdentity.isEmpty {
-                    Button(role: .destructive) { showForgetPairingConfirmation = true } label: {
+                if let pairing = hostCheck?.pairing, selectedModel?.baseURL.flatMap(URL.init(string:)) == pairing.url {
+                    if let executionBackendPicker { executionBackendPicker }
+                    Toggle(tr("chat.more_settings.hybrid_device_tools", "Allow host to request device tools", comment: "Hybrid device tools toggle"), isOn: $hybridDeviceToolsEnabled)
+                        .accessibilityIdentifier("chat.host.device_tools")
+                    Text(tr("chat.more_settings.hybrid_device_tools.hint", "Each request still requires approval. Device results may be returned to this host session only.", comment: "Hybrid device tools toggle hint"))
+                        .font(.subheadline).foregroundStyle(.primary)
+                    if hybridDeviceToolsEnabled {
+                        Toggle(isOn: $hybridFilesEnabled) { Label(tr("chat.hybrid.files", "Selected files", comment: "Hybrid files capability"), systemImage: "doc") }
+                        Toggle(isOn: $hybridClipboardEnabled) { Label(tr("chat.hybrid.clipboard", "Clipboard", comment: "Hybrid clipboard capability"), systemImage: "doc.on.clipboard") }
+                        Toggle(isOn: $hybridLocationEnabled) { Label(tr("chat.hybrid.location", "Approximate location", comment: "Hybrid location capability"), systemImage: "location") }
+                        Toggle(isOn: $hybridCalendarEnabled) { Label(tr("chat.hybrid.calendar", "Calendar", comment: "Hybrid calendar capability"), systemImage: "calendar") }
+                        Text(tr("chat.hybrid.capabilities.hint", "Only selected capabilities are shown to the host model. Every action still requires confirmation.", comment: "Hybrid capability list hint"))
+                            .font(.subheadline).foregroundStyle(.primary)
+                    }
+                    Button(role: .destructive) { pairingToForget = pairing } label: {
                         Label(tr("chat.host_pairing.forget", "Forget host pairing", comment: "Forget paired host action"), systemImage: "xmark.shield")
                     }
                     .tint(.red)
-                    .confirmationDialog(tr("chat.host_pairing.forget.confirm.title", "Forget this host pairing?", comment: "Forget pairing confirmation title"), isPresented: $showForgetPairingConfirmation, titleVisibility: .visible) {
+                    .accessibilityIdentifier("chat.host_pairing.forget")
+                    .confirmationDialog(tr("chat.host_pairing.forget.confirm.title", "Forget this host pairing?", comment: "Forget pairing confirmation title"),
+                                        isPresented: Binding(get: { pairingToForget != nil }, set: { if !$0 { pairingToForget = nil } }),
+                                        titleVisibility: .visible, presenting: pairingToForget) { target in
                         Button(tr("chat.host_pairing.forget.confirm.action", "Forget pairing", comment: "Confirm forget pairing action"), role: .destructive) {
-                            do { try onForgetHostPairing() } catch { errorMessage = error.localizedDescription }
+                            do {
+                                try onForgetHostPairing(target)
+                                hostCheck = (target.url, nil)
+                            } catch { errorMessage = error.localizedDescription }
                         }
+                        .accessibilityIdentifier("chat.host_pairing.forget.confirm.action")
                         Button(tr("common.cancel", "Cancel", comment: "Cancel action"), role: .cancel) {}
-                    } message: {
+                    } message: { _ in
                         Text(tr("chat.host_pairing.forget.confirm.message", "Nola will clear the trusted host identity. Conversations remain on this device.", comment: "Forget pairing confirmation message"))
                     }
+                } else if let check = hostCheck, selectedModel?.baseURL.flatMap(URL.init(string:)) == check.url {
+                    Text(String(localized: "chat.host.reconnect_bound")).font(.callout).foregroundStyle(.primary)
                 }
             }
             Picker(tr("chat.more_settings.auto_compact_trigger", "Auto-compact trigger", comment: "Auto-compact threshold setting"),

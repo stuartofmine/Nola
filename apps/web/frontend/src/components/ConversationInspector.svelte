@@ -31,6 +31,7 @@
         type V2TokenUsage,
         type V2WorkspaceCheckpoint,
     } from '../lib/v2Chat';
+    import { verifyOsName, verifyCapabilityName } from '../lib/verifyNodes';
     import {
         buildDonutModel,
         classifyCacheHitRate,
@@ -200,10 +201,19 @@
         scheduled: 'chatInspector.goalScheduled', queued: 'chatPage.stateQueued',
         cancelled: 'chatPage.toolCancelled', canceled: 'chatPage.toolCancelled',
     };
-    const localizeTaskStatus = (status: string, currentLocale: Locale) => {
+    const localizeTaskStatus = (status: string, currentLocale: Locale, waitingForCoordinator = false) => {
+        if (status === 'running' && waitingForCoordinator) return t(currentLocale, 'verifyRuntime.waitingForCoordinator');
         const key = TASK_STATUS_KEYS[status.toLowerCase()];
         return key ? t(currentLocale, key) : status;
     };
+    const verificationRun = (task: V2SubagentTask) =>
+        task.id.startsWith('vj_') && task.parentId?.startsWith('vr_') ? task.parentId : null;
+    function taskDetail(task: V2SubagentTask) {
+        if (task.detail === task.title) return;
+        // Older workers send a literal "running" on lease renewal, even while waiting.
+        if (task.status === 'running' && task.detail === task.status && verificationRun(task)) return;
+        return task.detail;
+    }
 
     $effect(() => {
         activePreview?.imageUrl;
@@ -255,24 +265,24 @@
 
     const inspectorTabs = INSPECTOR_REGIONS;
 
-    function handleTabKeydown(event: KeyboardEvent & { currentTarget: HTMLButtonElement }, index: number) {
-        const nextIndex =
-            event.key === 'ArrowRight'
-                ? (index + 1) % inspectorTabs.length
-                : event.key === 'ArrowLeft'
-                  ? (index + inspectorTabs.length - 1) % inspectorTabs.length
-                  : event.key === 'Home'
-                    ? 0
-                    : event.key === 'End'
-                      ? inspectorTabs.length - 1
-                      : null;
-        if (nextIndex === null) return;
+    function handleTabKeydown(event: KeyboardEvent & { currentTarget: HTMLButtonElement }) {
+        if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
+        const tabs = Array.from(event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(':scope > [role="tab"]') ?? []);
+        const index = tabs.indexOf(event.currentTarget);
+        if (index < 0) return;
+        let next: number;
+        switch (event.key) {
+            case 'ArrowRight': next = (index + 1) % tabs.length; break;
+            case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
+            case 'Home': next = 0; break;
+            case 'End': next = tabs.length - 1; break;
+            default: return;
+        }
         event.preventDefault();
-        setActiveTab(inspectorTabs[nextIndex].id);
-        const buttons = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-        const target = buttons?.[nextIndex];
-        target?.focus();
-        target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        const target = tabs[next];
+        target.focus({ preventScroll: true });
+        if (index !== next) target.click();
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
 
     // Tab 1: Plan Mode, Goal & Live Subagent Tasks
@@ -286,7 +296,8 @@
     let selectedFocusTaskId = $state<string | null>(null);
 
     const realSubagentTasks = $derived.by(() =>
-        displayedTasks.filter(t => (t.kind ?? '').toLowerCase() !== 'todo'),
+        displayedTasks.filter(task => (task.kind ?? '').toLowerCase() !== 'todo').map(task =>
+            task.verifyCheckNumber ? { ...task, title: t($locale, 'verifyRuntime.numberedCheck', { number: task.verifyCheckNumber }) } : task),
     );
     const activeSubagentTasks = $derived.by(() =>
         realSubagentTasks.filter(isActiveBackgroundTask),
@@ -312,10 +323,7 @@
         if (activePlanStep) return activePlanStep.title;
         return streaming ? t($locale, 'chatPage.toolRunning') : t($locale, 'chatInspector.noLiveTasks');
     });
-    const currentFocusSubtitle = $derived.by(() => {
-        if (focusedTask?.detail) return focusedTask.detail;
-        return '';
-    });
+    const currentFocusSubtitle = $derived(focusedTask && taskDetail(focusedTask));
     const currentFocusStatus = $derived.by(() => {
         if (focusedTask) return focusedTask.status;
         if (activePlanStep?.status) return activePlanStep.status;
@@ -964,10 +972,12 @@
     });
 
     let drawerEl = $state<HTMLElement>();
-    const focusableSelector = 'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+    const focusableSelector = 'a[href],button,input,select,textarea,summary,iframe,[contenteditable="true"],[tabindex]';
     function trapTab(event: KeyboardEvent) {
-        if (!overlay || event.key !== 'Tab' || !drawerEl) return;
-        const items = Array.from(drawerEl.querySelectorAll<HTMLElement>(focusableSelector)).filter(el => el.offsetParent !== null || el === document.activeElement);
+        if (!drawerEl) return;
+        const items = Array.from(drawerEl.querySelectorAll<HTMLElement>(focusableSelector)).filter(el =>
+            el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]') && el.getClientRects().length > 0,
+        );
         const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         const target = trapFocusTarget(items, active && drawerEl.contains(active) ? active : null, event.shiftKey);
         if (target) { event.preventDefault(); target.focus(); }
@@ -988,9 +998,12 @@
 <ConfirmationDialog bind:this={reviewConfirmation} />
 <svelte:window
     onkeydown={event => {
-        trapTab(event);
-        if (event.defaultPrevented) return;
-        if (event.key === 'Escape' && !document.querySelector('dialog:modal, [data-testid="file-preview-modal"]')) {
+        if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+        if (event.key !== 'Escape' && !(overlay && event.key === 'Tab')) return;
+        if (document.querySelector('dialog:modal, [data-testid="file-preview-modal"]')) return;
+        if (event.key === 'Tab') {
+            trapTab(event);
+        } else {
             const focusInsideDrawer = Boolean(
                 drawerEl && document.activeElement instanceof Node && drawerEl.contains(document.activeElement),
             );
@@ -1007,16 +1020,20 @@
 
 {#snippet taskMetaBadges(task: V2SubagentTask, showAgent = true)}
     {@const targetBadge = formatTaskExecutionTarget(task)}
-    {#if showAgent && task.agent}
+    {@const remote = verificationRun(task)}
+    {#if remote && task.agent}
+        {@const [os, ...cap] = task.agent.split(':')}
+        <span class="focus-agent-pill">{verifyOsName(os, $locale)}{cap.length ? ' · ' + verifyCapabilityName(cap.join(':'), $locale) : ''}</span>
+    {:else if showAgent && task.agent}
         <span class="focus-agent-pill">@{task.agent}</span>
     {/if}
     {#if targetBadge}
         <span class="task-meta-badge task-target-badge" title={targetBadge}>{targetBadge}</span>
     {/if}
     {#if task.activeTool}
-        <span class="task-meta-badge task-tool-badge" title={task.activeTool}>{localizedToolName($locale, task.activeTool)}</span>
+        <span class="task-meta-badge task-tool-badge" title={task.activeTool}>{remote ? task.activeTool : localizedToolName($locale, task.activeTool)}</span>
     {/if}
-    {#if typeof task.steps === 'number' && task.steps > 0}
+    {#if !remote && typeof task.steps === 'number' && task.steps > 0}
         <span class="task-meta-badge task-steps-badge">#{task.steps}</span>
     {/if}
     {#if task.branch}
@@ -1027,8 +1044,17 @@
     {/if}
 {/snippet}
 
-{#snippet stopTaskBtn(task: V2SubagentTask, stopProp = false)}
-    {#if isActiveBackgroundTask(task)}
+{#snippet taskAction(task: V2SubagentTask, stopProp = false)}
+    {@const runId = verificationRun(task)}
+    {#if runId}
+        {#if conversationId && onopenPage}
+            <button type="button" class="task-run-btn" onclick={() => {
+                if (!conversationId) return;
+                const query = new URLSearchParams({ conversation: conversationId, verify: '1', run: runId });
+                onopenPage?.('/workspace-review?' + query);
+            }}>{t($locale, 'verifyRuntime.openRun')}</button>
+        {/if}
+    {:else if isActiveBackgroundTask(task)}
         <button type="button" class="task-stop-btn danger" disabled={stoppingTaskIds.has(task.id)} onclick={e => { if (stopProp) e.stopPropagation(); void handleStopTask(task); }}>
             {t($locale, 'chatInspector.stopTask')}
         </button>
@@ -1050,7 +1076,7 @@
                 {t($locale, idle ? 'chatInspector.focusMainSession' : focusedTask ? 'chatInspector.focusSubagent' : activePlanStep ? 'chatInspector.focusPlanStep' : 'chatInspector.focusMainSession')}
             </span>
             <span class="status-pill" data-status={status}>
-                {status === 'idle' ? t($locale, 'chatInspector.statusIdle') : localizeTaskStatus(status, $locale)}
+                {status === 'idle' ? t($locale, 'chatInspector.statusIdle') : localizeTaskStatus(status, $locale, focusedTask?.waitingForCoordinator)}
             </span>
         </div>
         <strong class="focus-title">{idle ? t($locale, 'chatInspector.noLiveTasks') : currentFocusHeadline}</strong>
@@ -1065,7 +1091,11 @@
                     {/if}
                 </div>
             {/if}
-            {#if currentFocusSubtitle}<p class="focus-sub">{currentFocusSubtitle.slice(0, 180)}</p>{/if}
+            {#if focusedTask?.status === 'running' && focusedTask.waitingForCoordinator}
+                <p class="coordinator-hint" role="status">{t($locale, 'verifyRuntime.coordinatorHint')}</p>
+            {:else if currentFocusSubtitle}
+                <p class="focus-sub">{currentFocusSubtitle.slice(0, 180)}</p>
+            {/if}
             {#if effectivePlan.steps.length}
                 <div class="focus-progress">
                     <div class="focus-progress-track"><div class="focus-progress-fill" style:width={`${Math.round((completedPlanSteps / Math.max(1, effectivePlan.steps.length)) * 100)}%`}></div></div>
@@ -1073,7 +1103,7 @@
                 </div>
             {/if}
             {#if focusedTask && isActiveBackgroundTask(focusedTask)}
-                <div class="inspector-btn-row">{@render stopTaskBtn(focusedTask)}</div>
+                <div class="inspector-btn-row">{@render taskAction(focusedTask)}</div>
             {/if}
         {/if}
     </section>
@@ -1112,6 +1142,7 @@
                 <ul class="delegation-branches">
                     {#each taskRows as { item, depth, parent } (item.id)}
                         {@const isFocused = focusedTask?.id === item.id}
+                        {@const detail = taskDetail(item)}
                         <li class="delegation-branch" style:margin-inline-start={depth * 10 + 'px'}>
                             <div class="delegation-node" class:focused={isFocused} data-status={item.status}>
                                 <button type="button" class="focus-task" aria-pressed={isFocused}
@@ -1120,18 +1151,18 @@
                                     <span class="task-copy">
                                         <span class="task-title-row">
                                             <span class="task-label">{item.title}</span>
-                                            <span class="status-pill" data-status={item.status}>{localizeTaskStatus(item.status, $locale)}</span>
+                                            <span class="status-pill" data-status={item.status}>{localizeTaskStatus(item.status, $locale, item.waitingForCoordinator)}</span>
                                         </span>
                                         <span class="node-meta-row">
                                             {@render taskMetaBadges(item)}
                                             <span class="node-edge-tag">{parent ? t($locale, 'chatInspector.taskParent', { name: parent }) : t($locale, 'chatInspector.delegatedFromMain')}</span>
                                         </span>
-                                        {#if item.detail && item.detail !== item.title}
-                                            <small class="inspector-muted">{item.detail.slice(0, 140)}</small>
+                                        {#if detail}
+                                            <small class="inspector-muted">{detail.slice(0, 140)}</small>
                                         {/if}
                                     </span>
                                 </button>
-                                {@render stopTaskBtn(item, true)}
+                                {@render taskAction(item, true)}
                             </div>
                         </li>
                     {/each}
@@ -1287,7 +1318,7 @@
             </header>
             <div class="inspector-tabs-wrap">
                 <div class="inspector-tabs" role="tablist" aria-label={t($locale, 'chatInspector.panel')}>
-                    {#each inspectorTabs as tab, idx (tab.id)}
+                    {#each inspectorTabs as tab (tab.id)}
                         {@const fullLabel = t($locale, tab.labelKey)}
                         <button
                             type="button"
@@ -1301,7 +1332,7 @@
                             aria-selected={activeTab === tab.id}
                             tabindex={activeTab === tab.id ? 0 : -1}
                             onclick={() => setActiveTab(tab.id)}
-                            onkeydown={event => handleTabKeydown(event, idx)}
+                            onkeydown={handleTabKeydown}
                         >
                             {t($locale, tab.shortLabelKey)}
                         </button>
@@ -1520,13 +1551,13 @@
                             {/if}
                             {#if diffSnapshot.unstaged.text}
                                 <details class="diff-details" open>
-                                    <summary>{t($locale, 'chatInspector.unstaged')}</summary>
+                                    <summary class="disclosure-toggle">{t($locale, 'chatInspector.unstaged')}</summary>
                                     <pre class="diff-pre">{diffSnapshot.unstaged.text}</pre>
                                 </details>
                             {/if}
                             {#if diffSnapshot.staged.text}
                                 <details class="diff-details">
-                                    <summary>{t($locale, 'chatInspector.staged')}</summary>
+                                    <summary class="disclosure-toggle">{t($locale, 'chatInspector.staged')}</summary>
                                     <pre class="diff-pre">{diffSnapshot.staged.text}</pre>
                                 </details>
                             {/if}
@@ -1545,7 +1576,7 @@
                 {/if}
                 {#if conversationId && diffSnapshot?.isGitRepository}
                     <details class="diff-details wt-disclosure" bind:open={showWorktrees}>
-                        <summary>{t($locale, 'chatInspector.worktrees')}</summary>
+                        <summary class="disclosure-toggle">{t($locale, 'chatInspector.worktrees')}</summary>
                         {#key [hostId, conversationId, diffSnapshot.root].join('\u0000')}
                             <WorkspaceWorktreesPanel {conversationId} root={diffSnapshot.root} compact
                                 active={showWorktrees && activeTab === 'artifacts'}
@@ -1586,7 +1617,7 @@
             {#if hasBot && conversationId}
                 {#key conversationId}
                     <details class="inspector-section bot-context" ontoggle={e => expandedBot = e.currentTarget.open ? conversationId : null}>
-                        <summary>{t($locale, 'chatInspector.bot_context_title')}</summary>
+                        <summary class="disclosure-toggle">{t($locale, 'chatInspector.bot_context_title')}</summary>
                         {#if botReadFailed}
                             <p role="alert">{t($locale, 'chatInspector.bot_context_failed')}</p>
                         {:else if botContext === null}
@@ -1619,7 +1650,9 @@
                         ['wiki', 'chatInspector.knowledgeSegmentWiki'],
                         ['recall', 'chatInspector.knowledgeSegmentRecall'],
                     ] as const) as [id, labelKey]}
-                        <button type="button" role="tab" class="knowledge-seg-btn" class:active={knowledgeSubTab === id} aria-selected={knowledgeSubTab === id} onclick={() => (knowledgeSubTab = id)}>
+                        <button type="button" role="tab" class="knowledge-seg-btn" class:active={knowledgeSubTab === id}
+                            aria-selected={knowledgeSubTab === id} tabindex={knowledgeSubTab === id ? 0 : -1}
+                            onkeydown={handleTabKeydown} onclick={() => (knowledgeSubTab = id)}>
                             {t($locale, labelKey)}{#if id === 'points' && knowledgePointCount} · {knowledgePointCount}{/if}
                         </button>
                     {/each}
@@ -1670,7 +1703,7 @@
                 </div>
 
                 <details class="inspector-collapsible" bind:open={accessSectionOpen} data-testid="inspector-session-access-section">
-                    <summary class="inspector-collapsible-summary">
+                    <summary class="inspector-collapsible-summary disclosure-toggle">
                         <span>{t($locale, 'conversationAccess.title')}</span>
                         <span class="status-pill" hidden={!conversationAccess} class:access-pill-overridden={accessOverridden}>{t($locale, accessOverridden ? 'conversationAccess.overridden' : 'conversationAccess.inherited')}</span>
                     </summary>
@@ -1723,7 +1756,7 @@
                                 </label>
                                 <div class="source-row">
                                     {#if src.location}
-                                        <details class="source-location inspector-muted"><summary>{sourceKindLabel(src.kind, $locale)}</summary><bdi>{src.location}</bdi></details>
+                                        <details class="source-location inspector-muted"><summary class="disclosure-toggle">{sourceKindLabel(src.kind, $locale)}</summary><bdi>{src.location}</bdi></details>
                                     {:else}
                                         <small class="inspector-muted">{sourceKindLabel(src.kind, $locale)}</small>
                                     {/if}
@@ -1772,7 +1805,7 @@
     .expert-history-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
     .inspector-notice,
     .plan-card,
-    .diff-file-item,
+    .diff-file-list,
     .diff-details,
     .checkpoint-item,
     .focus-spotlight,
@@ -1847,28 +1880,23 @@
     .inspector-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; padding: 3px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 999px; }
     .inspector-tab {
         min-width: 0; min-height: 28px; padding: 4px 6px; border: 1px solid transparent; border-radius: 999px; background: transparent;
-        box-shadow: none; color: var(--muted); font-size: 11px; line-height: 1.2; text-align: center;
-        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+        box-shadow: none; color: var(--muted); font-size: 12px; line-height: 1.25; text-align: center;
+        white-space: normal; overflow-wrap: anywhere; cursor: pointer;
     }
     .inspector-tab:not(:disabled):hover { color: var(--content); border-color: transparent; background: var(--composer-pill-hover-bg); }
     .inspector-tab.active,
     .inspector-tab.active:not(:disabled):hover { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
-    .inspector-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 16px; }
+    .inspector-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px; display: flex; flex-direction: column; gap: 16px; }
     .inspector-body > :global(*) { flex-shrink: 0; }
     .inspector-section { gap: 8px; }
-    .inspector-section h3 { margin: 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); }
+    .inspector-section h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--content); overflow-wrap: anywhere; }
 
     /* Collapsible sections */
-    .inspector-collapsible { border: 1px solid var(--group-edge); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--surface-shadow); overflow: hidden; }
-    .inspector-collapsible-summary {
-        display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px;
-        cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted); user-select: none;
-    }
+    .inspector-collapsible { border: 1px solid var(--group-edge); border-radius: var(--panel-radius); background: var(--surface); overflow: hidden; }
+    .inspector-collapsible-summary { padding: 12px 14px; font-size: 13px; font-weight: 600; color: var(--content); user-select: none; }
     .inspector-collapsible-summary:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
     .inspector-collapsible-summary > span:first-child { flex: 1; overflow-wrap: anywhere; }
-    .inspector-collapsible-summary::after { content: ''; flex: none; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); }
-    .inspector-collapsible[open] > .inspector-collapsible-summary { color: var(--content); border-bottom: 1px solid var(--hairline); }
-    .inspector-collapsible[open] > summary::after { transform: rotate(45deg); }
+    .inspector-collapsible[open] > .inspector-collapsible-summary { border-bottom: 1px solid var(--row-divider); }
     .inspector-collapsible-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
 
     .section-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -1887,36 +1915,38 @@
     .status-pill[data-status='completed'] { color: var(--success); border-color: color-mix(in srgb, var(--success) 40%, var(--border)); background: color-mix(in srgb, var(--success) 12%, transparent); }
     .status-pill[data-status='failed'],
     .status-pill[data-status='error'] { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: color-mix(in srgb, var(--danger) 12%, transparent); }
-    .status-pill[data-status='running'] { color: var(--info); border-color: color-mix(in srgb, var(--info) 40%, var(--border)); background: color-mix(in srgb, var(--info) 12%, transparent); }
+    .status-pill[data-status='running'] { max-width: 100%; white-space: normal; overflow-wrap: anywhere; color: color-mix(in srgb, var(--info) 75%, var(--content)); border-color: color-mix(in srgb, var(--info) 40%, var(--border)); background: color-mix(in srgb, var(--info) 12%, transparent); }
 
     .knowledge-textarea { width: 100%; padding: 8px 12px; border: 1px solid var(--input-border); border-radius: var(--radius-control); background: var(--input-bg); color: var(--content); font-size: 12px; }
     .knowledge-textarea { resize: vertical; }
     .knowledge-textarea.compact { min-height: 108px; border-radius: 13px; padding: 10px 12px; line-height: 1.55; font-size: 13px; }
     .inspector-btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
     .knowledge-segmented-section .inspector-btn-row { justify-content: flex-end; }
-    .compact-btn { min-height: 30px; min-width: 0; padding: 4px 12px; font-size: 12px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; }
+    .compact-btn { min-height: 30px; min-width: 0; max-width: 100%; padding: 4px 12px; font-size: 12px; border-radius: 999px; white-space: normal; }
 
     /* Tasks & delegation */
     .task-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
-    .task-stop-btn { margin-inline-start: auto; min-height: 26px; padding: 2px 10px; font-size: 11px; border-radius: 999px; flex: none; }
+    .task-stop-btn, .task-run-btn { margin-inline-start: auto; min-height: 30px; padding: 3px 10px; font-size: 12px; border-radius: 999px; flex: none; }
+    .task-run-btn { max-width: 46%; white-space: normal; overflow-wrap: anywhere; }
     .task-copy { gap: 2px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
     .task-label { font-family: var(--font-code, monospace); font-size: 12px; }
 
     /* Diff & checkpoints */
-    .diff-file-item { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 12px; font-size: 12px; }
+    .diff-file-list { gap: 0; border-radius: var(--panel-radius); padding-inline: 12px; }
+    .diff-file-item { display: flex; align-items: baseline; gap: 6px; padding-block: 9px; font-size: 12px; }
+    .diff-file-item + .diff-file-item { border-top: 1px solid var(--row-divider); }
     .diff-status { font-size: 11px; color: var(--info); min-width: 18px; }
     .diff-path { overflow-wrap: anywhere; font-family: var(--font-code, monospace); }
-    .diff-details { border-radius: 14px; padding: 8px 12px; font-size: 12px; }
+    .diff-details { border-radius: var(--panel-radius); font-size: 12px; }
     .inspector-diff-section > .section-row { flex-wrap: wrap; }
-    .wt-disclosure { margin-top: 8px; }
-    .diff-details summary { cursor: pointer; color: var(--muted); }
-    .diff-pre { margin: 6px 0 0; max-height: 240px; overflow: auto; font-size: 11px; white-space: pre; }
+    .diff-details > summary { padding: 10px 12px; font-size: 13px; font-weight: 550; color: var(--content); border-radius: inherit; }
+    .diff-pre { margin: 0 12px 12px; max-height: 240px; overflow: auto; font-size: 12px; white-space: pre; }
     .checkpoint-item { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 14px; font-size: 12px; }
 
     /* Context panel & donut chart */
     .context-est-pill { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface-subtle); color: var(--muted); font-size: 10.5px; font-weight: 500; }
     .context-panel { padding: 12px 16px 24px; gap: 18px; }
-    .context-panel .inspector-section h3 { color: var(--content); text-transform: none; letter-spacing: normal; font-size: 13px; margin-inline-end: auto; overflow-wrap: anywhere; }
+    .context-panel .inspector-section h3 { margin-inline-end: auto; }
     .context-panel .context-action { background: transparent; box-shadow: none; border: none; color: var(--info); max-width: 55%; flex-shrink: 1; overflow-wrap: anywhere; padding: 4px 6px; white-space: normal; }
     .context-panel .context-action:hover:not(:disabled) { background: var(--hairline); }
     .context-panel .source-list { background: var(--surface); padding: 0 12px; border-radius: 12px; gap: 0; }
@@ -1967,7 +1997,7 @@
     .focus-spotlight[data-status='running'],
     .focus-spotlight[data-status='in_progress'],
     .focus-spotlight[data-status='executing'] { border-color: color-mix(in srgb, var(--action) 42%, var(--border)); }
-    .focus-eyebrow-row { display: flex; align-items: center; gap: 6px; }
+    .focus-eyebrow-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
     .focus-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--muted); flex-shrink: 0; }
     .focus-dot.live { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 20%, transparent); }
     .focus-eyebrow { font-size: 10px; font-weight: 700; letter-spacing: 0.04em; color: var(--muted); margin-inline-end: auto; }
@@ -1985,6 +2015,7 @@
     .task-target-badge { max-width: 220px; color: var(--muted); }
     .node-edge-tag { font-size: 10.5px; color: var(--muted); }
     .focus-sub { margin: 0; font-size: 12px; line-height: 1.4; color: var(--muted); }
+    .coordinator-hint { margin: 0; font-size: 13px; line-height: 1.5; color: var(--content); text-wrap: balance; }
     .focus-progress { display: flex; align-items: center; gap: 8px; }
     .focus-progress-track { flex: 1; height: 4px; border-radius: 999px; background: color-mix(in srgb, var(--content) 10%, transparent); overflow: hidden; }
     .focus-progress-fill { height: 100%; border-radius: 999px; background: var(--info); transition: width 180ms ease; }
@@ -2034,10 +2065,10 @@
         .inspector-tab,
         .compact-btn,
         .task-stop-btn,
+        .task-run-btn,
         .index-btn,
-        .knowledge-seg-btn,
-        .wc-seg-btn,
         .pdf-toolbar-pill { min-height: 44px; }
+        .knowledge-textarea.compact { font-size: 16px; }
     }
     @media (max-width: 760px) {
         .inspector-scrim { display: block; position: fixed; inset: 0; z-index: 49; background: var(--dialog-scrim); }
@@ -2061,11 +2092,11 @@
     .knowledge-segmented-bar,
     .wc-segmented { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 2px; border-radius: 10px; border: 1px solid var(--glass-track-border); background: var(--glass-track-bg); }
     .wc-segmented { display: flex; }
-    .wc-seg-btn { flex: 1 1 auto; overflow-wrap: anywhere; }
+    .wc-seg-btn { flex: 1 1 auto; }
     .knowledge-seg-btn,
     .wc-seg-btn {
-        min-height: 28px; min-width: 0; padding: 3px 8px; border: 0; border-radius: 8px; background: transparent;
-        color: var(--muted); font-size: 11.5px; font-weight: 500; cursor: pointer; white-space: normal;
+        min-height: var(--control-hit-size); min-width: 0; padding: 3px 6px; border: 0; border-radius: 8px; background: transparent;
+        color: var(--muted); font-size: 12px; font-weight: 500; white-space: normal; overflow-wrap: anywhere;
         transition: background-color 120ms ease, color 120ms ease;
     }
     .knowledge-seg-btn:hover,
@@ -2075,7 +2106,7 @@
     .working-context-controls { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--group-edge); background: var(--surface); box-shadow: var(--surface-shadow); }
     .wc-row { gap: 6px; }
     .wc-label { font-size: 12px; font-weight: 500; color: var(--content); }
-    .wc-toggle-row { min-height: 32px; padding: 2px 0; }
+    .wc-toggle-row { min-height: var(--control-hit-size); padding: 2px 0; }
     .participant-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 12px; font-size: 12px; }
     .participant-copy { min-width: 0; flex: 1; }
     .expert-history-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px; font-size: 12px; }

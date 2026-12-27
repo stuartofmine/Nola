@@ -107,7 +107,7 @@ struct ScheduledActionsView: View {
             }
 
             if scheduledActions.isEmpty {
-                ScheduledActionsEmptyCard(onCreate: createAutomation)
+                ScheduledActionsEmptyCard(requiresSource: availableSources.isEmpty, onCreate: createAutomation)
             } else if visibleScheduledActions.isEmpty {
                 NolaCard {
                     NolaInlineEmptyState(
@@ -288,7 +288,8 @@ private struct ScheduledActionsHeroCard: View {
             if let nextRun {
                 Text(nextRun.formatted(date: .abbreviated, time: .shortened)).font(.callout).foregroundStyle(DesignTokens.primaryColor)
             } else {
-                Text("scheduled.timeline.create.detail").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("scheduled.timeline.noUpcomingRun").font(.callout).foregroundStyle(DesignTokens.contentColor)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -379,6 +380,7 @@ private struct ScheduledActionsFilterBar: View {
 }
 
 private struct ScheduledActionsEmptyCard: View {
+    let requiresSource: Bool
     let onCreate: () -> Void
 
     var body: some View {
@@ -392,15 +394,19 @@ private struct ScheduledActionsEmptyCard: View {
             VStack(spacing: 8) {
                 Text(NSLocalizedString("scheduled.actions.ai_only.empty.title", value: "No automations yet", comment: "AI-only scheduled actions empty title"))
                     .font(.headline).foregroundStyle(DesignTokens.contentColor).multilineTextAlignment(.center)
-                Text("scheduled.timeline.create.detail")
-                    .font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
+                Text(requiresSource
+                    ? String(localized: "scheduled.timeline.firstSource")
+                    : String(localized: "scheduled.timeline.create.detail"))
+                    .font(.subheadline).foregroundStyle(DesignTokens.contentColor)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 320)
             }
 
             Button(action: onCreate) {
                 HStack(spacing: 8) {
                     Image(systemName: "plus").resizable().renderingMode(.template).scaledToFit().frame(width: 16, height: 16).accessibilityHidden(true)
-                    Text(NSLocalizedString("scheduled.timeline.create", comment: "Create automation"))
+                    Text(requiresSource
+                        ? NSLocalizedString("editor.add", tableName: "CanonicalDataSourceEditor", comment: "Add data source")
+                        : NSLocalizedString("scheduled.timeline.create", comment: "Create automation"))
                 }
                 .font(.callout.weight(.semibold)).foregroundStyle(DesignTokens.choiceSelectedForegroundColor)
                 .padding(.horizontal, 22).frame(minHeight: 44)
@@ -409,6 +415,7 @@ private struct ScheduledActionsEmptyCard: View {
                 .contentShape(Capsule(style: .continuous))
             }
             .buttonStyle(.nolaTactileControl)
+            .accessibilityIdentifier("scheduled.create")
             .padding(.top, 4)
         }
         .frame(maxWidth: .infinity).padding(.horizontal, 20).padding(.vertical, 44)

@@ -174,10 +174,9 @@ class AndroidJournalPresentation(private val execute: (JsonObject) -> JsonElemen
                 && (data["review"] == null || data["review"] == JsonNull || data["review"]?.jsonPrimitive?.content == "approved")) body("markdown") else "") }
             "reasoning" -> fields["summary"] = JsonPrimitive(body("reasoning_summary"))
             "tool" -> {
-                // Journal presentation hints are outside the public v1 Tool Part.
+                // The projection decoder accepts the journal's inline execution stage.
                 fields.remove("display_category")
                 fields.remove("is_plumbing")
-                fields.remove("execution_stage")
                 fields["input"] = structured("tool_input", "value"); fields["output"] = structured("tool_output", "value")
                 fields["output_preview"] = JsonPrimitive(body("tool_output_text")); fields["artifacts"] = structured("tool_artifacts", "artifacts")
                 fields["affected_resources"] = data.getValue("affected_resources").jsonObject.let {

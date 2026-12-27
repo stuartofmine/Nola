@@ -235,6 +235,18 @@ impl Vault {
     pub fn set_secrets<'a>(
         &self, entries: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<(), StoreError> {
+        self.write_secrets(entries, true)
+    }
+
+    /// Keep the first writer's identity if two clients enroll concurrently.
+    /// The existence check and insertion share the same cross-process lock.
+    pub fn set_secret_if_absent(&self, name: &str, plaintext: &str) -> Result<(), StoreError> {
+        self.write_secrets([(name, plaintext)], false)
+    }
+
+    fn write_secrets<'a>(
+        &self, entries: impl IntoIterator<Item = (&'a str, &'a str)>, replace: bool,
+    ) -> Result<(), StoreError> {
         let mut entries = entries.into_iter().peekable();
         if entries.peek().is_none() { return Ok(()); }
         let mut cache = self.lock_cache()?;
@@ -249,7 +261,12 @@ impl Vault {
             });
         let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&self.master_key));
         file.version = 2;
+        let mut changed = false;
         for (name, plaintext) in entries {
+            if !replace && file.entries.contains_key(name) {
+                continue;
+            }
+            changed = true;
             let mut nonce_bytes = [0u8; 12];
             getrandom::getrandom(&mut nonce_bytes)
                 .map_err(|e| StoreError::Crypto(format!("nonce csprng failed: {e}")))?;
@@ -271,7 +288,10 @@ impl Vault {
                 },
             );
         }
-        self.persist_and_cache(&mut cache, file)
+        if changed {
+            self.persist_and_cache(&mut cache, file)?;
+        }
+        Ok(())
     }
 
     pub fn get_secret(&self, name: &str) -> Result<Option<String>, StoreError> {

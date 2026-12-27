@@ -128,7 +128,6 @@
 </details>
 <style>
     summary { min-height: 44px; cursor: pointer; padding: 10px 12px; }
-    .chatgpt-plan { margin-block: 12px; }
     ul { padding-inline-start: 0; }
     li { list-style: none; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding-block: 6px; }
     p { overflow-wrap: anywhere; }

@@ -261,21 +261,21 @@
 <style>
     .artifacts-panel, .art-group, .art-list, .art-card { display: flex; flex-direction: column; }
     .artifacts-panel { gap: 14px; }
-    .art-group, .art-list, .art-card { gap: 8px; }
+    .art-group, .art-card { gap: 8px; }
     .art-group-head, .art-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .art-group-head h3 { margin-right: auto; }
     .art-index { flex: none; font-variant-numeric: tabular-nums; color: var(--muted); }
-    .art-badge { margin-left: auto; }
     .art-count { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-    h3 { margin: 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); }
-    .art-list { list-style: none; margin: 0; padding: 0; }
-    .art-card { padding: 14px 16px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); font-size: 12px; }
-    .art-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-    .art-badge { flex: none; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--glass-rim); font-size: 10px; color: var(--muted); }
+    h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--content); overflow-wrap: anywhere; }
+    .art-list { list-style: none; margin: 0; padding: 0 12px; border: 1px solid var(--row-divider); border-radius: var(--panel-radius); background: var(--surface); }
+    .art-card { padding-block: 12px; font-size: 12px; }
+    .art-card + .art-card { border-top: 1px solid var(--row-divider); }
+    .art-title { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: 13px; }
+    .art-badge { margin-inline-start: auto; flex: none; max-width: 38%; overflow-wrap: anywhere; padding: 2px 7px; border-radius: var(--field-radius); background: var(--row-selected); font-size: 11px; color: var(--muted); }
     .art-copy-icon { display: inline-grid; place-items: center; flex: none; width: 28px; min-width: 28px; height: 28px; min-height: 28px; padding: 0; border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
     .art-copy-icon:hover, .art-copy-icon:focus-visible { color: var(--content); background: var(--composer-pill-hover-bg); }
     .art-copy-icon.copied { color: var(--success); }
-    @media (pointer: coarse) { .art-copy-icon { width: 44px; min-width: 44px; height: 44px; min-height: 44px; } }
+    @media (pointer: coarse), (max-width: 760px) { .art-copy-icon { width: 44px; min-width: 44px; height: 44px; min-height: 44px; } }
     .art-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11px; color: var(--muted); }
     .art-meta code { overflow-wrap: anywhere; }
     .art-thumb-btn { display: block; width: 100%; padding: 0; border: 0; background: transparent; cursor: pointer; }
@@ -289,14 +289,13 @@
             linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--content) 5%, transparent) 75%);
         background-size: 14px 14px; background-position: 0 0, 0 7px, 7px -7px, -7px 0;
     }
-    .art-preview { margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--panel); border: 1px solid var(--glass-rim); font-family: var(--font-code); font-size: 11px; line-height: 1.48; max-height: 96px; overflow: hidden; white-space: pre; color: var(--muted); }
+    .art-preview { margin: 0; padding: 10px 12px; border-radius: var(--field-radius); background: var(--surface-subtle); font-family: var(--font-code); font-size: 12px; line-height: 1.48; max-height: 96px; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--content); }
     .art-actions { display: flex; flex-wrap: wrap; gap: 6px; }
     .art-btn { display: inline-flex; justify-content: center; align-items: center; text-decoration: none;
         color: var(--content); background: var(--surface); border: 1px solid var(--glass-rim);
-        min-height: 28px; min-width: 0; padding: 4px 12px; font-size: 11.5px; border-radius: 999px; }
+        min-height: var(--control-hit-size); min-width: 0; max-width: 100%; overflow-wrap: anywhere; padding: 4px 12px; font-size: 12px; border-radius: 999px; }
     .art-btn:hover { background: var(--control-hover-bg); border-color: var(--control-hover-border); }
     .art-open { font-weight: 550; background: var(--surface-subtle); }
     .art-muted { margin: 0; font-size: 12px; color: var(--muted); }
     .art-error { margin: 0; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger); font-size: 12px; }
-    @media (pointer: coarse), (max-width: 760px) { .art-btn { min-height: 44px; } }
 </style>

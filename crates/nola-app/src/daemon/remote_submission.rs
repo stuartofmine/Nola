@@ -105,6 +105,52 @@ fn clear_if_current(tx: &StoreTx<'_>, conv: &str, id: &Value) -> Result<(), Stor
     Ok(())
 }
 
+// A queued draft is provisional until the source confirms that the same
+// item was still at the head. Keep it within the existing intent transaction,
+// out of both the public intent and the conversation projection.
+fn public_intent(mut intent: Value) -> Value {
+    if let Some(map) = intent.as_object_mut() { map.remove("pending_queue"); }
+    intent
+}
+
+fn admit_user(
+    tx: &StoreTx<'_>, identity: &Value, input: &Value, created_at_ms: &Value,
+) -> Result<(), StoreError> {
+    let conv_id = identity["conversation_id"].as_str().ok_or_else(conflict)?;
+    let user_message_id = identity["user_message_id"].as_str().ok_or_else(conflict)?;
+    let sub_id = identity["submission_id"].as_str().ok_or_else(conflict)?;
+    if let Some(text) = input["user_text"].as_str() {
+        let admission = format!("msg_admission:{conv_id}:{user_message_id}");
+        if tx.get_kv(&admission)?.is_none() {
+            let metadata = input["user_content_json"]
+                .as_str()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .unwrap_or_default();
+            let attachments = metadata["nola.attachments"]
+                .as_str()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .and_then(|payload| payload.get("items").cloned())
+                .unwrap_or_else(|| json!([]));
+            let event = tx.append_event(
+                conv_id,
+                "user_message",
+                json!({
+                    "id": user_message_id, "message_id": user_message_id,
+                    "run_id": sub_id, "role": "user",
+                    "content": metadata["displayText"].as_str().unwrap_or(text),
+                    "attachments": attachments, "created_at_ms": created_at_ms
+                }),
+                50_000,
+            )?;
+            tx.set_kv(&admission, &json!({
+                    "ok": true, "admitted": true, "conversation_id": conv_id,
+                    "message_id": user_message_id, "seq": event.seq, "created_at_ms": created_at_ms
+                }))?;
+        }
+    }
+    Ok(())
+}
+
 fn bind(store: &Store, identity: &Value, request: &Value) -> CommandResult<Value> {
     let (conv, run) = identity_keys(identity)?;
     if !request_matches(identity, request) {
@@ -124,7 +170,7 @@ fn bind(store: &Store, identity: &Value, request: &Value) -> CommandResult<Value
         }
         if previous["phase"] != "prepared" {
             return if previous["request_digest"] == digest {
-                Ok(previous)
+                Ok(public_intent(previous))
             } else {
                 Err(conflict())
             };
@@ -133,12 +179,20 @@ fn bind(store: &Store, identity: &Value, request: &Value) -> CommandResult<Value
         if tx.get_kv(&request_key)?.is_some_and(|v| v != *request) {
             return Err(conflict());
         }
-        let intent = json!({"identity":identity, "request_digest":digest, "phase":"bound"});
+        let mut intent = json!({"identity":identity, "request_digest":digest, "phase":"bound"});
+        if let Some(pending) = previous.get("pending_queue") {
+            if pending["queued_message_id"] != request["queued_message_id"]
+                || pending["user_text"] != crate::turn_context::chat_request_text(request)
+            {
+                return Err(conflict());
+            }
+            intent["pending_queue"] = pending.clone();
+        }
         update_active(tx, identity, &intent["request_digest"], false)?;
         tx.set_kv(&request_key, request)?;
         tx.set_kv(&format!("remote_sub_req_digest:{conv}:{digest}"), request)?;
         tx.set_kv(&key, &intent)?;
-        Ok(intent)
+        Ok(public_intent(intent))
     })
 }
 
@@ -236,6 +290,12 @@ fn receive(store: &Store, receipt: &Value, observe: bool) -> CommandResult<Value
             if !tx.bind_conversation_source(conv, &source)? {
                 return Err(conflict());
             }
+            if let Some(pending) = previous.get("pending_queue") {
+                if previous["identity"] != *id || previous["request_digest"] != *digest || previous["phase"] != "bound" {
+                    return Err(conflict());
+                }
+                admit_user(tx, id, pending, &pending["created_at_ms"])?;
+            }
         } else if !tx.snapshot().conversation_source_owner(conv)?.allows_host(host) {
             return Err(conflict());
         }
@@ -249,8 +309,11 @@ fn receive(store: &Store, receipt: &Value, observe: bool) -> CommandResult<Value
         }
         // The source can acknowledge a prepared request while the client already
         // has the bound request. Keep the digest attached to the bound phase.
-        let intent =
-            json!({"identity":id, "request_digest":digest, "phase": if phase == "prepared" {"bound"} else {phase}});
+        let intent = if phase == "prepared" {
+            previous.clone()
+        } else {
+            json!({"identity":id, "request_digest":digest, "phase":phase})
+        };
         let key = format!("remote_sub_receipt:{conv}:{run}");
         if tx.get_kv(&key)?.as_ref() != Some(receipt) {
             tx.set_kv(&key, receipt)?;
@@ -258,7 +321,7 @@ fn receive(store: &Store, receipt: &Value, observe: bool) -> CommandResult<Value
         if previous != intent {
             tx.set_kv(&intent_key, &intent)?;
         }
-        Ok(intent)
+        Ok(public_intent(intent))
     })
 }
 
@@ -293,7 +356,7 @@ pub(super) fn pending_for_recovery(
             return Ok(Value::Null);
         }
         match intent["phase"].as_str() {
-            Some("prepared" | "bound") => Ok(intent),
+            Some("prepared" | "bound") => Ok(public_intent(intent)),
             Some("admitted") => {
                 let terminal = view.get_kv(&format!("run_terminal_seal:{owner}:{run}"))?;
                 if terminal.is_some_and(|seal| {
@@ -302,7 +365,7 @@ pub(super) fn pending_for_recovery(
                 }) {
                     Ok(Value::Null)
                 } else {
-                    Ok(intent)
+                    Ok(public_intent(intent))
                 }
             }
             _ => Ok(Value::Null),
@@ -342,6 +405,7 @@ pub(super) fn dispatch(store: &Store, cmd: &str, args: &Value) -> CommandResult<
             Ok(store
                 .get_kv(&format!("remote_sub_intent:{conv}"))
                 .storage_err()?
+                .map(public_intent)
                 .unwrap_or(Value::Null))
         }
         "bind_remote_submission_request" => bind(store, field("identity")?, field("request")?),
@@ -368,11 +432,23 @@ pub(super) fn dispatch(store: &Store, cmd: &str, args: &Value) -> CommandResult<
                 "source_host_id": source_host_id, "client_id": client_id, "conversation_id": conv_id, "submission_id": sub_id,
                 "user_message_id": user_message_id, "assistant_message_id": assistant_message_id
             });
-            let intent = json!({
+            let mut intent = json!({
                 "identity": identity, "request_digest": Value::Null, "phase": "prepared",
                 "created_at_ms": input.i64_any(&["created_at_ms"]).unwrap_or_else(now_ms)
             });
             identity_keys(&identity)?;
+            let queued_id = input.get("queued_message_id").filter(|id| !id.is_null());
+            if let Some(item_id) = queued_id {
+                if item_id.as_str().is_none_or(|s| s.trim().is_empty())
+                    || input["user_text"].as_str().is_none_or(|s| s.trim().is_empty())
+                {
+                    return Err(("invalid_argument", "invalid_submission_request".into()));
+                }
+                intent["pending_queue"] = json!({
+                    "queued_message_id": item_id, "user_text": input["user_text"],
+                    "user_content_json": input["user_content_json"], "created_at_ms": intent["created_at_ms"]
+                });
+            }
             write(store, |tx| {
                 if !tx
                     .snapshot()
@@ -384,7 +460,13 @@ pub(super) fn dispatch(store: &Store, cmd: &str, args: &Value) -> CommandResult<
                 let intent_key = format!("remote_sub_intent:{conv_id}");
                 if let Some(existing) = tx.get_kv(&intent_key)? {
                     if existing["identity"] == identity {
-                        return Ok(existing);
+                        if matches!(existing["phase"].as_str(), Some("prepared" | "bound"))
+                            && (existing["pending_queue"]["queued_message_id"] != intent["pending_queue"]["queued_message_id"]
+                                || existing["pending_queue"]["user_text"] != intent["pending_queue"]["user_text"])
+                        {
+                            return Err(conflict());
+                        }
+                        return Ok(public_intent(existing));
                     }
                     if matches!(existing["phase"].as_str(), Some("prepared" | "bound")) {
                         return Err(conflict());
@@ -393,37 +475,11 @@ pub(super) fn dispatch(store: &Store, cmd: &str, args: &Value) -> CommandResult<
                 if tx.get_kv(&format!("remote_sub_receipt:{conv_id}:{sub_id}"))?.is_some() {
                     return Err(conflict());
                 }
-                if let Some(text) = input["user_text"].as_str() {
-                    let admission = format!("msg_admission:{conv_id}:{user_message_id}");
-                    if tx.get_kv(&admission)?.is_none() {
-                        let metadata = input["user_content_json"]
-                            .as_str()
-                            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                            .unwrap_or_default();
-                        let attachments = metadata["nola.attachments"]
-                            .as_str()
-                            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                            .and_then(|payload| payload.get("items").cloned())
-                            .unwrap_or_else(|| json!([]));
-                        let event = tx.append_event(
-                            conv_id,
-                            "user_message",
-                            json!({
-                                "id": user_message_id, "message_id": user_message_id,
-                                "run_id": sub_id, "role": "user",
-                                "content": metadata["displayText"].as_str().unwrap_or(text),
-                                "attachments": attachments, "created_at_ms": intent["created_at_ms"]
-                            }),
-                            50_000,
-                        )?;
-                        tx.set_kv(&admission, &json!({
-                                "ok": true, "admitted": true, "conversation_id": conv_id,
-                                "message_id": user_message_id, "seq": event.seq, "created_at_ms": intent["created_at_ms"]
-                            }))?;
-                    }
+                if queued_id.is_none() {
+                    admit_user(tx, &identity, input, &intent["created_at_ms"])?;
                 }
                 tx.set_kv(&intent_key, &intent)?;
-                Ok(intent)
+                Ok(public_intent(intent))
             })
         }
         _ => unreachable!("remote submission dispatch"),

@@ -2,12 +2,13 @@
     import { tick, untrack, type Snippet } from 'svelte';
     import { locale, t } from '../lib/i18n';
     import { isImeComposingKeyEvent } from '../lib/ime';
-    import { conversationTabKey, contentTabDomId, type ConversationContentTabs } from '../lib/conversationContentTabs';
+    import { visibleTabScrollLeft } from '../lib/settingsTabVisibility';
+    import { conversationTabKey, contentTabDomId, isConnectionsPage, type ConversationContentTabs } from '../lib/conversationContentTabs';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import VerifyNodesStatusIndicator from './VerifyNodesStatusIndicator.svelte';
 
     type PrimarySectionMeta = {
-        icon: 'models' | 'puzzle' | 'automation' | 'brain' | 'settings' | 'person';
+        icon: 'models' | 'puzzle' | 'automation' | 'brain' | 'settings' | 'person' | 'host';
         labelKey: string;
         subtitleKey?: string;
     };
@@ -20,7 +21,7 @@
             // Keep raw path when URL parsing fails.
         }
         if (pathname === '/bots') {
-            return { icon: 'person', labelKey: 'botEditor.title', subtitleKey: 'botEditor.summary' };
+            return { icon: 'person', labelKey: 'shell.nav.bots', subtitleKey: 'botEditor.summary' };
         }
         if (pathname === '/models' || pathname.startsWith('/models/')) {
             return { icon: 'models', labelKey: 'shell.nav.models', subtitleKey: 'models.subtitle' };
@@ -33,6 +34,9 @@
         }
         if (pathname === '/data-sources') {
             return { icon: 'brain', labelKey: 'shell.quickNav.memoryData', subtitleKey: 'data_sources.header.subtitle' };
+        }
+        if (isConnectionsPage(pathname)) {
+            return { icon: 'host', labelKey: 'settings.connections.tabTitle' };
         }
         if (pathname === '/settings') {
             return { icon: 'settings', labelKey: 'shell.settings' };
@@ -47,6 +51,7 @@
         pageTitles = {},
         ownerKey,
         conversationId = null,
+        conversationActive = false,
         canRename = false,
         onselect,
         onclose,
@@ -58,6 +63,7 @@
         pageTitles?: Record<string, string>;
         ownerKey: string;
         conversationId?: string | null;
+        conversationActive?: boolean;
         canRename?: boolean;
         onselect?: (key: string) => void;
         onclose?: (key: string) => void | Promise<void>;
@@ -91,6 +97,27 @@
         return labelForTab(activeItem);
     });
     const activeDomKey = $derived(activeItem ? activeItem.key : conversationTabKey);
+    let tabStrip = $state<HTMLDivElement>();
+
+    $effect(() => {
+        const rail = tabStrip;
+        if (!rail) return;
+        activeDomKey;
+        secondaryItems.length;
+        const active = rail.querySelector<HTMLElement>('.content-tab-pill.active');
+        if (!active) return;
+        // A locale change, sidebar resize or newly opened tab can move the
+        // selection. Reveal the whole pill without scrolling the content pane.
+        const observer = new ResizeObserver(() => {
+            if (!rail.clientWidth || rail.scrollWidth <= rail.clientWidth) return;
+            const bounds = rail.getBoundingClientRect();
+            const pill = active.getBoundingClientRect();
+            rail.scrollLeft = visibleTabScrollLeft(rail.scrollLeft, bounds.left, bounds.right, pill.left, pill.right);
+        });
+        observer.observe(rail);
+        for (const child of rail.children) observer.observe(child);
+        return () => observer.disconnect();
+    });
 
     $effect(() => {
         if (renameTarget && (!canRename || !isConversationSelected || conversationId !== renameTarget.id)) {
@@ -125,6 +152,18 @@
 </script>
 
 <div class="topbar-title-bar" class:has-tabs={hasSecondaryTabs}>
+    {#if !isConversationSelected && (activePrimarySection || hasSecondaryTabs)}
+        <button
+            type="button"
+            class="back-to-chat-btn"
+            title={t($locale, 'chatPage.backToChat')}
+            aria-label={t($locale, 'chatPage.backToChat')}
+            onclick={() => onselect?.(conversationTabKey)}
+        >
+            <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M10 3.5L5.5 8 10 12.5" /></svg>
+            <span>{t($locale, 'chatPage.backToChat')}</span>
+        </button>
+    {/if}
     {#if activePrimarySection}
         <div class="section-header-title" id={contentTabDomId('tab', ownerKey, activeDomKey)}>
             <PrototypeIcon name={activePrimarySection.icon} size={18} />
@@ -167,22 +206,10 @@
             />
         </form>
     {:else if hasSecondaryTabs}
-        {#if !isConversationSelected}
-            <button
-                type="button"
-                class="back-to-chat-btn"
-                title={t($locale, 'chatPage.backToChat')}
-                aria-label={t($locale, 'chatPage.backToChat')}
-                onclick={() => onselect?.(conversationTabKey)}
-            >
-                <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M10 3.5L5.5 8 10 12.5" /></svg>
-                <span>{t($locale, 'chatPage.backToChat')}</span>
-            </button>
-        {/if}
         {#if modelPicker}
             <div class="phone-model">{@render modelPicker()}</div>
         {/if}
-        <div class="content-tab-strip" role="tablist" aria-label={t($locale, 'shell.workspace')}>
+        <div class="content-tab-strip" bind:this={tabStrip} role="tablist" aria-label={t($locale, 'shell.workspace')}>
             <div class="content-tab-pill" class:active={isConversationSelected}>
                 <button
                     type="button"
@@ -260,7 +287,7 @@
         </div>
     {/if}
     <div class="topbar-nodes-trailing">
-        <VerifyNodesStatusIndicator {conversationId} />
+        <VerifyNodesStatusIndicator {conversationId} {conversationActive} />
     </div>
 </div>
 
@@ -331,10 +358,9 @@
         display: inline-flex;
         align-items: center;
         gap: 4px;
-        height: 30px;
-        min-height: 30px;
+        min-height: 36px;
         min-width: 0;
-        padding: 0 10px 0 8px;
+        padding: 0 12px 0 8px;
         border: 1px solid var(--glass-rim);
         border-radius: 999px;
         background: var(--glass-bg);
@@ -343,6 +369,14 @@
         font-weight: 500;
         white-space: nowrap;
         cursor: pointer;
+    }
+    .back-to-chat-btn:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+    @media (max-width: 760px), (pointer: coarse) {
+        .back-to-chat-btn { min-height: 44px; }
+    }
+    @media (max-width: 360px) {
+        .back-to-chat-btn { width: 44px; padding: 0; justify-content: center; }
+        .back-to-chat-btn span { display: none; }
     }
     .back-to-chat-btn:hover {
         background: var(--composer-pill-hover-bg);
@@ -372,7 +406,7 @@
         display: inline-flex;
         align-items: center;
         gap: 2px;
-        max-width: 220px;
+        max-width: min(220px, 100%);
         min-width: 0;
         height: 30px;
         padding: 0 4px 0 10px;
@@ -471,6 +505,14 @@
         min-width: 0;
         max-width: 100%;
     }
+    @media (min-width: 761px) {
+        .topbar-title-text {
+            padding: 5px 13px;
+            border: 1px solid var(--hairline);
+            border-radius: 999px;
+            background: var(--canvas);
+        }
+    }
     .topbar-title-text {
         margin: 0;
         min-width: 0;
@@ -536,6 +578,10 @@
     @media (max-width: 600px) {
         .topbar-title-bar { padding-inline: 0; }
         .title-group { gap: 2px; }
+        .back-to-chat-btn ~ .content-tab-strip > .content-tab-pill:first-child { display: none; }
+        .content-tab-pill { height: 42px; padding-inline: 12px 0; }
+        .content-tab-btn { min-height: 40px; }
+        .tab-close-btn { min-width: 40px; min-height: 40px; font-size: 17px; }
     }
     @media (pointer: coarse) {
         .edit-hint {

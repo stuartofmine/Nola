@@ -27,6 +27,7 @@ struct MacComposerDisplayState: Equatable {
     let attachments: [MacAttachment]
     let isRunning: Bool
     let isVisiblyRunning: Bool
+    var draftRevision: UInt64 = 0
     var reasoningOptions: [String] = []
     var reasoningPreference: String = "automatic"
     var permissionMode: MacPermissionMode = .workspaceAuto
@@ -34,6 +35,7 @@ struct MacComposerDisplayState: Equatable {
     var permissionConfigurationState: MacPermissionConfigurationState = .draft
     var activePermissionMode: MacPermissionMode? = nil
     var isSubmissionBlocked: Bool = false
+    var isHandedOff: Bool = false
     var submissionBlockReason: String? = nil
     var attachmentImportNotice: String? = nil
     var localToolsetsEnabled: Bool = false
@@ -62,8 +64,9 @@ struct MacComposerDisplayState: Equatable {
 enum MacComposerAction {
     case updateDraft(conversationID: String, value: String)
     case submit(conversationID: String)
-    case submitQueued(conversationID: String, text: String, accepted: @Sendable () -> Void)
-    case replaceDraft(conversationID: String, expected: String, value: String)
+    case submitQueued(conversationID: String, item: AppleQueuedMessageItem,
+                      acknowledged: @MainActor @Sendable (AppleConversationQueueResponse?) -> Void)
+    case replaceDraft(conversationID: String, expected: String, revision: UInt64, value: String)
     case stop(conversationID: String)
     case importFiles(conversationID: String, urls: [URL])
     case importDroppedAttachments(conversationID: String, providers: [NSItemProvider])

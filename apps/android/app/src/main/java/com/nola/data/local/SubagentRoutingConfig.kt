@@ -40,6 +40,13 @@ data class SubagentRoutingConfig(
 
     fun toValueJson(): String = toJsonObject().toString()
 
+    // Both Core and a paired Host merge only supplied keys. Keep explicit null
+    // when the user returns a slot to the chat model.
+    internal fun changesFrom(previous: SubagentRoutingConfig): JsonObject {
+        val before = previous.toJsonObject()
+        return JsonObject(toJsonObject().filter { (key, value) -> before[key] != value })
+    }
+
     companion object {
         fun fromJsonObject(obj: JsonObject?): SubagentRoutingConfig {
             if (obj == null) return SubagentRoutingConfig()

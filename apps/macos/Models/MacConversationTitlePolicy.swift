@@ -55,14 +55,19 @@ enum MacConversationTitlePolicy {
     static func automaticTitle(
         currentTitle: String,
         conversationID: String? = nil,
+        botName: String? = nil,
         messages: @autoclosure () -> [MacChatMessage],
         latestSource: String
     ) -> String? {
         let candidate = normalizedTitle(latestSource)
         guard !candidate.isEmpty else { return nil }
-        let isPlaceholder = conversationID.map {
+        let isBotDefault = botName.map {
+            let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && currentTitle.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(trimmed) == .orderedSame
+        } ?? false
+        let isPlaceholder = isBotDefault || (conversationID.map {
             isRuntimePlaceholder(currentTitle, conversationID: $0)
-        } ?? isDefault(currentTitle)
+        } ?? isDefault(currentTitle))
         if isPlaceholder {
             return candidate
         }

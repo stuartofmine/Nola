@@ -38,16 +38,18 @@ pub(super) struct TurnSlotGuard {
     runtime: Arc<ConversationRuntime>,
     conv_id: String,
     cancel: Arc<AtomicBool>,
+    permit: Option<crate::continuity::TurnPermit>,
 }
 
 impl TurnSlotGuard {
     pub(super) fn new(runtime: Arc<ConversationRuntime>, conv_id: String, cancel: Arc<AtomicBool>) -> Self {
-        Self { runtime, conv_id, cancel }
+        Self { runtime, conv_id, cancel, permit: None }
     }
 }
 
 impl Drop for TurnSlotGuard {
     fn drop(&mut self) {
+        self.permit.take();
         self.runtime.release_turn_slot(&self.conv_id, &self.cancel);
     }
 }
@@ -56,17 +58,28 @@ fn respond_sse_stream(
     req: Request,
     rx: mpsc::Receiver<Vec<u8>>,
     cancel: Arc<AtomicBool>,
-    paired_mobile: bool,
+    resumable: bool,
+    run_id: Option<String>,
 ) {
-    let headers = vec![
+    let mut headers = vec![
         Header::from_bytes(&b"Content-Type"[..], &b"text/event-stream; charset=utf-8"[..]).unwrap(),
         Header::from_bytes(&b"Cache-Control"[..], &b"no-cache"[..]).unwrap(),
         Header::from_bytes(&b"X-Accel-Buffering"[..], &b"no"[..]).unwrap(),
     ];
+    // Acknowledge ownership only for accepted turns. Older clients still
+    // cancel on disconnect; clients can probe this header before detaching.
+    if resumable {
+        headers.push(Header::from_bytes(&b"X-Nola-Resumable"[..], &b"1"[..]).unwrap());
+    }
+    // Only expose a locally generated ID. A signed paired submission already
+    // carries its identity inside the protected journal receipt.
+    if let Some(header) = run_id.and_then(|id| Header::from_bytes(&b"X-Nola-Run-Id"[..], id.as_bytes()).ok()) {
+        headers.push(header);
+    }
     let resp = Response::new(
         StatusCode(200),
         headers,
-        ChannelReader::for_chat(rx, cancel, paired_mobile),
+        ChannelReader::for_chat(rx, cancel, resumable),
         None,
         None,
     );
@@ -90,6 +103,32 @@ fn attach_turn_metadata(
         payload["reply_attribution"] = json!(attribution);
     }
     if !image_attachments.is_empty() { payload["attachments"] = json!(image_attachments); }
+}
+
+/// A terminal success tells both the observer and the composer it is safe to
+/// reload history and send the next item. Do not publish it for a failed write.
+fn commit_assistant_turn(
+    store: &Store, id: &str, payload: Value, paired: Option<PairedTurnJournal>,
+    status: &str, text: &str, reasoning: &str, sender: &mpsc::Sender<Vec<u8>>, crypto: Option<&str>,
+) -> bool {
+    let commit = store.append_event(id, "chat_assistant", payload, 50_000);
+    let seal_status = if commit.is_err() { "failed" } else { status };
+    let mut sealed = true;
+    for frame in PairedTurnJournal::finish_and_frames(paired, store, seal_status, text, reasoning) {
+        if frame["type"] == "error" { sealed = false; }
+        send_sse(sender, &frame, crypto);
+    }
+    if let Err(error) = commit {
+        if sealed {
+            let detail = nola_types::CanonicalError::from(&error);
+            send_sse(sender, &json!({
+                "type": "error", "session_id": id, "code": "storage_error",
+                "message": detail.user_message, "error_detail": detail
+            }), crypto);
+        }
+        return false;
+    }
+    sealed
 }
 
 fn session_accepts_turn_result(
@@ -147,7 +186,7 @@ fn sanitize_staged_attachment_name(raw: &str, idx: usize) -> String {
 /// Strips client-supplied `path` fields and stages non-native binary `dataBase64`
 /// attachments whose text extraction yields `None` into `.nola-staged-attachments`.
 fn stage_binary_attachments_for_turn(
-    workspace_root: &Path, attachments: &[Value],
+    workspace_root: &Path, attachments: &[Value], stage_media_for_external: bool,
 ) -> (Vec<Value>, Vec<Value>) {
     let mut prepared = Vec::with_capacity(attachments.len());
     let mut persisted = Vec::with_capacity(attachments.len());
@@ -158,14 +197,25 @@ fn stage_binary_attachments_for_turn(
         if let Some(obj) = sanitized_att.as_object_mut() { obj.remove("path"); }
         let fallback = format!("attachment_{idx}");
         let name = sanitized_att.str_non_empty(&["name", "filename"]).unwrap_or(&fallback).to_owned();
-        let has_data_url = sanitized_att.str_non_empty(&["data_url", "dataUrl"]).is_some();
+        let data_url_raw = sanitized_att.str_non_empty(&["data_url", "dataUrl"]);
+        let has_data_url = data_url_raw.is_some();
         let has_text = sanitized_att.str_any(&["extracted_text", "extractedText", "text"])
             .is_some_and(|s| !s.trim().is_empty());
+        let b64_from_data_url = if stage_media_for_external {
+            data_url_raw.and_then(|du| du.split_once("base64,").map(|(_, b)| b))
+        } else {
+            None
+        };
         let b64_raw = sanitized_att.str_non_empty(&[
             "data_base64", "base64_data", "base64Data", "dataBase64", "bytes_base64", "base64", "data",
-        ]);
+        ]).or(b64_from_data_url);
 
-        let staged_entry = (!has_data_url && !has_text).then_some(b64_raw).flatten().and_then(|b64| {
+        let should_stage = if stage_media_for_external {
+            !has_text && b64_raw.is_some()
+        } else {
+            !has_data_url && !has_text && b64_raw.is_some()
+        };
+        let staged_entry = should_stage.then_some(b64_raw).flatten().and_then(|b64| {
             let encoded: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
             let bytes = (!encoded.is_empty()).then(|| BASE64_STANDARD.decode(&encoded).ok()).flatten()?;
             if bytes.is_empty() || bytes.len() > MAX_STAGED_ATTACHMENT_BYTES { return None; }
@@ -174,7 +224,7 @@ fn stage_binary_attachments_for_turn(
             let mime_lower = resolved_mime.to_ascii_lowercase();
             let native_media = mime_lower == "application/pdf"
                 || ["image/", "audio/", "video/"].iter().any(|p| mime_lower.starts_with(p));
-            if native_media || nola_tools::extract_document_text_from_bytes(&name, &mime_lower, &bytes).is_some() {
+            if !stage_media_for_external && (native_media || nola_tools::extract_document_text_from_bytes(&name, &mime_lower, &bytes).is_some()) {
                 return None;
             }
             let dir = match &stage_dir {
@@ -193,9 +243,14 @@ fn stage_binary_attachments_for_turn(
             Some(json!({"name": name, "mimeType": resolved_mime, "path": dest.to_string_lossy()}))
         });
 
-        let entry = staged_entry.unwrap_or(sanitized_att);
-        prepared.push(entry.clone());
-        persisted.push(entry);
+        let prepared_entry = staged_entry.clone().unwrap_or_else(|| sanitized_att.clone());
+        let persisted_entry = if stage_media_for_external && has_data_url {
+            sanitized_att
+        } else {
+            staged_entry.unwrap_or(sanitized_att)
+        };
+        prepared.push(prepared_entry);
+        persisted.push(persisted_entry);
     }
     (prepared, persisted)
 }
@@ -226,7 +281,16 @@ pub(super) fn handle_sse_chat_turn(
         }), crypto_tok.as_deref());
         return;
     }
-    let cancel_guard = TurnSlotGuard::new(Arc::clone(&runtime), conversation_id.clone(), Arc::clone(&cancel));
+    let mut cancel_guard = TurnSlotGuard::new(Arc::clone(&runtime), conversation_id.clone(), Arc::clone(&cancel));
+    // Ownership can change while waiting for cancellation of a preceding turn.
+    match crate::continuity::TurnPermit::reserve(&store, &conversation_id) {
+        Ok(permit) => cancel_guard.permit = Some(permit),
+        Err((code, _)) => {
+            drop(cancel_guard);
+            let _ = respond_api_json(req, super::code_http_status(code), &json!({"error":code}), crypto_tok.as_deref());
+            return;
+        }
+    }
     if body.get("expected_run_id").is_some() && body.get("submission_id").is_none() {
         drop(cancel_guard);
         let _ = respond_api_json(req, 409, &json!({
@@ -240,18 +304,10 @@ pub(super) fn handle_sse_chat_turn(
         return;
     }
 
-    let mut raw_prompt = body.str_or(&["content", "prompt"], "").to_string();
-    if raw_prompt.trim().is_empty() {
-        if let Some(last_user) = body.arr_any(&["messages"])
-            .and_then(|msgs| msgs.iter().rev().find(|m| m.str_any(&["role"]) == Some("user")))
-        {
-            if let Some(s) = last_user.str_any(&["content"]) {
-                raw_prompt = s.to_string();
-            } else if let Some(parts) = last_user.arr_any(&["content"]) {
-                raw_prompt = parts.iter().filter_map(|p| p.str_any(&["text", "content"])).collect::<Vec<_>>().join("\n");
-            }
-        }
-    }
+    // This affects only the lifetime of the SSE reader. It grants no mobile
+    // privileges and never changes the toolset or explicit stop semantics.
+    let resumable = paired_mobile || body["keep_running_on_disconnect"] == true;
+    let mut raw_prompt = crate::turn_context::chat_request_text(&body);
     if let Some(id) = body["queued_user_command_id"].as_str() {
         let text = body["client_id"].as_str()
             .filter(|c| !c.is_empty() && body["submission_id"] == id && body["request_digest"].is_string())
@@ -276,6 +332,23 @@ pub(super) fn handle_sse_chat_turn(
             }
         }
     }
+    // Validate in the runtime that owns this turn. Never stage data or
+    // publish even a provisional receipt for a stale or redirected queue item.
+    let queued = if let Some(id) = body.get("queued_message_id").filter(|v| !v.is_null()) {
+        let valid = body.get("replacement").is_none() && body["queued_user_command_id"].is_null()
+            && body["ui_action"].is_null() && body["uiAction"].is_null() && attachments.is_empty();
+        let queue = crate::runtime_state::queue::Queue::new(&store, &runtime, &conversation_id);
+        match id.as_str().filter(|_| valid).ok_or("queued_message_stale")
+            .and_then(|id| queue.reserve(id, &raw_prompt, &cancel))
+        {
+            Ok(reservation) => Some(reservation),
+            Err(code) => {
+                let _ = respond_api_json(req, super::code_http_status(code),
+                    &json!({"error":code,"code":code}), crypto_tok.as_deref());
+                return;
+            }
+        }
+    } else { None };
     let mut prompt = raw_prompt.clone();
     let mut selected_expert_ids: Vec<String> = body.arr_any(&["selected_experts", "selectedExperts"])
         .into_iter().flatten()
@@ -312,38 +385,40 @@ pub(super) fn handle_sse_chat_turn(
     if let Some(obj) = settings.as_object_mut() {
         obj.entry("permission_profile").or_insert_with(|| json!(crate::web_api::global_default_permission_profile(&store).as_str()));
     }
-    let explicit_body_profile = match body.get("permissionProfile").or_else(|| body.get("permission_profile"))
-        .map(|v| PermissionProfile::parse_strict(v.as_str().unwrap_or("")))
-        .transpose()
-    {
+    let explicit_body_profile = match crate::runtime_state::request_permission_profile(&body) {
         Ok(v) => v,
         Err(error) => {
             let _ = respond_api_json(req, 400, &json!({"error": "invalid_permission_profile", "message": error}), crypto_tok.as_deref());
             return;
         }
     };
-    let initial_profile = explicit_body_profile.unwrap_or_else(|| {
-        settings.get("permission_profile").and_then(Value::as_str)
-            .and_then(|s| PermissionProfile::parse_strict(s).ok())
-            .unwrap_or(PermissionProfile::WorkspaceAuto)
-    });
-    let seed_res = match explicit_body_profile {
-        Some(explicit) => crate::runtime_state::override_permission_profile_for_turn(&store, &conversation_id, explicit),
-        None => crate::runtime_state::permission_profile_for_turn(&store, &conversation_id, initial_profile),
-    };
-    if let Err(error) = seed_res {
-        let _ = respond_api_json(req, 500, &json!({"error": "storage_error", "message": error.to_string()}), crypto_tok.as_deref());
-        return;
-    }
+    let initial_profile = settings.get("permission_profile").and_then(Value::as_str)
+        .and_then(|s| PermissionProfile::parse_strict(s).ok());
     let explicit_auto_recall = body.bool_any(&["memory_enabled", "memoryEnabled", "auto_recall_memory"]);
-    let turn_policy = crate::turn_context::resolve_turn_policy(&store, &cfg, Some(&conversation_id), explicit_auto_recall, explicit_body_profile);
+    let turn_policy = match crate::turn_context::resolve_session_turn_policy(
+        &store, &cfg, &conversation_id, explicit_auto_recall, initial_profile, explicit_body_profile,
+    ) {
+        Ok(policy) => policy,
+        Err(error) => {
+            let _ = respond_api_json(req, 500, &json!({"error": "storage_error", "message": error.to_string()}), crypto_tok.as_deref());
+            return;
+        }
+    };
     let profile = turn_policy.effective_permission_profile;
 
     let turn_execution_backend = body.str_non_empty(&["execution_backend", "executionBackend", "backend_id", "backendId"])
         .or_else(|| conv_meta.str_non_empty(&["execution_backend", "executionBackend"])).map(ToString::to_string);
-    let turn_execution_model = body.str_non_empty(&["execution_model", "executionModel"]).map(ToString::to_string);
-    let turn_external_session_id = body.str_non_empty(&["external_session_id", "externalSessionId"]).map(ToString::to_string);
     let is_external_turn = crate::execution_backends::is_external_backend(turn_execution_backend.as_deref());
+    let turn_execution_model = body.str_non_empty(&["execution_model", "executionModel"])
+        .or_else(|| {
+            if is_external_turn {
+                conv_meta.str_non_empty(&["execution_model", "executionModel", "selectedModelId", "model_override"])
+            } else {
+                None
+            }
+        })
+        .map(ToString::to_string);
+    let turn_external_session_id = body.str_non_empty(&["external_session_id", "externalSessionId"]).map(ToString::to_string);
     if is_external_turn {
         if let Err(err) = crate::turn_context::ensure_external_agent_allowed(&turn_policy) {
             drop(cancel_guard);
@@ -399,7 +474,7 @@ pub(super) fn handle_sse_chat_turn(
     }
     let turn_reasoning_effort = route.reasoning_effort.clone();
 
-    let (prepared_attachments, persisted_attachments) = stage_binary_attachments_for_turn(&effective_workspace_root, &attachments);
+    let (prepared_attachments, persisted_attachments) = stage_binary_attachments_for_turn(&effective_workspace_root, &attachments, is_external_turn);
     let turn_attachments = TurnAttachments::prepare(Vec::new(), &prepared_attachments, route.capabilities.native_pdf_input, true);
     let fallback_routes = (!using_plan && !is_external_turn).then(|| crate::config::fallback_resolver(&cfg)).flatten();
 
@@ -426,13 +501,25 @@ pub(super) fn handle_sse_chat_turn(
         Err(error) => { let _ = respond_api_json(req, 409, &json!({"error": error}), crypto_tok.as_deref()); return; }
     };
 
-    let user_event = json!({"content": &raw_prompt, "attachments": &persisted_attachments, "expertMentions": &requested_experts});
+    let runtime_run_id = paired_turn.as_ref()
+        .and_then(|t| t.receipt.pointer("/identity/submission_id").and_then(Value::as_str).map(ToString::to_string))
+        .unwrap_or_else(new_id);
+
+    let public_run_id = paired_turn.is_none().then(|| runtime_run_id.clone());
+    let user_event = json!({"run_id": &runtime_run_id, "content": &raw_prompt, "attachments": &persisted_attachments, "expertMentions": &requested_experts});
     let admitted = if let Some(replacement) = body.get("replacement") {
         let (Some(from), Some(latest)) = (replacement["fromSeq"].as_i64(), replacement["latestUserSeq"].as_i64()) else {
             let _ = respond_api_json(req, 400, &json!({"error": "invalid_edit_boundary"}), crypto_tok.as_deref());
             return;
         };
         store.replace_user_turn(&conversation_id, from, latest, user_event)
+    } else if let Some(reservation) = queued {
+        if let Err(code) = reservation.append(user_event, 50_000) {
+            let _ = respond_api_json(req, super::code_http_status(code),
+                &json!({"error":code,"code":code}), crypto_tok.as_deref());
+            return;
+        }
+        Ok(true)
     } else {
         store.append_event(&conversation_id, "chat_user", user_event, 50_000).map(|_| true)
     };
@@ -490,7 +577,7 @@ pub(super) fn handle_sse_chat_turn(
         let requested_room_id = body.str_non_empty(&["roomId", "room_id"]).map(ToString::to_string);
         std::thread::spawn(move || {
             let turn_guard = cancel_guard;
-            runtime.begin_turn(&conversation_id, new_id(), route.model.clone(), Arc::clone(&cancel));
+            runtime.begin_turn(&conversation_id, runtime_run_id.clone(), route.model.clone(), Arc::clone(&cancel));
             let room_attr = nola_types::ReplyAttribution::resolve(
                 None, None, turn_execution_backend.as_deref(),
                 (!route.model.is_empty()).then_some(route.model.as_str()),
@@ -525,8 +612,9 @@ pub(super) fn handle_sse_chat_turn(
                         }
                     }
                     let final_content = sections.join("\n\n");
-                    let was_cancelled = cancel.load(Ordering::Acquire);
-                    let _ = runtime.finish_turn_ok(&conversation_id, &final_content, nola_types::TokenUsage::default(), was_cancelled);
+                    let Some(artifact) = runtime.finish_turn_ok(&conversation_id, &final_content,
+                        nola_types::TokenUsage::default(), cancel.load(Ordering::Acquire)) else { return };
+                    let was_cancelled = artifact.cancelled;
                     let status = if was_cancelled {
                         "cancelled"
                     } else if final_content.is_empty() || replies.iter().any(|r| r["status"] != "completed") {
@@ -535,16 +623,19 @@ pub(super) fn handle_sse_chat_turn(
                         "completed"
                     };
                     if session_accepts_turn_result(&store, &conversation_id, &tx_room, crypto_tok.as_deref()) {
-                        let _ = store.append_event(&conversation_id, "chat_assistant", json!({
-                            "content": final_content, "reasoning": "", "toolCalls": [], "uiSurfaces": [],
+                        let payload = json!({
+                            "run_id": runtime_run_id, "content": final_content, "reasoning": "", "toolCalls": [], "uiSurfaces": [],
                             "status": status, "roomId": room_id, "expertReplies": replies
-                        }), 50_000);
-                        PairedTurnJournal::finish(paired_turn, &store, status, &final_content, "");
-                        send_sse(&tx_room, &json!({
-                            "type": "turn_completed", "session_id": conversation_id, "room_id": room_id,
-                            "final_text": final_content, "expert_replies": replies, "status": status,
-                            "cancelled": was_cancelled, "stop_reason": (status == "incomplete").then_some("incomplete")
-                        }), crypto_tok.as_deref());
+                        });
+                        if commit_assistant_turn(&store, &conversation_id, payload, paired_turn,
+                            status, &final_content, "", &tx_room, crypto_tok.as_deref())
+                        {
+                            send_sse(&tx_room, &json!({
+                                "type": "turn_completed", "session_id": conversation_id, "room_id": room_id,
+                                "final_text": final_content, "expert_replies": replies, "status": status,
+                                "cancelled": was_cancelled, "stop_reason": (status == "incomplete").then_some("incomplete")
+                            }), crypto_tok.as_deref());
+                        }
                     }
                 }
                 Err(e) => {
@@ -561,7 +652,7 @@ pub(super) fn handle_sse_chat_turn(
             drop(turn_guard);
             let _ = tx_room.send(b"data: [DONE]\n\n".to_vec());
         });
-        respond_sse_stream(req, rx_room, cancel_for_reader, paired_mobile);
+        respond_sse_stream(req, rx_room, cancel_for_reader, resumable, public_run_id);
         return;
     }
 
@@ -569,10 +660,6 @@ pub(super) fn handle_sse_chat_turn(
     if let Some(turn) = &paired_turn {
         send_sse(&tx, &json!({"type": "submission_receipt", "receipt": turn.receipt}), crypto_tok.as_deref());
     }
-    let runtime_run_id = paired_turn.as_ref()
-        .and_then(|t| t.receipt.pointer("/identity/submission_id").and_then(Value::as_str).map(ToString::to_string))
-        .unwrap_or_else(new_id);
-
     let (tx_ap_req, crypto_ap_req) = (tx.clone(), crypto_tok.clone());
     let (tx_ap_res, crypto_ap_res, cancel_ap_res) = (tx.clone(), crypto_tok.clone(), Arc::clone(&cancel));
     let approval_cb: ApprovalCallback = crate::turn_context::build_hub_approval_callback(
@@ -670,7 +757,7 @@ pub(super) fn handle_sse_chat_turn(
                 let msg = e.user_friendly_message();
                 let _ = runtime.finish_turn_error_canonical(&conv_id_c, ce.clone());
                 let _ = store.append_event(&conv_id_c, "turn_failed", json!({
-                    "type": "turn_failed", "session_id": conv_id_c, "code": ce.code,
+                    "type": "turn_failed", "session_id": conv_id_c, "run_id": runtime_run_id, "code": ce.code,
                     "message": msg, "error": msg, "raw_error": e.to_string(),
                     "error_detail": ce, "partial_text_len": 0
                 }), 50_000);
@@ -688,6 +775,9 @@ pub(super) fn handle_sse_chat_turn(
         let mut registry = suite.tool_registry();
         let active_toolsets = crate::runtime_state::load_conversation_control_state(&store, &conv_id_c).active_toolset_ids;
         crate::orchestrator::tools::register_orchestration_tools(&mut registry, store.clone());
+        if !paired_mobile {
+            crate::macos_productivity::register_macos_productivity_tools(&mut registry);
+        }
         let discovered_mcp_tools = crate::tool_catalog::register_mcp(&suite, &mut registry, &mcp_manager, Some(&cancel), &conversation_id, false);
         let ui_authority_id = crate::web_api::ensure_source_store_epoch(&store);
         for (spec, capability) in hybrid_device_tools {
@@ -810,7 +900,6 @@ pub(super) fn handle_sse_chat_turn(
             }
         };
 
-        let mut deferred_turn_completed: Option<AgentEvent> = None;
         let on_sse_event = |mut ev: AgentEvent| {
             match &ev {
                 AgentEvent::StreamReset => {
@@ -853,7 +942,6 @@ pub(super) fn handle_sse_chat_turn(
                 // Defer emitting `turn_completed` until after `chat_assistant` and terminal
                 // journal frames are durably committed to SQLite so clients that immediately
                 // refetch canonical history on `turn_completed` never race and wipe the reply.
-                deferred_turn_completed = Some(ev);
                 return;
             }
             if let Some(bytes) = encode_sse_serializable(&ev, crypto_ref) {
@@ -895,48 +983,91 @@ pub(super) fn handle_sse_chat_turn(
         };
         let _commit_guard = crate::runtime_state::conversation_commit_guard();
 
-        match run_res {
+        let compiled_ui = ui_compiler.surface_count() > 0;
+        let artifact = match &run_res {
             Ok(res) => {
-                let clean_final_text = if ui_compiler.surface_count() > 0 || !visible_text_acc.is_empty() {
-                    visible_text_acc
+                let clean = if compiled_ui || !visible_text_acc.is_empty() {
+                    visible_text_acc.as_str()
                 } else {
-                    res.final_text
+                    res.final_text.as_str()
                 };
-                let artifact = runtime.finish_turn_ok(&conv_id_c, &clean_final_text, res.usage.clone(), res.cancelled);
-                let final_content = if ui_compiler.surface_count() > 0 {
-                    clean_final_text
-                } else {
-                    artifact.as_ref().map(|a| a.text.clone()).filter(|t| !t.trim().is_empty()).unwrap_or(clean_final_text)
-                };
-                let reasoning = artifact.as_ref().map(|a| a.reasoning.clone()).unwrap_or_default();
-                let tool_calls = artifact.as_ref().map(|a| format_tools(&a.tool_calls)).unwrap_or_default();
-                let ui_surfaces = artifact.as_ref().map(|a| a.ui_surfaces.clone()).unwrap_or_default();
-                let status = if res.cancelled {
-                    "cancelled"
-                } else if res.stop_reason.is_some() || (final_content.is_empty() && ui_surfaces.is_empty()) {
-                    "incomplete"
-                } else {
-                    "completed"
-                };
+                runtime.finish_turn_ok(&conv_id_c, clean, res.usage.clone(), res.cancelled)
+            }
+            Err(err) => runtime.finish_turn_error_canonical(&conv_id_c, nola_types::CanonicalError::from(err)),
+        };
+        let Some(artifact) = artifact else {
+            // The conversation was deleted while the provider was unwinding.
+            drop(turn_guard);
+            let _ = tx.send(b"data: [DONE]\n\n".to_vec());
+            return;
+        };
+        let cancelled = artifact.cancelled;
+        let reasoning = artifact.reasoning;
+        let tool_calls = format_tools(&artifact.tool_calls);
+        let ui_surfaces = artifact.ui_surfaces;
+        match run_res {
+            Err(e) if !cancelled => {
+                let ce = nola_types::CanonicalError::from(&e);
+                let friendly_msg = e.user_friendly_message();
+                let partial_text = artifact.text;
                 if session_accepts_turn_result(&store, &conv_id_c, &tx, crypto_ref) {
-                    let terminal_frames = PairedTurnJournal::finish_and_frames(paired_turn, &store, status, &final_content, &reasoning);
+                    let terminal_frames = PairedTurnJournal::finish_and_frames(paired_turn, &store, "failed", &partial_text, &reasoning);
+                    if !partial_text.trim().is_empty() || !reasoning.trim().is_empty()
+                        || !tool_calls.is_empty() || !ui_surfaces.is_empty() || !turn_image_attachments.is_empty()
+                    {
+                        let mut err_payload = json!({
+                            "run_id": runtime_run_id, "content": partial_text, "reasoning": reasoning, "toolCalls": tool_calls,
+                            "uiSurfaces": ui_surfaces, "partial": true, "status": "failed", "error": friendly_msg
+                        });
+                        attach_turn_metadata(&mut err_payload, effective_attribution_model, turn_execution_backend.as_deref(), &turn_reply_attribution, &turn_image_attachments);
+                        let _ = store.append_event(&conv_id_c, "chat_assistant", err_payload, 50_000);
+                    }
+                    let _ = store.append_event(&conv_id_c, "turn_failed", json!({
+                        "type": "turn_failed", "session_id": conv_id_c, "run_id": runtime_run_id, "code": ce.code,
+                        "message": friendly_msg, "error": friendly_msg, "raw_error": e.to_string(),
+                        "error_detail": ce, "partial_text_len": partial_text.len()
+                    }), 50_000);
+                    for j_frame in terminal_frames { send_sse(&tx, &j_frame, crypto_ref); }
+                    send_sse(&tx, &json!({
+                        "type": "error", "session_id": conv_id_c, "code": ce.code,
+                        "message": friendly_msg, "error": friendly_msg, "error_detail": ce
+                    }), crypto_ref);
+                }
+            }
+            outcome => {
+                // A provider can report an error on interruption. Project the
+                // same cancellation and partial output as a cooperative stop.
+                let (steps, stop_reason) = outcome.map(|res| (res.steps, res.stop_reason)).unwrap_or_default();
+                let final_content = if compiled_ui { visible_text_acc } else { artifact.text };
+                let status = nola_engine::runtime::turn_completion_status(
+                    cancelled, stop_reason.as_deref(), &final_content,
+                    !ui_surfaces.is_empty() || !turn_image_attachments.is_empty(),
+                );
+                if session_accepts_turn_result(&store, &conv_id_c, &tx, crypto_ref) {
                     let mut ok_payload = json!({
-                        "content": final_content, "reasoning": reasoning, "toolCalls": tool_calls,
-                        "status": status, "stop_reason": res.stop_reason, "cancelled": res.cancelled,
-                        "uiSurfaces": ui_surfaces, "usage": res.usage
+                        "run_id": runtime_run_id, "content": final_content, "reasoning": reasoning, "toolCalls": tool_calls,
+                        "status": status, "stop_reason": stop_reason, "cancelled": cancelled,
+                        "uiSurfaces": ui_surfaces, "usage": artifact.usage
                     });
                     attach_turn_metadata(&mut ok_payload, effective_attribution_model, turn_execution_backend.as_deref(), &turn_reply_attribution, &turn_image_attachments);
-                    let _ = store.append_event(&conv_id_c, "chat_assistant", ok_payload, 50_000);
-                    for j_frame in terminal_frames { send_sse(&tx, &j_frame, crypto_ref); }
-                    let completed_ev = deferred_turn_completed.take().unwrap_or(AgentEvent::TurnCompleted {
+                    if !commit_assistant_turn(&store, &conv_id_c, ok_payload, paired_turn,
+                        status, &final_content, &reasoning, &tx, crypto_ref)
+                    {
+                        drop(turn_guard);
+                        let _ = tx.send(b"data: [DONE]\n\n".to_vec());
+                        return;
+                    }
+                    // Echo the committed projection. A raw engine event precedes
+                    // UI compilation and cannot know the final visible outcome.
+                    let completed_ev = AgentEvent::TurnCompleted {
                         session_id: conv_id_c.clone(),
-                        steps: res.steps,
-                        usage: res.usage.clone(),
+                        steps,
+                        usage: artifact.usage.clone(),
                         final_text: final_content.clone(),
-                        stop_reason: res.stop_reason.clone(),
-                        cancelled: res.cancelled,
+                        stop_reason,
+                        cancelled,
                         status: Some(status.to_string()),
-                    });
+                    };
                     if !turn_image_attachments.is_empty() {
                         #[derive(serde::Serialize)]
                         struct TurnCompletedWithAttachments<'a> {
@@ -955,44 +1086,12 @@ pub(super) fn handle_sse_chat_turn(
                     }
                 }
             }
-            Err(e) => {
-                let ce = nola_types::CanonicalError::from(&e);
-                let friendly_msg = e.user_friendly_message();
-                let artifact = runtime.finish_turn_error_canonical(&conv_id_c, ce.clone());
-                let partial_text = artifact.as_ref().map(|a| a.text.clone()).unwrap_or_default();
-                let partial_reasoning = artifact.as_ref().map(|a| a.reasoning.clone()).unwrap_or_default();
-                let partial_tools = artifact.as_ref().map(|a| format_tools(&a.tool_calls)).unwrap_or_default();
-                let partial_surfaces = artifact.as_ref().map(|a| a.ui_surfaces.clone()).unwrap_or_default();
-                if session_accepts_turn_result(&store, &conv_id_c, &tx, crypto_ref) {
-                    let terminal_frames = PairedTurnJournal::finish_and_frames(paired_turn, &store, "failed", &partial_text, &partial_reasoning);
-                    if !partial_text.trim().is_empty() || !partial_reasoning.trim().is_empty()
-                        || !partial_tools.is_empty() || !turn_image_attachments.is_empty()
-                    {
-                        let mut err_payload = json!({
-                            "content": partial_text, "reasoning": partial_reasoning, "toolCalls": partial_tools,
-                            "uiSurfaces": partial_surfaces, "partial": true, "status": "failed", "error": friendly_msg
-                        });
-                        attach_turn_metadata(&mut err_payload, effective_attribution_model, turn_execution_backend.as_deref(), &turn_reply_attribution, &turn_image_attachments);
-                        let _ = store.append_event(&conv_id_c, "chat_assistant", err_payload, 50_000);
-                    }
-                    let _ = store.append_event(&conv_id_c, "turn_failed", json!({
-                        "type": "turn_failed", "session_id": conv_id_c, "code": ce.code,
-                        "message": friendly_msg, "error": friendly_msg, "raw_error": e.to_string(),
-                        "error_detail": ce, "partial_text_len": partial_text.len()
-                    }), 50_000);
-                    for j_frame in terminal_frames { send_sse(&tx, &j_frame, crypto_ref); }
-                    send_sse(&tx, &json!({
-                        "type": "error", "session_id": conv_id_c, "code": ce.code,
-                        "message": friendly_msg, "error": friendly_msg, "error_detail": ce
-                    }), crypto_ref);
-                }
-            }
         }
         drop(turn_guard);
         let _ = tx.send(b"data: [DONE]\n\n".to_vec());
     });
 
-    respond_sse_stream(req, rx, cancel_for_reader, paired_mobile);
+    respond_sse_stream(req, rx, cancel_for_reader, resumable, public_run_id);
 }
 
 fn image_mime_for_path(path: &Path) -> Option<&'static str> {

@@ -185,7 +185,7 @@ private struct MacWebSourceRow: View {
                 Text("\(source.format.title) · \(source.scheduleDescription)").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            Toggle("", isOn: Binding(get: { source.isEnabled }, set: setEnabled))
+            Toggle(String(), isOn: Binding(get: { source.isEnabled }, set: setEnabled))
                 .toggleStyle(.macSwitchControl)
                 .accessibilityLabel(String(format: macWebSourcesText("mac.web_sources.enable_format", "Enable %@"), source.name))
         }.padding(.vertical, 3)

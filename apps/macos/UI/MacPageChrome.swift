@@ -535,7 +535,9 @@ private struct MacInlineIconButtonBody<Label: View>: View {
         label.frame(width: size, height: size).contentShape(shape)
             .foregroundStyle(isEnabled && (isHovered || isPressed) ? Color.primary : Color.secondary)
             .background(!isEnabled ? Color.clear : isPressed ? MacDesignColor.pressed : isHovered ? MacDesignColor.hover : Color.clear, in: shape)
-            .onHover { isHovered = isEnabled && $0 }.onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
+            // Queue reservation and acceptance can change isEnabled in one
+            // frame. Only pointer events should mutate the hover state.
+            .onHover { isHovered = $0 }
             .opacity(isEnabled ? 1 : 0.45)
             .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
             .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
@@ -953,19 +955,24 @@ private struct MacPlainDisclosureButtonBody<Label: View>: View {
 }
 
 struct MacRowDisclosureStyle: DisclosureGroupStyle {
-    static let plainInset: CGFloat = 6; var toggleIdentifier = ""; var isPlain = false; var isTool = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    static let plainInset: CGFloat = 6
+    var toggleIdentifier = ""
+    var isPlain = false
+    var isTool = false
+    var showsHeader = true
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: isTool ? 0 : 6) {
-            disclosureButton(configuration: configuration).accessibilityIdentifier(toggleIdentifier)
-                .accessibilityValue(configuration.isExpanded ? Text("Expanded", tableName: "Chat") : Text("Collapsed", tableName: "Chat"))
+            if showsHeader {
+                disclosureButton(configuration: configuration).accessibilityIdentifier(toggleIdentifier)
+                    .accessibilityValue(configuration.isExpanded ? Text("Expanded", tableName: "Chat") : Text("Collapsed", tableName: "Chat"))
+            }
             if isTool { ReasoningReveal(expanded: configuration.isExpanded) { configuration.content } }
             else if configuration.isExpanded { configuration.content.macDisclosureTransition() }
         }
     }
     @ViewBuilder private func disclosureButton(configuration: Configuration) -> some View {
         let button = Button {
-            withAnimation(reduceMotion ? nil : (isTool ? ReasoningMotion.reveal : MacDesignTokens.Motion.disclosureAnimation)) { configuration.isExpanded.toggle() }
+            withAnimation(isTool ? ReasoningMotion.reveal : MacDesignTokens.Motion.disclosureAnimation) { configuration.isExpanded.toggle() }
         } label: {
             HStack(spacing: 8) {
                 configuration.label; Spacer(minLength: 8)

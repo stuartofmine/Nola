@@ -296,13 +296,48 @@ final class MacJournalPresentationOwner {
     }
 }
 
+/// Only the live assistant row receives the selected conversation's ordered
+/// interaction. Archived tool rows never inherit a later turn's approval.
+nonisolated enum MacActivityWait: Equatable, Sendable {
+    case permission(String?), input
+
+    var state: String {
+        switch self {
+        case .permission: "waiting_for_permission"
+        case .input: "waiting_for_input"
+        }
+    }
+
+    func matches(_ tool: MacAssistantJournalMetadata.Tool) -> Bool {
+        switch self {
+        case .permission(let callID): callID != nil && callID == tool.tool_call_id
+        case .input: tool.capability_id == "request_user_input"
+        }
+    }
+}
+
+private struct MacActivityWaitKey: EnvironmentKey {
+    static let defaultValue: MacActivityWait? = nil
+}
+
 private struct MacJournalPresentationOwnerKey: EnvironmentKey {
     static let defaultValue: MacJournalPresentationOwner? = nil
+}
+private struct MacJournalSingleToolKey: EnvironmentKey {
+    static let defaultValue = false
 }
 private struct MacJournalProcessPartIDsKey: EnvironmentKey {
     static let defaultValue: [String] = []
 }
 extension EnvironmentValues {
+    var macActivityWait: MacActivityWait? {
+        get { self[MacActivityWaitKey.self] }
+        set { self[MacActivityWaitKey.self] = newValue }
+    }
+    var journalSingleTool: Bool {
+        get { self[MacJournalSingleToolKey.self] }
+        set { self[MacJournalSingleToolKey.self] = newValue }
+    }
     var journalProcessPartIDs: [String] {
         get { self[MacJournalProcessPartIDsKey.self] }
         set { self[MacJournalProcessPartIDsKey.self] = newValue }
@@ -337,12 +372,14 @@ final class MacJournalBodyState {
     }
     private struct Snapshot {
         var text = ""
+        var commandDetails: AppleToolDisplayName.CommandDetails?
         var markdownProjection: MacJournalMarkdownProjection?
         var artifacts: [MacCorePartArtifact]?
         var loadState: MacJournalPreviewLoadState = .loading
     }
     private var snapshot = Snapshot()
     var text: String { snapshot.text }
+    var commandDetails: AppleToolDisplayName.CommandDetails? { snapshot.commandDetails }
     var markdownProjection: MacJournalMarkdownProjection? { snapshot.markdownProjection }
     var artifacts: [MacCorePartArtifact]? { snapshot.artifacts }
     var loadState: MacJournalPreviewLoadState { snapshot.loadState }
@@ -352,6 +389,12 @@ final class MacJournalBodyState {
     @ObservationIgnored private var loaded: Request?
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
+
+    func completeText(for content: MacAssistantJournalContentReference, in reference: MacJournalMessageReference) -> String? {
+        guard loadState.isComplete, let loaded, loaded.content == content,
+              loaded.reference.ownerKey == reference.ownerKey, error == nil else { return nil }
+        return text
+    }
 
     func request(_ request: Request, retry: Bool = false) {
         if let existing = desired ?? loaded, existing.reference.ownerKey != request.reference.ownerKey {
@@ -396,11 +439,12 @@ final class MacJournalBodyState {
                     #if DEBUG
                     let preparationStart = SuspendingClock.now
                     #endif
-                    let displayed = try next.presentation.display(prefix, complete: finished)
+                    var command: AppleToolDisplayName.CommandDetails?
+                    let displayed = try next.presentation.display(prefix, complete: finished) { command = $0 }
                     let artifacts = finished && next.content.field == "tool_artifacts"
                         ? try JSONDecoder().decode([MacCorePartArtifact].self, from: Data(displayed.utf8)) : nil
                     guard self.generation == ticket else { return }
-                    var snapshot = Snapshot(text: displayed, artifacts: artifacts, loadState: .loaded(complete: finished))
+                    var snapshot = Snapshot(text: displayed, commandDetails: command, artifacts: artifacts, loadState: .loaded(complete: finished))
                     if next.presentation == .markdown {
                         let seed = "\(next.partID):\(next.content.field)"
                         if next.isFinal, finished, let cached = MacJournalMarkdownProjection.cachedFinal(source: displayed, identitySeed: seed) {
@@ -614,60 +658,13 @@ nonisolated enum MacJournalFailurePresentation {
 
 nonisolated enum MacJournalPartFlow {
     static func segments(_ parts: [MacAssistantJournalPart]) -> [AppleMessagePartFlowSegment<MacAssistantJournalPart>] {
-        AppleMessagePartFlow.segments(parts, id: \.part_id) { part in
+        AppleMessagePartFlow.segments(parts, id: \.part_id, singleActivityRow: true) { part in
             switch part.metadata {
             case .reasoning: .reasoning
             case .tool: .tool
             default: .content
             }
         }
-    }
-    static func liveReasoning(_ parts: [MacAssistantJournalPart], delivery: MacChatMessage.DeliveryState?) -> [MacAssistantJournalPart] {
-        guard delivery == .running else { return [] }
-        return parts.filter { part in
-            if case .reasoning(let activity) = part.metadata { return activity.isRunning }
-            return false
-        }
-    }
-    static func hasLiveReasoning(_ parts: [MacAssistantJournalPart], delivery: MacChatMessage.DeliveryState?) -> Bool {
-        !liveReasoning(parts, delivery: delivery).isEmpty
-    }
-    static func processDelivery(run: MacChatMessage.DeliveryState?, isLatest: Bool) -> MacChatMessage.DeliveryState? {
-        guard run == .running else { return run }
-        return isLatest ? .running : nil
-    }
-    static func segmentHasActiveWork(_ parts: [MacAssistantJournalPart]) -> Bool {
-        parts.contains { part in
-            switch part.metadata {
-            case .reasoning(let value): return value.isRunning
-            case .tool(let value): return ["running", "pending", "waiting_for_permission", "waiting_for_input"].contains(value.state)
-            case .task(let value): return !["completed", "sealed", "cancelled", "failed"].contains(value.state)
-            default: return false
-            }
-        }
-    }
-    static func segmentHasTools(_ parts: [MacAssistantJournalPart]) -> Bool {
-        parts.contains { part in
-            if case .tool = part.metadata { return true }
-            return false
-        }
-    }
-    static func processDelivery(run: MacChatMessage.DeliveryState?,
-        segment: AppleMessagePartFlowSegment<MacAssistantJournalPart>,
-        in flow: [AppleMessagePartFlowSegment<MacAssistantJournalPart>]
-    ) -> MacChatMessage.DeliveryState? {
-        guard run == .running else { return run }
-        guard flow.last?.id == segment.id else { return nil }
-        guard segmentHasActiveWork(segment.parts) || segmentHasTools(segment.parts) else { return nil }
-        return .running
-    }
-    static func delivery(_ parts: [MacAssistantJournalPart]) -> MacChatMessage.DeliveryState? {
-        let states = parts.compactMap { part -> String? in
-            switch part.metadata { case .reasoning(let value): value.state; case .tool(let value): value.state; default: nil }
-        }
-        if states.contains(where: { !["completed", "sealed", "cancelled", "failed"].contains($0) }) { return .running }
-        // Step outcomes are not an outcome for reasoning or for the run.
-        return nil
     }
     static func rendersPublicTextPart(_ part: MacAssistantJournalPart, runDelivery: MacChatMessage.DeliveryState?
     ) -> Bool {
@@ -677,146 +674,150 @@ nonisolated enum MacJournalPartFlow {
     }
 }
 
-/// A presentation partition, never a rewritten transcript or inferred summary.
-/// Activity order is the committed journal order, including tool boundaries.
-nonisolated struct MacJournalProcessProjection {
-    let activities: [MacAssistantJournalPart]
-    let hasStreamingText: Bool
-    var toolCount: Int { activities.reduce(0) { total, part in
-        if case .tool = part.metadata { return total + 1 }; return total
-    } }
-    var hasReasoning: Bool {
-        activities.contains { part in
-            if case .reasoning = part.metadata { return true }
-            return false
-        }
+/// A disposable projection of one message, never a second execution state.
+/// The same row handles the journal, a canonical page and live host traces.
+nonisolated struct MacTurnActivitySummary {
+    private(set) var runningCount = 0
+    private(set) var failedCount = 0
+    private(set) var cancelledCount = 0
+    private(set) var completedStages: [MacExecutionStage] = []
+    private(set) var waiting: String?
+    private(set) var currentTitle: String?
+    private(set) var currentStage: MacExecutionStage?
+    private(set) var target: String?
+    private(set) var journalInput: JournalInput?
+
+    struct JournalInput: Hashable, Sendable {
+        let id: String
+        let capabilityID: String
+        let executionStage: String?
+        let content: MacAssistantJournalContentReference
     }
-    var attentionState: String? {
-        let states = activities.compactMap { part -> String? in
-            switch part.metadata {
-            case .error: return "failed"
-            case .tool(let value): return value.state
-            case .reasoning(let value), .step(let value): return value.state
-            case .task(let value): return value.state
-            case .modelAttempt(let value): return value.state
-            default: return nil
-            }
-        }
-        return ["waiting_for_permission", "waiting_for_input"]
-            .first { states.contains($0) }
-    }
-    var currentActivityTitle: String? {
-        guard let current = activities.last(where: { part in
-            switch part.metadata {
-            case .tool(let tool): return ["running", "pending"].contains(tool.state)
-            case .reasoning(let activity): return activity.isRunning
-            default: return false
-            }
-        }) else { return nil }
-        switch current.metadata {
-        case .tool(let tool) where ["running", "pending"].contains(tool.state):
-            if case .inline(let title) = tool.title, !title.isEmpty {
-                return AppleToolDisplayName.localized(tool.capability_id, title: title) ?? title
-            }
-            return MacToolPresentationPolicy.displayTitle(for: tool.capability_id)
-        case .reasoning(let activity) where activity.isRunning:
-            return String(localized: "Thinking")
-        default: return nil
-        }
-    }
-    private static func stage(for tool: MacAssistantJournalMetadata.Tool) -> MacExecutionStage {
-        let inlineTitle: String? = if case .inline(let raw) = tool.title { raw } else { nil }
-        return MacExecutionStage.from(capabilityID: tool.capability_id, title: inlineTitle)
-    }
-    var activeStageNarrative: String {
-        if let activeTool = activities.last(where: { part in
-            if case .tool(let tool) = part.metadata { return ["running", "pending"].contains(tool.state) }
-            return false
-        }), case .tool(let tool) = activeTool.metadata {
-            if case .inline(let rawTitle) = tool.title {
-                let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty,
-                   trimmed.caseInsensitiveCompare(tool.capability_id) != .orderedSame { return trimmed }
-            }
-            return Self.stage(for: tool).runningNarrative
-        }
-        let hasRunningReasoning = activities.contains { part in
-            if case .reasoning(let activity) = part.metadata { return activity.isRunning }
-            return false
-        }
-        if hasRunningReasoning { return String(localized: "Thinking") }
-        if hasStreamingText { return MacExecutionStage.draftingReplyNarrative }
-        return String(localized: "Thinking")
-    }
-    var activeTargetChip: String? {
-        let narrative = activeStageNarrative
-        func deduplicatedChip(_ chip: String?) -> String? {
-            guard let chip, !chip.isEmpty else { return nil }
-            // Avoid repeating the same filename/target if the concrete heading already includes it.
-            if narrative.localizedCaseInsensitiveContains(chip) { return nil }
-            return chip
-        }
-        if let activeTool = activities.last(where: { part in
-            if case .tool(let tool) = part.metadata { return ["running", "pending"].contains(tool.state) }
-            return false
-        }), case .tool(let tool) = activeTool.metadata {
-            if case .inline(let resources) = tool.affected_resources,
-               let firstURI = resources.first?.uri {
-                return deduplicatedChip(MacExecutionStage.conciseTarget(from: firstURI))
-            }
-            if case .inline(let summary) = tool.summary {
-                let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    let clipped = trimmed.count > 44 ? String(trimmed.prefix(43)) + "…" : trimmed
-                    return deduplicatedChip(clipped)
-                }
-            }
-            return nil
-        }
-        return nil
-    }
-    var completedStageSummary: String? {
-        let stages: [MacExecutionStage] = activities.compactMap { part in
-            guard case .tool(let tool) = part.metadata else { return nil }
-            return Self.stage(for: tool)
-        }
-        return MacExecutionStage.completedSummary(stages: stages)
-    }
-    var elapsedText: String? {
-        var earliestMs: Int64?
-        var latestMs: Int64?
-        for part in activities {
-            guard case .tool(let tool) = part.metadata else { continue }
-            if let rawStart = tool.started_at_ms, let start = Int64(rawStart) {
-                earliestMs = earliestMs.map { min($0, start) } ?? start
-            }
-            if let rawEnd = tool.finished_at_ms, let end = Int64(rawEnd) {
-                latestMs = latestMs.map { max($0, end) } ?? end
-            }
-        }
-        guard let start = earliestMs, let end = latestMs, end > start else { return nil }
-        return MacExecutionStage.formattedDuration(seconds: Int((end - start) / 1_000))
-    }
-    var requiresAttention: Bool { attentionState != nil }
-    init(_ parts: [MacAssistantJournalPart], hasStreamingText: Bool = false) {
-        var activities: [MacAssistantJournalPart] = []
+    private(set) var earliest: Date?
+    private(set) var latest: Date?
+    private(set) var reasoningActive = false
+    private(set) var hasReasoning = false
+    private(set) var toolCount = 0
+    private var firstCapabilityID: String?
+    private var hasCompaction = false
+
+    init() {}
+
+    init(journal parts: [MacAssistantJournalPart]) {
         for part in parts {
             switch part.metadata {
-            case .reasoning, .step, .tool, .error, .skill, .modelAttempt, .task: activities.append(part)
+            case .reasoning(let activity): addReasoning(running: activity.isRunning)
+            case .tool(let tool):
+                var title: String?
+                if case .inline(let raw) = tool.title { title = raw }
+                var uri: String?
+                if case .inline(let resources) = tool.affected_resources { uri = resources.first?.uri }
+                addTool(tool.capability_id, title: title, state: tool.state, uri: uri, executionStage: tool.executionStage,
+                        start: tool.started_at_ms.flatMap(UInt64.init).map(Self.date),
+                        end: tool.finished_at_ms.flatMap(UInt64.init).map(Self.date))
+                if tool.state == "running", AppleToolDisplayName.isCommand(tool.capability_id, executionStage: tool.executionStage),
+                   let input = part.bodies.first(where: { $0.field == "tool_input" }),
+                   let size = Int(input.utf8_bytes), (1...16_384).contains(size) {
+                    journalInput = .init(id: part.part_id, capabilityID: tool.capability_id, executionStage: tool.executionStage, content: input)
+                }
             default: break
             }
         }
-        self.activities = activities
-        self.hasStreamingText = hasStreamingText
     }
-}
 
-nonisolated enum MacJournalProcessStatus {
-    static func primary(delivery: MacChatMessage.DeliveryState?, attention: String?) -> String? {
-        // Only an unresolved user action belongs on the process disclosure.
-        // Tool outcomes remain on their own rows; run failures render separately.
-        guard delivery == .running else { return nil }
-        return ["waiting_for_permission", "waiting_for_input"].contains(attention ?? "") ? attention : nil
+    init(canonical parts: [MacCanonicalConversationProjectionV1.Part]) {
+        for part in parts {
+            switch part {
+            case .reasoning(let value): addReasoning(running: value.state == .running)
+            case .tool(let value):
+                addTool(value.capabilityID, title: value.title, state: value.state.rawValue,
+                        uri: value.affectedResources.first?.uri, executionStage: value.executionStage,
+                        start: value.startedAtMs.map(Self.date), end: value.finishedAtMs.map(Self.date))
+                if value.state == .running && AppleToolDisplayName.isCommand(value.capabilityID, executionStage: value.executionStage) {
+                    target = AppleToolDisplayName.commandPreview(capabilityID: value.capabilityID, input: value.input,
+                                                                 executionStage: value.executionStage)
+                }
+            default: break
+            }
+        }
+    }
+
+    init(traces: [MacAssistantTrace]) {
+        for trace in traces {
+            if trace.kind == .thinking { addReasoning(running: !trace.state.isTerminal) }
+            if trace.kind == .tool {
+                addTool(trace.capabilityID, title: trace.title, state: trace.state.rawValue,
+                        uri: trace.affectedFiles?.first, start: trace.startedAt, end: trace.finishedAt)
+                if trace.state == .running && AppleToolDisplayName.isCommand(trace.capabilityID) {
+                    target = AppleToolDisplayName.commandPreview(capabilityID: trace.capabilityID, arguments: trace.arguments)
+                }
+            }
+        }
+    }
+
+    private static func date(_ ms: UInt64) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
+
+    private mutating func addReasoning(running: Bool) {
+        hasReasoning = true
+        reasoningActive = reasoningActive || running
+    }
+
+    private mutating func addTool(_ id: String, title: String?, state: String, uri: String?,
+                                  executionStage: String? = nil, start: Date?, end: Date?) {
+        // The v2 journal carries context maintenance as a tool-shaped notice.
+        // Preserve its detail without counting an extra user operation.
+        if id == "context.compacted", state == "completed" {
+            hasCompaction = true
+            return
+        }
+        if toolCount == 0 { firstCapabilityID = id }
+        toolCount += 1
+        // Replayed traces without a Core timestamp use .distantPast for
+        // stable equality. Never measure elapsed time from that sentinel.
+        if let start, start.timeIntervalSince1970 > 0 { earliest = min(earliest ?? start, start) }
+        if let end, end.timeIntervalSince1970 > 0 { latest = max(latest ?? end, end) }
+        switch state {
+        case "completed", "sealed":
+            completedStages.append(.from(capabilityID: id, executionStage: executionStage))
+        case "failed", "incomplete":
+            failedCount += 1
+        case "cancelled":
+            cancelledCount += 1
+        case "waiting_for_input", "waiting_for_permission":
+            if waiting == nil { waiting = state }
+        case "running", "pending", "waiting":
+            runningCount += 1
+            let stage = MacExecutionStage.from(capabilityID: id, executionStage: executionStage)
+            journalInput = nil
+            let command = AppleToolDisplayName.isCommand(id, executionStage: executionStage)
+            let specific = command ? nil : MacExecutionStage.concreteToolHeading(title: title, capabilityID: id)
+            let label = specific.map { AppleToolDisplayName.localizedActionTitle($0, capabilityID: id) }
+                ?? stage.runningNarrative
+            currentStage = stage
+            currentTitle = label
+            target = command ? nil : MacExecutionStage.conciseTarget(from: uri).flatMap {
+                label.localizedCaseInsensitiveContains($0) ? nil : $0
+            }
+        default: break
+        }
+    }
+
+    var isActive: Bool { runningCount > 0 || waiting != nil || reasoningActive }
+
+    var completedTitle: String {
+        if toolCount == completedStages.count, let summary = MacExecutionStage.completedSummary(stages: completedStages) {
+            return summary
+        }
+        // Never attach a failure badge to the last successful operation's title.
+        if toolCount == 1, let firstCapabilityID {
+            return MacToolPresentationPolicy.displayTitle(for: firstCapabilityID)
+        }
+        if toolCount > 1 {
+            return String(format: String(localized: "process.stage.done.summary_steps",
+                defaultValue: "Execution · %lld steps"), Int64(toolCount))
+        }
+        if hasCompaction { return MacExecutionStage.compacting.completedFragment(count: 1) }
+        return hasReasoning ? String(localized: "Thinking Process") : String(localized: "Activity")
     }
 }
 
@@ -869,14 +870,15 @@ nonisolated struct MacJournalCompletedToolGrouping {
                 run.removeAll(keepingCapacity: true)
                 runStage = nil
             }
-            guard run.count >= 2, let first = run.first else { return }
+            // A short run fits the process viewport without another disclosure.
+            guard run.count >= 4, let first = run.first else { return }
             groups[first.part_id] = run
             if let stage = runStage { stages[first.part_id] = stage }
             hiddenIDs.formUnion(run.dropFirst().map(\.part_id))
         }
         for part in parts {
             if case .tool(let tool) = part.metadata, tool.state == "completed" {
-                let stage = MacExecutionStage.from(capabilityID: tool.capability_id)
+                let stage = MacExecutionStage.from(capabilityID: tool.capability_id, executionStage: tool.executionStage)
                 if stage == .compacting {
                     flush()
                     continue
@@ -1147,7 +1149,7 @@ struct MacJournalMessageTextView: View {
         inlineReasoning: Bool = false, runningProcess: Bool = false) -> some View {
         // Owned reads still use canonical Parts. Reference metadata is grouped
         // separately; prose, tools and interactive surfaces keep their flow.
-        let grouping = MacJournalCompletedToolGrouping(allParts)
+        let grouping = MacJournalCompletedToolGrouping(inlineReasoning ? allParts : [])
         let reasoningParts = visibleParts.filter {
             if case .reasoning(let activity) = $0.metadata {
                 return MacJournalActivityTitle.showsReasoning(state: activity.state,
@@ -1179,7 +1181,7 @@ struct MacJournalMessageTextView: View {
             } else if case .step(let activity) = part.metadata {
                 MacJournalActivityView(reference: loadedReference, part: part, activity: activity, isReasoning: false)
             } else if case .tool(let tool) = part.metadata {
-                if MacExecutionStage.from(capabilityID: tool.capability_id) == .compacting {
+                if MacExecutionStage.from(capabilityID: tool.capability_id, executionStage: tool.executionStage) == .compacting {
                     MacJournalCompactionRow(tool: tool)
                 } else { MacJournalToolView(reference: loadedReference, part: part, tool: tool) }
             } else if case .error(let failure) = part.metadata {
@@ -1224,13 +1226,6 @@ struct MacJournalMessageTextView: View {
         }
     }
 
-    private static func segmentHasTasks(_ parts: [MacAssistantJournalPart]) -> Bool {
-        parts.contains { part in
-            if case .task = part.metadata { return true }
-            return false
-        }
-    }
-
     var body: some View {
         // Derive page-wide rendering decisions once from the same snapshot.
         // ForEach must not rescan all Parts (and reread the observable owner)
@@ -1243,41 +1238,23 @@ struct MacJournalMessageTextView: View {
                 let sources = MacJournalSourceGrouping(ordered)
                 let renderable = ordered.filter { part in
                     guard !sources.referenceIDs.contains(part.part_id) else { return false }
+                    if case .tool(let value) = part.metadata {
+                        return !MacToolTraceDisplayPolicy.isProtocolPlumbingTool(value.capability_id)
+                    }
                     if case .text = part.metadata {
                         return MacJournalPartFlow.rendersPublicTextPart(part, runDelivery: effectiveDelivery)
                     }
                     return true
                 }
                 let flow = MacJournalPartFlow.segments(renderable)
-                let hasStreamingPublicText = effectiveDelivery == .running && ordered.contains {
-                    MacJournalPartFlow.rendersPublicTextPart($0, runDelivery: effectiveDelivery)
-                }
-                ForEach(Array(flow.enumerated()), id: \.element.id) { index, segment in
+                ForEach(flow) { segment in
                     if segment.kind == .process {
-                        let segmentHasFollowingText = flow.dropFirst(index + 1).contains { later in
-                            later.parts.contains { part in
-                                guard case .text(let text) = part.metadata, text.visibility == "public",
-                                      let content = part.bodies.first(where: { $0.field == "markdown" }) else { return false }
-                                return content.utf8_bytes != "0"
-                            }
-                        }
-                        let process = MacJournalProcessProjection(segment.parts, hasStreamingText: hasStreamingPublicText || segmentHasFollowingText)
-                        let processDelivery = MacJournalPartFlow.processDelivery(run: effectiveDelivery,
-                            segment: segment, in: flow)
-                        MacJournalProcessView(partIDs: segment.parts.map(\.part_id), delivery: processDelivery,
-                            requiresAttention: processDelivery == .running && process.requiresAttention,
-                            toolCount: process.toolCount, attentionState: process.attentionState,
-                            reasoningOnly: process.toolCount == 0, hasReasoning: process.hasReasoning,
-                            hasLiveReasoning: !segmentHasFollowingText && MacJournalPartFlow.hasLiveReasoning(segment.parts, delivery: processDelivery),
-                            hasTasks: Self.segmentHasTasks(segment.parts), hasStartedText: segmentHasFollowingText,
-                            currentActivityTitle: processDelivery == .running ? process.currentActivityTitle : nil,
-                            activeStageNarrative: processDelivery == .running ? process.activeStageNarrative : nil,
-                            completedSummary: processDelivery == .running ? nil : process.completedStageSummary,
-                            activeTargetChip: processDelivery == .running ? process.activeTargetChip : nil,
-                            elapsedText: process.elapsedText) {
+                        let summary = MacTurnActivitySummary(journal: segment.parts)
+                        let active = effectiveDelivery == .running && summary.isActive
+                        MacJournalProcessView(partIDs: segment.parts.map(\.part_id), summary: summary,
+                                              delivery: effectiveDelivery, reference: loadedReference) {
                             journalParts(segment.parts, allParts: ordered,
-                                reference: loadedReference, inlineReasoning: true,
-                                runningProcess: processDelivery == .running)
+                                reference: loadedReference, inlineReasoning: true, runningProcess: active)
                         }
                     } else { journalParts(segment.parts, allParts: ordered, reference: loadedReference) }
                 }
@@ -1903,7 +1880,7 @@ private struct MacJournalCompactionRow: View {
     private var detailText: String? {
         if case .inline(let summary) = tool.summary {
             let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
+            if !trimmed.isEmpty { return AppleToolSummary.localized(trimmed, capabilityID: tool.capability_id) }
         }
         if case .inline(let title) = tool.title {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1951,6 +1928,27 @@ struct MacJournalToolView: View {
     let reference: MacJournalMessageReference
     let part: MacAssistantJournalPart
     let tool: MacAssistantJournalMetadata.Tool
+    @Environment(\.macActivityWait) private var wait
+    private var visibleState: String {
+        if tool.state == "running", let wait, wait.matches(tool) { return wait.state }
+        return tool.state
+    }
+    @Environment(\.journalSingleTool) private var singleTool
+    @Environment(\.locale) private var locale
+    private var rawSummary: String? {
+        guard case .inline(let text) = tool.summary, !text.isEmpty else { return nil }
+        return text
+    }
+    private var localizedSummary: String? {
+        rawSummary.map { AppleToolSummary.localized($0, capabilityID: tool.capability_id, locale: locale) }
+    }
+    private func resultPresentation(for field: String) -> MacJournalBodyPresentation {
+        guard let rawSummary else { return .toolField(field) }
+        return field == "tool_output_text" ? .toolResultText(summary: rawSummary) : .toolResult(summary: rawSummary)
+    }
+    private var isCommand: Bool {
+        AppleToolDisplayName.isCommand(tool.capability_id, executionStage: tool.executionStage)
+    }
     @State private var localTechnicalExpanded = false
     @Environment(\.journalPresentationOwner) private var owner
     @Environment(\.journalProcessPartIDs) private var processPartIDs
@@ -1965,7 +1963,7 @@ struct MacJournalToolView: View {
     }
     @State private var localExpanded: Bool?
     private var expanded: Bool {
-        get { owner?.expansions[part.part_id]?.userChoice ?? localExpanded ?? (tool.state == "waiting_for_permission") }
+        get { singleTool || (owner?.expansions[part.part_id]?.userChoice ?? localExpanded ?? (tool.state == "waiting_for_permission")) }
         nonmutating set {
             if newValue { owner?.retainProcessExpansion(partIDs: [part.part_id], in: processPartIDs) }
             if let owner {
@@ -1983,6 +1981,11 @@ struct MacJournalToolView: View {
         self.tool = tool
         // A failed call must remain visible, but must not open its potentially
         // huge raw input/result or move the user's reading position.
+    }
+
+    private var completeInput: String? {
+        guard isCommand, let owner, let input = part.bodies.first(where: { $0.field == "tool_input" }) else { return nil }
+        return owner.body(partID: part.part_id, field: input.field).completeText(for: input, in: reference)
     }
 
     private static let payloadFields: Set<String> = ["tool_input", "tool_output", "tool_output_text"]
@@ -2005,7 +2008,7 @@ struct MacJournalToolView: View {
 
     @ViewBuilder
     private var toolStatusIcon: some View {
-        switch tool.state {
+        switch visibleState {
         case "completed", "finished":
             Image(systemName: "checkmark.circle.fill").font(.system(size: 14, weight: .medium)).foregroundStyle(MacDesignColor.success).frame(width: 18, height: 18)
         case "failed":
@@ -2025,24 +2028,30 @@ struct MacJournalToolView: View {
         DisclosureGroup(isExpanded: Binding(get: { expanded }, set: { expanded = $0 })) {
             Group {
                 VStack(alignment: .leading, spacing: 10) {
-                    if !part.bodies.contains(where: { $0.field == "tool_summary" }) { inlineValue(tool.summary) }
                     ForEach(part.bodies.filter { MacJournalToolFieldPresentation.isResult($0.field) }, id: \.field) { content in
                         MacJournalTextPreview(reference: reference, partID: part.part_id, content: content,
                             isFinal: tool.state != "running" && tool.state != "pending",
                             presentation: .toolField(content.field), usesMonospacedText: false)
                     }
                     let payloads = part.bodies.filter { Self.payloadFields.contains($0.field) }
-                    AppleToolPayload(outputTitle: String(localized: "Result"), inputTitle: String(localized: "Parameters"),
-                                     hasOutput: payloads.contains { $0.field != "tool_input" },
-                                     hasInput: payloads.contains { $0.field == "tool_input" }) {
+                    AppleToolPayload(outputTitle: String(localized: "Result"),
+                                     inputTitle: isCommand ? String(localized: "Command") : String(localized: "Parameters"),
+                                     hasOutput: rawSummary != nil || payloads.contains { $0.field != "tool_input" },
+                                     hasInput: payloads.contains { $0.field == "tool_input" },
+                                     inputCopyText: completeInput) {
+                        if let localizedSummary {
+                            Text(verbatim: localizedSummary).font(.callout).textSelection(.enabled)
+                                .foregroundStyle(tool.state == "failed" ? MacDesignColor.danger : Color.primary)
+                        }
                         ForEach(payloads.filter { $0.field != "tool_input" }, id: \.field) { content in
                             MacJournalTextPreview(reference: reference, partID: part.part_id, content: content,
-                                isFinal: tool.state != "running" && tool.state != "pending", presentation: .toolField(content.field))
+                                isFinal: tool.state != "running" && tool.state != "pending",
+                                presentation: resultPresentation(for: content.field))
                         }
                     } input: {
                         ForEach(payloads.filter { $0.field == "tool_input" }, id: \.field) { content in
                             MacJournalTextPreview(reference: reference, partID: part.part_id, content: content,
-                                isFinal: tool.state != "running" && tool.state != "pending", presentation: .toolField(content.field))
+                                isFinal: true, presentation: isCommand ? .commandInput : .toolField(content.field))
                         }
                     }
                     DisclosureGroup(isExpanded: Binding(get: { technicalExpanded }, set: { technicalExpanded = $0 })) {
@@ -2055,15 +2064,22 @@ struct MacJournalToolView: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("chat.journal.tool.technicalDetails")
                 }
-                .padding(.horizontal, MacRowDisclosureStyle.plainInset)
-                .padding(.leading, 18 + 10)
-                .padding(.top, 6)
+                .padding(.horizontal, singleTool ? 0 : MacRowDisclosureStyle.plainInset)
+                .padding(.leading, singleTool ? 0 : 28)
+                .padding(.top, singleTool ? 0 : 6)
+                .onAppear {
+                    // This content is mounted only after the parent opens. Keep
+                    // it visible if a second call joins the same process.
+                    if singleTool, owner?.expansions[part.part_id]?.userChoice != true {
+                        expanded = true
+                    }
+                }
             }
         } label: {
             HStack(alignment: .center, spacing: 10) {
                 toolStatusIcon
                 VStack(alignment: .leading, spacing: 3) {
-                    if case .inline(let title) = tool.title, !title.isEmpty, title != tool.capability_id {
+                    if !isCommand, case .inline(let title) = tool.title, !title.isEmpty, title != tool.capability_id {
                         Text(verbatim: AppleToolDisplayName.localizedActionTitle(title, capabilityID: tool.capability_id))
                             .font(.system(size: MacDesignTokens.Typography.toolCall, weight: .medium))
                             .lineLimit(2)
@@ -2072,21 +2088,20 @@ struct MacJournalToolView: View {
                             .font(.system(size: MacDesignTokens.Typography.toolCall, weight: .medium))
                             .lineLimit(2)
                     }
-                    if !expanded, tool.state == "failed", let summary = tool.summary,
-                       case .inline(let text) = summary, !text.isEmpty {
-                        Text(verbatim: text)
+                    if !expanded, tool.state == "failed", let localizedSummary {
+                        Text(verbatim: localizedSummary)
                             .font(.system(size: 12))
                             .lineLimit(2)
                             .foregroundStyle(MacDesignColor.danger)
                     }
                 }
                 Spacer(minLength: 8)
-                MacJournalStatusText(state: tool.state)
+                MacJournalStatusText(state: visibleState)
             }
             .font(.body)
             .frame(minHeight: 30)
         }
-        .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true, isTool: true))
+        .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true, isTool: true, showsHeader: !singleTool))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.journal.tool")
     }
@@ -2149,127 +2164,174 @@ struct MacJournalToolView: View {
 @MainActor
 struct MacJournalProcessView<Content: View>: View {
     let partIDs: [String]
+    let summary: MacTurnActivitySummary
     let delivery: MacChatMessage.DeliveryState?
-    let requiresAttention: Bool
-    let toolCount: Int
-    let attentionState: String?
-    let reasoningOnly: Bool
-    var hasReasoning: Bool = false
-    let hasLiveReasoning: Bool
-    var hasTasks: Bool = false
-    var hasStartedText: Bool = false
-    var currentActivityTitle: String? = nil
-    var activeStageNarrative: String? = nil
-    var completedSummary: String? = nil
-    var activeTargetChip: String? = nil
-    var elapsedText: String? = nil
+    var reference: MacJournalMessageReference? = nil
+    @Environment(\.macActivityWait) private var wait
+    @State private var preview: (source: MacTurnActivitySummary.JournalInput, name: String)?
     @ViewBuilder var content: () -> Content
     @Environment(\.journalPresentationOwner) private var owner
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var localChoices: [String: Bool] = [:]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
     @State private var contentHeight: CGFloat = 0
     @State private var isLivePinnedToBottom = true
     @State private var liveStartedAt: Date?
+    @State private var displayedTitle: String?
+
     private var expanded: Bool {
-        AppleMessagePartFlow.isExpanded(choices: partIDs.compactMap { (owner?.processChoices ?? localChoices)[$0] },
-            defaultExpanded: requiresAttention || (!hasStartedText && delivery == .running && (hasLiveReasoning || hasReasoning || hasTasks)))
+        let choices = owner?.processChoices ?? localChoices
+        return AppleMessagePartFlow.isExpanded(choices: partIDs.compactMap { choices[$0] }, defaultExpanded: false)
+    }
+
+    private var active: Bool { delivery == .running && (summary.isActive || wait != nil) }
+    private var requiresAttention: Bool { active && (wait != nil || summary.waiting != nil) }
+    private var commandInput: MacTurnActivitySummary.JournalInput? {
+        active && summary.runningCount == 1 ? summary.journalInput : nil
+    }
+    private var target: String? {
+        if let preview, preview.source == commandInput { return preview.name }
+        return summary.target
+    }
+    private var status: String? {
+        if requiresAttention { return wait?.state ?? summary.waiting }
+        if summary.cancelledCount > 0 { return "cancelled" }
+        // A later generation failure or stop belongs to the response. Leave
+        // groups with confirmed results alone when the message is sealed.
+        if summary.toolCount > 0 && summary.toolCount == summary.completedStages.count { return nil }
+        if delivery == .cancelled { return "cancelled" }
+        if delivery == .failed { return "failed" }
+        return nil
     }
 
     private var heading: String {
-        if reasoningOnly && hasReasoning { return String(localized: "Thinking Process") }
-        if delivery == .running {
-            let narrative = activeStageNarrative?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !narrative.isEmpty { return narrative }
-            let trimmed = currentActivityTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if trimmed.isEmpty || trimmed.caseInsensitiveCompare("Processing") == .orderedSame || trimmed.caseInsensitiveCompare("Thinking") == .orderedSame {
-                return String(localized: "Thinking")
+        if requiresAttention {
+            return status == "waiting_for_permission" ? String(localized: "Waiting for permission") : String(localized: "Waiting for your answer")
+        }
+        if active {
+            if let current = summary.currentTitle { return current }
+            if !requiresAttention { return String(localized: "Thinking") }
+        }
+        return summary.completedTitle
+    }
+
+    private var symbol: String {
+        if requiresAttention { return "hand.raised" }
+        if active { return summary.currentStage?.symbolName ?? "sparkles" }
+        if status == "failed" { return "exclamationmark.triangle" }
+        if status == "cancelled" { return "stop.circle" }
+        if summary.failedCount > 0 { return "list.bullet" }
+        return summary.toolCount == 0 ? "sparkles" : "checkmark.circle"
+    }
+
+    private var tint: Color {
+        if requiresAttention { return MacDesignColor.warning }
+        if active { return MacDesignColor.info }
+        return status == "failed" ? MacDesignColor.danger : .secondary
+    }
+
+    private var parallelLabel: String {
+        String(format: String(localized: "%lld running in parallel", table: "Chat"), Int64(summary.runningCount))
+    }
+
+    @ViewBuilder private var elapsed: some View {
+        if active, let start = summary.earliest ?? liveStartedAt {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                if let duration = MacExecutionStage.formattedDuration(seconds: Int(context.date.timeIntervalSince(start))) {
+                    Text(verbatim: duration)
+                }
             }
-            return trimmed
+        } else if let start = summary.earliest, let end = summary.latest,
+                  let duration = MacExecutionStage.formattedDuration(seconds: Int(end.timeIntervalSince(start))) {
+            Text(verbatim: duration)
         }
-        let summary = completedSummary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !summary.isEmpty { return summary }
-        if toolCount > 0 {
-            return String(format: String(localized: "process.stage.done.summary_steps", defaultValue: "Execution · %lld steps"), Int64(toolCount))
+    }
+
+    private var label: some View {
+        HStack(spacing: 7) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(tint).frame(width: 16, height: 16)
+                .symbolEffect(.pulse, options: .repeating, isActive: active && !requiresAttention)
+                .accessibilityHidden(true)
+            Text(verbatim: active && status == nil ? displayedTitle ?? heading : heading)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(active ? Color.primary : Color.secondary)
+                .lineLimit(1).truncationMode(.middle)
+                .contentTransition(.opacity)
+            if active && summary.runningCount > 1 {
+                Text(verbatim: parallelLabel).font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
+            } else if active, let target, displayedTitle == heading {
+                Text(verbatim: target)
+                    .font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            if !requiresAttention, let status { MacJournalStatusText(state: status).layoutPriority(2) }
+            Spacer(minLength: 4)
+            elapsed.font(.callout.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+            if summary.toolCount == 0 {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                    .animation(ReasoningMotion.reveal, value: expanded)
+                    .frame(width: 14, height: 14).accessibilityHidden(true)
+            }
         }
-        return (reasoningOnly || hasReasoning) ? String(localized: "Thinking Process") : String(localized: "Activity")
+        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+        .padding(.horizontal, 9)
+        .contentShape(Rectangle())
+        .background(hovering ? MacDesignColor.hover : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+        .animation(.easeOut(duration: 0.14), value: hovering)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 let next = !expanded
-                withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) {
+                withAnimation(ReasoningMotion.reveal) {
                     if let owner { for id in partIDs { owner.processChoices[id] = next } }
                     else { for id in partIDs { localChoices[id] = next } }
                 }
-            } label: {
-                HStack(spacing: 8) {
-                    if delivery == .running {
-                        ProgressView().controlSize(.mini).scaleEffect(0.82).tint(MacDesignColor.info).frame(width: 14, height: 14).accessibilityHidden(true)
-                            .transition(.opacity.combined(with: .scale(scale: 0.85)))
-                    } else if !reasoningOnly {
-                        Image(systemName: "checkmark.circle").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).frame(width: 14, height: 14).accessibilityHidden(true)
-                            .transition(.opacity.combined(with: .scale(scale: 0.85)))
-                    } else {
-                        Image(systemName: "sparkles").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary).frame(width: 14, height: 14).accessibilityHidden(true)
-                            .transition(.opacity.combined(with: .scale(scale: 0.85)))
-                    }
-                    Text(verbatim: heading)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color("NolaTextPrimary"))
-                        .lineLimit(1)
-                        .contentTransition(.opacity)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: heading)
-                    if delivery == .running, let targetChip = activeTargetChip {
-                        Text(verbatim: targetChip).font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(.tertiary)
-                            .lineLimit(1).truncationMode(.middle).padding(.horizontal, 6).padding(.vertical, 1.5)
-                            .background(Color.primary.opacity(0.05), in: Capsule())
-                    }
-                    if let elapsedText {
-                        Text(verbatim: "· \(elapsedText)").font(.system(size: 11, weight: .medium, design: .monospaced)).monospacedDigit().foregroundStyle(.tertiary).lineLimit(1)
-                    } else if delivery == .running {
-                        TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                            let secs = max(0, Int(context.date.timeIntervalSince(liveStartedAt ?? context.date)))
-                            if secs >= 1 {
-                                Text(verbatim: "· \(secs)s").font(.system(size: 11, weight: .medium, design: .monospaced)).monospacedDigit().foregroundStyle(.tertiary).lineLimit(1)
-                            }
-                        }
-                    }
-                    Spacer(minLength: 8)
-                    if delivery != .running && toolCount > 0 {
-                        HStack(spacing: 4) {
-                            Image(systemName: "wrench.and.screwdriver").font(.system(size: 11, weight: .medium))
-                            Text(verbatim: String(toolCount)).font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                        }
-                        .foregroundStyle(.secondary).padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(Color.primary.opacity(0.06), in: Capsule())
-                        .accessibilityLabel(Text("Tool calls", tableName: "Chat")).accessibilityValue(Text(verbatim: String(toolCount)))
-                    }
-                    if let state = MacJournalProcessStatus.primary(delivery: delivery, attention: attentionState) {
-                        MacJournalStatusText(state: state)
-                    }
-                    Image(systemName: "chevron.down").rotationEffect(.degrees(expanded ? 180 : 0))
-                        .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: expanded)
-                        .font(.caption2.weight(.medium)).foregroundStyle(.secondary).accessibilityHidden(true)
-                }
-                .font(.body).frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .leading)
-                .padding(.horizontal, 12).padding(.vertical, 6).contentShape(Rectangle())
-                .background(hovering ? MacDesignColor.hover : Color.clear, in: RoundedRectangle(cornerRadius: expanded ? 0 : 10, style: .continuous))
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
-            }
+            } label: { label }
             .buttonStyle(.plain)
             .onHover { next in
                 if next && MacTranscriptScrollActivity.isScrolling { return }
                 if hovering != next { hovering = next }
             }
             .accessibilityValue(expanded ? Text("Expanded", tableName: "Chat") : Text("Collapsed", tableName: "Chat"))
-            .accessibilityLabel(Text(verbatim: heading))
             .accessibilityIdentifier("chat.journal.process.toggle")
+            .task(id: commandInput) {
+                // Read one small, immutable argument body only while its
+                // command is still running. Completed rows stay entirely lazy.
+                guard let input = commandInput, let reference else { preview = nil; return }
+                do {
+                    try await Task.sleep(for: .milliseconds(180))
+                    let body = try await MacJournalTextRead.range(reference, partID: input.id,
+                                                              content: input.content, offset: "0")
+                    try Task.checkCancellation()
+                    guard body.end_of_content,
+                          let name = AppleToolDisplayName.commandPreview(capabilityID: input.capabilityID, arguments: body.text,
+                                                                      executionStage: input.executionStage)
+                    else { return }
+                    preview = (input, name)
+                } catch { /* Optional preview. The tool's own reader offers retry. */ }
+            }
+            .task(id: heading) {
+                let next = heading
+                // Coalesce bursts of brief calls without delaying status,
+                // approval controls, the actual event list or a final result.
+                if active && status == nil && displayedTitle != nil {
+                    do { try await Task.sleep(for: .milliseconds(150)) }
+                    catch { return }
+                }
+                withAnimation(displayedTitle == nil ? nil : .easeOut(duration: 0.14)) {
+                    displayedTitle = next
+                }
+            }
             ReasoningReveal(expanded: expanded) {
-                let isLiveCompact = delivery == .running && !hasTasks
-                let maxViewportHeight: CGFloat = isLiveCompact ? 168 : 320
+                let isLiveCompact = delivery == .running
+                let maxViewportHeight: CGFloat = 288
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: contentHeight > maxViewportHeight) {
                         VStack(alignment: .leading, spacing: 6) {
@@ -2309,7 +2371,7 @@ struct MacJournalProcessView<Content: View>: View {
                     }
                     .onAppear {
                         if delivery == .running && liveStartedAt == nil { liveStartedAt = Date() }
-                        if isLiveCompact { isLivePinnedToBottom = true; proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom) }
+                        if isLiveCompact && isLivePinnedToBottom { proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom) }
                     }
                     .onChange(of: contentHeight) { _, _ in if isLiveCompact && isLivePinnedToBottom { proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom) } }
                     .onChange(of: partIDs) { _, _ in if isLiveCompact && isLivePinnedToBottom { proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom) } }
@@ -2317,13 +2379,6 @@ struct MacJournalProcessView<Content: View>: View {
             }
         }
         .onAppear { if delivery == .running && liveStartedAt == nil { liveStartedAt = Date() } }
-        .onChange(of: hasStartedText) { _, started in
-            guard started && !requiresAttention else { return }
-            withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) {
-                if let owner { for id in partIDs { owner.processChoices[id] = false } }
-                else { for id in partIDs { localChoices[id] = false } }
-            }
-        }
         .onChange(of: delivery) { _, next in if next == .running, liveStartedAt == nil { liveStartedAt = Date() } }
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -2345,8 +2400,9 @@ struct MacJournalProcessView<Content: View>: View {
                 .opacity(expanded || requiresAttention || contrast == .increased ? 1 : 0)
         }
         .shadow(color: Color.black.opacity(expanded ? 0.06 : 0), radius: expanded ? 8 : 0, x: 0, y: expanded ? 2 : 0)
-        .animation(reduceMotion ? nil : ReasoningMotion.surface, value: expanded)
+        .animation(ReasoningMotion.surface, value: expanded)
         .environment(\.journalProcessPartIDs, partIDs)
+        .environment(\.journalSingleTool, summary.toolCount == 1)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.journal.process")
     }
@@ -2361,7 +2417,6 @@ private struct MacJournalActivityView: View {
     var inlineDetails = false
     var defaultExpanded = true
     @Environment(\.journalPresentationOwner) private var owner
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var localExpansion = MacJournalActivityExpansion()
     private var expansion: MacJournalActivityExpansion {
         get { owner?.expansions[part.part_id] ?? localExpansion }
@@ -2389,7 +2444,7 @@ private struct MacJournalActivityView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "chevron.right")
                             .rotationEffect(.degrees(expanded ? 90 : 0))
-                            .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: expanded)
+                            .animation(ReasoningMotion.reveal, value: expanded)
                             .font(.caption.weight(.semibold))
                         activityLabel
                         Spacer(minLength: 0)
@@ -2504,13 +2559,27 @@ private struct MacJournalTextPreview: View {
             } else {
                 let previewText = (liveTailPreview && !isFinal) ? MacJournalPlainPreview.liveTail(state.text)
                     : MacJournalPlainPreview.text(state.text)
-                Text(verbatim: previewText)
-                    .font(usesMonospacedText ? .system(.caption, design: .monospaced) : .callout)
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
+                if !previewText.isEmpty {
+                    Text(verbatim: previewText)
+                        .font(usesMonospacedText ? .system(.callout, design: .monospaced) : .callout)
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                }
+                if presentation == .commandInput, let command = state.commandDetails {
+                    if let note = command.note, !note.isEmpty {
+                        Text(verbatim: note).font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                    if let options = command.options {
+                        Text("Parameters").font(.callout.weight(.medium))
+                        Text(verbatim: MacJournalPlainPreview.text(options))
+                            .font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                    }
+                }
             }
             if !(liveTailPreview && !isFinal) && (state.loadState.showsFullReader
-                    || (presentation != .markdown && MacJournalPlainPreview.text(state.text) != state.text)) {
+                    || (presentation != .markdown && MacJournalPlainPreview.text(state.text) != state.text)
+                    || state.commandDetails?.options.map({ MacJournalPlainPreview.text($0) != $0 }) == true) {
                 if !state.text.isEmpty { Text("history.preview.label", tableName: "Chat").font(.caption).foregroundStyle(.secondary) }
                 Button {
                     owner?.retainProcessExpansion(partIDs: [partID], in: processPartIDs)

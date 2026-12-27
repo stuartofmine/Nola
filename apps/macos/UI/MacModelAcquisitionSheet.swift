@@ -474,6 +474,7 @@ struct MacModelAcquisitionSheet: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
+            .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true))
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)

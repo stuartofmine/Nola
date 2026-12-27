@@ -113,6 +113,8 @@ nonisolated public struct AgentCoreTaskHandle: Codable, Hashable, Identifiable, 
     public let currentStep: String?
     public let statusMessage: String?
     public let resultRef: String?
+    public let verifyCheckNumber: Int?
+    public let waitingForCoordinator: Bool
     public let cancelRequested: Bool
     public let lineage: AgentCoreTaskLineage?
     public let durability: AgentCoreTaskDurability?
@@ -131,6 +133,8 @@ nonisolated public struct AgentCoreTaskHandle: Codable, Hashable, Identifiable, 
         statusMessage: String? = nil,
         resultRef: String? = nil,
         cancelRequested: Bool = false,
+        waitingForCoordinator: Bool = false,
+        verifyCheckNumber: Int? = nil,
         lineage: AgentCoreTaskLineage? = nil,
         durability: AgentCoreTaskDurability? = nil,
         executionBackend: String? = nil,
@@ -147,6 +151,8 @@ nonisolated public struct AgentCoreTaskHandle: Codable, Hashable, Identifiable, 
         self.statusMessage = statusMessage
         self.resultRef = resultRef
         self.cancelRequested = cancelRequested
+        self.verifyCheckNumber = verifyCheckNumber
+        self.waitingForCoordinator = waitingForCoordinator
         self.lineage = lineage
         self.durability = durability
         self.executionBackend = executionBackend
@@ -162,6 +168,8 @@ nonisolated public struct AgentCoreTaskHandle: Codable, Hashable, Identifiable, 
         case statusMessage = "status_message"
         case resultRef = "result_ref"
         case cancelRequested = "cancel_requested"
+        case verifyCheckNumber = "verify_check_number"
+        case waitingForCoordinator = "waiting_for_coordinator"
         case executionBackend = "execution_backend"
         case resolvedModel = "resolved_model"
         case reasoningEffort = "reasoning_effort"
@@ -179,6 +187,8 @@ nonisolated public struct AgentCoreTaskHandle: Codable, Hashable, Identifiable, 
         statusMessage = try values.decodeIfPresent(String.self, forKey: .statusMessage)
         resultRef = try values.decodeIfPresent(String.self, forKey: .resultRef)
         cancelRequested = try values.decodeIfPresent(Bool.self, forKey: .cancelRequested) ?? false
+        verifyCheckNumber = try values.decodeIfPresent(Int.self, forKey: .verifyCheckNumber)
+        waitingForCoordinator = try values.decodeIfPresent(Bool.self, forKey: .waitingForCoordinator) ?? false
         lineage = try values.decodeIfPresent(AgentCoreTaskLineage.self, forKey: .lineage)
         durability = try values.decodeIfPresent(AgentCoreTaskDurability.self, forKey: .durability)
         executionBackend = try values.decodeIfPresent(String.self, forKey: .executionBackend)

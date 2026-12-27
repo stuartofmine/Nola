@@ -255,7 +255,13 @@ private fun NolaNavigationHost(
     var workspacePage by rememberSaveable { mutableStateOf(0) }
     var requestedConversationId by rememberSaveable { mutableStateOf<String?>(null) }
     var requestedNewConversation by rememberSaveable { mutableStateOf(false) }
+    var automationHistoryId by rememberSaveable { mutableStateOf<String?>(null) }
     fun openChat(owner: String? = null, newConversation: Boolean = false) {
+        // Both scheduled occurrences and manual Web runs are outside the chat directory.
+        if (owner != null && (owner.startsWith("automation:") || owner.startsWith("auto-"))) {
+            automationHistoryId = owner
+            return
+        }
         requestedConversationId = owner; requestedNewConversation = newConversation
         navController.navigate(NolaTab.Chat.route) {
             popUpTo(navController.graph.startDestinationId) { saveState = true }
@@ -264,6 +270,20 @@ private fun NolaNavigationHost(
     }
     fun openSingleTop(route: String) = navController.navigate(route) { launchSingleTop = true }
 
+    automationHistoryId?.let { id ->
+        key(id) {
+            ReadOnlyConversationHistory(
+                owner = id,
+                title = null,
+                subtitle = stringResource(R.string.activity_run_read_only),
+                emptyText = stringResource(R.string.activity_run_empty),
+                failureText = stringResource(R.string.activity_run_failed),
+                transcriptTag = "activity.run.transcript",
+                load = { before -> ReadOnlyHistoryWindow(activityViewModel.readConversationWindow(id, before)) },
+                onClose = { automationHistoryId = null },
+            )
+        }
+    }
     NavHost(
         navController = navController, startDestination = NolaTab.Chat.route, modifier = modifier,
         enterTransition = { fadeIn(tween(NolaMotion.controlState)) }, exitTransition = { fadeOut(tween(NolaMotion.fast)) },

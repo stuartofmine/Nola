@@ -2,6 +2,28 @@
 
 import Foundation
 
+/// A persisted v2 tool may carry its presentation hint as a string.
+/// Live journal entries can wrap the same hint in an inline text value.
+/// Missing or unfamiliar hints use the capability table. Tool identity and
+/// state remain strictly decoded by the enclosing Part.
+nonisolated struct AppleToolExecutionStageHint: Decodable, Sendable {
+    let value: String?
+    private enum Key: CodingKey { case kind, value }
+
+    init(from decoder: Decoder) throws {
+        let stage: String?
+        if let text = try? decoder.singleValueContainer().decode(String.self) {
+            stage = text
+        } else if let fields = try? decoder.container(keyedBy: Key.self),
+                  (try? fields.decode(String.self, forKey: .kind)) == "inline" {
+            stage = try? fields.decode(String.self, forKey: .value)
+        } else {
+            stage = nil
+        }
+        value = stage.flatMap { !$0.isEmpty && $0.utf8.count <= 64 ? $0 : nil }
+    }
+}
+
 /// Shared wire types for the Core conversation projection.
 nonisolated enum AppleConversationProjectionV1 {
     enum Role: String, Decodable, Equatable, Sendable { case user, assistant, system }
@@ -230,6 +252,7 @@ nonisolated enum AppleConversationProjectionV1 {
     struct ToolPart<Origin: Decodable & Equatable & Sendable, Permission: Decodable & Equatable & Sendable, Artifact: Decodable & Equatable & Sendable>: Decodable, Equatable, Sendable {
         let executionSource: ToolExecutionSource; let partID: String; let revision: UInt64
         let toolCallID, capabilityID: String; let state: ActivityState
+        let executionStage: String?
         let displayKey: String?; let title: String; let summary: String?
         let origin: Origin; let permission: Permission?
         let input: StructuredValue; let output: StructuredValue?; let outputPreview: String?
@@ -240,6 +263,7 @@ nonisolated enum AppleConversationProjectionV1 {
             case revision, state, title, summary, origin, permission, input, output, artifacts
             case partID = "part_id", toolCallID = "tool_call_id", capabilityID = "capability_id"
             case executionSource = "execution_source", displayKey = "display_key", outputPreview = "output_preview"
+            case executionStage = "execution_stage"
             case fullOutput = "full_output", affectedResources = "affected_resources"
             case startedAtMs = "started_at_ms", finishedAtMs = "finished_at_ms"
         }
@@ -256,6 +280,7 @@ nonisolated enum AppleConversationProjectionV1 {
             }
             state = try v.decode(ActivityState.self, forKey: .state)
             displayKey = try v.decodeIfPresent(String.self, forKey: .displayKey)
+            executionStage = try v.decodeIfPresent(AppleToolExecutionStageHint.self, forKey: .executionStage)?.value
             title = try v.decode(String.self, forKey: .title)
             summary = try v.decodeIfPresent(String.self, forKey: .summary)
             origin = try v.decode(Origin.self, forKey: .origin)
@@ -327,6 +352,7 @@ nonisolated enum AppleConversationProjectionV1 {
         private enum CodingKeys: String, CodingKey {
             case role, state, revision, parts, error, messageID = "message_id", createdAtMs = "created_at_ms"
             case attachmentPayload = "attachment_payload", replyAttribution = "reply_attribution", replyAttributionCamel = "replyAttribution"
+            case modelID = "model_id", modelIDCamel = "modelId", executionBackend = "execution_backend"
         }
 
         init(messageID: String, role: Role, state: MessageState, revision: UInt64, createdAtMs: Int64,
@@ -342,9 +368,23 @@ nonisolated enum AppleConversationProjectionV1 {
             state = try v.decode(MessageState.self, forKey: .state); revision = try v.decode(UInt64.self, forKey: .revision)
             createdAtMs = try v.decode(Int64.self, forKey: .createdAtMs); error = try v.decodeIfPresent(String.self, forKey: .error)
             parts = try v.decode([Part].self, forKey: .parts); attachmentPayload = try v.decodeIfPresent(String.self, forKey: .attachmentPayload)
-            let decoded = try v.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttribution)
+            var decoded = try v.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttribution)
                 ?? (try v.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttributionCamel))
-            replyAttribution = decoded?.isDefaultNola == true ? nil : decoded
+            // Ordinary assistant messages carry their model on the row. Only
+            // the header should suppress the default Nola badge.
+            if role == .assistant, decoded?.modelID == nil {
+                let modelID = try v.decodeIfPresent(String.self, forKey: .modelID)
+                    ?? v.decodeIfPresent(String.self, forKey: .modelIDCamel)
+                if decoded != nil {
+                    decoded?.modelID = modelID
+                } else {
+                    let backend = try v.decodeIfPresent(String.self, forKey: .executionBackend)
+                    if modelID != nil || backend != nil {
+                        decoded = .resolve(backendID: backend, modelID: modelID)
+                    }
+                }
+            }
+            replyAttribution = decoded
             for part in parts where !part.matchesMessageOwner(messageID) {
                 throw DecodingError.dataCorruptedError(forKey: .parts, in: v, debugDescription: "Full output belongs to a foreign message, Part or tool call")
             }

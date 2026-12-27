@@ -341,6 +341,16 @@ nonisolated struct MacUserInputSubmissionIntent: Sendable {
 }
 
 nonisolated struct MacRemoteUserInputRequest: Identifiable, Hashable, Sendable {
+    static func live(_ id: String, conversation: String, run: String?, prompt: String, options: [String]) -> Self {
+        let question = MacRemoteUserInputQuestion(
+            id: id, prompt: prompt,
+            options: options.enumerated().map { MacRemoteUserInputOption(id: "opt-\($0)", label: $1, detail: "") },
+            allowsFreeform: true, required: true, maxTextCharacters: 4096
+        )
+        return Self(id: id, conversationID: conversation, runID: run ?? conversation,
+                    sessionID: conversation, revision: 1, schemaDigest: "", state: "open", questions: [question])
+    }
+
     let id: String
     let conversationID: String
     let runID: String
@@ -419,14 +429,15 @@ nonisolated enum MacV2StreamEvent: Sendable, Equatable {
     case streamReset
     case textDelta(String)
     case reasoningDelta(String)
-    case toolStarted(callID: String, name: String)
-    case toolFinished(callID: String, name: String, isError: Bool, summary: String)
+    case toolStarted(callID: String, name: String, arguments: String?)
+    case toolFinished(callID: String, name: String, isError: Bool, summary: String, cancelled: Bool)
     case compacted(summary: String)
     case uiSurface(snapshotJSON: String)
     case expertReply(expertName: String, content: String)
     case permissionRequested(requestID: String, tool: String, reason: String, argumentsJSON: String)
     case userQuestion(requestID: String, question: String, options: [String])
-    case turnCompleted(sessionID: String, finalText: String)
+    case userQuestionResolved(requestID: String)
+    case turnCompleted(sessionID: String, finalText: String, cancelled: Bool = false, incomplete: Bool = false)
     case turnFailed(message: String)
     case turnCancelled(reason: String?)
 }
@@ -978,7 +989,6 @@ protocol MacLocalAgentRuntime: Actor {
     func sendGuidance(conversationID: String, runID: String, input: String) async throws -> CoreSlashCommandResult
     func sendGoalControl(conversationID: String, control: AppleGoalControl) async throws -> Bool
     func resolvePermission(conversationID: String, request: MacRemotePermissionRequest, allow: Bool, scope: MacPermissionGrantScope) async throws
-    func updatePermissionMode(conversationID: String, mode: MacPermissionMode) async
     func providePermissionInstruction(conversationID: String, request: MacRemotePermissionRequest, instruction: String) async throws
     func respondUserInput(conversationID: String, requestID: String, answer: String?) async throws
     func activePermissionRequest(conversationID: String, requestID: String) -> MacRemotePermissionRequest?
@@ -992,7 +1002,6 @@ extension MacLocalAgentRuntime {
     func releaseCompletedRunSnapshot(conversationID: String, expectedRunID: String, assistantMessageID: String) throws {}
     func canResume(conversationID: String, expectedRunID: String, assistantMessageID: String) -> Bool { false }
     func resume(conversationID: String, expectedRunID: String, assistantMessageID: String, revalidate: @escaping @MainActor @Sendable () async throws -> MacLocalAgentResumeAuthorization, transportReady: (@MainActor @Sendable () async -> Void)?) -> AsyncThrowingStream<MacLocalAgentEvent, Error> { AsyncThrowingStream { $0.finish(throwing: MacLocalAgentResumeError.snapshotUnavailable) } }
-    func updatePermissionMode(conversationID: String, mode: MacPermissionMode) async {}
     func providePermissionInstruction(conversationID: String, request: MacRemotePermissionRequest, instruction: String) async throws { throw MacPermissionInstructionError.unsupported }
     func respondUserInput(conversationID: String, requestID: String, answer: String?) async throws { throw MacLocalAgentRuntimeError.protocolViolation("Local runtime does not support user input responses.") }
     func activePermissionRequest(conversationID: String, requestID: String) -> MacRemotePermissionRequest? { nil }
@@ -1564,19 +1573,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         try await sendPermissionDecision(conversationID: conversationID, request: request, decision: request.decision(allow: allow, scope: scope))
     }
 
-    func updatePermissionMode(conversationID: String, mode: MacPermissionMode) async {
-        guard let process = processes[conversationID], process.isRunning,
-              let input = controlInputs[conversationID] else {
-            return
-        }
-        let payload: [String: Any] = [
-            "type": "permission_profile_update",
-            "conversation_id": conversationID,
-            "permission_profile": mode.permissionProfile,
-        ]
-        try? await writeControlFrame(payload, to: input)
-    }
-
     func providePermissionInstruction(conversationID: String, request: MacRemotePermissionRequest, instruction: String) async throws {
         try await sendPermissionDecision(conversationID: conversationID, request: request, decision: request.instructionDecision(instruction))
     }
@@ -1786,6 +1782,11 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             permissionMode: request.isPlanMode ? .cautious : request.permissionMode,
             appEnvironment: request.appEnvironment
         )
+        if request.expectedConfigurationRevision != nil {
+            // The revisioned conversation already owns this policy in Core.
+            // Never turn an environment snapshot into a fresh CLI override.
+            environment.removeValue(forKey: "NOLA_PERMISSION_PROFILE")
+        }
         if let chromeConfiguration {
             chromeConfiguration.apply(to: &environment)
             MacPlaywrightRuntimeService.shared.apply(to: &environment, broker: chromeConfiguration)
@@ -2400,8 +2401,8 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         ]
         arguments.append(contentsOf: request.allowedDirectoryArguments)
         arguments.append(contentsOf: request.skillDirectoryArguments)
-        // Permission intent travels once, as the typed stdin permission_profile.
-        // Launch arguments select transport/resources, never a second policy.
+        // Persisted sessions inherit their policy from Core. Only standalone
+        // requests without a committed configuration supply an initial value.
         if request.executionBackend == "nola", request.wireProtocol != .siwcResponses,
            let endpoint = localEndpoint?.baseURL ?? request.endpoint, !endpoint.isEmpty {
             arguments.append(contentsOf: ["--endpoint", endpoint])
@@ -2501,7 +2502,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         let effectivePermissionMode: MacPermissionMode = request.isPlanMode ? .cautious : request.permissionMode
         var payload: [String: Any] = [
             "prompt": turnInput.input,
-            "permission_profile": effectivePermissionMode.permissionProfile,
             "plan_mode": request.isPlanMode,
             "submission_id": request.submissionID,
             "user_message_id": request.userMessageID,
@@ -2536,6 +2536,9 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 ]
             },
         ]
+        if request.expectedConfigurationRevision == nil {
+            payload["permission_profile"] = effectivePermissionMode.permissionProfile
+        }
         payload["expert_mentions"] = try MacRemoteContextPayload.mentions(request.contextComponents)
         payload["selected_experts"] = try MacRemoteContextPayload.selectedExperts(request.contextComponents)
         if let epoch = try MacRemoteContextPayload.selectionEpoch(request.contextComponents) { payload["expected_source_store_epoch"] = epoch }
@@ -3029,12 +3032,12 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             return MacLocalAgentEvent(kind: .status, text: delta, detail: "v2_text_delta", v2Event: .textDelta(delta))
         case .reasoningDelta(let delta):
             return MacLocalAgentEvent(kind: .status, text: delta, detail: "v2_reasoning_delta", v2Event: .reasoningDelta(delta))
-        case .toolStarted(let rawCallID, let name):
+        case .toolStarted(let rawCallID, let name, let arguments):
             let callID = rawCallID.isEmpty ? UUID().uuidString : rawCallID
-            return MacLocalAgentEvent(kind: .toolStarted, title: name, toolCallID: callID, v2Event: .toolStarted(callID: callID, name: name))
-        case .toolFinished(let rawCallID, let name, let isError, let summary):
+            return MacLocalAgentEvent(kind: .toolStarted, title: name, toolCallID: callID, v2Event: .toolStarted(callID: callID, name: name, arguments: arguments))
+        case .toolFinished(let rawCallID, let name, let isError, let summary, let cancelled):
             let callID = rawCallID.isEmpty ? UUID().uuidString : rawCallID
-            return MacLocalAgentEvent(kind: .toolFinished, text: summary, title: name, detail: summary, isError: isError, toolCallID: callID, v2Event: .toolFinished(callID: callID, name: name, isError: isError, summary: summary))
+            return MacLocalAgentEvent(kind: .toolFinished, text: summary, title: name, detail: summary, isError: isError, toolCallID: callID, v2Event: .toolFinished(callID: callID, name: name, isError: isError, summary: summary, cancelled: cancelled))
         case .compacted(let summary):
             return MacLocalAgentEvent(kind: .status, text: summary, title: "compacted", detail: summary, v2Event: .compacted(summary: summary))
         case .uiSurface(let snapshotObject):
@@ -3055,20 +3058,16 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 expiresAt: nil, suggestedPrefix: suggestedPrefix
             )
             return MacLocalAgentEvent(kind: .permissionRequested, text: reason, title: tool, detail: reason, toolCallID: requestID, permissionRequest: request, v2Event: .permissionRequested(requestID: requestID, tool: tool, reason: reason, argumentsJSON: argsJSON))
-        case .userQuestion(let rawRequestID, let questionText, let rawOptions):
-            let requestID = rawRequestID.isEmpty ? UUID().uuidString : rawRequestID
-            let question = MacRemoteUserInputQuestion(
-                id: requestID, prompt: questionText,
-                options: rawOptions.enumerated().map { MacRemoteUserInputOption(id: "opt-\($0)", label: $1, detail: "") },
-                allowsFreeform: true, required: true, maxTextCharacters: 4096
-            )
-            let userInput = MacRemoteUserInputRequest(
-                id: requestID, conversationID: conversationID, runID: runID ?? conversationID,
-                sessionID: conversationID, revision: 1, schemaDigest: "", state: "open", questions: [question]
+        case .userQuestionResolved(let id):
+            return MacLocalAgentEvent(kind: .status, text: "", v2Event: .userQuestionResolved(requestID: id))
+        case .userQuestion(let requestID, let questionText, let rawOptions):
+            let userInput = MacRemoteUserInputRequest.live(
+                requestID, conversation: conversationID, run: runID, prompt: questionText, options: rawOptions
             )
             return MacLocalAgentEvent(kind: .userInputRequested, text: questionText, title: "user_question", detail: rawOptions.joined(separator: ", "), userInputRequest: userInput, v2Event: .userQuestion(requestID: requestID, question: questionText, options: rawOptions))
-        case .turnCompleted(let sessionID, let finalText):
-            return MacLocalAgentEvent(kind: .finished, text: finalText, detail: "v2_turn_completed", v2Event: .turnCompleted(sessionID: sessionID, finalText: finalText))
+        case .turnCompleted(let sessionID, let finalText, let cancelled, let incomplete):
+            return MacLocalAgentEvent(kind: .finished, text: finalText, detail: "v2_turn_completed",
+                v2Event: .turnCompleted(sessionID: sessionID, finalText: finalText, cancelled: cancelled, incomplete: incomplete))
         }
     }
 

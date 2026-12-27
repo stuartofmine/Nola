@@ -16,6 +16,11 @@ typealias MacRoomDraft = AppleRoomDraft
 private let roomStrings: String? = "Chat"
 #endif
 
+// iOS ships these keys in Localizable and macOS in Chat.
+private func roomStatusText(_ key: String) -> String {
+    Bundle.main.localizedString(forKey: key, value: nil, table: roomStrings)
+}
+
 @MainActor final class AppleRoomWorkspace: ObservableObject {
     typealias Pending = ApplePendingRoomSubmission
     let service: AppleAgentRoomService
@@ -220,7 +225,7 @@ extension AppleRoomWorkspace {
                 let accepted = Set(result.1.map(\.id))
                 pending[roomID] = (result.2?.pending ?? []).filter { !accepted.contains($0.id) }.map {
                     var item = $0; item.sending = false
-                    item.failure = String(localized: "Submission status not confirmed. Retry checks the same request.", table: roomStrings)
+                    item.failure = roomStatusText("Submission status not confirmed. Retry checks the same request.")
                     return item
                 }
                 durablePendingIDs[roomID] = Set(result.2?.pending.map(\.id) ?? [])
@@ -265,7 +270,7 @@ extension AppleRoomWorkspace {
         guard canSend, let room = selectedRoom else { return }
         let captured = draft
         if let id = captured.participantID, !room.room.participants.contains(where: { $0.id == id && $0.active }) {
-            errors[room.room.id] = String(localized: "The mentioned assistant is unavailable. Remove or replace the mention.", table: roomStrings)
+            errors[room.room.id] = roomStatusText("The mentioned assistant is unavailable. Remove or replace the mention.")
             return
         }
         let item = Pending(input: AppleRoomSubmissionInput(
@@ -303,7 +308,7 @@ extension AppleRoomWorkspace {
         guard durablePendingIDs[owner]?.contains(item.id) == true else {
             if let current = pending[owner]?.firstIndex(where: { $0.id == item.id }) {
                 pending[owner]?[current].sending = false
-                pending[owner]?[current].failure = errors[owner] ?? String(localized: "Save the draft before sending.", table: roomStrings)
+                pending[owner]?[current].failure = errors[owner] ?? roomStatusText("Save the draft before sending.")
             }
             return
         }

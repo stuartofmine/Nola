@@ -186,6 +186,7 @@ nonisolated public final class Logger: ObservableObject, @unchecked Sendable {
             case .launchFailed: code = "launch_failed"
             case .incompatibleStore: code = "incompatible_store"
             case .executableUnavailable: code = "executable_unavailable"
+            case .queuedMessageStale: code = "queued_message_stale"
             }
         }
         #else

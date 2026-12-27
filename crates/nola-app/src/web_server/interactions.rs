@@ -47,14 +47,14 @@ impl ChannelReader {
         self
     }
 
-    /// A paired client can resume a Host-owned turn after reconnecting. Its explicit
+    /// A resumable client can observe a Host-owned turn after reconnecting. Its explicit
     /// stop request still addresses the cancellation flag held by the Host.
     pub(super) fn for_chat(
         rx: mpsc::Receiver<Vec<u8>>,
         cancel: Arc<AtomicBool>,
-        paired_mobile: bool,
+        resumable: bool,
     ) -> Self {
-        if paired_mobile {
+        if resumable {
             Self::new(rx)
         } else {
             Self::with_cancel(rx, cancel)
@@ -136,8 +136,7 @@ impl Read for ChannelReader {
 }
 
 /// Derive all three fields from one queue snapshot, even when a reply races a poll.
-pub(super) fn pending_prompts(hub: &InteractionHub, conv_id: &str) -> (bool, Value, Value) {
-    let items = hub.pending_for_conversation(conv_id);
+pub(super) fn pending_prompts(items: &[PendingInteractionView]) -> (bool, Value, Value) {
     let permission = items.iter()
         .find_map(|item| match item {
             PendingInteractionView::Approval {

@@ -237,9 +237,9 @@
 {#if catalogError && !pendingReview}<div class="notice error" role="alert">{modelValidationText($locale, catalogError)}</div>{/if}
 {#if selectionNotice}<p role="status">{selectionNotice}</p>{/if}
 {#if catalogWarning}<p class="notice error" role="alert">{t($locale, catalogWarning)}</p>{/if}
-{#if discoveryError}<div class="notice error" role="alert">{t($locale, 'remote.refresh_failed')}<details><summary>{t($locale, 'a2ui.details')}</summary>{discoveryError}</details></div>{/if}
+{#if discoveryError}<div class="notice error" role="alert">{t($locale, 'remote.refresh_failed')}<details><summary class="disclosure-toggle">{t($locale, 'a2ui.details')}</summary>{discoveryError}</details></div>{/if}
 {#if discoveryNotice}<p role="status">{discoveryNotice}</p>{/if}
-{#if !hostedInToolbar}<div class="catalog-actions"><button type="button" class:primary={!catalogDirty} disabled={busy} onclick={() => creation?.open()}>{t($locale, 'remote.add_endpoint_model')}</button></div>{/if}
+{#if !hostedInToolbar && draftCatalog.length}<div class="catalog-actions"><button type="button" class:primary={!catalogDirty} disabled={busy} onclick={() => creation?.open()}>{t($locale, 'remote.add_endpoint_model')}</button></div>{/if}
 {#if !draftCatalog.length && !profiles.some(p => p.connectionId)}
 <div class="empty-catalog-card">
     <div class="empty-catalog-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M3.6 9h16.8M3.6 15h16.8" /><path d="M12 3a13.5 13.5 0 0 0 0 18M12 3a13.5 13.5 0 0 1 0 18" /></svg></div>
@@ -247,8 +247,7 @@
         <h3 class="empty-catalog-title">{t($locale, 'remote.empty_catalog_title')}</h3>
         <p class="empty-catalog">{t($locale, 'remote.empty_catalog')}</p>
         <div class="empty-catalog-actions">
-            <button type="button" class="primary" disabled={busy} onclick={() => creation?.open()}><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg><span>{t($locale, 'remote.add_endpoint_model')}</span></button>
-            <a class="button" href="/model-test">{t($locale, 'modelTest.title')}…</a>
+            <button type="button" class="primary" data-testid="model-new-endpoint" disabled={busy} onclick={() => creation?.open()}><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg><span>{t($locale, 'remote.add_endpoint_model')}</span></button>
         </div>
     </div>
 </div>
@@ -304,7 +303,7 @@
                     {@const savedNames = new Set(group.models.map(m => m.modelName))}
                     <div class="actions">
                         {#if endpointDiscoveryMatchesSaved(savedCatalog, draftCatalog, group.endpoint.id) && discovered.length}
-                            <details class="discovered" use:dismissibleDisclosure><summary>{t($locale, 'remote.models')} ({discovered.length})</summary><div class="discovered-list" popover="manual" use:anchoredPopover>{#each discovered as name (name)}<button type="button" aria-label={name} disabled={busy || !hasEditable || savedNames.has(name)} onclick={e => { closeMenu(e.currentTarget); creation?.open(group.endpoint, name); }}>{savedNames.has(name) ? '✓ ' : ''}{name}</button>{/each}</div></details>
+                            <details class="discovered" use:dismissibleDisclosure><summary class="disclosure-toggle">{t($locale, 'remote.models')} ({discovered.length})</summary><div class="discovered-list" popover="manual" use:anchoredPopover>{#each discovered as name (name)}<button type="button" aria-label={name} disabled={busy || !hasEditable || savedNames.has(name)} onclick={e => { closeMenu(e.currentTarget); creation?.open(group.endpoint, name); }}>{savedNames.has(name) ? '✓ ' : ''}{name}</button>{/each}</div></details>
                         {/if}
                         <button type="button" aria-label={discoveringEndpoint === group.endpoint.id ? t($locale, 'remote.discovering') : t($locale, 'remote.refresh_models')} disabled={busy || !!discoveringEndpoint || !endpointDiscoveryMatchesSaved(savedCatalog, draftCatalog, group.endpoint.id)} onclick={() => discover(group)}>{discoveringEndpoint === group.endpoint.id ? t($locale, 'remote.discovering') : t($locale, 'remote.refresh_models')}</button>
                         {#if hasEditable}<button type="button" aria-label={t($locale, 'remote.add_model')} disabled={busy} onclick={() => creation?.open(group.endpoint)}>{t($locale, 'remote.add_model')}</button>{/if}
@@ -458,17 +457,31 @@
     .sticky-save-label { overflow-wrap: anywhere; font-size: 0.9rem; font-weight: 550; color: var(--content); } .sticky-save-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-inline-start: auto; }
     .default-badge { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; background: color-mix(in srgb, var(--success) 14%, transparent); border: 1px solid color-mix(in srgb, var(--success) 32%, transparent); color: var(--success); font-size: 12px; font-weight: 600; white-space: nowrap; }
     .model .wide-actions .use-default-btn { border: 1px solid var(--border); border-radius: 8px; padding: 4px 12px; font-size: 12.5px; }
-    .empty-catalog-card { display: flex; align-items: flex-start; gap: 16px; text-align: start; background: var(--surface); border: 1px solid var(--hairline); border-radius: 14px; padding: 20px 22px; }
-    .empty-catalog-icon { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: 11px; background: color-mix(in srgb, var(--content) 5%, var(--surface)); border: 1px solid var(--hairline); color: var(--muted); }
-    .empty-catalog-body { display: grid; gap: 6px; min-width: 0; flex: 1; }
-    .empty-catalog-title { margin: 0; font-size: 14.5px; font-weight: 600; letter-spacing: -0.01em; color: var(--content); line-height: 1.35; }
-    .empty-catalog { margin: 0; padding: 0; font-size: 13px; color: var(--muted); line-height: 1.55; max-width: 58ch; text-align: start; }
-    .empty-catalog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
-    .empty-catalog-actions :is(button, a.button) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 13px; border-radius: 8px; font-size: 13px; font-weight: 500; }
-    .empty-catalog-actions button.primary:not(:disabled) { background: var(--btn-primary-fill); border-color: var(--btn-primary-border); color: var(--btn-primary-fg); font-weight: 600; box-shadow: var(--primary-inset-shadow); }
-    @media (hover: hover) { .empty-catalog-actions button.primary:not(:disabled):hover { background: var(--btn-primary-hover-fill); border-color: var(--btn-primary-hover-border); color: var(--btn-primary-fg); } }
+    .empty-catalog-card {
+        display: flex; align-items: flex-start; gap: 14px; text-align: start;
+        background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--panel-radius);
+        padding: 22px 24px;
+    }
+    .empty-catalog-icon {
+        display: grid; place-items: center; flex: none; width: 42px; height: 42px;
+        border-radius: var(--field-radius); background: var(--row-selected); color: var(--content);
+    }
+    .empty-catalog-body { display: grid; gap: 5px; min-width: 0; flex: 1; }
+    .empty-catalog-title { margin: 0; font-size: 1rem; font-weight: 600; color: var(--content); line-height: 1.4; }
+    .empty-catalog { margin: 0; font-size: var(--text-panel); color: var(--content); line-height: 1.5; max-width: 65ch; }
+    .empty-catalog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+    .empty-catalog-actions button {
+        display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px;
+        padding: 6px 14px; font-size: var(--text-panel);
+    }
+    @container catalog (max-width: 480px) {
+        .empty-catalog-card { flex-direction: column; gap: 12px; padding: 16px; }
+        .empty-catalog-body { width: 100%; }
+        .empty-catalog-actions button { width: 100%; min-height: 44px; }
+    }
+    @media (pointer: coarse) { .empty-catalog-actions button { min-height: 44px; } }
     .routing-policy { padding: 12px 0; color: var(--muted); line-height: 1.6; }
-    .endpoint-card { padding: 16px 0; border-bottom: 1px solid var(--border); min-width: 0; }
+    .endpoint-card { min-width: 0; }
     .endpoint-summary strong { min-width: 0; overflow-wrap: anywhere; font-size: 1rem; } .endpoint-summary > span { flex-shrink: 0; font-size: .8125rem; }
     .endpoint-card, .model { container-type: inline-size; } .model { border-top: 1px solid var(--hairline); padding: 16px 0 6px; }
     .model .wide-actions button, .endpoint-head .wide-actions button { background: transparent; border-color: transparent; }
@@ -509,18 +522,24 @@
     .catalog-layout { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 14px; }
     .catalog-layout.split { grid-template-columns: clamp(196px, 22%, 248px) minmax(0, 1fr); gap: 24px; }
     .endpoint-rail { display: grid; gap: 6px; min-width: 0; grid-template-columns: minmax(0, 1fr); } .split .endpoint-rail { padding-right: 14px; border-right: 1px solid var(--hairline); }
-    .endpoint-search { width: 100%; border-radius: 999px; padding: 6px 14px; margin-bottom: 4px; }
-    .endpoint-choice { display: flex; gap: 10px; align-items: center; text-align: start; padding: 10px; background: transparent; box-shadow: none; border: 1px solid transparent; border-radius: 14px; }
-    .endpoint-choice:not([aria-pressed=true]):hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; }
-    .endpoint-choice[aria-pressed=true] { background: var(--accent-subtle); border-color: var(--hairline); }
+    .endpoint-search { width: 100%; border-radius: var(--field-radius); padding: 8px 12px; margin-bottom: 4px; }
+    .endpoint-choice {
+        display: flex; gap: 10px; align-items: center; text-align: start; padding: 10px; min-height: 44px;
+        background: transparent; box-shadow: none; border: 0; border-radius: var(--field-radius);
+    }
+    .endpoint-choice:not([aria-pressed=true]):hover:not(:disabled) { background: var(--row-hover); }
+    .endpoint-choice[aria-pressed=true] { background: var(--row-selected); color: var(--content); }
     .endpoint-choice .endpoint-monogram { width: 28px; height: 28px; border-radius: 50%; } .endpoint-choice .endpoint-summary-copy strong { font-size: 13px; overflow-wrap: anywhere; } .endpoint-choice small { color: var(--muted); }
     .groups { display: grid; min-width: 0; gap: 12px; } .groups .routing-policy { margin: 0; font-size: 13px; line-height: 1.5; }
-    .mac-endpoint-card { border: 1px solid var(--group-edge); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--surface-shadow); padding: 4px 18px; transition: border-color .15s ease; }
+    .mac-endpoint-card { border: 0; border-radius: var(--panel-radius); background: var(--group-bg); box-shadow: none; padding: 2px 16px; }
     .mac-endpoint-card[open] { padding-bottom: 16px; } .mac-endpoint-summary { display: flex; align-items: center; gap: 14px; padding: 12px 0; min-height: 60px; }
-    .endpoint-monogram { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; font-weight: 700; font-size: .9375rem; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); flex: none; }
+    .endpoint-monogram {
+        width: 36px; height: 36px; border-radius: var(--field-radius); display: grid; place-items: center;
+        font-weight: 600; font-size: var(--text-panel); background: var(--row-selected); color: var(--content); flex: none;
+    }
     .endpoint-summary-copy { display: grid; gap: 2px; min-width: 0; flex: 1; } .endpoint-summary-copy strong { font-size: .9375rem; } .endpoint-summary-copy small { font-size: .75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .endpoint-summary-meta { display: inline-flex; align-items: center; gap: 6px; flex: none; }
     .endpoint-pill { padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--canvas); color: var(--muted); font-size: 11.5px; font-weight: 500; white-space: nowrap; }
-    .endpoint-pill.active { border-color: color-mix(in srgb, var(--accent) 35%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); font-weight: 600; }
+    .endpoint-pill.active { border-color: transparent; background: var(--row-selected); color: var(--content); font-weight: 600; }
     @media (max-width: 760px) { dialog { padding: 20px 16px; } .endpoint-summary { align-items: start; } .mac-endpoint-card { padding-inline: 12px; } .mac-endpoint-summary { gap: 8px; align-items: center; } .endpoint-summary-meta { flex-direction: column; align-items: flex-end; gap: 3px; } .endpoint-pill { padding-inline: 6px; } .endpoint-summary-copy strong { overflow-wrap: anywhere; } }
 </style>

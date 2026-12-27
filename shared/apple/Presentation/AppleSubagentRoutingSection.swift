@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // File Overview:
-// - Purpose: Shared macOS & iOS collapsible "Subagent & Tiered Routing" model settings section,
+// - Purpose: Shared macOS & iOS collapsible subagent model settings section,
 //   backed by Rust Core `chat.subagent_routing`.
 
 import Combine
@@ -12,20 +12,11 @@ typealias MacSubagentRoutingSection = AppleSubagentRoutingSection
 #else
 typealias IOSSubagentRoutingPresentation = AppleSubagentRoutingPresentation
 typealias IOSSubagentRoutingSection = AppleSubagentRoutingSection
-
-@MainActor
-private enum IOSSubagentRoutingCache {
-    static var config: SubagentRoutingConfig?
-}
 #endif
 
 @MainActor
 final class AppleSubagentRoutingPresentation: ObservableObject {
-    enum Slot {
-        case defaultSubagent
-        case fast
-        case strong
-    }
+    typealias Slot = SubagentRoutingConfig.CodingKeys
 
     @Published private(set) var config = SubagentRoutingConfig()
     @Published private(set) var hasLoaded = false
@@ -39,7 +30,7 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
     #endif
     private var loadTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
-    private var pendingSaveConfig: SubagentRoutingConfig?
+    private var pendingSlots: Set<Slot> = []
     private var lastPersistedConfig = SubagentRoutingConfig()
     private var loadGeneration: UInt64 = 0
     private var saveGeneration: UInt64 = 0
@@ -52,11 +43,6 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
     #else
     init(runtime: IOSApplicationRuntime) {
         self.runtime = runtime
-        if let cached = IOSSubagentRoutingCache.config {
-            self.config = cached
-            self.lastPersistedConfig = cached
-            self.hasLoaded = true
-        }
         scheduleReload()
     }
     #endif
@@ -67,7 +53,7 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
     }
 
     func scheduleReload() {
-        guard !isSaving, pendingSaveConfig == nil else { return }
+        guard !isSaving, pendingSlots.isEmpty else { return }
         loadTask?.cancel()
         loadGeneration &+= 1
         let generation = loadGeneration
@@ -83,7 +69,7 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
                   !Task.isCancelled,
                   self.loadGeneration == generation,
                   !self.isSaving,
-                  self.pendingSaveConfig == nil,
+                  self.pendingSlots.isEmpty,
                   self.saveGeneration == capturedSaveGeneration else { return }
             let result = await Task.detached(priority: .userInitiated) { () -> Result<SubagentRoutingConfig, Error> in
                 Result { try backend.loadSubagentRoutingConfig() }
@@ -91,7 +77,7 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
             guard !Task.isCancelled,
                   self.loadGeneration == generation,
                   !self.isSaving,
-                  self.pendingSaveConfig == nil,
+                  self.pendingSlots.isEmpty,
                   self.saveGeneration == capturedSaveGeneration else { return }
             switch result {
             case .success(let loaded):
@@ -99,9 +85,6 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
                 self.config = loaded
                 self.hasLoaded = true
                 self.error = nil
-                #if !os(macOS)
-                IOSSubagentRoutingCache.config = loaded
-                #endif
             case .failure(let err):
                 let prefix = NSLocalizedString(
                     "model.subagent_routing.load_failed",
@@ -114,16 +97,17 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
     }
 
     func update(_ slot: Slot, to rawValue: String) {
+        guard hasLoaded else { return }
         let normalized = SubagentRoutingConfig.normalizedSlot(rawValue)
         var next = config
         switch slot {
-        case .defaultSubagent:
+        case .defaultSubagentModel:
             guard next.defaultSubagentModel != normalized else { return }
             next.defaultSubagentModel = normalized
-        case .fast:
+        case .fastModel:
             guard next.fastModel != normalized else { return }
             next.fastModel = normalized
-        case .strong:
+        case .strongModel:
             guard next.strongModel != normalized else { return }
             next.strongModel = normalized
         }
@@ -133,7 +117,7 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
         isSaving = true
         loadTask?.cancel()
         saveGeneration &+= 1
-        pendingSaveConfig = next
+        pendingSlots.insert(slot)
 
         if saveTask == nil {
             saveTask = Task { @MainActor [weak self] in
@@ -154,12 +138,14 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
         let backend = self.runtime
         let notificationObject: Any? = nil
         #endif
-        while !Task.isCancelled, let next = pendingSaveConfig {
-            pendingSaveConfig = nil
+        while !Task.isCancelled, !pendingSlots.isEmpty {
+            let next = config
+            let slots = pendingSlots
+            pendingSlots.removeAll()
             let targetGeneration = saveGeneration
             let result = await Task.detached(priority: .userInitiated) { () -> Result<SubagentRoutingConfig, Error> in
                 Result {
-                    _ = try backend.saveSubagentRoutingConfig(next)
+                    _ = try backend.saveSubagentRoutingConfig(next, slots: slots)
                     return try backend.loadSubagentRoutingConfig()
                 }
             }.value
@@ -168,10 +154,7 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
             case .success(let persisted):
                 self.lastPersistedConfig = persisted
                 self.hasLoaded = true
-                #if !os(macOS)
-                IOSSubagentRoutingCache.config = persisted
-                #endif
-                if self.pendingSaveConfig == nil && self.saveGeneration == targetGeneration {
+                if self.pendingSlots.isEmpty && self.saveGeneration == targetGeneration {
                     self.config = persisted
                     self.error = nil
                 }
@@ -180,7 +163,8 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
                     object: notificationObject
                 )
             case .failure(let err):
-                if self.pendingSaveConfig == nil && self.saveGeneration == targetGeneration {
+                if !self.pendingSlots.isEmpty { self.pendingSlots.formUnion(slots) }
+                if self.pendingSlots.isEmpty && self.saveGeneration == targetGeneration {
                     self.config = self.lastPersistedConfig
                     let prefix = NSLocalizedString(
                         "model.subagent_routing.save_failed",
@@ -214,9 +198,17 @@ struct AppleSubagentRoutingSection: View {
     let models: [ModelInfo]
     #endif
     @StateObject private var routing: AppleSubagentRoutingPresentation
-    @State private var isExpanded = false
-    @State private var hasAppliedInitialExpansion = false
+    @State private var userExpansion: Bool?
     @Environment(\.colorScheme) private var colorScheme
+
+    // The settings snapshot can arrive before SwiftUI mounts the disclosure.
+    // Derive the default during rendering, then respect the user's own choice.
+    private var expansion: Binding<Bool> {
+        Binding(
+            get: { userExpansion ?? (routing.config.hasAnyConfiguredSlot || routing.error != nil) },
+            set: { userExpansion = $0 }
+        )
+    }
 
     #if os(macOS)
     init(
@@ -233,12 +225,7 @@ struct AppleSubagentRoutingSection: View {
     #else
     init(runtime: IOSApplicationRuntime, models: [ModelInfo]) {
         self.models = models
-        let presentation = AppleSubagentRoutingPresentation(runtime: runtime)
-        _routing = StateObject(wrappedValue: presentation)
-        if presentation.hasLoaded {
-            _hasAppliedInitialExpansion = State(initialValue: true)
-            _isExpanded = State(initialValue: presentation.config.hasAnyConfiguredSlot)
-        }
+        _routing = StateObject(wrappedValue: AppleSubagentRoutingPresentation(runtime: runtime))
     }
     #endif
 
@@ -297,7 +284,7 @@ struct AppleSubagentRoutingSection: View {
     private var titleText: String {
         NSLocalizedString(
             "model.subagent_routing.title",
-            value: "Subagent & Tiered Routing",
+            value: "Subagent models",
             comment: "Subagent and tiered routing settings section title"
         )
     }
@@ -305,7 +292,7 @@ struct AppleSubagentRoutingSection: View {
     private var subtitleText: String {
         NSLocalizedString(
             "model.subagent_routing.subtitle",
-            value: "Route subagents and fast/strong tiers to dedicated models. Leave on Auto to inherit the active conversation model.",
+            value: "Subagents use the current chat model by default. Change only the options that need a different model.",
             comment: "Subagent and tiered routing settings description"
         )
     }
@@ -313,7 +300,7 @@ struct AppleSubagentRoutingSection: View {
     private var autoOptionText: String {
         NSLocalizedString(
             "model.subagent_routing.auto_inherit",
-            value: "Auto (Inherit current conversation model)",
+            value: "Use chat model",
             comment: "Auto inherit current conversation model option"
         )
     }
@@ -321,7 +308,7 @@ struct AppleSubagentRoutingSection: View {
     private var defaultSlotTitleText: String {
         NSLocalizedString(
             "model.subagent_routing.default_subagent",
-            value: "Default Subagent Model",
+            value: "Default model",
             comment: "Default subagent model picker label"
         )
     }
@@ -329,7 +316,7 @@ struct AppleSubagentRoutingSection: View {
     private var fastSlotTitleText: String {
         NSLocalizedString(
             "model.subagent_routing.fast_model",
-            value: "Fast Model",
+            value: "Fast model",
             comment: "Fast tier model picker label"
         )
     }
@@ -337,7 +324,7 @@ struct AppleSubagentRoutingSection: View {
     private var strongSlotTitleText: String {
         NSLocalizedString(
             "model.subagent_routing.strong_model",
-            value: "Strong Model",
+            value: "Advanced model",
             comment: "Strong tier model picker label"
         )
     }
@@ -345,7 +332,7 @@ struct AppleSubagentRoutingSection: View {
     private var defaultSlotHintText: String {
         NSLocalizedString(
             "model.subagent_routing.default_subagent_hint",
-            value: "Used by ad-hoc subagents when no explicit model or tier is specified.",
+            value: "Used when a temporary subagent has no model or tier specified.",
             comment: "Default subagent model picker hint"
         )
     }
@@ -353,7 +340,7 @@ struct AppleSubagentRoutingSection: View {
     private var fastSlotHintText: String {
         NSLocalizedString(
             "model.subagent_routing.fast_model_hint",
-            value: "Used for lightweight, fast-tier subagent tasks.",
+            value: "For lighter tasks such as searching or reading files.",
             comment: "Fast tier model picker hint"
         )
     }
@@ -361,7 +348,7 @@ struct AppleSubagentRoutingSection: View {
     private var strongSlotHintText: String {
         NSLocalizedString(
             "model.subagent_routing.strong_model_hint",
-            value: "Used for complex, strong-tier reasoning and verification tasks.",
+            value: "For planning, complex reasoning and code review.",
             comment: "Strong tier model picker hint"
         )
     }
@@ -407,13 +394,6 @@ struct AppleSubagentRoutingSection: View {
                 settingsFormBody
             }
         }
-        .onChange(of: routing.hasLoaded) { _, loaded in
-            guard loaded, !hasAppliedInitialExpansion else { return }
-            hasAppliedInitialExpansion = true
-            if routing.config.hasAnyConfiguredSlot {
-                isExpanded = true
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: .appleSubagentRoutingDidChange)) { notification in
             if let url = notification.object as? URL, url != routing.application.databaseURL { return }
             routing.scheduleReload()
@@ -424,11 +404,11 @@ struct AppleSubagentRoutingSection: View {
     }
 
     private var cardBody: some View {
-        DisclosureGroup(isExpanded: $isExpanded) {
+        DisclosureGroup(isExpanded: expansion) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(subtitleText)
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                 errorBanner
                 VStack(alignment: .leading, spacing: 10) {
@@ -436,21 +416,21 @@ struct AppleSubagentRoutingSection: View {
                         title: defaultSlotTitleText,
                         hint: defaultSlotHintText,
                         value: routing.config.defaultSubagentModel,
-                        slot: .defaultSubagent,
+                        slot: .defaultSubagentModel,
                         accessibilityID: "mac-subagent-routing-default-picker"
                     )
                     slotPickerRow(
                         title: fastSlotTitleText,
                         hint: fastSlotHintText,
                         value: routing.config.fastModel,
-                        slot: .fast,
+                        slot: .fastModel,
                         accessibilityID: "mac-subagent-routing-fast-picker"
                     )
                     slotPickerRow(
                         title: strongSlotTitleText,
                         hint: strongSlotHintText,
                         value: routing.config.strongModel,
-                        slot: .strong,
+                        slot: .strongModel,
                         accessibilityID: "mac-subagent-routing-strong-picker"
                     )
                 }
@@ -476,36 +456,37 @@ struct AppleSubagentRoutingSection: View {
 
     private var settingsFormBody: some View {
         Section {
-            DisclosureGroup(isExpanded: $isExpanded) {
+            DisclosureGroup(isExpanded: expansion) {
                 Text(subtitleText)
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                 errorBanner
                 formPicker(
                     title: defaultSlotTitleText,
                     hint: defaultSlotHintText,
                     value: routing.config.defaultSubagentModel,
-                    slot: .defaultSubagent,
+                    slot: .defaultSubagentModel,
                     accessibilityID: "settings-subagent-routing-default-picker"
                 )
                 formPicker(
                     title: fastSlotTitleText,
                     hint: fastSlotHintText,
                     value: routing.config.fastModel,
-                    slot: .fast,
+                    slot: .fastModel,
                     accessibilityID: "settings-subagent-routing-fast-picker"
                 )
                 formPicker(
                     title: strongSlotTitleText,
                     hint: strongSlotHintText,
                     value: routing.config.strongModel,
-                    slot: .strong,
+                    slot: .strongModel,
                     accessibilityID: "settings-subagent-routing-strong-picker"
                 )
             } label: {
                 headerLabel
             }
+            .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true))
             .accessibilityIdentifier("settings-subagent-routing-disclosure")
         }
     }
@@ -530,7 +511,7 @@ struct AppleSubagentRoutingSection: View {
                             .strokeBorder(MacDesignColor.hairline, lineWidth: 0.5)
                     )
             }
-            if routing.isSaving {
+            if routing.isSaving || (!routing.hasLoaded && routing.error == nil) {
                 ProgressView()
                     .controlSize(.small)
             }
@@ -544,7 +525,7 @@ struct AppleSubagentRoutingSection: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(MacDesignColor.danger)
                 Text(error)
-                    .font(.caption)
+                    .font(.callout)
                     .foregroundStyle(MacDesignColor.danger)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
@@ -590,12 +571,13 @@ struct AppleSubagentRoutingSection: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
+                .disabled(!routing.hasLoaded)
                 .frame(maxWidth: 320, alignment: .trailing)
                 .accessibilityIdentifier(accessibilityID)
             }
             Text(hint)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.callout)
+                .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -607,28 +589,32 @@ struct AppleSubagentRoutingSection: View {
         slot: AppleSubagentRoutingPresentation.Slot,
         accessibilityID: String
     ) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Picker(title, selection: slotBinding(value: value, slot: slot)) {
+        VStack(alignment: .leading, spacing: 5) {
+            Picker(selection: slotBinding(value: value, slot: slot)) {
                 Text(autoOptionText).tag("")
                 ForEach(choices(preserving: value)) { choice in
                     Text(choice.title).tag(choice.id)
                 }
+            } label: {
+                Text(title).font(.body.weight(.medium))
             }
+            .disabled(!routing.hasLoaded)
             .accessibilityIdentifier(accessibilityID)
             Text(hint)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.callout)
+                .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .padding(.vertical, 5)
     }
     #else
     var body: some View {
         NolaCard {
-            DisclosureGroup(isExpanded: $isExpanded) {
+            DisclosureGroup(isExpanded: expansion) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(subtitleText)
-                        .font(.footnote)
-                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                        .font(.subheadline)
+                        .foregroundStyle(DesignTokens.contentColor)
                         .fixedSize(horizontal: false, vertical: true)
 
                     if let error = routing.error {
@@ -640,7 +626,7 @@ struct AppleSubagentRoutingSection: View {
                             title: defaultSlotTitleText,
                             hint: defaultSlotHintText,
                             value: routing.config.defaultSubagentModel,
-                            slot: .defaultSubagent,
+                            slot: .defaultSubagentModel,
                             accessibilityID: "ios-subagent-routing-default-picker"
                         )
                         NolaDivider()
@@ -648,7 +634,7 @@ struct AppleSubagentRoutingSection: View {
                             title: fastSlotTitleText,
                             hint: fastSlotHintText,
                             value: routing.config.fastModel,
-                            slot: .fast,
+                            slot: .fastModel,
                             accessibilityID: "ios-subagent-routing-fast-picker"
                         )
                         NolaDivider()
@@ -656,7 +642,7 @@ struct AppleSubagentRoutingSection: View {
                             title: strongSlotTitleText,
                             hint: strongSlotHintText,
                             value: routing.config.strongModel,
-                            slot: .strong,
+                            slot: .strongModel,
                             accessibilityID: "ios-subagent-routing-strong-picker"
                         )
                     }
@@ -686,24 +672,19 @@ struct AppleSubagentRoutingSection: View {
                                     .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.5)
                             )
                     }
-                    if routing.isSaving {
+                    if routing.isSaving || (!routing.hasLoaded && routing.error == nil) {
                         ProgressView()
                             .controlSize(.small)
                     }
                 }
-                .frame(minHeight: 44)
+                .frame(minHeight: 48)
             }
-            .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true))
-            .accessibilityIdentifier("ios-subagent-routing-disclosure")
+            .disclosureGroupStyle(NolaRowDisclosureStyle(
+                isPlain: true, toggleIdentifier: "ios-subagent-routing-disclosure"
+            ))
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ios-subagent-routing-card")
-        .onChange(of: routing.hasLoaded) { _, loaded in
-            guard loaded, !hasAppliedInitialExpansion else { return }
-            hasAppliedInitialExpansion = true
-            if routing.config.hasAnyConfiguredSlot {
-                isExpanded = true
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: .appleSubagentRoutingDidChange)) { _ in
             routing.scheduleReload()
         }
@@ -714,16 +695,16 @@ struct AppleSubagentRoutingSection: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(DesignTokens.dangerColor)
             Text(message)
-                .font(.footnote)
+                .font(.subheadline)
                 .foregroundStyle(DesignTokens.dangerColor)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 6)
             Button(retryText) {
                 routing.scheduleReload()
             }
-            .font(.footnote.weight(.semibold))
+            .font(.subheadline.weight(.semibold))
             .buttonStyle(.bordered)
-            .controlSize(.small)
+            .frame(minHeight: 44)
         }
         .padding(10)
         .background(
@@ -744,30 +725,18 @@ struct AppleSubagentRoutingSection: View {
             Text(title)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(DesignTokens.contentColor)
-            Picker(title, selection: slotBinding(value: value, slot: slot)) {
-                Text(autoOptionText).tag("")
-                ForEach(choices(preserving: value)) { choice in
-                    Text(choice.title).tag(choice.id)
+            NolaMenuField(
+                title: title,
+                selection: slotBinding(value: value, slot: slot),
+                choices: [.init(id: "", title: autoOptionText)] + choices(preserving: value).map {
+                    .init(id: $0.id, title: $0.title)
                 }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .tint(DesignTokens.actionColor)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .padding(.horizontal, 12)
-            .background(
-                DesignTokens.choiceFillColor,
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.5)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .disabled(!routing.hasLoaded)
             .accessibilityIdentifier(accessibilityID)
             Text(hint)
-                .font(.caption)
-                .foregroundStyle(DesignTokens.secondaryContentColor)
+                .font(.subheadline)
+                .foregroundStyle(DesignTokens.contentColor)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

@@ -222,11 +222,11 @@ final class RealHostComplexMultiTurnE2ETests: XCTestCase {
                     streamedText = ""
                     streamedReasoning = ""
 
-                case .v2ToolStarted(let callID, let name):
+                case .v2ToolStarted(let callID, let name, _):
                     log("[E2E \(label)] v2ToolStarted: id=\(callID) name=\(name)")
                     toolStarts.append(name)
 
-                case .v2ToolFinished(let callID, let name, let isError, let summary):
+                case .v2ToolFinished(let callID, let name, let isError, let summary, _):
                     log("[E2E \(label)] v2ToolFinished: id=\(callID) name=\(name) isError=\(isError) summary=\(summary.prefix(80))")
                     toolFinishes.append((name: name, isError: isError, summary: summary))
 
@@ -268,9 +268,9 @@ final class RealHostComplexMultiTurnE2ETests: XCTestCase {
                     try await journalConsumer.receiveHint(hint, terminal: true)
                     log("[E2E \(label)] assistantRunTerminalSealed settled: status=\(journalConsumer.terminalStatus ?? "nil")")
 
-                case .v2TurnCompleted(let sessionID, let finalText):
+                case .v2TurnCompleted(let sessionID, let finalText, let cancelled, let incomplete):
                     XCTAssertEqual(sessionID, conversationID, "\(label): v2TurnCompleted session mismatch")
-                    completedEventSeen = true
+                    completedEventSeen = !cancelled && !incomplete
                     log("[E2E \(label)] v2TurnCompleted: finalText=\(finalText.prefix(80))")
 
                 case .error(let message):

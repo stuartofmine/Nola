@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
+#if canImport(SwiftUI)
+import SwiftUI
+#endif
 
 /// Loaded once per feature from the same nine-language resources as Android and Web.
 nonisolated private struct AppleSharedText: Sendable {
@@ -53,10 +56,131 @@ nonisolated struct AppleWorkerText: Sendable {
     }
 }
 
+nonisolated struct AppleContinuityText: Sendable {
+    private let text: AppleSharedText
+    init(_ locale: Locale) { text = AppleSharedText(locale, catalog: AppleSharedText.relayPairing) }
+    func callAsFunction(_ name: String, _ values: [String: String] = [:]) -> String {
+        text.value("continuity." + name, values)
+    }
+}
+
 nonisolated struct AppleRelayText: Sendable {
     private let text: AppleSharedText
     init(_ locale: Locale) { text = AppleSharedText(locale, catalog: AppleSharedText.relayPairing) }
     func callAsFunction(_ name: String, _ values: [String: String] = [:]) -> String {
-        text.value("relay." + name, values)
+        if name.contains(".") {
+            return text.value(name, values)
+        }
+        return text.value("relay." + name, values)
     }
 }
+
+#if canImport(SwiftUI)
+/// The conversation owns one reconnect surface. Retrying checks the host
+/// and reads existing state. It never repeats the previous user action.
+struct AppleHostConnectionNotice: View {
+    var reason: String? = nil
+    var checking: Bool
+    let retry: () -> Void
+    let settings: () -> Void
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        let text = AppleRelayText(locale)
+        HStack(spacing: 8) {
+            Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange).accessibilityHidden(true)
+            Text(reason ?? text("connections.host.offline")).font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button(action: retry) {
+                ZStack {
+                    Text(text("connections.host.retry")).opacity(checking ? 0 : 1)
+                    if checking { ProgressView().controlSize(.small) }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.accentColor).frame(minHeight: targetSize)
+                .contentShape(Rectangle())
+            }
+            .disabled(checking)
+            .accessibilityLabel(text("connections.host.retry"))
+            .accessibilityIdentifier("chat.host.reconnect")
+            Button(action: settings) {
+                Image(systemName: "gearshape").foregroundStyle(.primary)
+                    .frame(width: targetSize, height: targetSize).contentShape(Rectangle())
+            }
+            .accessibilityLabel(text("connections.host.settings"))
+            .help(text("connections.host.settings"))
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 12).padding(.trailing, 4).padding(.vertical, 2)
+        .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.host.disconnected")
+    }
+
+    private var targetSize: CGFloat {
+        #if os(macOS)
+        30
+        #else
+        44
+        #endif
+    }
+}
+
+/// Full-row clickable disclosure style shared across macOS and iOS (`AGENTS.md` §4).
+/// Avoids macOS SwiftUI's default tiny-chevron-only hit target by wrapping the entire
+/// label row + Spacer + chevron in a full-width Button with `.contentShape(Rectangle())`.
+struct AppleFullRowDisclosureStyle: DisclosureGroupStyle {
+    var isCard: Bool = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    configuration.isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    configuration.label
+                        .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.92) : Color.primary)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.65) : Color.secondary)
+                        .rotationEffect(.degrees(configuration.isExpanded ? 180 : 0))
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, isCard ? 12 : 4)
+                .padding(.vertical, isCard ? 8 : 5)
+                #if os(iOS)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                #else
+                .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                #endif
+                .background {
+                    if isCard {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.primary.opacity(0.045))
+                    }
+                }
+                .overlay {
+                    if isCard {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(
+                                colorScheme == .dark ? Color.white.opacity(0.11) : Color.primary.opacity(0.10),
+                                lineWidth: 1
+                            )
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if configuration.isExpanded {
+                configuration.content
+            }
+        }
+    }
+}
+#endif

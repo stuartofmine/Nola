@@ -481,26 +481,88 @@ struct NolaSwitchToggleStyle: ToggleStyle {
     }
 }
 
+/// The field's entire surface is the menu label, including the space after the value.
+/// Adding a frame to a menu-style Picker leaves that space outside its hit target.
+struct NolaMenuField<Value: Hashable>: View {
+    struct Choice: Identifiable {
+        let id: Value
+        let title: String
+    }
+
+    let title: String
+    @Binding var selection: Value
+    let choices: [Choice]
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        let current = choices.first { $0.id == selection }?.title ?? String(describing: selection)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        Menu {
+            Picker(title, selection: $selection) {
+                ForEach(choices) { choice in
+                    Text(verbatim: choice.title).tag(choice.id)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 8) {
+                Text(verbatim: current)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(DesignTokens.contentColor)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .background(DesignTokens.choiceFillColor, in: shape)
+            .overlay(shape.strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.55)
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityValue(Text(verbatim: current))
+    }
+}
+
 struct NolaRowDisclosureStyle: DisclosureGroupStyle {
     var isReasoning = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var isPlain: Bool = false
+    var toggleIdentifier: String? = nil
+    var showsToggle = true
+    var showsChevron = true
+
+    @ViewBuilder
+    private func identified<Content: View>(_ button: Content) -> some View {
+        if let toggleIdentifier {
+            button.accessibilityIdentifier(toggleIdentifier)
+        } else {
+            button
+        }
+    }
 
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: isReasoning ? 0 : 4) {
             let toggleButton = Button {
                 if isReasoning { configuration.isExpanded.toggle() }
-                else { withAnimation(reduceMotion ? nil : DesignTokens.disclosureAnimation) { configuration.isExpanded.toggle() } }
+                else { withAnimation(DesignTokens.disclosureAnimation) { configuration.isExpanded.toggle() } }
             } label: {
                 HStack(spacing: 8) {
                     configuration.label.foregroundStyle(DesignTokens.contentColor)
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(DesignTokens.secondaryContentColor)
-                        .rotationEffect(.degrees(configuration.isExpanded ? 180 : 0))
-                        .animation(reduceMotion ? nil : (isReasoning ? ReasoningMotion.reveal : DesignTokens.disclosureAnimation), value: configuration.isExpanded)
-                        .accessibilityHidden(true)
+                    if showsChevron {
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DesignTokens.secondaryContentColor)
+                            .rotationEffect(.degrees(configuration.isExpanded ? 180 : 0))
+                            .animation(isReasoning ? ReasoningMotion.reveal : DesignTokens.disclosureAnimation, value: configuration.isExpanded)
+                            .accessibilityHidden(true)
+                    }
                 }
                 .padding(.horizontal, DesignTokens.spacing_sm)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -508,12 +570,14 @@ struct NolaRowDisclosureStyle: DisclosureGroupStyle {
             }
             .accessibilityValue(configuration.isExpanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
 
-            if isPlain || isReasoning { toggleButton.buttonStyle(.plain) }
-            else { toggleButton.buttonStyle(NolaActionButtonStyle()) }
+            if showsToggle {
+                if isPlain || isReasoning { identified(toggleButton).buttonStyle(.plain) }
+                else { identified(toggleButton).buttonStyle(NolaActionButtonStyle()) }
+            }
 
             if isReasoning {
-                ReasoningReveal(expanded: configuration.isExpanded) { configuration.content.padding(.top, 4) }
-            } else if configuration.isExpanded {
+                ReasoningReveal(expanded: !showsToggle || configuration.isExpanded) { configuration.content.padding(.top, 4) }
+            } else if !showsToggle || configuration.isExpanded {
                 configuration.content.nolaDisclosureTransition()
             }
         }

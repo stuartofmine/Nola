@@ -42,10 +42,15 @@ data class ReplyAttribution(
             return when (trimmed.lowercase()) {
                 KIND_NOLA -> null
                 "codex" -> "Codex"
-                "antigravity", "agy" -> "Antigravity"
+                "antigravity", "antigravity_cli", "antigravity-cli", "agy" -> "Antigravity CLI"
                 "claude_code", "claude-code", "claude" -> "Claude Code"
                 "opencode", "open_code", "open-code" -> "OpenCode"
                 "dsh", "deepseek_harness", "deepseek-harness" -> "DeepSeek Harness"
+                "cursor_agent", "cursor-agent", "cursor_cli", "cursor-cli", "cursor" -> "Cursor Agent"
+                "kimi_code", "kimi-code", "kimi", "kimi_cli", "kimi-cli" -> "Kimi Code"
+                "qwen_code", "qwen-code", "qwen" -> "Qwen Code"
+                "copilot_cli", "copilot-cli", "github_copilot", "copilot" -> "GitHub Copilot CLI"
+                "goose", "goose_cli", "goose-cli" -> "Goose"
                 else -> trimmed
             }
         }
@@ -114,8 +119,10 @@ data class ReplyAttribution(
             fallbackExecutionBackend: String? = null,
         ): ReplyAttribution? {
             val explicit = (messageObj["reply_attribution"] ?: messageObj["replyAttribution"]) as? JsonObject
+            val modelId = messageObj.optStr("model_id", "modelId", "model")
             if (explicit != null) {
-                return fromJsonObject(explicit)
+                val attribution = fromJsonObject(explicit)
+                return if (attribution.modelId == null && modelId != null) attribution.copy(modelId = modelId) else attribution
             }
             val derived = derive(
                 expertId = messageObj.optStr("expert_id", "expertId"),
@@ -123,9 +130,11 @@ data class ReplyAttribution(
                 executionBackend = messageObj.optStr("execution_backend", "executionBackend", "backend_id", "backendId")
                     ?: fallbackExecutionBackend,
                 backendName = messageObj.optStr("backend_name", "backendName"),
-                modelId = messageObj.optStr("model_id", "modelId", "model"),
+                modelId = modelId,
             )
-            return if (derived.isNola) null else derived
+            // Core omits the optional attribution object for ordinary Nola replies.
+            // Keep their model metadata. The header decides whether to show a badge.
+            return derived.takeUnless { it.isNola && it.modelId == null }
         }
 
         private fun JsonObject.optStr(vararg keys: String): String? {

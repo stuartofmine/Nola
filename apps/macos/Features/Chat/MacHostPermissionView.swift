@@ -40,8 +40,11 @@ struct MacHostPermissionCard: View {
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
-        if let cmd = obj["command"] as? String, !cmd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return ("$", cmd.trimmingCharacters(in: .whitespacesAndNewlines))
+        if AppleToolDisplayName.isCommand(request.toolName), obj["command"] != nil || obj["cmd"] != nil {
+            if let command = AppleToolDisplayName.commandText(request.arguments, tool: request.toolName) {
+                return ("$", command)
+            }
+            return (isHighRisk ? "!" : "→", request.arguments)
         }
         for key in ["path", "file_path", "target_path", "destination", "source", "url", "endpoint"] {
             if let v = obj[key] as? String, !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -186,8 +189,10 @@ struct MacHostPermissionCard: View {
             }
 
             if let review = request.safeReviewText {
-                if !review.isEmpty {
-                    Text(review).font(.callout).textSelection(.enabled)
+                if let command = AppleToolDisplayName.commandText(review, tool: request.toolName) {
+                    ApplePermissionTargetPreviewBox(prefix: "$", value: command, isHighRisk: isHighRisk, copied: $copiedTarget)
+                } else if !review.isEmpty {
+                    Text(verbatim: review).font(.body.monospaced()).foregroundStyle(.primary).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else if let folder = requestedFolder {
@@ -197,7 +202,7 @@ struct MacHostPermissionCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("chat.permission.folder.path")
                 Text(String(localized: "Authorize this exact folder. This does not approve file modifications."))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(.primary)
             } else if let preview = primaryTargetPreview {
                 ApplePermissionTargetPreviewBox(
                     prefix: preview.prefix,

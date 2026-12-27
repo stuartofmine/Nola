@@ -40,10 +40,17 @@ struct IOSTaskChildResultView: View {
                             .disclosureGroupStyle(NolaRowDisclosureStyle())
                             .font(.callout).foregroundStyle(.secondary)
                         }
+                        ForEach(message.compactionNotes) { note in
+                            Text(verbatim: note.title).font(.footnote).foregroundStyle(.secondary)
+                        }
                         if !message.content.isEmpty { ChatMarkdownView(content: message.content) }
-                        ForEach(message.hostToolEvents, id: \.id) { event in
-                            Text(event.display.isEmpty ? event.name : event.display)
-                                .font(.caption).foregroundStyle(.secondary)
+                        if !message.hostToolEvents.isEmpty {
+                            let tools = message.toolsByCallID
+                            ForEach(message.hostToolEvents) { event in
+                                HostToolActivityHeader(events: [event], parts: tools[event.id].map { [.tool($0)] } ?? [],
+                                    currentToolCallID: event.id, hasPendingUserQuestion: false,
+                                    hasPendingPermission: false, isLive: message.isCanonicalLive, standalone: true)
+                            }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityElement(children: .contain)

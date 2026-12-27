@@ -181,8 +181,13 @@ class MemoryProfileDataStore @Inject constructor(
             longTermMemory = memoryLines(committed.records, "long_term"), userPreferences = memoryLines(committed.records, "user_preferences"))
     }
 
+    private val sourceResolver = CanonicalDataSourceOverrides { applicationRuntime.execute(it as JsonObject) }
+
     internal fun resolveDataSources(conversationId: String, disclosesToCloud: Boolean): List<CanonicalDataSourceSelection> =
-        CanonicalDataSourceOverrides { applicationRuntime.execute(it as JsonObject) }.resolve(conversationId, System.currentTimeMillis(), disclosesToCloud)
+        sourceResolver.resolve(conversationId, System.currentTimeMillis(), disclosesToCloud)
+
+    internal fun resolveDefaultDataSources(disclosesToCloud: Boolean): List<CanonicalDataSourceSelection> =
+        sourceResolver.resolveDefaults(System.currentTimeMillis(), disclosesToCloud)
 
     fun recordDataSourceUsage(records: List<DataSourceUsageRecord>) { if (records.isNotEmpty()) try { records.forEach(applicationRuntime::appendDataSourceUsage) } finally { bumpRevision() } }
     fun saveDataSource(source: CustomDataSourceConfig) { try { applicationRuntime.saveDataSource(source) } finally { bumpRevision() } }

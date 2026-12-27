@@ -6,7 +6,8 @@ import java.util.Locale
 internal fun ComposerCommand.runsInCore(argument: String): Boolean = when (this) {
     ComposerCommand.model, ComposerCommand.plan -> argument.isNotEmpty()
     ComposerCommand.command, ComposerCommand.search, ComposerCommand.permissions,
-    ComposerCommand.goal, ComposerCommand.experts, ComposerCommand.resources, ComposerCommand.stop -> false
+    ComposerCommand.goal, ComposerCommand.experts, ComposerCommand.resources, ComposerCommand.stop,
+    ComposerCommand.now, ComposerCommand.btw -> false
     else -> true
 }
 

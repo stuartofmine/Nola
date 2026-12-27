@@ -11,9 +11,9 @@
 
 下文描述目标架构。当前主控通过 `verify_work` 和 Web 验收面板共同操作 Rust Core 中的同一批运行、任务、产物和审批记录。会话的 `background_tasks` 展示当前轮任务。客户端无需另外维护任务状态。
 
-- `nodes` 查询在线能力。主控使用 `dispatch` 下发一组只读检查，使用 `status` 或 `wait` 获取结果。停止等待不会撤销已经派发的任务，撤销使用 `cancel`。运行记录绑定会话及工作区。
+- `nodes` 查询在线能力。主控使用 `dispatch` 下发一组只读检查，使用 `status` 或 `wait` 获取结果。一次等待超时会返回当前进度。显式 `cancel` 撤销整轮任务，取消正在协调的内置会话轮次也会请求停止该轮持有的模型任务批次。运行记录绑定会话及工作区。
 - 派发会把 **Git 快照及可达历史** 传给授权节点。仅向可信节点发送适合共享的仓库。文件名预检不检查历史中的敏感内容。主仓库有未提交改动时拒绝打包，单独提供的隔离沙盒可通过临时索引打包未提交改动。
-- 只读检查失败后，主控可使用 `repair` 提供失败任务 ID、允许修改的已有文件，以及修复目标或明确的命令。Worker 可用模型生成补丁，也可执行指定命令并提取补丁。用户在 Web 端确认应用后，Core 校验补丁、更新专用沙盒、重新打包并复跑上一轮检查。目前每次模型任务执行一次无工具推理。节点自主多轮循环和自动抓屏尚未接入。
+- 只读检查失败后，主控可使用 `repair` 提供失败任务 ID、允许修改的已有文件，以及修复目标或明确的命令。Worker 可用模型生成补丁，也可执行指定命令并提取补丁。用户在 Web 端确认应用后，Core 校验补丁、更新专用沙盒、重新打包并复跑上一轮检查。经协商的会话模型任务可通过 `ask_coordinator` 澄清原有目标，最多三次。其他通用工具、节点自主派发和自动抓屏均未开放。
 - 仅在当前轮全部只读检查成功、退出码均为零并进入 `AWAITING_APPROVAL` 后接受批准。打回后需要重新派发。批准绑定当前轮和快照 OID，创建 `refs/heads/verified/{run_id}`。重复决策返回 HTTP 409。
 - macOS Worker 使用 Seatbelt，Linux Worker 依赖 Bubblewrap。构建进程没有网络权限，每个任务使用独立临时检出目录，构建工具及依赖需要在允许读取的路径中可用。Windows 原生 Worker 默认仅领取模型任务，命令执行需要下文的 Windows 沙盒。Windows Web 客户端仍可管理其他平台的节点。
 - 升级时先更新主控，再更新所有 Worker。Worker 拉取时发送 `lease_protocol: 2`，后续续租、上传和完成请求原样回传本次领取的 `lease_id`。旧客户端可首次领取排队任务，过期任务仅允许协议 2 节点接管。旧 Worker 没有新版本的执行隔离，升级完成前应暂停派发。无需迁移 SQLite 数据。
@@ -143,6 +143,39 @@ Windows 原生打包脚本依据 `apps/windows/native-lock.json` 固定 [Anthrop
 - **Git 引用隔离规范**：
   - 跨机快照由临时沙盒生成只读 `git bundle` 存放在 Core 制品目录（任务完成或超 7 天自动清理），不污染主仓库任何分支；
   - 审批落盘仅在 Mac 主仓库原子更新 `refs/heads/verified/{run_id}`（`git update-ref`），绝不触碰主仓库当前检出工作区与 `.git/index`。
+
+---
+
+### 2.3 执行电脑向主智能体提问
+
+此扩展沿用 Nola 2.0.0 的 Worker 认证、租约和任务状态。Worker 在 `POST /api/workers/jobs/pull` 请求中附带 `question_protocol: 1`。仅当主机在该次返回的 `job` 中确认 `question_protocol: 1` 时，执行电脑才可就这份任务提问。旧版任一端省略该字段，或主机没有确认此版本，Worker 均按原流程执行。保留原有 `lease_protocol` 和 `runner_protocol` 的取值和职责。
+
+| 操作 | 协议与约束 |
+| --- | --- |
+| 首次提问 | 向 `POST /api/workers/jobs/{job_id}/question` 提交非空 `lease_id`、本次提问的 `question_id` 和 `question`。编号由 1 至 64 个 ASCII 字母、数字、下划线或连字符组成，问题正文为 1 至 2048 个 UTF-8 字节。 |
+| 获取答复 | 沿用同一任务、租约和问题编号。首次提交丢失回执时用原文和原编号重试，已受理后的轮询可省略正文。返回 `{ "ok": true, "question_id": "q1", "status": "pending" }` 或 `{ "ok": true, "question_id": "q1", "status": "answered", "answer": "…" }`。Worker 核对编号后再采用答复。 |
+| 等待与撤销 | 等待期间照常续租并检查取消。取消、租约失效或执行权变更后停止轮询，旧持有人不得读取答复。身份或令牌范围无效时可返回 `401`、`403`。当前租约与问题不匹配时统一返回 `409 stale_lease`。 |
+| 调用主机模型 | `POST /api/workers/jobs/{job_id}/model` 只接收 `lease_id` 和原样返回的 `job.model_config`。主机核对任务、租约及模型选择，自行取得凭据并构造输入。Worker 不能提交自定义提示词或端点，模型请求不可自动重放。 |
+
+同一租约最多允许 3 次提问，每次须先取得上一题的答复。答复上限为 4096 个 UTF-8 字节。由执行电脑调用模型的任务通过 `question` 接口提问。由主机调用模型时，主机在该次模型调用中直接处理问答，执行电脑保持续租，无需代发问题。
+
+主机 Core 根据作业找到原会话及其主智能体。Worker 无权提供会话 ID、代替用户答复或审批工具。只有通过 `verify_work` 分派且协商成功的模型任务可能返回 `waiting_for_coordinator: true`。在验收任务的 `jobs[]`、会话运行快照的 `background_tasks[]` 和会话进度的 `task_projection.tasks` 中，该标记表示任务仍在运行，执行电脑正在等待主智能体答复，用户无需操作。缺少标记时沿用原任务状态。
+
+`verify_work` 的 `wait` 在收到问题时立即返回。只将最早一条有效请求放在 `pending_question`，内含主机生成的 `run_id`、`job_id` 和 `question_id`。主智能体用 `action: "answer"`、这三个编号及 `answer` 字段回复，随后继续等待。`batch_finished: true` 表示这一批执行已结束，仍需分别检查每个任务的状态和领取节点。纯模型检查完成时阶段回到 `CODING`，无法据此批准代码。查询和等待为只读操作，答复按外发操作走权限策略。
+
+内置 Agent 在同一会话轮次准备结束时，会在现有执行和步数预算内短暂等候自己发起的任务。等待期间没有额外模型请求。问题或最终回执到达时，Core 提醒主智能体通过工具读取任务，只把服务端生成的标识带入提醒。执行电脑提供的文字始终按不可信的工具结果处理。若缺少用户决策，主智能体可通过 `request_user_input` 向原会话提问。进程退出后可重新查询未到期的任务，系统不会在后台自行启动新的付费会话。
+
+这三处还可返回 `verify_check_number`（整数 1 至 16），标识 Core 自动编号的检查。客户端按语言显示“检查 1”等标题，保留原来的 `subtask_id` 和任务 ID。没有该字段时沿用原始标题。会话进度中的协作任务仅供查看，取消需针对整轮验收操作。
+
+Windows 命令任务要求经验证的 Worker 身份、单槽和心跳中的 `command_sandbox: "srt-win-v1"`。缺少这些条件时，混合任务节点只能接收模型任务。仅请求命令的节点会收到范围错误，请升级执行电脑上的 Nola 并确认沙盒可用后重连。中继传输使用相同约束，详见 [RFC-002](rfc-002-distributed-relay-hybrid-transport.md)。
+
+在 macOS 或 Linux 上，使用已构建的 `target/debug/nola`、`llama-server` 和支持工具调用的本地 GGUF 模型执行以下验证。第二条还需要 `transport/relay/build/nola-relay-node`。脚本在临时目录中运行真实主机、MCP 协调进程和执行节点，检查主智能体重启后能否继续答复，并核对手机任务详情收到的状态。中继场景还会验证被拒绝的模型来源不会留下设备或令牌，并在执行节点等待答复时取消整轮任务。
+
+```sh
+python3 scripts/real_worker_questions_e2e.py /path/to/model.gguf
+python3 scripts/real_worker_questions_e2e.py --relay /path/to/model.gguf
+NOLA_REAL_GOAL_GGUF=/path/to/model.gguf cargo test --locked -p nola-app --test real_runtime_e2e real_coordinator_resumes_worker_question -- --ignored < /dev/null
+```
 
 ---
 

@@ -41,16 +41,48 @@ For a terminal workflow, run `nola config` to inspect the active configuration s
 
 ## Connect a phone to a computer
 
-[Watch the native Mac sharing control](../demos/mac-host.gif). The demo uses loopback for a local check. A phone needs a reachable address.
+First check **where you send instructions and which computer runs them**. A connection lets you use Nola on the selected computer, within that computer’s workspace and permissions.
 
-1. On the Mac, open **Settings → Connection → Share this Mac**. Choose the permission mode and turn on sharing. Wait until the service is ready and copy the connection information.
-2. On iPhone or iPad open **Settings → Models → Host**. On Android open the Host connection under **Settings → Models**. Paste the connection information or enter the address and token separately. Verify and save.
-3. In chat select that Host and one of its models. Android also lets you select **Use** to set the default for new chats. Ask for the top-level workspace filenames to verify the location.
-4. Turn off sharing on the Mac when finished. Signing out in a browser ends that Web session only. Review each Host separately if you use several.
+| Goal | In Connections, choose | Where tasks run |
+| --- | --- | --- |
+| Use this Mac from a phone | Allow control of this Mac | Send messages from the phone. This Mac runs the tasks. |
+| Use a different computer from here | Control another device | Select the other computer in the conversation. Its Nola runs your tasks. |
+| Delegate a build, test or review | Pair for tasks | The other computer runs only assigned tasks. Pairing on the same network uses an eight-digit code. |
 
-On a phone, `127.0.0.1` points to the phone itself. Use the reachable address shown by the sharing screen on a trusted network. For access across networks, use a protected tunnel or HTTPS. Keep local-trust endpoints off the public internet. Keep tokens out of chats, screenshots and issue reports.
+1. On the Mac, open **Connections → Allow control of this Mac** and start sharing. Choose **Phone or tablet → Create QR code and link**. In the web and Windows clients, choose **Allow control of this host**.
+2. In Nola on your phone, open the computer connection screen from an empty first conversation or from Models in Settings. Scan the QR code, choose a photo or paste the pairing link.
+3. Check that the **six-character invitation ID** matches the one on the computer, then choose **Verify and connect**. You only compare the ID. A browser also asks for confirmation when you open an invitation.
+4. Wait for the computer to report the pairing. Check the computer and model in your conversation. Ask Nola to list the top-level workspace files. To remove access, revoke that device on the computer. Stopping sharing takes all connections using that service offline.
+
+The QR code appears when the host connects to the encrypted relay. If the relay is offline, check the network on both devices and the host’s relay settings. After changing relay addresses, revoke any unused invitations and create a new one.
+
+On the same trusted network, open **Phone or tablet → Connect on the same network** on the Mac, copy the setup, and choose **Paste link or setup** on the phone. You can also expand **Enter address and token** on your phone and enter the computer’s LAN address and access token. On a phone, `127.0.0.1` points to the phone itself.
+
+Create a separate invitation for each device. Keep QR codes, pairing links and setups containing tokens out of chats, screenshots and issue reports. If the IDs differ, revoke the invitation on the computer and create another.
+
+**Opened the wrong invitation in a connected browser tab?** Cancel it, then choose the option to return to your previous connection. Nola checks the original pairing again. Open a full invitation link in the browser address bar. The direct connection field accepts only a computer address.
+
+**Did the invitation expire?** Generate a new phone QR code or link on the issuing computer and compare the numbers again.
+
+**How do I end access?** Forgetting a computer on the phone clears the saved connection and keeps your conversations. Under **Devices and invitations**, you can revoke an individual relay pairing. Direct connections share the computer’s access token. To invalidate it, change the token and reconnect the devices that should retain access. Turning off sharing affects all connected devices.
 
 In direct mode you can also use enabled device tools. For example, grant the relevant health permissions on the device, enable the source in the conversation and ask “Summarize steps and sleep over the past seven days. Mark missing dates.” Coverage depends on the platform, available records and permissions. Missing data is different from zero. Check the scope before sharing health information with a remote model.
+
+## Continue a computer chat on your phone
+
+1. Connect to the computer running the task. In your phone’s conversation list, choose **Continue a chat from your computer**. Check the computer’s name and select an existing chat. In a mobile browser, open the chat on the host and choose the handoff action.
+2. Send messages or respond to pending requests on your phone. The computer keeps running the task in the same workspace. Only this chat is blurred and marked 🔒 on the computer. Other chats stay available.
+3. Hand the chat back from your phone. The computer reloads the latest messages. If the phone disconnects, the lock expires about a minute after the last renewal. If sending was interrupted, check the latest messages before trying again.
+
+An open interactive terminal clears the screen and displays 🔒 until the chat is returned. Press Esc to exit the terminal while the phone continues working. Previously saved output and logs are unaffected.
+
+If the chat is busy, another process may be running the task. Connect to the host running it or wait for it to finish.
+
+## Ask a side question, export text or refer to another chat
+
+- **Side question** — Type `/btw Will these changes affect existing data?` while the main task runs. Nola sends your question and a limited amount of recent context to the configured API model. The question runs without tools and stays out of the main chat along with its answer. Copy the answer before closing if you need it later. External CLIs and local models are unsupported.
+- **Text export** — Select **Export as text** in the conversation menu. The UTF-8 `.txt` file contains the chat ID and saved messages. It omits internal reasoning, tool logs and original attachments. In the terminal interface, use `/export notes.txt`. If a file with this name already exists, choose a new name. The original file is preserved. Review the text for sensitive information before sharing.
+- **Another chat’s history** — Choose **Copy conversation ID** in the original chat. In another Nola chat on the same host, ask “Read conversation `<paste ID>` and list the unfinished work.” Nola may ask for confirmation, depending on your permissions. The ID alone grants no access. Hand back the target chat first if it is locked. Both chats must permit memory access.
 
 ## Messaging channels and direct messages
 

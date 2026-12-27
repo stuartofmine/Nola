@@ -1,3 +1,5 @@
+import { commandPreviewPrograms } from './corePresentationPolicy';
+import { toolCommand } from './executionStages';
 import { MAX_DOCUMENT_CHARS } from './documentLimits';
 import { localizedToolName, t, type Locale } from './i18n';
 import {
@@ -13,7 +15,6 @@ export const MAX_NON_IMAGE_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 export const LONG_PASTE_CHAR_THRESHOLD = 2500;
 export const LONG_PASTE_LINE_THRESHOLD = 40;
 
-const TEMP_PATH_RE = /\/(?:var\/folders\/[^\s]+|private\/tmp\/[^\s]+|tmp\/[^\s]+)/g;
 const INFERRED_MIME_BY_EXT: Record<string, string> = {
     pdf: 'application/pdf',
     docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -131,30 +132,20 @@ const basenameOf = (raw: string): string => {
     return shortened.split(/[\\/]/).filter(Boolean).pop() || shortened;
 };
 
-export function formatToolInlinePreview(tc: V2ToolCall, summary: string): string {
-    const args = tc.arguments && typeof tc.arguments === 'object' && !Array.isArray(tc.arguments)
-        ? (tc.arguments as Record<string, unknown>) : null;
-    if (tc.status === 'failed' && summary) {
-        const exitMatch = summary.match(/shell exited with status (\d+)[^:]*:\s*(.+)/i);
-        if (exitMatch) return `exit ${exitMatch[1]} · ${exitMatch[2].trim().split('\n')[0]}`;
-        return summary.split('\n')[0].trim().replace(TEMP_PATH_RE, shortenDisplayPath);
+// Collapsed captions may be visible in a screen share. Never echo arbitrary arguments, URLs,
+// descriptions or output. Only display a known program name or the basename of a local file.
+export function formatToolInlinePreview(tc: V2ToolCall): string {
+    const command = toolCommand(tc);
+    if (command) {
+        if ((tc.arguments as Record<string, unknown>).sensitive === true || command.length > 8192) return '';
+        const raw = command.trimStart().split(/\s/, 1)[0];
+        const program = raw.split(/[\\/]/).at(-1)?.toLowerCase().replace(/\.exe$/, '');
+        return program && commandPreviewPrograms.has(program) ? program + (command.trim() === raw ? '' : ' …') : '';
     }
-    if (args) {
-        if (typeof args.description === 'string' && args.description.trim()) return args.description.trim().split('\n')[0];
-        for (const key of ['path', 'file_path', 'filePath', 'target_path', 'target']) {
-            if (typeof args[key] === 'string' && args[key].trim()) return basenameOf(args[key]);
-        }
-        for (const key of ['command', 'cmd', 'query', 'pattern', 'url', 'uri']) {
-            if (typeof args[key] === 'string' && args[key].trim()) return args[key].trim().split('\n')[0];
-        }
-    }
-    if (summary) {
-        const firstLine = summary.split('\n')[0].trim();
-        const rwMatch = firstLine.match(/^(?:Read|Wrote)\s+(.+?)(\s*\([^)]+\))?$/i);
-        if (rwMatch) return `${basenameOf(rwMatch[1])}${rwMatch[2] ?? ''}`;
-        return firstLine.replace(TEMP_PATH_RE, shortenDisplayPath);
-    }
-    return '';
+    if (!['read_file', 'edit_file', 'write_file', 'multi_edit_file', 'list_dir', 'delete_file'].includes(tc.name)) return '';
+    const args = tc.arguments as Record<string, unknown> | undefined;
+    const path = args?.path ?? args?.file_path ?? args?.filePath;
+    return typeof path === 'string' && !/[\r\n?#=]/.test(path) ? basenameOf(path).slice(0, 80) : '';
 }
 
 export function formatPermissionReason(prompt: V2PermissionPrompt, currentLocale: Locale): string {
@@ -215,9 +206,12 @@ export function formatToolArguments(args: unknown): string {
     return String(args);
 }
 
-export function markRunningToolCallsFailed(msg: V2Message): V2Message {
+/** A broken stream is not evidence that each unfinished call failed. Keep
+ * all reported results and let the next Core snapshot fill any missing ones. */
+export function settleInterruptedToolCalls(msg: V2Message): V2Message {
     if (!msg.toolCalls?.some(tc => tc.status === 'running')) return msg;
-    return { ...msg, toolCalls: msg.toolCalls.map(tc => (tc.status === 'running' ? { ...tc, status: 'failed' as const } : tc)) };
+    const status = msg.outcome?.status === 'cancelled' ? 'cancelled' as const : 'unknown' as const;
+    return { ...msg, toolCalls: msg.toolCalls.map(tc => tc.status === 'running' ? { ...tc, status } : tc) };
 }
 
 export function mergeCanonicalWithPartialAssistant(
@@ -226,10 +220,12 @@ export function mergeCanonicalWithPartialAssistant(
     partialAssistant: V2Message | undefined,
     hasAssistantOutput: boolean,
 ): V2Message[] {
-    const base = canonicalMessages.map((m, idx) => (idx === canonicalMessages.length - 1 ? markRunningToolCallsFailed(m) : m));
+    // Persisted history owns its statuses. It can include a newer turn by
+    // the time this older request's refresh completes.
+    const base = canonicalMessages;
     if (!hasAssistantOutput || !partialAssistant) return base;
     if (base.length > preSendCount && base.slice(preSendCount).some(m => m.role === 'assistant' && !isEmptyAssistantMessage(m))) return base;
-    const merged = markRunningToolCallsFailed({ ...partialAssistant, streaming: false });
+    const merged = settleInterruptedToolCalls({ ...partialAssistant, streaming: false });
     const last = base[base.length - 1];
     if (last && isEmptyAssistantMessage(last)) {
         return [...base.slice(0, -1), merged];

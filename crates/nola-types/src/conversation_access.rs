@@ -7,6 +7,21 @@ use std::collections::BTreeSet;
 /// Model-only guidance. The permission gates independently enforce tool access.
 pub const WEB_DISABLED_GUIDANCE: &str = "Web search and browsing are disabled for this conversation. Do not use other tools to bypass this restriction. If asked to look something up or verify it online, say in the user's language that web access is off and you cannot verify it live. Distinguish prior knowledge or earlier sources from a fresh lookup. Never present a remembered URL as a verified source.";
 
+/// Scope aliases must resolve identically in the model handler and grant key.
+pub fn history_target<'a>(name: &str, args: &'a serde_json::Value) -> Option<&'a str> {
+    let keys: &[&str] = match name {
+        "conversation_history" => &["conversation_id"],
+        "conversation_recall" => &["scope_id", "session_id"],
+        _ => return None,
+    };
+    keys.iter().find_map(|key| {
+        args.get(*key)?
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })
+}
+
 pub struct Group {
     pub id: &'static str,
     pub tools: &'static [&'static str],
@@ -26,7 +41,11 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         id: "memory",
-        tools: &["memory_search"],
+        tools: &[
+            "memory_search",
+            "conversation_history",
+            "conversation_recall",
+        ],
         context_kinds: &[
             "memory",
             "session_memory",

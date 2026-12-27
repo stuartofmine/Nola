@@ -19,7 +19,7 @@
     import { displayConversationTitle } from '../lib/chatConversations';
     import { api } from '../lib/api';
     import { locale, t } from '../lib/i18n';
-    import { resultStatus } from '../lib/results';
+    import { executionConversationRoute, resultStatus } from '../lib/results';
     import { activityQueryKey, sameActivityOwner } from '../lib/activityRequest';
     import { activityErrorKey } from '../lib/activityErrors';
     import {
@@ -29,6 +29,7 @@
     import { workspaceDialog } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import Markdown from './Markdown.svelte';
+    import PrototypeIcon from './PrototypeIcon.svelte';
 
     const ownDialog = workspaceDialog();
     const TABS = [['all', 'activity.all'], ['attention', 'activity.tab.attention'], ['background', 'activity.tab.background']] as const;
@@ -80,7 +81,12 @@
         event.preventDefault();
         onopen('/automations');
     }
-    const clearFilters = () => { activeTab = 'all'; query = ''; searchInput?.focus(); };
+    const clearFilters = () => {
+        const wasSearching = Boolean(query.trim());
+        activeTab = 'all';
+        query = '';
+        if (wasSearching) searchInput?.focus({ preventScroll: true });
+    };
 
     async function load(more = false, explicit = false) {
         const key = queryKey();
@@ -166,8 +172,13 @@
     }
     function quickOpen(entry: ActivityEntry, event: MouseEvent) {
         event.stopPropagation();
-        if (entry.conversation_id) onopen(`/chat?${new URLSearchParams({ conversation: entry.conversation_id })}`);
-        else void showDetail(entry);
+        if (entry.conversation_id) {
+            const target = executionConversationRoute(entry.conversation_id) + '?' +
+                new URLSearchParams({ conversation: entry.conversation_id });
+            onopen(target);
+        } else {
+            void showDetail(entry);
+        }
     }
 
     $effect(() => {
@@ -190,8 +201,14 @@
             {/each}
         </div>
         <div class="act-search-wrap">
+            <span class="act-search-icon"><PrototypeIcon name="search" size={16} /></span>
             <input type="search" class="act-search" bind:this={searchInput} bind:value={query} maxlength="512" aria-label={t($locale, 'activity.search')} placeholder={t($locale, 'activity.canonicalSearch')} />
-            <button type="button" class="act-refresh" onclick={() => load(false, true)} disabled={loading}>{t($locale, 'activity.refresh')}</button>
+            <button type="button" class="act-refresh" onclick={() => load(false, true)} disabled={loading}
+                aria-label={t($locale, 'activity.refresh')} title={t($locale, 'activity.refresh')}>
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M20 10a8.2 8.2 0 1 0-.5 5M20 4v6h-6"/>
+                </svg>
+            </button>
         </div>
     </div>
     {#if showLoader && loading && entries.length === 0 && !hasCached}<p class="muted" role="status">{t($locale, 'shell.pageLoading')}</p>{/if}
@@ -263,10 +280,30 @@
         </section>
     {/if}
 
-    {#if !loading && !error && !entries.length}
-        <div class="act-glass-card act-empty" role="status">
-            <p class="muted">{t($locale, filtered ? 'activity.no_matches' : 'chatInspector.noActivity')}</p>
-            {#if filtered}<button type="button" class="act-pill-btn" onclick={clearFilters}>{t($locale, 'activity.clear_filters')}</button>{/if}
+    {#if hasCached && !error && !entries.length}
+        {@const searching = Boolean(query.trim())}
+        {@const titleKey = searching ? 'activity.no_matches'
+            : activeTab === 'attention' ? 'activity.emptyResponse'
+            : activeTab === 'background' ? 'activity.guide.background' : 'chatInspector.noActivity'}
+        <div class="act-glass-card act-empty">
+            {#if full}
+                <span class="act-empty-icon"><PrototypeIcon name={searching ? 'search' : 'clock'} size={26} /></span>
+            {/if}
+            <div class="act-empty-message" role="status">
+                <strong>{t($locale, titleKey)}</strong>
+                {#if full && !filtered}<p>{t($locale, 'activity.guide.detail')}</p>{/if}
+            </div>
+            <div class="act-empty-actions">
+                {#if full && !searching && activeTab !== 'attention'}
+                    <a class="act-pill-btn is-primary" href="/automations" onclick={openAutomations}>
+                        <PrototypeIcon name="calendar" size={15} />
+                        {t($locale, 'activity.guide.automations')}
+                    </a>
+                {/if}
+                {#if filtered}
+                    <button type="button" class="act-pill-btn" onclick={clearFilters}>{t($locale, 'activity.clear_filters')}</button>
+                {/if}
+            </div>
         </div>
     {/if}
     {#if cursor && !error}<button type="button" class="act-pill-btn" disabled={loading} onclick={() => load(true)}>{t($locale, 'activity.loadMore')}</button>{/if}
@@ -304,19 +341,22 @@
 </dialog>{/if}
 
 <style>
-    .activity-list { display: grid; gap: 18px; min-width: 0; }
+    .activity-list { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
     .activity-list.is-refreshing .act-glass-card { opacity: 0.65; transition: opacity var(--motion-fast) ease; }
     .full { width: 100%; }
     .act-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
-    .act-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px; border-radius: 999px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); }
+    .act-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); }
     .act-tabs button { display: inline-flex; align-items: center; gap: 6px; min-height: var(--control-hit-size); padding: 0 12px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; box-shadow: none; }
     .act-tabs button:not(.selected):hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
     .act-tabs button.selected { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
     .act-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--warning); background: color-mix(in srgb, var(--warning) 18%, transparent); }
-    .act-search-wrap { display: flex; align-items: center; gap: 8px; flex: 1; min-width: min(240px, 100%); justify-content: flex-end; }
-    .act-search, .act-refresh { min-height: 38px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--glass-bg); backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%); }
-    .act-search { min-width: 0; flex: 1; max-width: 280px; color: var(--content); }
-    .act-refresh { white-space: nowrap; }
+    .act-search-wrap { display: flex; position: relative; align-items: center; gap: 8px; flex: 1; min-width: min(240px, 100%); }
+    .full .act-search-wrap { flex-basis: 100%; }
+    .act-search-icon { display: inline-flex; position: absolute; inset-inline-start: 13px; color: var(--muted); pointer-events: none; }
+    .act-search, .act-refresh { min-height: max(38px, var(--control-hit-size)); border-radius: 999px; border: 1px solid var(--input-border); background: var(--input-bg); color: var(--content); }
+    .act-search { min-width: 0; flex: 1; padding: 6px 14px; padding-inline-start: 36px; }
+    .act-search:focus-visible { border-color: var(--input-focus-border); box-shadow: 0 0 0 3px var(--focus-ring); outline: none; }
+    .act-refresh { flex: none; width: max(38px, var(--control-hit-size)); display: grid; place-items: center; padding: 0; box-shadow: none; }
     .act-section { display: grid; gap: 10px; }
     .act-section-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-inline: 2px; }
     .act-section-head { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); }
@@ -331,8 +371,8 @@
     .act-dot.is-info { background: var(--info, var(--accent)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--info, var(--accent)) 22%, transparent); }
     .act-dot.is-success { background: var(--success); }
     .act-briefing-row { position: relative; display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 13px 16px; border: 0; border-radius: 0; background: transparent; color: var(--content); text-align: start; box-shadow: none; min-width: 0; }
-    .act-briefing-row + .act-briefing-row::before { content: ''; position: absolute; inset: 0 16px auto 16px; height: 1px; background: var(--hairline); }
-    .act-briefing-row:hover:not(:disabled) { background: color-mix(in srgb, var(--content) 3.5%, transparent); border-color: transparent; }
+    .act-briefing-row + .act-briefing-row::before { content: ''; position: absolute; inset: 0 16px auto 16px; height: 1px; background: var(--row-divider); }
+    .act-briefing-row:hover:not(:disabled) { background: var(--row-hover); border-color: transparent; }
     .act-briefing-tag { flex: none; margin-top: 2px; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 600; background: color-mix(in srgb, var(--content) 7%, transparent); color: var(--muted); white-space: nowrap; }
     .act-briefing-tag.is-failed { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
     .act-briefing-body { flex: 1; min-width: 0; display: grid; gap: 3px; }
@@ -341,9 +381,9 @@
     .act-briefing-time { flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
     .act-briefing-summary { font-size: 13px; line-height: 1.45; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .act-cards { display: grid; gap: 8px; }
-    .act-glass-card { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-radius: 16px; background: var(--surface); box-shadow: var(--surface-shadow); border: 1px solid var(--hairline); transition: border-color var(--motion-fast) ease; }
+    .act-glass-card { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; min-width: 0; border-radius: var(--panel-radius); background: var(--surface); border: 1px solid var(--row-divider); transition: background-color var(--motion-fast) ease; }
     .act-glass-card.act-briefing-list { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 0; gap: 0; overflow: hidden; }
-    .act-glass-card:not(.act-empty):hover { border-color: color-mix(in srgb, var(--content) 20%, transparent); }
+    .act-glass-card:not(.act-empty,.act-briefing-list):hover { background: var(--surface-elevated); }
     .act-glass-card.is-attention { border-color: color-mix(in srgb, var(--warning) 40%, var(--glass-rim)); }
     .act-glass-card.is-failed { border-color: color-mix(in srgb, var(--danger) 40%, var(--glass-rim)); }
     .act-card-main { flex: 1; min-width: 0; display: grid; gap: 6px; text-align: start; border: 0; border-radius: 12px; background: transparent; padding: 0; box-shadow: none; }
@@ -359,7 +399,16 @@
     .act-card-actions { flex: none; display: flex; align-items: center; gap: 8px; }
     .act-pill-btn { min-height: 34px; padding: 0 13px; border-radius: 999px; font-size: 13px; font-weight: 550; white-space: nowrap; }
     .act-pill-btn.is-primary { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); }
-    .act-pill-btn.is-primary:hover:not(:disabled), .act-pill-btn.is-primary:active:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn, var(--on-primary)); }
+    button.act-pill-btn.is-primary:hover:not(:disabled), button.act-pill-btn.is-primary:active:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn, var(--on-primary)); }
+    .act-empty-message { display: grid; gap: 6px; font-size: 15px; line-height: 1.5; color: var(--content); }
+    .act-empty-message p { margin: 0; max-width: 48ch; font-size: 14px; text-wrap: pretty; }
+    .act-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+    .act-empty-actions:empty { display: none; }
+    .act-empty-actions .act-pill-btn { display: inline-flex; align-items: center; justify-content: center; white-space: normal; overflow-wrap: anywhere; padding-block: 6px; text-decoration: none; }
+    .act-empty-icon { display: inline-flex; color: var(--muted); }
+    .full .act-empty { padding: 32px 20px; gap: 12px; border-color: var(--row-divider); background: var(--input-bg); }
+    .act-empty-actions a.act-pill-btn { gap: 6px; border: 1px solid transparent; background: var(--row-selected); color: var(--content); font-weight: 600; }
+    .act-empty-actions a.act-pill-btn:hover { border-color: var(--control-hover-border); background: var(--control-hover-bg); color: var(--content); }
     .act-empty { background: transparent; border-color: transparent; box-shadow: none; flex-direction: column; align-items: center; justify-content: center; padding: 32px 20px; text-align: center; }
     .execution-facts, .detail { display: grid; gap: 16px; }
     .execution-facts dt { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
@@ -381,32 +430,23 @@
     dialog { width: min(760px, calc(100vw - 24px)); }
     @media (pointer: coarse), (max-width: 760px) { .act-pill-btn, .act-refresh { min-height: 44px; } .detail-close-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
     @media (max-width: 760px) {
-        .act-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; -webkit-overflow-scrolling: touch; background: rgba(24, 24, 27, 0.05); border-color: rgba(24, 24, 27, 0.06); }
-        .act-tabs::-webkit-scrollbar { display: none; }
-        .act-tabs button { flex: 0 0 auto; white-space: nowrap; }
-        .act-tabs button.selected { background: rgba(255, 255, 255, 0.92); border-color: rgba(24, 24, 27, 0.08); color: #18181B; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08); }
-        :global(:root[data-appearance='dark']) .act-tabs { background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.08); }
-        :global(:root[data-appearance='dark']) .act-tabs button.selected { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.16); color: #F4F4F5; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12); }
-        :global(:root[data-appearance='dark']) .act-briefing-tag { background: rgba(255, 255, 255, 0.08); color: #D4D4D8; }
-        :global(:root[data-appearance='dark']) .act-briefing-row + .act-briefing-row::before { background: rgba(255, 255, 255, 0.06); }
-        :global(:root[data-appearance='dark']) .act-dot.is-running { background: #30D158; box-shadow: 0 0 0 3px rgba(48, 209, 88, 0.24); }
-        :global(:root[data-appearance='dark']) .act-dot.is-warn { background: #F59E0B; }
-        @media (prefers-color-scheme: dark) {
-            :global(:root:not([data-appearance='light'])) .act-tabs { background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.08); }
-            :global(:root:not([data-appearance='light'])) .act-tabs button.selected { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.16); color: #F4F4F5; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12); }
-            :global(:root:not([data-appearance='light'])) .act-briefing-tag { background: rgba(255, 255, 255, 0.08); color: #D4D4D8; }
-            :global(:root:not([data-appearance='light'])) .act-briefing-row + .act-briefing-row::before { background: rgba(255, 255, 255, 0.06); }
-            :global(:root:not([data-appearance='light'])) .act-dot.is-running { background: #30D158; box-shadow: 0 0 0 3px rgba(48, 209, 88, 0.24); }
-            :global(:root:not([data-appearance='light'])) .act-dot.is-warn { background: #F59E0B; }
+        .act-tabs { flex-wrap: nowrap; align-items: stretch; max-width: 100%; border-radius: 22px; }
+        .act-tabs button {
+            min-width: 44px;
+            padding: 4px 8px;
+            justify-content: center;
+            text-wrap: balance;
+            hyphens: auto;
+            outline-offset: -2px;
+            border-radius: 18px;
         }
     }
     @media (max-width: 700px) {
-        .act-glass-card { flex-direction: column; align-items: stretch; }
+        .act-glass-card:not(.act-empty) { flex-direction: column; align-items: stretch; }
         .act-card-actions { justify-content: flex-end; flex-wrap: wrap; }
         .act-card-top { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; }
         .act-target-badge, .act-card-time { grid-column: 2; justify-self: start; }
         .act-card-title { font-size: 14px; }
         .act-card-summary { font-size: 13px; }
-        .act-search { max-width: none; }
     }
 </style>

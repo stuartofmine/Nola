@@ -1,14 +1,16 @@
 <script lang="ts">
     import { locale, t } from '../../lib/i18n';
+    import PrototypeIcon from '../PrototypeIcon.svelte';
 
     let {
         showConfigureModel,
         onconfigureModel,
+        onconnectComputer,
         onselectPrompt,
     }: {
-        hasActiveConversation?: boolean;
         showConfigureModel: boolean;
         onconfigureModel: () => void;
+        onconnectComputer?: () => void;
         onselectPrompt?: (prompt: string) => void;
     } = $props();
 
@@ -38,10 +40,13 @@
     ]);
 </script>
 
-<div class="empty-state">
+<div class="empty-state" class:setup={showConfigureModel}>
     <div class="welcome-header">
-        <h1>{t($locale, greetingKey)}</h1>
-        <p class="welcome-subtitle">{t($locale, 'chatPage.welcomeSubtitle')}</p>
+        <h1>{t($locale, showConfigureModel ? 'chatSession.setupTitle' : greetingKey)}</h1>
+        <p class="welcome-subtitle" class:guidance={showConfigureModel}>
+            {t($locale, !showConfigureModel ? 'chatPage.welcomeSubtitle'
+                : onconnectComputer ? 'chatSession.setupChoices' : 'chatSession.setupHint')}
+        </p>
     </div>
 
     {#if showConfigureModel}
@@ -51,8 +56,17 @@
                 class="primary"
                 onclick={onconfigureModel}
             >
+                <svg aria-hidden="true" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round">
+                    <path d="M10 3v14M3 10h14"/>
+                </svg>
                 {t($locale, 'chatSession.configureModel')}
             </button>
+            {#if onconnectComputer}
+                <button type="button" class="open-computer" onclick={onconnectComputer}>
+                    <PrototypeIcon name="host" size={17} />
+                    {t($locale, 'settings.connections.nav.remoteHost')}
+                </button>
+            {/if}
         </div>
     {:else}
         <div class="suggestion-grid" role="group">
@@ -105,23 +119,58 @@
         overflow-wrap: anywhere;
         text-align: left;
     }
+    .setup .welcome-header, .empty-state-cta {
+        max-width: 500px;
+        margin-inline: auto;
+    }
     .welcome-header {
-        margin-bottom: 24px;
+        margin-bottom: 20px;
+    }
+    .setup .welcome-header {
+        margin-bottom: 16px;
     }
     .empty-state h1 {
-        font-size: clamp(27px, 4cqi, 30px);
+        font-size: clamp(1.375rem, 4cqi, 1.625rem);
         font-weight: 700;
-        letter-spacing: -0.025em;
+        letter-spacing: -0.02em;
         line-height: 1.2;
-        margin: 0 0 10px;
+        margin: 0 0 8px;
         color: var(--content);
     }
     .welcome-subtitle {
         margin: 0;
-        font-size: 15px;
-        line-height: 1.6;
+        font-size: 1rem;
+        line-height: 1.45;
         color: var(--muted);
         max-width: 560px;
+    }
+    .welcome-subtitle.guidance { color: var(--content); }
+    .empty-state-cta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+    }
+    .empty-state-cta button {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 36px;
+        padding: 7px 16px;
+        border-radius: var(--field-radius);
+        white-space: normal;
+        font-size: .875rem;
+    }
+    .empty-state-cta .open-computer {
+        background: var(--row-selected);
+        color: var(--content);
+        border-color: transparent;
+    }
+    .empty-state-cta .open-computer:hover { background: var(--control-active-bg); }
+    @media (pointer: coarse), (max-width: 760px) {
+        .empty-state-cta button { min-height: 44px; }
+    }
+    @container (max-width: 350px) {
+        .empty-state-cta button { width: 100%; justify-content: center; }
     }
     .suggestion-grid {
         display: grid;
@@ -135,7 +184,7 @@
         align-items: stretch;
         gap: 14px;
         min-height: 118px;
-        padding: 16px 18px;
+        padding: 16px;
         border-radius: 14px;
         border: 1px solid var(--hairline);
         background: var(--surface);
@@ -175,7 +224,7 @@
         line-height: 1.35;
         color: var(--content);
     }
-    @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    @media (hover: hover) {
         .suggestion-card {
             transition: transform 160ms var(--motion-spring), background-color 150ms ease, border-color 150ms ease, box-shadow 180ms var(--motion-spring);
         }
@@ -194,7 +243,7 @@
     .suggestion-card:hover {
         background: var(--surface-elevated);
         border-color: var(--border);
-        box-shadow: 0 6px 18px -6px rgb(22 22 36 / .12), 0 2px 4px rgb(22 22 36 / .05);
+        box-shadow: var(--surface-shadow), 0 4px 12px -6px var(--glass-rim);
     }
     .suggestion-card:hover .suggestion-badge {
         background: var(--sidebar-active-bg);
@@ -203,16 +252,8 @@
         transform: translateY(0);
         background: var(--surface-subtle);
     }
-    :global(:root[data-appearance='dark']) .suggestion-card:hover {
-        box-shadow: 0 8px 22px -6px rgb(0 0 0 / .48), inset 0 1px 0 rgb(255 255 255 / .08);
-    }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .suggestion-card:hover {
-            box-shadow: 0 8px 22px -6px rgb(0 0 0 / .48), inset 0 1px 0 rgb(255 255 255 / .08);
-        }
-    }
     .suggestion-text {
-        font-size: 12.75px;
+        font-size: 14px;
         font-weight: 400;
         line-height: 1.5;
         color: var(--muted);
@@ -231,7 +272,7 @@
         }
         .suggestion-card {
             display: grid;
-            grid-template-columns: 34px 1fr 16px;
+            grid-template-columns: 34px minmax(0, 1fr) 16px;
             justify-items: start;
             align-items: center;
             min-height: 76px;
@@ -266,9 +307,6 @@
         }
         .suggestion-arrow {
             order: 1;
-        }
-        .suggestion-text {
-            font-size: 14px;
         }
     }
 </style>

@@ -9,8 +9,6 @@ import android.provider.MediaStore
 import android.util.Base64
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.*
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
@@ -49,10 +47,6 @@ private val prettyToolJson = NolaJson.Pretty
 private val PNG_MAGIC = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
 private val PDF_MAGIC = "%PDF-".encodeToByteArray()
 private val IMAGE_FILENAME_SANITIZE_REGEX = Regex("[^A-Za-z0-9._-]")
-private val THINKING_HEADING_REGEX = Regex("(?m)^\\s*#{1,6}\\s+")
-private val THINKING_BOLD_REGEX = Regex("\\*\\*(.+?)\\*\\*")
-private val THINKING_INLINE_CODE_REGEX = Regex("`([^`]+)`")
-private val THINKING_MULTI_NEWLINE_REGEX = Regex("\\n{3,}")
 private val IMAGE_EXTENSIONS = listOf(".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".heif")
 private val TEXT_EXTENSIONS = listOf(
     ".txt", ".md", ".markdown", ".json", ".yaml", ".yml", ".toml", ".xml", ".csv", ".log",
@@ -69,173 +63,43 @@ internal fun CanonicalActivityCards(
     onReadText: (CanonicalPartTextSnapshot) -> Unit,
     thinkingEnabled: Boolean = true,
     hasStreamingText: Boolean = false,
+    interaction: ConversationProjectionV1.ActivityState? = null,
 ) {
     require(parts.all {
         it is ConversationProjectionV1.Part.Reasoning ||
             it is ConversationProjectionV1.Part.Tool ||
             it is ConversationProjectionV1.Part.Compaction
     })
-    val placeholderId = visibleReasoningPlaceholderId(parts, isLive)
-    val visible = parts.filter {
-        it !is ConversationProjectionV1.Part.Reasoning ||
-            (thinkingEnabled && (!it.summary.isNullOrBlank() || it.partId == placeholderId))
+    val visible = remember(parts, isLive, thinkingEnabled) {
+        val placeholderId = visibleReasoningPlaceholderId(parts, isLive)
+        parts.filter {
+            it !is ConversationProjectionV1.Part.Reasoning ||
+                (thinkingEnabled && (!it.summary.isNullOrBlank() || it.partId == placeholderId))
+        }
     }
     if (visible.isEmpty()) return
-    val expanded = choices.expandedFor(parts) ?: false
-    val singleReasoning = visible.singleOrNull() as? ConversationProjectionV1.Part.Reasoning
-    val hasReasoning = visible.any { it is ConversationProjectionV1.Part.Reasoning }
-    val heading = when {
-        isLive -> R.string.chat_processing
-        singleReasoning != null -> when {
-            reasoningIsFinished(singleReasoning.state, isLive) -> R.string.thinking_process
-            singleReasoning.summary.isNullOrBlank() -> R.string.chat_processing
-            else -> R.string.chat_thinking
+    val expanded = choices.expanded
+    val tools = remember(visible) {
+        visible.filterIsInstance<ConversationProjectionV1.Part.Tool>().filterNot { it.isCompactionStatus() }
+    }
+    if (tools.isEmpty() && visible.none { it is ConversationProjectionV1.Part.Reasoning }) {
+        CanonicalCompactionStatus(visible.last())
+        return
+    }
+    val single = tools.singleOrNull()
+    val onToggle = { onChoicesChanged(choices.toggle(single?.let { it.toolCallId.ifBlank { it.partId } })) }
+    Column(Modifier.fillMaxWidth()) {
+        if (tools.isNotEmpty()) {
+            CanonicalToolHeader(tools, expanded, interaction, onToggle)
+        } else {
+            val reasoning = visible.lastOrNull { it is ConversationProjectionV1.Part.Reasoning } as? ConversationProjectionV1.Part.Reasoning
+            val thinking = isLive && !hasStreamingText && reasoning != null && !reasoningIsFinished(reasoning.state, isLive)
+            ReasoningActivityHeader(thinking, reasoning?.summary, expanded, onToggle)
         }
-        hasReasoning -> R.string.thinking_process
-        else -> R.string.chat_execution_process
-    }
-    val steps = visible.filter { it is ConversationProjectionV1.Part.Tool || it is ConversationProjectionV1.Part.Compaction }
-    val singleTool = steps.singleOrNull() as? ConversationProjectionV1.Part.Tool
-    val completedStageCounts = summarizeCompletedStageCounts(visible)
-    val reasoningOnly = visible.all { it is ConversationProjectionV1.Part.Reasoning }
-    val latestLiveThinkingSummary = remember(visible, isLive, hasStreamingText) {
-        if (!isLive || hasStreamingText) null
-        else visible.asReversed().filterIsInstance<ConversationProjectionV1.Part.Reasoning>().firstOrNull { !it.summary.isNullOrBlank() }?.summary?.trim()
-    }
-    val hasActiveTool = visible.any { it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES }
-    val activeThinkingSummary = if (hasActiveTool) null else latestLiveThinkingSummary
-    val isActivelyThinking = activeThinkingSummary != null
-    var thinkingStartMs by remember { mutableStateOf<Long?>(null) }
-    var thinkingElapsedSec by remember { mutableStateOf<Int?>(null) }
-    var prevHasStartedText by remember(parts.firstOrNull()?.partId) { mutableStateOf(hasStreamingText) }
-    LaunchedEffect(hasStreamingText) {
-        if (hasStreamingText && !prevHasStartedText && expanded) {
-            onChoicesChanged(choices.expanded(parts, false))
-        }
-        prevHasStartedText = hasStreamingText
-    }
-    LaunchedEffect(isActivelyThinking) {
-        if (isActivelyThinking) {
-            val start = thinkingStartMs ?: System.currentTimeMillis().also { thinkingStartMs = it }
-            while (true) { thinkingElapsedSec = ((System.currentTimeMillis() - start) / 1000L).toInt().coerceAtLeast(0); delay(1000L) }
-        } else thinkingStartMs?.let { thinkingElapsedSec = ((System.currentTimeMillis() - it + 500L) / 1000L).toInt().coerceAtLeast(1); thinkingStartMs = null }
-    }
-    val activeThinkingHeading = remember(activeThinkingSummary) { extractActiveThinkingHeading(activeThinkingSummary) }
-    val collapsedStageLabel = when {
-        isActivelyThinking -> stringResource(R.string.chat_thinking)
-        reasoningOnly -> thinkingElapsedSec?.takeIf { it >= 1 }?.let { stringResource(R.string.chat_thought_for_seconds, it) }
-            ?: stringResource(if (isLive && !hasStreamingText) R.string.chat_thinking else R.string.thinking_process)
-        isLive -> {
-            val activeTool = visible.lastOrNull { it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES } as? ConversationProjectionV1.Part.Tool
-            val activeToolIntent = activeTool?.let { t ->
-                ((t.input as? JsonObject)?.get("description") as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: t.title.trim().takeIf { it.isNotEmpty() && !it.equals(t.capabilityId, ignoreCase = true) }
-            }
-            activeToolIntent ?: stringResource(if (!hasStreamingText && completedStageCounts.isNotEmpty() && activeTool == null) R.string.chat_thinking
-                else resolveLiveExecutionNarrativeResId(visible, isLive, hasStreamingText))
-        }
-        singleTool != null -> hostToolDisplayName(singleTool.capabilityId)
-        completedStageCounts.isNotEmpty() -> buildList { for ((s, c) in completedStageCounts) add(stringResource(s.doneSummaryResId(), c)) }.joinToString(" · ")
-        else -> stringResource(heading)
-    }
-    val liveThinkingSuffix = remember(isActivelyThinking, thinkingElapsedSec, activeThinkingHeading) {
-        if (!isActivelyThinking) null
-        else buildList {
-            thinkingElapsedSec?.takeIf { it >= 1 }?.let { add("${it}s") }
-            activeThinkingHeading?.takeIf { it.isNotBlank() }?.let { add(it) }
-        }.takeIf { it.isNotEmpty() }?.joinToString(" · ")
-    }
-    val stageGroups = remember(visible) { groupActivityPartsByStage(visible) }
-    val cardShape = RoundedCornerShape(12.dp)
-    val surfaceBg by androidx.compose.animation.animateColorAsState(
-        targetValue = when {
-            reasoningOnly && !expanded -> Color.Transparent
-            expanded -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
-            else -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f)
-        },
-        animationSpec = com.nola.ui.components.disclosureTween(hasReasoning),
-        label = "canonicalActivitySurfaceBg",
-    )
-    val surfaceBorder by androidx.compose.animation.animateColorAsState(
-        targetValue = if (reasoningOnly && !expanded) Color.Transparent else NolaColors.hairlineBorder,
-        animationSpec = com.nola.ui.components.disclosureTween(hasReasoning),
-        label = "canonicalActivitySurfaceBorder",
-    )
-    val horizontalPad by androidx.compose.animation.core.animateDpAsState(
-        targetValue = if (reasoningOnly && !expanded) 2.dp else 12.dp,
-        animationSpec = com.nola.ui.components.disclosureTween(hasReasoning),
-        label = "canonicalActivityHorizontalPad",
-    )
-    val containerModifier = Modifier.fillMaxWidth().clip(cardShape)
-        .background(surfaceBg, cardShape)
-        .border(0.75.dp, surfaceBorder, cardShape)
-        .padding(horizontal = horizontalPad, vertical = 0.dp)
-    val shimmerAlpha by rememberInfiniteTransition(label = "thinkingShimmer").animateFloat(
-        initialValue = 0.55f, targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Reverse),
-        label = "thinkingShimmerAlpha",
-    )
-    Column(containerModifier) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).clickable(role = Role.Button) { onChoicesChanged(choices.expanded(parts, !expanded)) }, verticalAlignment = Alignment.CenterVertically) {
-            androidx.compose.animation.AnimatedContent(
-                targetState = isLive,
-                transitionSpec = { androidx.compose.animation.fadeIn(tween(180)) togetherWith androidx.compose.animation.fadeOut(tween(150)) using androidx.compose.animation.SizeTransform(clip = false) },
-                label = "canonicalActivityStatusIcon",
-            ) { live ->
-                Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
-                    if (live) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f))
-                    else Icon(Icons.Filled.AutoAwesome, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                androidx.compose.animation.AnimatedContent(
-                    targetState = collapsedStageLabel,
-                    transitionSpec = {
-                        androidx.compose.animation.fadeIn(tween(200)) togetherWith androidx.compose.animation.fadeOut(tween(150)) using androidx.compose.animation.SizeTransform(clip = false)
-                    },
-                    label = "canonicalActivityNarrative",
-                ) { narrative ->
-                    Text(narrative, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
-                        color = when { isActivelyThinking -> MaterialTheme.colorScheme.onSurface.copy(alpha = shimmerAlpha); isLive -> MaterialTheme.colorScheme.onSurface; else -> MaterialTheme.colorScheme.onSurfaceVariant },
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (!liveThinkingSuffix.isNullOrBlank()) {
-                    Text(" · $liveThinkingSuffix", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                }
-            }
-            if (!isLive && steps.size > 1) {
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.execution_steps_count, steps.size), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)).padding(horizontal = 7.dp, vertical = 2.dp),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Spacer(Modifier.width(4.dp))
-            NolaDisclosureChevron(expanded, reasoning = hasReasoning)
-        }
-        AnimatedVisibility(latestLiveThinkingSummary != null && !expanded, enter = nolaDisclosureEnter(reasoning = true), exit = nolaDisclosureExit(reasoning = true)) {
-            val rawSummary = latestLiveThinkingSummary.orEmpty()
-            val previewText = remember(rawSummary.length) { cleanLiveThinkingPreview(tailForLiveThinking(rawSummary)) }
-            val topMaskAlpha by animateFloatAsState(if (rawSummary.length > 110 || previewText.count { it == '\n' } >= 3) 0f else 1f, tween(200), label = "thinkingTopMaskAlpha")
-            val previewAlpha by animateFloatAsState(if (isActivelyThinking) 1f else 0.55f, tween(200), label = "thinkingPreviewAlpha")
-            val previewScroll = rememberScrollState()
-            LaunchedEffect(rawSummary.length) { if (!previewScroll.isScrollInProgress) previewScroll.scrollTo(previewScroll.maxValue) }
-            Row(Modifier.fillMaxWidth().height(74.dp).padding(start = 6.dp, top = 2.dp, bottom = 6.dp).alpha(previewAlpha)) {
-                Box(Modifier.width(2.dp).fillMaxHeight().background(NolaColors.hairlineBorder))
-                Spacer(Modifier.width(10.dp))
-                Box(Modifier.weight(1f).fillMaxHeight().graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {
-                    drawContent()
-                    if (topMaskAlpha < 0.99f) drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = topMaskAlpha), 0.3f to Color.Black, 1f to Color.Black), blendMode = BlendMode.DstIn)
-                }.verticalScroll(previewScroll)) {
-                    Text(previewText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f), modifier = Modifier.padding(top = 4.dp, bottom = 2.dp))
-                }
-            }
-        }
-        AnimatedVisibility(expanded, enter = nolaDisclosureEnter(reasoning = hasReasoning), exit = nolaDisclosureExit(reasoning = hasReasoning)) {
-            Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val showStageHeaders = stageGroups.size > 1 || visible.any { it is ConversationProjectionV1.Part.Tool || it is ConversationProjectionV1.Part.Compaction }
+        AnimatedVisibility(expanded, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
+            Column(Modifier.padding(start = 10.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val stageGroups = remember(visible) { groupActivityPartsByStage(visible) }
+                val showStageHeaders = stageGroups.size > 1
                 stageGroups.forEachIndexed { groupIndex, group ->
                     key("${group.stage.name}:$groupIndex:${group.parts.first().partId}") {
                         if (showStageHeaders) Row(Modifier.fillMaxWidth().padding(top = if (groupIndex == 0) 2.dp else 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -250,12 +114,14 @@ internal fun CanonicalActivityCards(
                                         Modifier.testTag("assistant.reasoning.block").semantics { this[ThinkingBodyVisibleCharactersKey] = part.summary.orEmpty().length },
                                         finished = reasoningIsFinished(part.state, isLive),
                                     )
-                                    is ConversationProjectionV1.Part.Compaction -> CanonicalCompactionPillRow(part.summary.ifBlank { stringResource(R.string.execution_stage_compacting_header) }, false)
-                                    is ConversationProjectionV1.Part.Tool -> if (AndroidExecutionStage.classifyTool(part.capabilityId) == AndroidExecutionStage.COMPACTING) {
-                                        val facts = part.cardFacts()
-                                        val running = resolveToolStatusVisualKind(facts.state) == ToolStatusVisualKind.Running
-                                        CanonicalCompactionPillRow(facts.summary?.takeIf { it.isNotBlank() } ?: stringResource(if (running) R.string.execution_stage_compacting_live else R.string.execution_stage_compacting_header), running)
-                                    } else CanonicalActivityRow(part, part.partId in choices.detailsPartIds, { onChoicesChanged(choices.details(parts, part.partId, it)) }, onReadText)
+                                    is ConversationProjectionV1.Part.Compaction -> CanonicalCompactionStatus(part)
+                                    is ConversationProjectionV1.Part.Tool -> if (part.isCompactionStatus()) {
+                                        CanonicalCompactionStatus(part)
+                                    } else {
+                                        val callId = part.toolCallId.ifBlank { part.partId }
+                                        CanonicalActivityRow(part, single != null || callId in choices.detailsCallIds,
+                                            { onChoicesChanged(choices.details(callId, it)) }, onReadText, showHeader = single == null)
+                                    }
                                     else -> Unit
                                 }
                             }
@@ -268,7 +134,65 @@ internal fun CanonicalActivityCards(
 }
 
 @Composable
-private fun CanonicalCompactionPillRow(label: String, isRunning: Boolean) {
+internal fun ReasoningActivityHeader(thinking: Boolean, summary: String?, expanded: Boolean, onToggle: () -> Unit) {
+    var elapsed by remember { mutableIntStateOf(0) }
+    if (thinking) LaunchedEffect(Unit) {
+        val start = SystemClock.elapsedRealtime()
+        while (true) {
+            delay(1000)
+            elapsed = ((SystemClock.elapsedRealtime() - start) / 1000).toInt()
+        }
+    }
+    val label = when {
+        thinking && elapsed > 0 -> stringResource(R.string.chat_thinking_live_seconds, elapsed)
+        thinking -> stringResource(R.string.chat_thinking)
+        elapsed > 0 -> stringResource(R.string.chat_thought_for_seconds, elapsed)
+        else -> stringResource(R.string.thinking_process)
+    }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onToggle).padding(horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Icon(Icons.Filled.AutoAwesome, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val heading = remember(thinking, summary) { if (thinking) extractActiveThinkingHeading(summary) else null }
+        Text(heading.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        NolaDisclosureChevron(expanded, Modifier.size(18.dp),
+            stringResource(if (expanded) R.string.common_collapse else R.string.common_expand), reasoning = true)
+    }
+}
+
+// Core journals automatic compaction as a builtin status. It is never a completed user tool.
+private fun ConversationProjectionV1.Part.Tool.isCompactionStatus(): Boolean =
+    capabilityId == COMPACTION_STATUS && (origin.kind == "builtin" || origin.kind == "core") &&
+        (state == ConversationProjectionV1.ActivityState.Completed || state == ConversationProjectionV1.ActivityState.Running)
+
+@Composable
+private fun CanonicalCompactionStatus(part: ConversationProjectionV1.Part) {
+    val context = LocalContext.current
+    when (part) {
+        is ConversationProjectionV1.Part.Compaction ->
+            CanonicalCompactionPillRow(context.compactionLabel(null, null, part.summary), false)
+        is ConversationProjectionV1.Part.Tool -> {
+            val input = part.input as? JsonObject
+            val fields = (input?.get("value") as? JsonObject) ?: input
+            val running = resolveToolStatusVisualKind(part.state) == ToolStatusVisualKind.Running
+            val label = if (running) stringResource(R.string.execution_stage_compacting_live)
+            else context.compactionLabel(
+                (fields?.get("tokens_before") as? JsonPrimitive)?.contentOrNull,
+                (fields?.get("tokens_after") as? JsonPrimitive)?.contentOrNull,
+                part.summary,
+            )
+            CanonicalCompactionPillRow(label, running)
+        }
+        else -> Unit
+    }
+}
+
+@Composable
+internal fun CanonicalCompactionPillRow(label: String, isRunning: Boolean) {
     val pillShape = RoundedCornerShape(999.dp)
     Row(
         Modifier.fillMaxWidth().clip(pillShape)
@@ -325,40 +249,65 @@ internal fun CanonicalErrorPart(
     }
 }
 
+// The live journal mirrors the summary into {summary, is_error} and a preview.
+// Keep actual outputs (including arbitrary text from tools) byte-for-byte intact.
+private fun CanonicalToolCardFacts.localized(locale: Locale): CanonicalToolCardFacts {
+    if (origin.kind != "builtin" && origin.kind != "core") return this
+    val raw = summary ?: return this
+    val label = BuiltinToolNames.summary(capabilityId, raw, locale)
+    if (label == raw) return this
+    val mirrored = result is JsonObject && result.keys == setOf("summary", "is_error") &&
+        result["summary"] == JsonPrimitive(raw) && (result["is_error"] as? JsonPrimitive)?.booleanOrNull != null
+    return copy(
+        summary = label,
+        result = if (mirrored) JsonPrimitive(label) else result,
+        preview = if (preview == raw) label else preview,
+    )
+}
+
 @Composable
 private fun CanonicalActivityRow(
     part: ConversationProjectionV1.Part.Tool,
     details: Boolean,
     onDetailsChanged: (Boolean) -> Unit,
     onReadText: (CanonicalPartTextSnapshot) -> Unit,
+    showHeader: Boolean,
 ) {
-    val facts = part.cardFacts()
+    val locale = LocalConfiguration.current.locales[0]
+    val facts = remember(part, locale) { part.cardFacts().localized(locale) }
+    val preview = remember(part.input, part.capabilityId, part.executionStage) { part.commandPreview() }
     val visualKind = resolveToolStatusVisualKind(facts.state)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { onDetailsChanged(!details) },
+        if (showHeader) Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("chat.tool.call")
+                .clickable(role = Role.Button) { onDetailsChanged(!details) },
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            ToolStatusVisualIcon(visualKind, size = 16.dp, spinnerSize = 16.dp, includeNeutral = true)
-            Text(hostToolDisplayName(facts.capabilityId, facts.title), Modifier.weight(1f),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Icon(if (preview == null) hostToolIcon(facts.capabilityId) else Icons.Filled.Terminal,
+                contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(preview ?: part.activityLabel(),
+                Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                fontFamily = if (preview != null) FontFamily.Monospace else null,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
             ActivityStateBadge(facts.state)
-            NolaDisclosureChevron(details, Modifier.size(18.dp), reasoning = true)
+            NolaDisclosureChevron(details, Modifier.size(18.dp),
+                stringResource(if (details) R.string.common_collapse else R.string.common_expand), reasoning = true)
         }
-        facts.summary?.takeIf { it.isNotBlank() }?.let { summary ->
-            Text(summary, Modifier.padding(start = 24.dp), style = MaterialTheme.typography.bodySmall,
-                maxLines = if (details) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
-                color = if (visualKind == ToolStatusVisualKind.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (facts.artifacts.isNotEmpty()) Column(Modifier.padding(start = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            facts.artifacts.forEach { ArtifactCard(it) }
-        }
-        AnimatedVisibility(details, Modifier.padding(start = 24.dp), nolaDisclosureEnter(reasoning = true), nolaDisclosureExit(reasoning = true)) {
-            var showRawDetails by remember(part.partId) { mutableStateOf(false) }
+        if (!details && visualKind == ToolStatusVisualKind.Failed) facts.summary
+            ?.takeIf { it.isNotBlank() && !com.nola.util.hostToolContainsSensitiveData(it) }?.let { summary ->
+                Text(summary, Modifier.padding(start = 24.dp), style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.error)
+            }
+        AnimatedVisibility(details, Modifier.padding(start = if (showHeader) 24.dp else 0.dp), nolaDisclosureEnter(reasoning = true), nolaDisclosureExit(reasoning = true)) {
+            var showTechnicalDetails by remember(part.partId) { mutableStateOf(false) }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val result = facts.result?.let(::formatToolJsonPayload).orEmpty()
+                val result = remember(facts.result) { facts.result?.let(::formatToolJsonPayload).orEmpty() }
                 val output = result.ifBlank { facts.preview.orEmpty() }
-                ToolPayloadPanel(output, formatToolJsonPayload(facts.input), visualKind == ToolStatusVisualKind.Failed) { input, label, text ->
+                val inputText = remember(facts.input) { formatToolJsonPayload(facts.input) }
+                val command = remember(part.input) { part.commandText()?.takeUnless { com.nola.util.hostToolContainsSensitiveData(it) } }
+                if (command != null) Fact(part.partId, CanonicalPartReadField.ToolInput, onReadText,
+                    stringResource(R.string.execution_stage_command_header), command, code = true)
+                ToolPayloadPanel(output, inputText, visualKind == ToolStatusVisualKind.Failed) { input, label, text ->
                     val field = when {
                         input -> CanonicalPartReadField.ToolInput
                         result.isBlank() -> CanonicalPartReadField.ToolPreview
@@ -366,21 +315,32 @@ private fun CanonicalActivityRow(
                     }
                     onReadText(CanonicalPartTextSnapshot(part.partId, field, label, text, true))
                 }
-                listOfNotNull(facts.origin.providerTitle, facts.origin.namespace).joinToString(" · ").takeIf { it.isNotEmpty() }?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val (images, metadata) = remember(facts.artifacts) { facts.artifacts.partition(::isImageArtifact) }
+                images.forEach { ArtifactCard(it) }
+                if (output.isBlank()) facts.summary?.takeIf { it.isNotBlank() }?.let {
+                    Fact(part.partId, CanonicalPartReadField.ToolPreview, onReadText, stringResource(R.string.canonical_preview), it)
                 }
-                facts.permission?.let { p ->
-                    Fact(part.partId, CanonicalPartReadField.ToolPermission, onReadText, stringResource(R.string.canonical_permission_record),
-                        listOfNotNull(p.rationale, p.permissionDomain, p.decision).joinToString(" · "))
-                }
-                facts.preview?.takeIf { it != output }?.let {
-                    Fact(part.partId, CanonicalPartReadField.ToolPreview, onReadText, stringResource(R.string.canonical_preview), it, code = true)
-                }
-                facts.startedAtMs?.let { Fact(part.partId, CanonicalPartReadField.ToolStarted, onReadText, stringResource(R.string.canonical_started), formatTimestamp(it)) }
-                facts.finishedAtMs?.let { Fact(part.partId, CanonicalPartReadField.ToolFinished, onReadText, stringResource(R.string.canonical_finished), formatTimestamp(it)) }
-                NolaDisclosureBar(stringResource(R.string.canonical_raw_details), showRawDetails, onToggle = { showRawDetails = !showRawDetails })
-                AnimatedVisibility(showRawDetails, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
+                NolaDisclosureBar(
+                    title = stringResource(R.string.activity_technical_details),
+                    expanded = showTechnicalDetails,
+                    onToggle = { showTechnicalDetails = !showTechnicalDetails },
+                    modifier = Modifier.testTag("chat.tool.technical"),
+                )
+                AnimatedVisibility(showTechnicalDetails, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        metadata.forEach { ArtifactCard(it) }
+                        facts.startedAtMs?.let { Fact(part.partId, CanonicalPartReadField.ToolStarted, onReadText, stringResource(R.string.canonical_started), formatTimestamp(it)) }
+                        facts.finishedAtMs?.let { Fact(part.partId, CanonicalPartReadField.ToolFinished, onReadText, stringResource(R.string.canonical_finished), formatTimestamp(it)) }
+                        facts.permission?.let { p ->
+                            Fact(part.partId, CanonicalPartReadField.ToolPermission, onReadText, stringResource(R.string.canonical_permission_record),
+                                listOfNotNull(p.rationale, p.permissionDomain, p.decision).joinToString(" · "))
+                        }
+                        facts.preview?.takeIf { it != output }?.let {
+                            Fact(part.partId, CanonicalPartReadField.ToolPreview, onReadText, stringResource(R.string.canonical_preview), it, code = true)
+                        }
+                        facts.summary?.takeIf { it.isNotBlank() && output.isNotBlank() && it != output && it != facts.preview }?.let {
+                            Fact(part.partId, CanonicalPartReadField.ToolPreview, onReadText, stringResource(R.string.canonical_preview), it)
+                        }
                         Text(listOfNotNull(facts.capabilityId, facts.origin.providerTitle, facts.origin.namespace).joinToString(" · "),
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Fact(part.partId, CanonicalPartReadField.ToolOrigin, onReadText, stringResource(R.string.canonical_origin),
@@ -470,22 +430,15 @@ private fun ToolStatusVisualKind.tintColor(): Color = when (this) {
 }
 
 @Composable
-private fun ToolStatusVisualIcon(visualKind: ToolStatusVisualKind, size: Dp, spinnerSize: Dp = size, includeNeutral: Boolean = false) {
-    val color = visualKind.tintColor()
+private fun ToolStatusVisualIcon(visualKind: ToolStatusVisualKind) {
     val icon = when (visualKind) {
-        ToolStatusVisualKind.Running -> {
-            CircularProgressIndicator(
-                Modifier.size(spinnerSize), strokeWidth = 2.dp, color = color,
-                trackColor = (if (includeNeutral) MaterialTheme.colorScheme.onSurfaceVariant else color).copy(alpha = 0.25f),
-            )
-            return
-        }
+        ToolStatusVisualKind.Running -> Icons.Filled.Schedule
         ToolStatusVisualKind.Completed -> Icons.Filled.CheckCircle
         ToolStatusVisualKind.Failed -> Icons.Filled.Error
         ToolStatusVisualKind.Waiting -> Icons.Filled.Warning
-        ToolStatusVisualKind.Neutral -> if (includeNeutral) Icons.Filled.Info else return
+        ToolStatusVisualKind.Neutral -> return
     }
-    Icon(icon, contentDescription = null, modifier = Modifier.size(size), tint = color)
+    Icon(icon, contentDescription = null, modifier = Modifier.size(12.dp), tint = visualKind.tintColor())
 }
 
 @Composable
@@ -507,7 +460,7 @@ internal fun ActivityStateBadge(state: ConversationProjectionV1.ActivityState) {
             .padding(horizontal = 7.dp, vertical = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
-        ToolStatusVisualIcon(visualKind, size = 12.dp, spinnerSize = 11.dp)
+        ToolStatusVisualIcon(visualKind)
         Text(label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -919,22 +872,6 @@ private fun Fact(partId: String, field: CanonicalPartReadField, onReadText: (Can
             style = MaterialTheme.typography.bodySmall, fontFamily = if (code) FontFamily.Monospace else null)
     }
 }
-
-private fun tailForLiveThinking(raw: String, maxChars: Int = 1400, maxLines: Int = 10): String {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return ""
-    val suffix = if (trimmed.length > maxChars) trimmed.takeLast(maxChars) else trimmed
-    val lines = suffix.split('\n')
-    return when {
-        lines.size > maxLines -> "…\n" + lines.takeLast(maxLines).joinToString("\n")
-        trimmed.length > maxChars -> "…$suffix"
-        else -> suffix
-    }
-}
-
-private fun cleanLiveThinkingPreview(raw: String): String = raw
-    .replace(THINKING_HEADING_REGEX, "").replace(THINKING_BOLD_REGEX, "$1")
-    .replace(THINKING_INLINE_CODE_REGEX, "$1").replace(THINKING_MULTI_NEWLINE_REGEX, "\n\n").trim()
 
 private fun extractActiveThinkingHeading(reasoning: String?): String? {
     if (reasoning.isNullOrBlank()) return null

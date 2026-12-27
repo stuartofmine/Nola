@@ -31,18 +31,22 @@
 </script>
 
 <script lang="ts">
-    import { onMount, tick } from 'svelte';
+    import { onMount, tick, untrack } from 'svelte';
+    import { SvelteMap } from 'svelte/reactivity';
+    import { ChatHandoff } from '../lib/chatHandoff.svelte.ts';
+    import ChatSideQuestion from '../components/chat/ChatSideQuestion.svelte';
     import { slide } from 'svelte/transition';
     import { locale, t } from '../lib/i18n';
     import { darkAppearance, toggleAppearance } from '../lib/appearance';
-    import { api, ApiError, errorMessage, isAbortError } from '../lib/api';
+    import { api, ApiError, conversationActionError, errorMessage, hostDisconnected, HostTransportError, isAbortError } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
+    import { isRelayTransportActive } from '../lib/relayTransport';
     import { conversationErrorKey } from '../lib/conversationErrors';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { readWebPreferences } from '../lib/webPreferences';
     import { bundledSlashCommands, splitComposerCommand, commandFeedback, detectSlashCommandQuery, executeCoreSlashCommand, fetchCoreSlashCommands, filterSlashCommands, type SlashCommandItem } from '../lib/slashCommands';
     import { dequeueByRequestId, enqueueByRequestId } from '../lib/interactionQueue';
-    import { formatDisplayError, isEmptyAssistantMessage, markRunningToolCallsFailed, mergeCanonicalWithPartialAssistant, nextPastedTextFilename, processAttachmentFiles, shouldConvertPastedTextToFile } from '../lib/chatHelpers';
+    import { formatDisplayError, isEmptyAssistantMessage, settleInterruptedToolCalls, mergeCanonicalWithPartialAssistant, nextPastedTextFilename, processAttachmentFiles, shouldConvertPastedTextToFile } from '../lib/chatHelpers';
     import { pushToast } from '../lib/toast';
     import { workspaceContentNavigationEvent, navigateWorkspace } from '../lib/workspaceNavigation';
     import { workspaceDialog, workspaceTabCloseEvent } from '../lib/workspacePageLocation';
@@ -52,23 +56,23 @@
     import { expertAccentPalette, expertBubbleColor, expertBubblePalette, observeExpertBubbleColors } from '../lib/expertBubbleColors';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { emptyContentTabs, managementContentPath, openPageContentTab, selectContentTab, closeContentTab, updatePageContentLocation, conversationTabKey, contentTabDomId, type ConversationContentTabs } from '../lib/conversationContentTabs';
-    import { conversationTitleRequest, conversationUrl, displayConversationTitle, parseChatConversation, type ChatConversation } from '../lib/chatConversations';
+    import { conversationTitleRequest, conversationUrl, displayConversationTitle, parseChatConversation, parsePermissionProfile, sameConversationId, type ChatConversation } from '../lib/chatConversations';
     import { uiIdentityKey, type UiInteraction, type UiSnapshot, type UiSubmissionOutcome } from '../lib/generativeUi';
     import {
         cancelV2Turn, createV2Conversation, deduplicateSeededDelta, emptyV2TokenUsage,
-        mergeV2ToolCall, extractPendingInteractionsFromSnapshot, fetchV2AgentRoomsDirectory, formatPermissionSummary,
+        mergeV2ToolCall, parseV2ToolCalls, projectPendingInteractions, fetchV2AgentRoomsDirectory, formatPermissionSummary,
         getV2Conversation, parseReplyAttribution, getV2ConversationConfiguration, getV2ConversationPlan,
         getV2ConversationRuntimeSnapshot, getV2ExecutionBackendsUsage, isActiveConversationPhase, isActiveBackgroundTask,
         enqueueV2ConversationMessage, steerV2QueuedMessageNow, removeV2QueuedMessage,
-        listV2Conversations, listV2ModelChoices, listV2WorkspaceDirectories, loadV2MessagesWithUsage, messageRenderKey,
-        normalizeV2PermissionProfile, normalizeV2ReasoningEffort, observeV2ConversationProgress, parseV2ExpertReplies,
+        listV2Conversations, loadV2ModelChoices, listV2WorkspaceDirectories, loadV2MessagesWithUsage, messageRenderKey,
+        normalizeV2ReasoningEffort, observeV2ConversationProgress, parseV2ExpertReplies,
         patchV2ConversationConfiguration, patchV2ConversationRuntimeState, saveV2ConversationDraft, reconcileCanonicalMessages, respondV2Permission,
         updateV2ConversationWorkspace, respondV2UserInput, streamV2ChatMessage, streamV2ConversationObserve,
         submitV2UiInteraction, updateV2ConversationPlan,
         type V2AgentRoom, type V2Attachment, type V2ConversationPlan, type V2ConversationRuntimeSnapshot,
         type V2Expert, type V2ExecutionBackendUsageItem, type V2ModelChoice, type V2PermissionProfile,
         type V2PermissionPrompt, type V2PermissionResolution, type V2QueuedMessageItem, type V2ReasoningEffort,
-        type V2StreamCallbacks, type V2UiActionPayload, type V2UserQuestion, type V2WorkspaceDirectoryListing,
+        type V2PendingPrompt, type V2StreamCallbacks, type V2TurnObservation, type V2UiActionPayload, type V2UserQuestion, type V2WorkspaceDirectoryListing,
     } from '../lib/v2Chat';
     import ChatConversationManager from '../components/ChatConversationManager.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
@@ -170,11 +174,84 @@
     }
 
     // Quote-reply & stable message item callbacks (zero inline closures inside {#each messages})
-    let quotedMessage = $state<V2Message | null>(null);
-    function quoteMessage(msg: V2Message) { quotedMessage = msg; void tick().then(() => composerEl?.focus()); }
-    function clearQuotedMessage() { quotedMessage = null; }
+    // A selection is local to the conversation. Keep only the selected excerpt,
+    // never a second copy of the draft, tool arguments or message attachments.
+    type MessageQuote = { messageId: string; seq?: number; excerpt: string };
+    const quotes = new SvelteMap<string, MessageQuote>();
+    const quoteExcerpt = (text: string) => text.trim().split('\n', 4).join('\n');
+    function quoteMessage(msg: V2Message) {
+        const id = active?.conversationId;
+        const excerpt = quoteExcerpt(msg.content);
+        if (!id || !excerpt || !messages.includes(msg)) return;
+        const selection = { messageId: msg.id, seq: msg.seq, excerpt };
+        quotes.set(id, selection);
+        void tick().then(() => { if (quotedMessage === selection) composerEl?.focus(); });
+    }
+    function clearQuotedMessage() { if (active) quotes.delete(active.conversationId); }
+    function withQuote(text: string, quote?: MessageQuote | null) {
+        if (!quote) return text;
+        const prefix = quote.excerpt.split('\n').map(line => `> ${line}`).join('\n');
+        return text.trim() ? `${prefix}\n\n${text}` : prefix;
+    }
     function cancelEditMessage() { confirmEditIndex = null; }
-    function toggleMessageReasoning(msgId: string, next: boolean) { reasoningOpenByMessage[msgId] = next; }
+    async function toggleMessageReasoning(msgId: string, next: boolean, trigger: HTMLElement) {
+        reasoningOpenByMessage[msgId] = next;
+        if (!next) return;
+        // Reveal the first lines once on explicit open or pane change. Subsequent data
+        // and layout changes must not move the reader away from this selection.
+        disengageFollowForUserScroll();
+        await tick();
+        const viewport = transcriptEl;
+        if (!viewport?.contains(trigger)) return;
+        // The first disclosure may create both the detail and the jump button.
+        // Measure their actual positions once, while the user is opening the view.
+        const originalTop = viewport.scrollTop;
+        const panel = trigger.closest('.process-history') ?? trigger.nextElementSibling;
+        if (panel?.matches('.process-history') && panel.getAnimations().length) {
+            // Svelte replaces its initial zero-duration animation with the slide.
+            // The intro event covers both stages, including an early pane switch.
+            await new Promise<void>(resolve => {
+                function finish() {
+                    panel?.removeEventListener('introend', finish);
+                    panel?.removeEventListener('outrostart', finish);
+                    resolve();
+                }
+                panel.addEventListener('introend', finish);
+                panel.addEventListener('outrostart', finish);
+            });
+            if (!reasoningOpenByMessage[msgId] || viewport !== transcriptEl || !viewport.contains(trigger)
+                || Math.abs(viewport.scrollTop - originalTop) > 1) return;
+        }
+        syncViewportMetrics(viewport);
+        await tick();
+        if (viewport !== transcriptEl || !viewport.contains(trigger) || Math.abs(viewport.scrollTop - originalTop) > 1) return;
+        const card = trigger.closest('.tool-card') ?? trigger.nextElementSibling?.querySelector('.tool-card.direct[open]');
+        const detail = card ? card.querySelector('pre, :scope > .tool-detail-label') : trigger.nextElementSibling;
+        if (!detail) return;
+        const view = viewport.getBoundingClientRect();
+        const bounds = detail.getBoundingClientRect();
+        const source = trigger.getBoundingClientRect();
+        // A second call may add a row header. The detail toolbar keeps its
+        // height when a result arrives, so only reserve the extra row.
+        const reserve = card?.matches('.direct[data-status="running"]')
+            ? source.height
+            : card?.nextElementSibling?.querySelector(':scope > summary')?.getBoundingClientRect().height ?? 0;
+        let desiredBottom = Math.min(bounds.bottom, bounds.top + (card ? 104 : 64)) + reserve;
+        // On short replies, an explicit reveal should not leave half a line
+        // peeking out from under the composer. Never chase later deltas.
+        if (card?.matches('.direct:not([data-status="running"])')) {
+            const reply = card.closest('.process-disclosure')?.nextElementSibling;
+            if (reply?.matches('.message-body')) {
+                const prose = reply.getBoundingClientRect();
+                if (prose.top - desiredBottom < 64 && prose.height <= Math.min(80, view.height / 4)) {
+                    desiredBottom = Math.max(desiredBottom, prose.bottom);
+                }
+            }
+        }
+        const buttonTop = viewport.parentElement?.querySelector('.scroll-anchor-bar .scroll-latest-btn')?.getBoundingClientRect().top;
+        const offset = Math.min(desiredBottom + 12 - (buttonTop ?? view.bottom), source.top - view.top - 8);
+        if (offset > 0) setProgrammaticScrollTop(viewport, viewport.scrollTop + offset, viewport.scrollHeight, viewport.clientHeight);
+    }
     async function handleSurfaceRefresh() {
         const convId = active?.conversationId;
         if (!convId) return;
@@ -191,7 +268,7 @@
             }
         } catch (cause) {
             if (serial === generation && active?.conversationId === convId) {
-                error = errorMessage(cause);
+                reportChatError(cause);
             }
         }
     }
@@ -225,6 +302,64 @@
             .catch(() => {});
     }
 
+    function syncRecoveredDraft(owner: string) {
+        if (shielded || interruptedDrafts.has(owner) || active?.conversationId !== owner || !permissionProfile || !dirtyDrafts.has(owner)) return;
+        // Sync only this conversation's latest local edit. This never
+        // enqueues a message or replays a failed send.
+        const staged = conversationDrafts.get(owner);
+        if (staged) persistDraftToRuntime(owner, staged.text, true);
+    }
+
+    let reconnectingHost = $state(false);
+    let recoveringLink = false;
+    $effect(() => {
+        if ($hostDisconnected) {
+            recoveringLink = true;
+            resetAutoSend();
+            workspacePickerOpen = false;
+        } else if (recoveringLink) {
+            recoveringLink = false;
+            // Passive recovery is read-only. A failed permission write still
+            // needs an explicit retry for the original conversation.
+            untrack(() => {
+                if (!reconnectingHost && active) void reconnectHost();
+            });
+        }
+    });
+
+    async function reconnectHost() {
+        if (reconnectingHost || shielded) return;
+        reconnectingHost = true;
+        const owner = active?.conversationId, serial = generation;
+        try {
+            if (!owner) {
+                await api('/api/verify/nodes', {cache: 'no-store'});
+                return;
+            }
+            if (active && permissionReadFailed && !streaming && !sending) {
+                await openConversation(active, true);
+                if (!$hostDisconnected) syncRecoveredDraft(owner);
+                return;
+            }
+            const snapshot = await getV2ConversationRuntimeSnapshot(owner);
+            if (!isCurrentConversation(owner, serial)) return;
+            applyRuntimeSnapshot(snapshot);
+            if (runtimeSnapshot?.revision !== snapshot.revision) return;
+            syncRecoveredDraft(owner);
+            if (!streaming && !sending) {
+                restorePrompts(snapshot);
+                if (isActiveConversationPhase(snapshot.phase)) void reconnectActiveTurn(owner, serial);
+                else await reloadActiveConversation(owner, serial);
+            }
+        } catch (cause) {
+            if (serial === generation && !isAbortError(cause)) {
+                reportChatError(cause);
+            }
+        } finally {
+            reconnectingHost = false;
+        }
+    }
+
     function closeInspector() {
         inspectorPreview = null;
         inspectorOpen = false;
@@ -232,6 +367,7 @@
     }
 
     let conversationManager = $state<ChatConversationManager>();
+    let conversationWriting = $state(false);
     let confirmation = $state<ConfirmationHandle>();
     let isDragOver = $state(false);
 
@@ -243,6 +379,85 @@
     };
 
     let active = $state<ChatConversation | null>(null);
+    const handoff = new ChatHandoff(onHandoffChanged, id => draftWrites.get(id));
+    let revealing = $state(false);
+    const shielded = $derived(handoff.locked || revealing);
+    let sideQuestion = $state<string | null>(null);
+    const interruptedDrafts = new Set<string>();
+
+    function onHandoffChanged(id: string, locked: boolean) {
+        if (!active || active.conversationId !== id) return;
+        conversationMessageCache.delete(id);
+        scheduleConversationListRefresh();
+        if (locked) {
+            // The Host retains the turn. Detach this view, invalidate pending UI
+            // callbacks, and stop all automatic sends and draft flushes.
+            if (dirtyDrafts.has(id)) interruptedDrafts.add(id);
+            cancelDraftWrites(id);
+            leaveConversation();
+            closeTranscriptSearch();
+            closeInspector();
+            closeWorkspacePicker();
+            closeSlashPicker();
+            closeExpertPicker();
+            externalTerminalOpen = expertManagerOpen = false;
+            filePreviewModal = sideQuestion = null;
+            slashCommandResult = goalInput = null;
+            confirmEditIndex = null;
+            moreActions?.close();
+            return;
+        }
+        // A new Core snapshot must replace the old draft, history, interactions
+        // and queues before this browser can accept another action.
+        const target = active;
+        const ready = openConversation(target, true, false, true);
+        const serial = generation;
+        void ready.finally(() => { if (generation === serial) revealing = false; });
+    }
+
+    async function changeHandoff() {
+        const id = active?.conversationId, serial = generation;
+        if (!id || shielded || handoff.busy) return;
+        const release = handoff.owned;
+        if (!release && !await confirmation?.ask({
+            title: t($locale, 'chatConversations.acquire'),
+            description: t($locale, 'chatConversations.acquireHint'),
+            confirmLabel: t($locale, 'chatConversations.acquire'),
+        })) return;
+        if (!isCurrentConversation(id, serial) || handoff.owned !== release) return;
+        flushAllDraftSyncTimers();
+        await draftWrites.get(id)?.catch(() => {});
+        if (!isCurrentConversation(id, serial)) return;
+        if (dirtyDrafts.has(id)) { pushToast(t($locale, 'chatConversations.unsaved'), 'error'); return; }
+        try {
+            const changed = await handoff.change(release ? 'release' : 'acquire');
+            if (!changed || !isCurrentConversation(id, serial)) return;
+            resetAutoSend();
+            scheduleConversationListRefresh();
+            if (release) {
+                pushToast(t($locale, 'chatConversations.released'), 'success', 2300, 'conversation-action');
+                if (viewportWidth <= 760) navigateWorkspace('/conversations');
+            } else {
+                pushToast(t($locale, 'chatConversations.acquired'), 'success', 2300, 'conversation-action');
+                onHandoffChanged(id, false);
+            }
+        } catch (cause) {
+            if (isCurrentConversation(id, serial) && !handoff.locked) {
+                pushToast(conversationActionError(cause, t($locale, 'chatConversations.transferFailed')), 'error', 4200, 'conversation-action');
+            }
+        }
+    }
+
+    function openSideQuestion(question = '', fromComposer = false) {
+        if (!active || shielded || sideQuestion !== null) return;
+        moreActions?.close();
+        closeSlashPicker();
+        closeExpertPicker();
+        if (fromComposer) restoreDraftForKey(active.conversationId);
+        sideQuestion = question;
+    }
+    const quotedMessage = $derived(active && quotes.get(active.conversationId));
+    let unavailableConversationId = $state<string | null>(null);
     let messages = $state<V2Message[]>([]);
     let sessionUsage = $state<V2TokenUsage>(emptyV2TokenUsage());
     let sessionContextBreakdown = $state<V2ContextBreakdown | null>(null);
@@ -262,7 +477,10 @@
         }
         return out;
     });
-    let loading = $state(false);
+    // Keep the composer bound to a known owner, including the first frame of a deep link.
+    const bootController = new AbortController();
+    let loading = $state(true);
+    let hydratingControls = $state(false);
     let showLoadingIndicator = $state(false);
     let transcriptRevealed = $state(true);
     let loadingIndicatorTimer: ReturnType<typeof setTimeout> | undefined;
@@ -272,35 +490,89 @@
     let sending = $state(false);
     let surfaceCommitConversation = $state<string | null>(null);
     let streaming = $state(false);
+    // Preparing the next draft is independent of the running tool.
+    // Workspace changes still affect execution and must wait for this turn.
+    const draftToolsDisabled = $derived(loading || hydratingControls || (sending && !streaming));
     let queuedMessages = $state<V2QueuedMessageItem[]>([]);
     let queueMutation = $state(false);
     let admittingItem = $state<string | null>(null);
-    const queueBusy = $derived(queueMutation || admittingItem !== null);
+    const queueBusy = $derived(shielded || handoff.transferring || queueMutation || admittingItem !== null || $hostDisconnected || reconnectingHost);
+    // The host owns the queue. Remember only which IDs this view was asked
+    // to send, never adopt entries seen during a reload or in another tab.
+    let autoSend = { ids: new Set<string>(), steerId: '' };
+    function resetAutoSend() { autoSend = { ids: new Set(), steerId: '' }; }
+    const staleQueueError = 'queued_message_stale';
+    async function expectedSteerRunId(id: string, serial: number): Promise<string> {
+        const tail = messages.at(-1);
+        const interrupt = streaming;
+        if (interrupt && tail?.role === 'assistant' && tail.runId && (tail.streaming || !tail.seq)) return tail.runId;
+        // An older host may not send the run ID in its admission headers.
+        // Never turn an idle "Send now" into a request to stop a new run.
+        const snap = await getV2ConversationRuntimeSnapshot(id);
+        const runId = snap.live_turn?.run_id || snap.active_run_id;
+        if (!isCurrentConversation(id, serial) || streaming !== interrupt || cancelling
+            || isActiveConversationPhase(snap.phase) !== interrupt || (interrupt && (!runId || messages.at(-1)?.id !== tail?.id))
+            || (prompts[0] && snap.pending_interactions[0]?.request_id !== prompts[0].requestId)) {
+            throw new ApiError(409, staleQueueError, staleQueueError);
+        }
+        return interrupt ? runId! : '';
+    }
+    async function refreshStaleQueue(id: string, serial: number) {
+        resetAutoSend();
+        error = staleQueueError;
+        try {
+            const snap = await getV2ConversationRuntimeSnapshot(id);
+            if (!isCurrentConversation(id, serial)) return;
+            applyRuntimeSnapshot(snap);
+            queuedMessages = snap.queued_messages ?? [];
+            return snap;
+        } catch (cause) {
+            if (serial === generation && !(cause instanceof HostTransportError)) pushToast(errorMessage(cause), 'error');
+        }
+    }
     function applyRuntimeSnapshot(snap: V2ConversationRuntimeSnapshot) {
         if (snap.conversation_id !== active?.conversationId) return;
+        handoff.snapshot(snap.conversation_id, snap.handoff);
+        if (handoff.locked) return;
         if (runtimeSnapshot && snap.revision < runtimeSnapshot.revision) return;
         runtimeSnapshot = snap;
-        if (!queueBusy) queuedMessages = snap.queued_messages ?? [];
+        permissionProfile = snap.control.permission_profile;
+        if (!queueMutation && admittingItem === null) queuedMessages = snap.queued_messages ?? [];
     }
 
     async function runQueueMutation(fn: (convId: string, expectedGen: number) => Promise<void>) {
         if (!active || queueBusy || hydratingControls) return;
         const convId = active.conversationId, expectedGen = generation;
+        if (error === staleQueueError) error = '';
         queueMutation = true;
         try { await fn(convId, expectedGen); }
-        catch (cause) { if (expectedGen === generation) error = errorMessage(cause); }
+        catch (cause) {
+            if (!isCurrentConversation(convId, expectedGen)) return;
+            if (cause instanceof ApiError && (cause.code === staleQueueError || cause.code === 'not_found')) {
+                const snap = await refreshStaleQueue(convId, expectedGen);
+                if (snap && isActiveConversationPhase(snap.phase) && !streamController && !sending) void reconnectActiveTurn(convId, expectedGen);
+            } else if (!(cause instanceof HostTransportError)) pushToast(errorMessage(cause), 'error');
+        }
         finally { if (expectedGen === generation) queueMutation = false; }
     }
 
     const enqueueActiveDraft = (mode: 'queue' | 'steer' = 'queue', content?: string) => {
+        if (permissionBlocked || queueHasExtras) return;
         const original = draft;
         const text = content ?? (original.startsWith('//') ? original.slice(1) : original).trim();
         if (!text) return;
+        const quote = quotedMessage;
         const submitted = conversationDrafts.get(currentDraftKey());
         return runQueueMutation(async (convId, serial) => {
-            const res = await enqueueV2ConversationMessage(convId, text, mode);
+            const intent = autoSend, requested = intent.ids;
+            const expectedRunId = mode === 'steer' ? await expectedSteerRunId(convId, serial) : undefined;
+            if (!isCurrentConversation(convId, serial)) return;
+            const res = await enqueueV2ConversationMessage(convId, withQuote(text, quote), mode, expectedRunId);
+            if (quote && quotes.get(convId) === quote) quotes.delete(convId);
             if (isCurrentConversation(convId, serial)) {
                 queuedMessages = res.queued_messages ?? [];
+                if (mode === 'steer') intent.steerId = res.item.id;
+                else if (!cancelling) requested.add(res.item.id);
                 if (conversationDrafts.get(convId) === submitted && draft === original) {
                     draft = '';
                     saveDraftForKey(currentDraftKey(), '', attachments, selectedExperts, true);
@@ -314,25 +586,37 @@
         });
     };
 
-    const steerQueuedNow = (itemId: string) => runQueueMutation(async (convId, expectedGen) => {
-        const res = await steerV2QueuedMessageNow(convId, itemId);
+    const steerQueuedNow = (itemId: string, onAccepted?: () => void) => runQueueMutation(async (convId, expectedGen) => {
+        const intent = autoSend;
+        const expectedRunId = await expectedSteerRunId(convId, expectedGen);
         if (!isCurrentConversation(convId, expectedGen)) return;
+        const res = await steerV2QueuedMessageNow(convId, itemId, expectedRunId);
+        if (!isCurrentConversation(convId, expectedGen)) return;
+        if (res.item?.id !== itemId) throw new ApiError(409, staleQueueError, staleQueueError);
         queuedMessages = res.queued_messages ?? [];
-        if (res.cancelled_active) cancellationNotice = 'chatPage.cancelPending';
-        else if (!streaming && !sending) { queueMutation = false; void drainNextQueuedMessage(convId, expectedGen); }
+        intent.steerId = itemId;
+        onAccepted?.();
+        if (res.cancelled_active && streaming) cancellationNotice = 'chatPage.cancelPending';
+        if (!streaming && !sending) { queueMutation = false; void drainNextQueuedMessage(convId, expectedGen); }
     });
 
     const removeQueuedItem = (itemId: string, restoreText?: string) => runQueueMutation(async (convId, expectedGen) => {
         const res = await removeV2QueuedMessage(convId, itemId);
         if (!isCurrentConversation(convId, expectedGen)) return;
+        autoSend.ids.delete(itemId);
+        if (autoSend.steerId === itemId) autoSend.steerId = '';
         queuedMessages = res.queued_messages ?? [];
         if (res.removed && restoreText && !draft.trim()) { draft = restoreText; saveDraftForKey(currentDraftKey()); composerEl?.focus(); }
     });
 
     async function drainNextQueuedMessage(convId: string, expectedGen: number) {
-        if (!isCurrentConversation(convId, expectedGen) || streaming || sending || queueBusy || hydratingControls) return;
+        const pending = permissionChanges.get(convId)?.request;
+        if (pending) await pending.catch(() => {});
+        if (!isCurrentConversation(convId, expectedGen) || streaming || sending || queueBusy || hydratingControls || permissionBlocked) return;
         const next = queuedMessages[0];
-        if (!next) return;
+        if (!next || (!autoSend.ids.has(next.id) && autoSend.steerId !== next.id)) return;
+        autoSend.ids.delete(next.id);
+        if (autoSend.steerId === next.id) autoSend.steerId = '';
         admittingItem = next.id;
         try {
             // Retain the Core item through admission. Never borrow the live editor for queued text.
@@ -371,6 +655,11 @@
         return defaultOpen;
     }
     let error = $state('');
+    function reportChatError(cause: unknown) {
+        // The shared strip owns network errors through recovery. Do not leave
+        // a second translated string behind when a later read succeeds.
+        if (!(cause instanceof HostTransportError)) error = errorMessage(cause);
+    }
     let statusNotice = $state('');
     let statusNoticeTimer: ReturnType<typeof setTimeout> | undefined;
     function setStatusNotice(text: string, autoClearMs?: number) {
@@ -392,10 +681,14 @@
         attachments: V2Attachment[];
         experts: V2Expert[];
         uiAction?: V2UiActionPayload;
+        retryDraft?: boolean;
     };
     let lastFailedPrompt = $state<FailedPromptRecord | null>(null);
     let generation = $state(0);
     let streamController: AbortController | null = null;
+    // Older Hosts cancel when the initial SSE reader disconnects. Keep only unacknowledged
+    // readers until completion. Detached views ignore their events by generation.
+    const legacyTurnReaders = new Set<AbortController>();
     let transcriptEl = $state<HTMLDivElement>();
     let composerEl = $state<HTMLTextAreaElement>();
     let fileInputEl = $state<HTMLInputElement>();
@@ -404,10 +697,15 @@
 
     // Smart scroll anchor
     let isPinnedToBottom = $state(true);
+    let transcriptHasMoreBelow = $state(false);
+    let explicitLiveFollow = false;
 
     // Model, external agent runtime, 3-tier permission profile, and reasoning effort
     let modelChoices = $state<V2ModelChoice[]>([]);
-    let hostNeedsModel = $state(false);
+    let hostNeedsModel = $state<boolean>();
+    let modelCatalog = $state<'loading' | 'complete' | 'partial'>('loading');
+    let modelRequest = 0;
+    let hostRequest = 0;
     let selectedModelId = $state('');
     let externalBackends = $state<V2ExecutionBackendUsageItem[]>([]);
     function readEnabledExternalModelIds(): Record<string, string[]> {
@@ -425,11 +723,21 @@
         ? initialWebPrefs.externalAgentDefaults?.[initialWebPrefs.defaultExecutionBackend]
         : undefined;
     let selectedExecutionBackend = $state<string>(initialWebPrefs.defaultExecutionBackend);
+    // The complete model list usually arrives well before optional external CLI discovery.
+    const checkingModels = $derived(selectedExecutionBackend === 'nola' && modelCatalog === 'loading');
+    const showModelSetup = $derived(!$hostDisconnected && selectedExecutionBackend === 'nola' && (needsModelConfig ||
+        (modelChoices.length === 0 && (hostNeedsModel ?? modelCatalog === 'complete'))));
     let selectedExternalModelId = $state(initialExternalDefault?.modelId ?? '');
-    let defaultPermissionProfile = $state<V2PermissionProfile>('workspace_auto');
+    let defaultPermissionProfile = $state<V2PermissionProfile | null>(null);
     let newChatPermissionTouched = $state(false);
-    let permissionProfile = $state<V2PermissionProfile>('workspace_auto');
-    let permissionSaving = $state(false);
+    let permissionProfile = $state<V2PermissionProfile | null>(null);
+    // Keep an unconfirmed edit attached to its owner, even when navigating away during a write.
+    const permissionChanges = new SvelteMap<string, { profile: V2PermissionProfile; request?: Promise<V2ConversationRuntimeSnapshot> }>();
+    const permissionChange = $derived(active ? permissionChanges.get(active.conversationId) : undefined);
+    const permissionSaving = $derived(!!permissionChange?.request);
+    const permissionReadFailed = $derived(!!active && !hydratingControls && !permissionProfile);
+    const permissionBlocked = $derived($hostDisconnected || reconnectingHost || !!unavailableConversationId || permissionReadFailed || !!permissionChange);
+    const requestedNewProfile = $derived(!active && newChatPermissionTouched && permissionProfile ? permissionProfile : undefined);
     let hasPerConversationReasoningOverride = $state(false);
     let reasoningEffort = $state<V2ReasoningEffort>(
         initialExternalDefault?.reasoningEffort
@@ -482,13 +790,17 @@
     });
 
     // Interactive prompts (FIFO queues) & submitting locks
-    type Prompt = { requestId: string; permission?: V2PermissionPrompt; question?: V2UserQuestion };
-    let prompts = $state<Prompt[]>([]);
+    let prompts = $state<V2PendingPrompt[]>([]);
     let permissionSubmitting = $state(false);
     let questionSubmitting = $state(false);
     let questionAnswerDraft = $state('');
+    // Unsent replies belong to a single Hub request. Never mix them with a normal message draft.
+    const suspendedAnswers = new Map<string, { requestId: string; answer: string }>();
+    let legacyPromptRead: AbortController | undefined;
 
     function clearPendingInteractions() {
+        legacyPromptRead?.abort();
+        legacyPromptRead = undefined;
         prompts = [];
         permissionSubmitting = false;
         questionSubmitting = false;
@@ -504,21 +816,42 @@
         if (prompts[0]?.requestId === id) questionAnswerDraft = '';
         prompts = dequeueByRequestId(prompts, id);
     }
-    function restorePrompts(snapshot: V2ConversationRuntimeSnapshot) {
-        const { permissions, questions } = extractPendingInteractionsFromSnapshot(snapshot);
-        const ordered = snapshot.pending_interactions.map(({ request_id: requestId }) => ({
-            requestId, permission: permissions.find(p => p.requestId === requestId),
-            question: questions.find(q => q.requestId === requestId),
-        }));
-        if (ordered[0]?.requestId !== prompts[0]?.requestId) questionAnswerDraft = '';
+    function restorePrompts(snapshot: Pick<V2ConversationRuntimeSnapshot, 'conversation_id' | 'pending_interactions'>) {
+        const id = active?.conversationId;
+        if (!id || !sameConversationId(snapshot.conversation_id, id)) return;
+        const ordered = projectPendingInteractions(id, snapshot.pending_interactions);
+        const saved = suspendedAnswers.get(id);
+        suspendedAnswers.delete(id);
+        if (ordered[0]?.requestId !== prompts[0]?.requestId) {
+            questionAnswerDraft = saved && saved.requestId === ordered[0]?.question?.requestId ? saved.answer : '';
+        }
+        if (ordered.length === prompts.length && ordered.every((p, i) => prompts[i].requestId === p.requestId)) return;
         prompts = ordered;
+    }
+    function syncObservedPrompts(id: string, serial: number, observation: V2TurnObservation) {
+        if (observation.pendingInteractions) {
+            restorePrompts({ conversation_id: id, pending_interactions: observation.pendingInteractions });
+            return;
+        }
+        // Older hosts only report the first request of each kind. When either changes, ask
+        // the Hub for the actual order instead of placing permissions ahead of questions.
+        if (legacyPromptRead || (Boolean(prompts.length) === Boolean(observation.needsResponse)
+            && prompts.find(p => p.permission)?.requestId === observation.pendingPermission?.requestId
+            && prompts.find(p => p.question)?.requestId === observation.pendingQuestion?.requestId)) return;
+        const before = prompts;
+        const read = legacyPromptRead = new AbortController();
+        void getV2ConversationRuntimeSnapshot(id, read.signal).then(snapshot => {
+            if (!read.signal.aborted && isCurrentConversation(id, serial) && prompts === before) restorePrompts(snapshot);
+        }).catch(cause => {
+            if (!read.signal.aborted && isCurrentConversation(id, serial)) reportChatError(cause);
+        }).finally(() => { if (legacyPromptRead === read) legacyPromptRead = undefined; });
     }
 
     // Device requests are completed out of band. Retain their FIFO slot until
     // the Host confirms a different head, including after a reconnect.
     $effect(() => {
         const head = prompts[0], id = active?.conversationId, serial = generation;
-        if (!id || !head || head.permission || head.question) return;
+        if (!id || !head || head.permission || head.question || $hostDisconnected) return;
         const controller = new AbortController();
         let timer: ReturnType<typeof setTimeout>;
         const check = async () => {
@@ -531,7 +864,7 @@
                 }
             } catch (cause) {
                 if (controller.signal.aborted) return;
-                error = errorMessage(cause);
+                reportChatError(cause);
             }
             timer = setTimeout(check, 1500);
         };
@@ -598,14 +931,21 @@
     }
     let availableToolsets = $state<ChatToolsetOption[]>([]);
     let toolsetsLoaded = $state(false);
+    let toolsetsLoadFailed = $state(false);
+    let toolsetsRequest = 0;
     let accessOpen = $state(false);
     let setsExpanded = $state(false);
     let accessButton = $state<HTMLButtonElement>();
     let accessPanel = $state<HTMLDivElement>();
+    function permissionName(profile: V2PermissionProfile) {
+        return profile === 'allow_all' ? t($locale, 'chatSession.allowAll')
+        : profile === 'cautious' ? t($locale, 'chatSession.cautious')
+        : t($locale, 'chatSession.workspaceAuto');
+    }
     const accessLabel = $derived(selectedExecutionBackend !== 'nola' ? t($locale, 'customTools.chatToolsetsLabel')
-        : permissionProfile === 'allow_all' ? t($locale, 'chatSession.allowAll')
-        : permissionProfile === 'cautious' ? t($locale, 'chatSession.cautious')
-        : t($locale, 'chatSession.workspaceAuto'));
+        : permissionSaving ? t($locale, 'models.saving')
+        : permissionProfile ? permissionName(permissionProfile)
+        : t($locale, 'chatSession.permission'));
     let activeToolsetIds = $state<string[]>([]);
     let toolsetSaving = $state(false);
     const expertSetIds = $derived([...new Set(selectedExperts.flatMap(expert =>
@@ -660,6 +1000,18 @@
     let slashPopupEl = $state<HTMLDivElement>();
     const filteredSlashCommands = $derived(slashPickerOpen ? filterSlashCommands(slashQuery, slashCatalog) : []);
     const commandDraft = $derived(splitComposerCommand(draft));
+    const queueHasExtras = $derived(importingFiles || attachments.length > 0 || selectedExperts.length > 0);
+    const queueHint = $derived.by(() => {
+        if (commandDraft?.name === '/now' && !commandDraft.argument)
+            return !hydratingControls && !queueBusy && !queuedMessages.length ? 'chatPage.queueEmpty' : null;
+        return (streaming || cancelling) && queueHasExtras && (!commandDraft || commandDraft.name === '/now')
+            ? 'chatPage.queueTextOnly' : null;
+    });
+    // Only redirect a new, plain Nola draft when Core has ruled out an automatic
+    // route. A partial catalog alone cannot tell us whether this host can send.
+    const setupBeforeFirstSend = $derived(!active && !commandDraft && selectedExperts.length === 0
+        && selectedExecutionBackend === 'nola' && !selectedModelId && !modelChoices.length
+        && hostOnline && hostNeedsModel === true && modelCatalog === 'complete');
 
     $effect(() => {
         const currentLocale = $locale;
@@ -690,9 +1042,12 @@
     });
 
     async function refreshHostIdentity() {
+        const request = ++hostRequest;
         try {
-            const res = await api<Record<string, unknown> & { default_chat_model_resolution?: { status: string } }>('/api/agent/settings');
-            hostNeedsModel = res.default_chat_model_resolution?.status === 'no_automatic_candidate';
+            const res = await api<Record<string, unknown> & { default_chat_model_resolution?: { status: string } }>('/api/agent/settings?view=models');
+            if (request !== hostRequest) return;
+            const status = res.default_chat_model_resolution?.status;
+            hostNeedsModel = status ? status === 'no_automatic_candidate' : undefined;
             hostOnline = true;
             const identity = res.host_identity && typeof res.host_identity === 'object' ? (res.host_identity as Record<string, unknown>) : null;
             const name = (typeof identity?.display_name === 'string' && identity.display_name.trim()) || (typeof identity?.name === 'string' && identity.name.trim()) || '';
@@ -701,11 +1056,11 @@
             if (typeof res.is_scratch_workspace === 'boolean') hostWorkspaceIsScratch = res.is_scratch_workspace;
             const rawProfile = res.permission_profile ?? res.permissionProfile;
             if (typeof rawProfile === 'string') {
-                const normalized = normalizeV2PermissionProfile(rawProfile);
+                const normalized = parsePermissionProfile(rawProfile);
                 defaultPermissionProfile = normalized;
                 if (!active && !newChatPermissionTouched) permissionProfile = normalized;
             }
-        } catch { hostOnline = false; }
+        } catch { if (request === hostRequest) hostOnline = false; }
     }
 
     async function refreshHostWorkspaceMetadata(path?: string | null) {
@@ -778,8 +1133,29 @@
     const pendingPermission = $derived(prompts[0]?.permission ?? null);
     const pendingQuestion = $derived(prompts[0]?.question ?? null);
     const permissionSummary = $derived(pendingPermission ? formatPermissionSummary(pendingPermission) : null);
+    let interactionCard = $state<HTMLDivElement>();
+    let interactionVisible = $state(false);
+    const interactionLabel = $derived(pendingQuestion ? t($locale, 'chatPage.stateWaitingInput')
+        : pendingPermission ? t($locale, 'chatPermission.title') : '');
+    const jumpLabel = $derived(!interactionVisible && interactionLabel ? interactionLabel : t($locale, 'chatPage.latest'));
+    const showJump = $derived(!isPinnedToBottom && transcriptHasMoreBelow && messages.length > 0 && transcriptRevealed && !interactionVisible);
+    let composerGapWidth = $state(0);
+    // Only a labelled approval/question shortcut can dock in the spare
+    // footer space. Keep the normal jump button at the transcript edge.
+    const dockJump = $derived(!!interactionLabel && !unavailableConversationId
+        && composerGapWidth >= 52 + 14 * interactionLabel.length);
+    $effect(() => {
+        const card = interactionCard;
+        interactionVisible = false;
+        if (!card || !transcriptEl || typeof IntersectionObserver === 'undefined') return;
+        const observer = new IntersectionObserver(([entry]) => {
+            if (interactionCard === card) interactionVisible = entry.isIntersecting;
+        }, { root: transcriptEl, rootMargin: '0px 0px -48px' });
+        observer.observe(card);
+        return () => observer.disconnect();
+    });
 
-    const formattedError = $derived(error ? formatDisplayError(error) : '');
+    const formattedError = $derived(error === staleQueueError ? t($locale, 'chatPage.queueChanged') : error ? formatDisplayError(error) : '');
     function findLastUserMessageIndex(): number {
         for (let i = messages.length - 1; i >= 0; i--) {
             if (messages[i].role === 'user') return i;
@@ -787,7 +1163,10 @@
         return -1;
     }
     const canRetryError = $derived(
-        Boolean(error) && !streaming && !sending && (lastFailedPrompt !== null || findLastUserMessageIndex() >= 0),
+        Boolean(error) && error !== staleQueueError && !streaming && !sending && (lastFailedPrompt?.retryDraft
+            ? withQuote((draft.startsWith('//') ? draft.slice(1) : draft).trim(), quotedMessage) === lastFailedPrompt.text
+            : lastFailedPrompt !== null || (runtimeSnapshot?.phase === 'failed'
+                && runtimeSnapshot.last_error === error && findLastUserMessageIndex() >= 0)),
     );
 
     let contentTabs = $state<ConversationContentTabs>(emptyContentTabs());
@@ -796,6 +1175,19 @@
     const managementContentSelected = $derived(selectedContentTab?.kind === 'page');
     const externalTerminalVisible = $derived(externalTerminalOpen && !!active && selectedExecutionBackend !== 'nola' && !managementContentSelected);
     const isConversationTabActive = $derived(contentTabs.selected === conversationTabKey);
+    $effect(() => {
+        const visible = isConversationTabActive;
+        untrack(() => {
+            if (!visible) {
+                sideQuestion = null;
+                if (handoff.owned || handoff.transferring) {
+                    resetAutoSend();
+                    flushAllDraftSyncTimers();
+                }
+            }
+            handoff.show(visible);
+        });
+    });
     const activeTabTitle = $derived(displayConversationTitle(active?.title, t($locale, 'shell.conversations.new')));
     const ownerKey = $derived(active?.conversationId ?? 'workspace');
 
@@ -859,7 +1251,7 @@
     }
 
     function persistDraftToRuntime(key: string, text: string, immediate = false) {
-        if (!key) return;
+        if (!key || (active?.conversationId === key && shielded)) return;
         const staged = conversationDrafts.get(key);
         const draft_attachments = [...(staged?.attachments ?? [])];
         const draft_experts = (staged?.experts ?? []).map(({ id, name, revision }) => ({ id, name, revision }));
@@ -882,6 +1274,7 @@
 
         dirtyDrafts.add(key);
         cancelDraftSyncTimer(key);
+        const boundLease = handoff.draftScope(key);
         const push = (keepalive = false) => {
             let controller = draftWriteControllers.get(key);
             if (!controller || controller.signal.aborted) {
@@ -890,7 +1283,8 @@
             }
             const { signal } = controller;
             const save = async () => {
-                if (signal.aborted) return;
+                const handoffKey = boundLease();
+                if (signal.aborted || handoffKey === null) return;
                 try {
                     const attSig = JSON.stringify(draft_attachments);
                     const expSig = JSON.stringify(draft_experts);
@@ -898,16 +1292,18 @@
                     const patch: { draft_text: string; draft_attachments?: V2Attachment[]; draft_experts?: V2Expert[] } = { draft_text: text };
                     if (!prevMeta || prevMeta.attSig !== attSig) patch.draft_attachments = draft_attachments;
                     if (!prevMeta || prevMeta.expSig !== expSig) patch.draft_experts = draft_experts;
-                    await saveV2ConversationDraft(key, patch, signal, keepalive);
+                    await saveV2ConversationDraft(key, patch, signal, keepalive, handoffKey);
                     if (signal.aborted) return;
                     draftSyncedMetaSigs.set(key, { attSig, expSig });
                     const entry = conversationDrafts.get(key);
                     if (entry === staged) dirtyDrafts.delete(key);
                 } catch (cause) {
-                    if (!signal.aborted && !isAbortError(cause) && currentDraftKey() === key) error = errorMessage(cause);
+                    if (!signal.aborted && !isAbortError(cause) && !(cause instanceof HostTransportError)
+                        && currentDraftKey() === key) reportChatError(cause);
                 }
             };
-            const write = (draftWrites.get(key) ?? Promise.resolve()).then(save);
+            const previous = draftWrites.get(key);
+            const write = previous ? previous.then(save) : save();
             draftWrites.set(key, write);
             void write.finally(() => {
                 if (draftWrites.get(key) === write) {
@@ -921,6 +1317,8 @@
     }
 
     function saveDraftForKey(key: string, text = draft, nextAttachments = attachments, nextExperts = selectedExperts, immediateSync = false) {
+        if (key === active?.conversationId && (shielded || splitComposerCommand(text)?.name === '/btw')) return;
+        interruptedDrafts.delete(key);
         conversationDrafts.set(key, text || nextAttachments.length || nextExperts.length
             ? { text, attachments: [...nextAttachments], experts: [...nextExperts] }
             : { text: '', attachments: [], experts: [] });
@@ -985,8 +1383,11 @@
     });
 
     function handleDraftInput(event: Event & { currentTarget: HTMLTextAreaElement }) {
+        if (shielded) return;
         draft = event.currentTarget.value;
-        saveDraftForKey(currentDraftKey());
+        // Do not autosave a side question or its command prefix over a main
+        // draft. The last ordinary draft remains in the existing Core store.
+        if (!active || !draft || !'/btw'.startsWith(draft.toLowerCase())) saveDraftForKey(currentDraftKey());
         detectSlashCommandTrigger();
         detectExpertMentionTrigger();
     }
@@ -1033,6 +1434,7 @@
     let lastObservedClientHeight = 0;
 
     function recordViewportMetrics(top: number, scrollHeight: number, clientHeight: number) {
+        transcriptHasMoreBelow = scrollHeight - top - clientHeight > 8;
         lastScrollTop = top;
         lastObservedScrollHeight = scrollHeight;
         lastObservedClientHeight = clientHeight;
@@ -1082,6 +1484,30 @@
         }
     }
 
+    function applyStreamingReadingCeiling(viewport: HTMLElement): boolean {
+        if (!streaming || explicitLiveFollow) return false;
+        // A pinned reader needs the question and its actions together. Keep the heading
+        // in view for long prompts. Readers in history stay put and get the jump button.
+        const lastRow = interactionCard ?? viewport.querySelector<HTMLElement>('.messages-list > .message.assistant:last-child');
+        if (!lastRow) return false;
+        const vRect = viewport.getBoundingClientRect();
+        const rRect = lastRow.getBoundingClientRect();
+        const assistantTopInContent = viewport.scrollTop + (rRect.top - vRect.top);
+        const topMargin = interactionCard ? 10 : Math.min(140, viewport.clientHeight * 0.22);
+        const readingCeilingTop = Math.max(0, assistantTopInContent - topMargin);
+        const bottomTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+        if (bottomTop > readingCeilingTop + 4) {
+            if (viewport.scrollTop < readingCeilingTop - 1) {
+                setProgrammaticScrollTop(viewport, readingCeilingTop, viewport.scrollHeight, viewport.clientHeight);
+            }
+            followLockUntil = 0;
+            isPinnedToBottom = false;
+            cancelPendingScroll();
+            return true;
+        }
+        return false;
+    }
+
     // Both delayed content (images, code, tools) and the composer can resize
     // after the final stream event. Only follow while the reader is at the end.
     function observeTranscriptLayout(list: HTMLDivElement) {
@@ -1090,7 +1516,10 @@
         syncViewportMetrics(viewport);
         let resizeRafId = 0;
         const observer = new ResizeObserver(() => {
-            if (!isPinnedToBottom && !historyAnchor) return;
+            if (!isPinnedToBottom && !historyAnchor) {
+                transcriptHasMoreBelow = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > 8;
+                return;
+            }
             if (resizeRafId) return;
             resizeRafId = requestAnimationFrame(() => {
                 resizeRafId = 0;
@@ -1099,6 +1528,7 @@
                 const clientHeight = viewport.clientHeight;
                 const currentTop = viewport.scrollTop;
                 if (isPinnedToBottom) {
+                    if (applyStreamingReadingCeiling(viewport)) return;
                     const maxTop = Math.max(0, scrollHeight - clientHeight);
                     if (Math.abs(currentTop - maxTop) > 1) {
                         setProgrammaticScrollTop(viewport, maxTop, scrollHeight, clientHeight);
@@ -1141,6 +1571,7 @@
         historyAnchor = null;
         followLockUntil = 0;
         expectedProgrammaticTop = null;
+        explicitLiveFollow = false;
         isPinnedToBottom = false;
         cancelPendingScroll();
     }
@@ -1182,7 +1613,9 @@
                 // (reasoning auto-collapse, completion settle, canonical refresh) or follow-lock
                 // window for an explicit upward scroll by the user.
                 recordViewportMetrics(top, scrollHeight, clientHeight);
-                void scrollToBottom(false);
+                if (!applyStreamingReadingCeiling(transcriptEl)) {
+                    void scrollToBottom(false);
+                }
                 return;
             } else if (top < lastScrollTop - 1) {
                 isPinnedToBottom = false;
@@ -1263,6 +1696,7 @@
         scrollRafId = requestAnimationFrame(() => {
             scrollRafId = 0; pendingForceScroll = false;
             if (!isPinnedToBottom || !transcriptEl) return;
+            if (applyStreamingReadingCeiling(transcriptEl)) return;
             const { scrollHeight, clientHeight, scrollTop } = transcriptEl;
             const bottom = Math.max(0, scrollHeight - clientHeight);
             if (Math.abs(bottom - scrollTop) > 1) setProgrammaticScrollTop(transcriptEl, bottom, scrollHeight, clientHeight);
@@ -1270,12 +1704,21 @@
         });
     }
 
-    /** Detaches only the browser SSE reader without cancelling the Host run. */
+    function jumpToLatestFromButton() {
+        if (interactionCard && !interactionVisible) {
+            interactionCard.focus({ preventScroll: true });
+            interactionCard.scrollIntoView({ block: 'start' });
+            return;
+        }
+        if (streaming) explicitLiveFollow = true;
+        void scrollToBottom(true);
+    }
+
+    /** Stop observing without accidentally cancelling the Host run. */
     function detachStream() {
-        streamController?.abort();
+        if (streamController && !legacyTurnReaders.has(streamController)) streamController.abort();
         streamController = null;
         clearPendingInteractions();
-        permissionSaving = false;
         streaming = false;
         cancellationNotice = null;
     }
@@ -1290,6 +1733,7 @@
     /** Explicit user Stop button: cancels the active Host run. Keep observing if cancellation takes >3s. */
     async function cancelActiveRun() {
         if (cancelling) return;
+        resetAutoSend();
         const targetId = active?.conversationId ?? null;
         if (!targetId) {
             detachStream();
@@ -1316,7 +1760,7 @@
                         return;
                     }
                 } catch (cause) {
-                    if (serial === generation) error = errorMessage(cause);
+                    if (serial === generation) reportChatError(cause);
                     return;
                 }
                 await new Promise(resolve => setTimeout(resolve, 100));
@@ -1329,12 +1773,10 @@
                 }
             }
         } catch (cause) {
-            const msg = errorMessage(cause);
             if (serial === generation) {
-                error = msg;
+                reportChatError(cause);
                 setStatusNotice('');
             }
-            pushToast(msg, 'error');
         } finally {
             if (serial === generation && !stillRunningAfterDeadline) {
                 cancellationNotice = null;
@@ -1347,11 +1789,15 @@
     }
 
     async function refreshModelChoices() {
+        const request = ++modelRequest;
         void getV2ExecutionBackendsUsage()
-            .then(list => { externalBackends = list; })
+            .then(list => { if (request === modelRequest) externalBackends = list; })
             .catch(() => {});
         try {
-            const list = await listV2ModelChoices();
+            const { choices: list, complete } = await loadV2ModelChoices();
+            if (request !== modelRequest) return;
+            modelCatalog = complete ? 'complete' : 'partial';
+            if (!complete && !list.length) return;
             modelChoices = list;
             if (!active && !list.some(model => model.id === selectedModelId)) {
                 selectedModelId = fallbackModelId(list);
@@ -1360,7 +1806,7 @@
                 needsModelConfig = false;
             }
         } catch {
-            // Optional toolbar metadata.
+            if (request === modelRequest) modelCatalog = 'partial';
         }
     }
 
@@ -1411,7 +1857,7 @@
                 conversationPlan = updated;
             }
         } catch (cause) {
-            if (active?.conversationId === convId) error = errorMessage(cause);
+            if (active?.conversationId === convId) reportChatError(cause);
         } finally {
             planBusy = false;
         }
@@ -1562,18 +2008,18 @@
             },
             onTextDelta: delta => appendDelta('text', delta),
             onReasoningDelta: delta => appendDelta('reasoning', delta),
-            onToolStarted: (callId, name, args) => {
+            onToolStarted: call => {
                 if (serial !== generation) return;
                 flushDeltas(); syncCommittedLens();
                 if (breakTextAfterTool) needsTextBreakAfterTool = true;
-                updateMessage(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], { callId, name, arguments: args, status: 'running' }) }));
+                updateMessage(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], call) }));
                 if (scrollOnToolAndInteraction) void scrollToBottom(false);
             },
-            onToolFinished: (callId, name, ok, summary) => {
+            onToolFinished: call => {
                 if (serial !== generation) return;
                 flushDeltas(); syncCommittedLens();
-                updateMessage(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], { callId, name, status: ok ? 'completed' : 'failed', summary }) }));
-                if (ok && name === 'propose_agent_plan') {
+                updateMessage(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], call) }));
+                if (call.status === 'completed' && call.name === 'propose_agent_plan') {
                     void getV2ConversationPlan(convId).then(plan => { if (isCurrentConversation(convId, serial)) conversationPlan = plan; }).catch(() => {});
                 }
             },
@@ -1603,22 +2049,16 @@
                 if (serial !== generation) return;
                 flushDeltas();
                 prompts = enqueueByRequestId(prompts, { requestId: request.requestId });
-                updateMessage(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], { callId: request.requestId, name: request.toolName, arguments: request.arguments, status: 'running' }) }));
+                // A device request ID owns a FIFO prompt. The corresponding
+                // tool row is already identified by Core's distinct call ID.
                 if (scrollOnToolAndInteraction) void scrollToBottom(false);
             },
             onStatusNotice: notice => { if (serial === generation && notice.message) setStatusNotice(notice.message, notice.delayMs ? Math.max(notice.delayMs + 1000, 4000) : 5000); },
-            onCompacted: summary => {
+            onCompacted: (summary, before, after) => {
                 if (serial !== generation) return;
-                if (summary) setStatusNotice(summary);
-                const now = Date.now();
-                updateMessage(m => ({
-                    ...m,
-                    toolCalls: mergeV2ToolCall(m.toolCalls ?? [], {
-                        callId: `compacted-${now}-${(m.toolCalls?.length ?? 0)}`, name: 'context.compacted', status: 'completed',
-                        summary: summary || t($locale, 'chatPage.compactionRecord'), startedAtMs: now, finishedAtMs: now,
-                    }),
-                }));
-                if (scrollOnToolAndInteraction) void scrollToBottom(false);
+                // Compaction is a runtime notice, never a tool call. Keep the
+                // same caption slot and the reader's current scroll position.
+                updateMessage(m => ({ ...m, compaction: { summary, before, after } }));
             },
             onExpertReply: reply => {
                 if (serial !== generation) return;
@@ -1642,60 +2082,113 @@
         };
     }
 
+    function appendLiveTurn(live: NonNullable<V2ConversationRuntimeSnapshot['live_turn']>, conv: ChatConversation) {
+        const liveId = `live-${live.run_id || Date.now()}`;
+        const liveUiSurfaces = Array.isArray(live.ui_surfaces) ? live.ui_surfaces.filter((s): s is UiSnapshot => !!s && typeof s === 'object') : [];
+        const liveExpertReplies = parseV2ExpertReplies(live.expert_replies);
+        messages = [...messages, {
+            id: liveId, renderKey: liveId, runId: live.run_id, role: 'assistant',
+            content: live.text || '', reasoning: live.reasoning || '',
+            toolCalls: parseV2ToolCalls(live.tool_calls, 'live-tool'),
+            uiSurfaces: liveUiSurfaces.length ? liveUiSurfaces : undefined,
+            expertReplies: liveExpertReplies.length ? liveExpertReplies : undefined,
+            executionBackend: live.execution_backend ?? conv.executionBackend,
+            modelId: live.model || conv.selectedModelId || undefined,
+            replyAttribution: parseReplyAttribution(live.reply_attribution ?? live.replyAttribution),
+            streaming: true,
+        }];
+        streaming = true;
+    }
+
+    async function reconcileObservedTurn(convId: string, serial: number, runId?: string, partial?: V2Message, previousCount = 0) {
+        const previousUser = messages.at(messages.at(-1)?.role === 'assistant' ? -2 : -1);
+        const signal = streamController?.signal;
+        const snap = await getV2ConversationRuntimeSnapshot(convId, signal);
+        if (signal?.aborted || !isCurrentConversation(convId, serial)) return;
+        const running = isActiveConversationPhase(snap.phase);
+        const currentId = snap.live_turn?.run_id || snap.active_run_id;
+        const changed = running && currentId && currentId !== runId;
+        if (changed) {
+            resetAutoSend();
+            clearPendingInteractions();
+        }
+        if (!running || changed) await reloadActiveConversation(convId, serial, signal);
+        if (signal?.aborted || !isCurrentConversation(convId, serial) || !active) return;
+        applyRuntimeSnapshot(snap);
+        restorePrompts(snap);
+        if (running) {
+            if (changed && snap.live_turn) {
+                appendLiveTurn(snap.live_turn, active);
+                setStatusNotice('');
+                void reconnectActiveTurn(convId, serial);
+            } else queueObservation(convId, serial);
+            return;
+        }
+        const last = messages.at(-1);
+        // Some v2 hosts omit run_id in archived replies. Only accept a reply
+        // adjacent to the very same persisted user row, never a text match.
+        const sameRun = runId && last?.runId ? last.runId === runId
+            : previousUser?.role === 'user' && previousUser.seq !== undefined && messages.at(-2)?.id === previousUser.id;
+        if (snap.phase !== 'idle' || !sameRun || last?.role !== 'assistant' || (last.outcome && last.outcome.status !== 'cancelled')) resetAutoSend();
+        else if (last.outcome) autoSend.ids = new Set();
+        if (partial && !isEmptyAssistantMessage(partial) && (!runId || sameRun)
+            && (!last || last.role !== 'assistant' || isEmptyAssistantMessage(last))) {
+            applyCanonicalMessages(mergeCanonicalWithPartialAssistant(messages, previousCount, partial, true));
+        }
+        streaming = false;
+        cancellationNotice = null;
+        setStatusNotice('');
+        if (queuedMessages.length) void drainNextQueuedMessage(convId, serial);
+    }
+
     async function reconnectActiveTurn(convId: string, serial: number, attempt = 0) {
+        const controller = new AbortController();
+        streamController = controller;
         try {
-            const obs = await observeV2ConversationProgress(convId);
-            if (!isCurrentConversation(convId, serial)) return;
-            if (obs.pendingPermission) enqueuePermission(obs.pendingPermission);
-            if (obs.pendingQuestion) enqueueQuestion(obs.pendingQuestion);
-            if (!obs.active) {
-                if (streaming || messages.some(m => m.streaming || m.toolCalls?.some(tc => tc.status === 'running'))) {
-                    await reloadActiveConversation(convId, serial);
-                    if (serial !== generation) return;
-                }
-                streaming = false; cancellationNotice = null; clearPendingInteractions(); setStatusNotice('');
-                return;
-            }
-            streaming = true;
-            setStatusNotice(t($locale, 'chatInspector.reconnecting'));
-            const assistantId = `obs-${Date.now()}`;
+            const obs = await observeV2ConversationProgress(convId, controller.signal);
+            if (controller.signal.aborted || !isCurrentConversation(convId, serial)) return;
             const trailing = messages.at(-1);
             const hasTrailingAssistant = Boolean(trailing && trailing.role === 'assistant' && (trailing.streaming || !trailing.seq));
+            const previousRunId = hasTrailingAssistant ? trailing?.runId : undefined;
+            if (!obs.active || (obs.runId && obs.runId !== previousRunId)) {
+                await reconcileObservedTurn(convId, serial, previousRunId);
+                return;
+            }
+            const runId = obs.runId || previousRunId;
+            streaming = true;
+            syncObservedPrompts(convId, serial, obs);
+            const reconnecting = t($locale, 'chatInspector.reconnecting');
+            if (statusNotice === reconnecting) setStatusNotice('');
+            const assistantId = `obs-${Date.now()}`;
             const targetId = hasTrailingAssistant && trailing ? trailing.id : assistantId;
             const preReconnectCount = hasTrailingAssistant ? Math.max(0, messages.length - 1) : messages.length;
             if (!hasTrailingAssistant) {
                 messages = [...messages, {
-                    id: assistantId, renderKey: assistantId, role: 'assistant',
+                    id: assistantId, renderKey: assistantId, runId, role: 'assistant',
                     content: obs.text ?? '', reasoning: obs.reasoning ?? '', toolCalls: obs.toolCalls ?? [],
                     uiSurfaces: [], expertReplies: [], createdAtMs: Date.now(),
                 }];
             }
-            await scrollToBottom(true);
-            if (serial !== generation) return;
+            await scrollToBottom(false);
+            if (serial !== generation || controller.signal.aborted) return;
 
-            const controller = new AbortController();
-            streamController = controller;
             const liveStream = createLiveTurnStreamCallbacks({ convId, messageId: targetId, serial, dedupeSeeded: true });
             try {
                 await streamV2ConversationObserve(convId, {
                     onSnapshot: snap => {
-                        if (serial !== generation) return;
+                        if (serial !== generation || controller.signal.aborted) return false;
+                        if (snap.runId && runId && snap.runId !== runId) return false;
+                        if (!snap.active) return;
                         liveStream.flushDeltas();
                         liveStream.resetSeeded(snap.text, snap.reasoning);
                         liveStream.updateMessage(m => ({
                             ...m,
+                            runId: snap.runId || runId,
                             content: snap.text !== undefined ? snap.text : m.content,
                             reasoning: snap.reasoning !== undefined ? snap.reasoning : m.reasoning,
                             toolCalls: snap.toolCalls?.length ? snap.toolCalls : m.toolCalls,
                         }));
-                        if (snap.pendingPermission !== undefined) {
-                            if (snap.pendingPermission) enqueuePermission(snap.pendingPermission);
-                            else prompts = prompts.filter(p => !p.permission);
-                        }
-                        if (snap.pendingQuestion !== undefined) {
-                            if (snap.pendingQuestion) enqueueQuestion(snap.pendingQuestion);
-                            else { prompts = prompts.filter(p => !p.question); questionAnswerDraft = ''; }
-                        }
+                        syncObservedPrompts(convId, serial, snap);
                         void scrollToBottom(false);
                     },
                     ...liveStream.callbacks,
@@ -1715,50 +2208,35 @@
                                 return m;
                             });
                         }
-                        streaming = false; cancellationNotice = null;
                         if (isPinnedToBottom) { followLockUntil = Math.max(followLockUntil, performance.now() + 260); void scrollToBottom(false); }
                     },
                     onError: msg => {
                         if (serial !== generation) return;
-                        liveStream.flushDeltas(); liveStream.updateMessage(markRunningToolCallsFailed); error = msg;
+                        liveStream.flushDeltas(); liveStream.updateMessage(settleInterruptedToolCalls); error = msg;
                     },
                 }, controller.signal);
                 if (serial !== generation || controller.signal.aborted) return;
-                const snapshot = await getV2ConversationRuntimeSnapshot(convId);
-                if (serial !== generation || controller.signal.aborted) return;
-                applyRuntimeSnapshot(snapshot);
-                restorePrompts(snapshot);
-                if (isActiveConversationPhase(snapshot.phase)) queueObservation(convId, serial, 0);
-                else {
-                    liveStream.flushDeltas();
-                    const reconnectedAssistant = messages.find(m => m.id === targetId);
-                    const hasOutput = reconnectedAssistant ? !isEmptyAssistantMessage(reconnectedAssistant) : false;
-                    await reloadActiveConversation(convId, serial);
-                    if (serial === generation && active?.conversationId === convId) {
-                        if (hasOutput && reconnectedAssistant) {
-                            const lastCanonical = messages.at(-1);
-                            if (!lastCanonical || lastCanonical.role !== 'assistant' || isEmptyAssistantMessage(lastCanonical)) {
-                                applyCanonicalMessages(mergeCanonicalWithPartialAssistant(messages, preReconnectCount, reconnectedAssistant, true));
-                            }
-                        }
-                        streaming = false; cancellationNotice = null; setStatusNotice('');
-                    }
-                }
+                liveStream.flushDeltas();
+                await reconcileObservedTurn(convId, serial, runId, messages.find(m => m.id === targetId), preReconnectCount);
             } finally {
                 liveStream.flushDeltas();
-                if (streamController === controller) streamController = null;
             }
         } catch (cause) {
-            if (!isCurrentConversation(convId, serial)) return;
+            if (controller.signal.aborted || !isCurrentConversation(convId, serial)) return;
             const terminalStatus = cause instanceof ApiError && [401, 403, 404, 410].includes(cause.status);
             const nextAttempt = attempt + 1;
             if (terminalStatus || nextAttempt >= MAX_RECONNECT_ATTEMPTS) {
+                resetAutoSend();
                 streaming = false; setStatusNotice('');
-                const detail = errorMessage(cause);
-                error = detail ? formatDisplayError(detail) : t($locale, 'chatInspector.reconnectFailed');
+                if (!(cause instanceof HostTransportError)) {
+                    const detail = errorMessage(cause);
+                    error = detail ? formatDisplayError(detail) : t($locale, 'chatInspector.reconnectFailed');
+                }
                 return;
             }
             queueObservation(convId, serial, nextAttempt);
+        } finally {
+            if (streamController === controller) streamController = null;
         }
     }
 
@@ -1794,10 +2272,14 @@
     function closeSlashPicker(restoreFocus = false) { slashPickerOpen = false; slashQuery = ''; slashHighlightIdx = 0; if (restoreFocus) composerEl?.focus(); }
 
     async function selectSlashCommand(item: SlashCommandItem) {
-        if (item.requiresActiveConversation && !active) return;
+        if (shielded || (item.requiresActiveConversation && !active)) return;
+        if (item.command === '/btw') { openSideQuestion('', true); return; }
         closeSlashPicker();
         if (item.acceptsArgument) {
-            draft = `${item.command} `; await focusComposerEnd(); return;
+            draft = `${item.command} `;
+            saveDraftForKey(currentDraftKey());
+            await focusComposerEnd();
+            return;
         }
         draft = item.command;
         saveDraftForKey(currentDraftKey());
@@ -1847,11 +2329,14 @@
 
     async function ensureToolsetsLoaded(force = false) {
         if (toolsetsLoaded && !force) return;
+        const request = ++toolsetsRequest;
         try {
             const res = await api<{ toolsets?: ChatToolsetOption[] }>('/api/toolsets');
+            if (request !== toolsetsRequest) return;
             availableToolsets = Array.isArray(res.toolsets) ? res.toolsets.filter(item => item.enabled !== false) : [];
             toolsetsLoaded = true;
-        } catch (cause) { pushToast(errorMessage(cause), 'error'); }
+            toolsetsLoadFailed = false;
+        } catch { if (request === toolsetsRequest) toolsetsLoadFailed = true; }
     }
 
     function toggleAccess() {
@@ -1874,9 +2359,9 @@
         try {
             const snap = await patchV2ConversationRuntimeState(active.conversationId, { active_toolset_ids: nextIds });
             if (serial === generation) activeToolsetIds = [...(snap.control.active_toolset_ids ?? nextIds)];
-        } catch (cause) {
+        } catch {
             if (serial !== generation) return;
-            activeToolsetIds = prev; pushToast(errorMessage(cause), 'error');
+            activeToolsetIds = prev; pushToast(t($locale, 'settings.writeFailed'), 'error');
         } finally { if (serial === generation) toolsetSaving = false; }
     }
 
@@ -1884,21 +2369,42 @@
         void updateActiveToolsets(activeToolsetIds.includes(id) ? activeToolsetIds.filter(i => i !== id) : [...activeToolsetIds, id]);
 
     async function handlePermissionModeChange(nextMode: V2PermissionProfile) {
-        const prevMode = permissionProfile, normalized = normalizeV2PermissionProfile(nextMode);
-        permissionProfile = normalized;
-        if (!active) { newChatPermissionTouched = true; return; }
-        const targetId = active.conversationId;
-        permissionSaving = true;
+        if (permissionSaving || loading || hydratingControls || slashExecuting || (sending && !streaming)) return;
+        const profile = parsePermissionProfile(nextMode);
+        if (!active) {
+            newChatPermissionTouched = true;
+            permissionProfile = profile;
+            return;
+        }
+        const targetId = active.conversationId, serial = generation;
+        const request = patchV2ConversationRuntimeState(targetId, { permission_profile: profile });
+        permissionChanges.set(targetId, { profile, request });
         try {
-            const snap = await patchV2ConversationRuntimeState(targetId, { permission_profile: normalized });
-            if (active?.conversationId === targetId) {
-                applyRuntimeSnapshot(snap); permissionProfile = snap.control.permission_profile;
-                if (snap.control.reasoning_effort !== undefined) reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
+            const snap = await request;
+            if (permissionChanges.get(targetId)?.request !== request) return;
+            if (snap.conversation_id !== targetId || snap.control.permission_profile !== profile) {
+                permissionChanges.set(targetId, { profile });
+                return;
+            }
+            permissionChanges.delete(targetId);
+            if (isCurrentConversation(targetId, serial)) {
+                applyRuntimeSnapshot(snap);
                 pushToast(t($locale, streaming ? 'chatPermissionMode.active' : 'chatPermissionMode.saved'), 'info');
             }
-        } catch (cause) {
-            if (active?.conversationId === targetId) { permissionProfile = prevMode; error = errorMessage(cause); }
-        } finally { if (active?.conversationId === targetId) permissionSaving = false; }
+        } catch {
+            if (permissionChanges.get(targetId)?.request === request) permissionChanges.set(targetId, { profile });
+        }
+    }
+
+    async function retryPermission() {
+        if (!active || hydratingControls || permissionSaving) return;
+        if (permissionReadFailed) {
+            const id = active.conversationId;
+            await openConversation(active, true);
+            syncRecoveredDraft(id);
+        } else if (permissionChange) {
+            await handlePermissionModeChange(permissionChange.profile);
+        }
     }
 
     function resolveModelSource(modelId: string): string {
@@ -1909,7 +2415,7 @@
     }
 
     let modelSaving = $state(false);
-    let hydratingControls = $state(false);
+    let openingNewConversation = $state.raw<Promise<void> | null>(null);
 
     async function selectBackend(backend: string, model?: string) {
         if (modelSaving) return;
@@ -1933,7 +2439,7 @@
             selectedExecutionBackend = previous.backend;
             selectedExternalModelId = previous.model;
             reasoningEffort = previous.effort;
-            error = errorMessage(cause);
+            reportChatError(cause);
         } finally {
             if (serial === generation) modelSaving = false;
         }
@@ -1951,7 +2457,7 @@
                 active = { ...active, selectedModelId: nextModelId, selectedModelSource: nextModelSource };
             }
         } catch (cause) {
-            if (active?.conversationId === targetId && selectedModelId === nextModelId) { selectedModelId = prevModelId; error = errorMessage(cause); }
+            if (active?.conversationId === targetId && selectedModelId === nextModelId) { selectedModelId = prevModelId; reportChatError(cause); }
         }
     }
 
@@ -1963,11 +2469,11 @@
         try {
             const snap = await patchV2ConversationRuntimeState(targetId, { reasoning_effort: normalized });
             if (active?.conversationId === targetId) {
-                applyRuntimeSnapshot(snap); permissionProfile = snap.control.permission_profile;
+                applyRuntimeSnapshot(snap);
                 reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
             }
         } catch (cause) {
-            if (active?.conversationId === targetId) { reasoningEffort = prevEffort; error = errorMessage(cause); }
+            if (active?.conversationId === targetId) { reasoningEffort = prevEffort; reportChatError(cause); }
         }
     }
 
@@ -1978,6 +2484,15 @@
     function rememberHistory(page: HistoryPage) {
         historyCursor = page.beforeOrdinal;
         historySequence = page.eventSequence;
+        const owner = active?.conversationId;
+        const quote = owner && quotes.get(owner);
+        if (owner && quote && quote.seq !== undefined) {
+            const source = page.messages.find(message => message.id === quote.messageId);
+            // Older, unloaded messages may still be valid. Discard a quote only
+            // when its source was replaced or removed in the loaded range.
+            if (source ? quoteExcerpt(source.content) !== quote.excerpt
+                : !page.beforeOrdinal || (page.messages[0]?.seq ?? Infinity) <= quote.seq) quotes.delete(owner);
+        }
     }
 
     function applyHistoryUsage(page: HistoryPage) {
@@ -2023,7 +2538,7 @@
                 if (page && !controller.signal.aborted) inspectorPrefix = page.messages;
             })
             .catch(cause => {
-                if (!controller.signal.aborted) error = errorMessage(cause);
+                if (!controller.signal.aborted) reportChatError(cause);
             });
         return () => controller.abort();
     });
@@ -2050,7 +2565,7 @@
                 restoreHistoryAnchor(viewport);
             }
         } catch (cause) {
-            if (!controller.signal.aborted) error = errorMessage(cause);
+            if (!controller.signal.aborted) reportChatError(cause);
         } finally {
             if (historyRequest === controller) historyRequest = null;
         }
@@ -2081,8 +2596,10 @@
         ++generation;
         modelSaving = false;
         hydratingControls = false;
+        openingNewConversation = null;
         queueMutation = false;
         admittingItem = null;
+        resetAutoSend();
         queuedMessages = [];
         clearTimeout(observeRetry);
         clearTimeout(loadingIndicatorTimer);
@@ -2095,10 +2612,13 @@
         loading = false;
     }
 
-    function beginConversation(conv: ChatConversation | null) {
+    function beginConversation(conv: ChatConversation | null, created = false, reloadFromHost = false) {
         // Flush edits before switching the draft owner. Initial hydration must not schedule writes.
         flushAllDraftSyncTimers();
-        if (active?.conversationId && !loading && !streaming) {
+        if (active && pendingQuestion && questionAnswerDraft) {
+            suspendedAnswers.set(active.conversationId, { requestId: pendingQuestion.requestId, answer: questionAnswerDraft });
+        }
+        if (active?.conversationId && !reloadFromHost && !shielded && !loading && !streaming) {
             setCachedConversation(active.conversationId, {
                 messages: $state.snapshot(messages),
                 usage: $state.snapshot(sessionUsage),
@@ -2108,7 +2628,12 @@
             });
         }
         leaveConversation();
+        explicitLiveFollow = false;
         active = conv;
+        handoff.bind(conv?.conversationId, conv?.handoff?.active, created);
+        sideQuestion = null;
+        revealing = reloadFromHost;
+        unavailableConversationId = null;
         slashExecuting = false;
         goalInput = null;
         slashCommandResult = null;
@@ -2161,7 +2686,7 @@
     async function createAndOpenFreshConversation(serial: number, current: () => boolean) {
         const fresh = await createV2Conversation({
             ...executionSelection(),
-            permissionProfile: defaultPermissionProfile,
+            permissionProfile: requestedNewProfile,
             reasoningEffort,
         });
         if (serial !== generation) return;
@@ -2175,7 +2700,7 @@
         }
         else { void conversationManager?.refresh(); return; }
         slashCommandResult = null;
-        await openConversation(fresh);
+        await openNewConversation(fresh);
         void conversationManager?.refresh();
     }
 
@@ -2187,6 +2712,15 @@
             confirmLabel: t($locale, 'shell.confirm'),
             destructive: true,
         });
+    }
+
+    async function createFromSidebar() {
+        if (conversationWriting) return;
+        if (!conversationManager) { startNewChat(); return; }
+        const resolvingInitial = loading && !active;
+        if (resolvingInitial) bootController.abort();
+        await conversationManager.createConversation();
+        if (resolvingInitial && !active && loading) startNewChat();
     }
 
     function startNewChat() {
@@ -2208,11 +2742,42 @@
         return trimmed;
     }
 
-    async function openConversation(conv: ChatConversation, preserveTab = false) {
-        beginConversation(conv);
+    async function openNewConversation(conv: ChatConversation) {
+        if (requestedNewProfile && requestedNewProfile !== conv.permissionProfile) {
+            permissionChanges.set(conv.conversationId, { profile: requestedNewProfile });
+        }
+        // The Host has assigned an id. Accept input now, but send only with its resolved controls.
+        const ready = openConversation(conv, false, true);
+        openingNewConversation = ready;
+        try {
+            await tick();
+            if (openingNewConversation === ready && !managementContentSelected) composerEl?.focus({ preventScroll: true });
+            await ready;
+        } finally {
+            if (openingNewConversation === ready) openingNewConversation = null;
+        }
+    }
+
+    async function retryOpenConversation() {
+        const id = unavailableConversationId, serial = generation;
+        if (!id || loading) return;
+        loading = true;
+        try {
+            const conv = await getV2Conversation(id, bootController.signal);
+            if (generation === serial && !bootController.signal.aborted) await openConversation(conv, true);
+        } catch {
+            // Keep the original destination and its retry action visible.
+        } finally {
+            if (generation === serial) loading = false;
+        }
+    }
+
+    async function openConversation(conv: ChatConversation, preserveTab = false, created = false, reloadFromHost = false) {
+        const continuingInitialLoad = !active && showLoadingIndicator;
+        beginConversation(conv, created, reloadFromHost);
         const serial = generation;
         hydratingControls = true;
-        permissionProfile = defaultPermissionProfile;
+        permissionProfile = null;
         reasoningEffort = 'automatic';
         const draftOwner = conv.conversationId;
         const initialDraft = conversationDrafts.get(draftOwner);
@@ -2226,8 +2791,13 @@
         if (!preserveTab) { contentTabs = selectContentTab(contentTabs, conversationTabKey); syncUrl(conv.conversationId, null); }
         else syncUrl(conv.conversationId);
 
+        if (handoff.locked) {
+            messages = [];
+            hydratingControls = loading = false;
+            return;
+        }
         const cached = getCachedConversation(conv.conversationId);
-        transcriptRevealed = Boolean(cached);
+        transcriptRevealed = created || Boolean(cached);
         if (cached) {
             messages = cached.messages; sessionUsage = cached.usage; sessionContextBreakdown = cached.contextBreakdown;
             historyCursor = cached.beforeOrdinal; historySequence = cached.eventSequence;
@@ -2235,18 +2805,23 @@
             void scrollToBottom(true);
         } else {
             messages = [];
-            loading = true;
-            loadingIndicatorTimer = setTimeout(() => {
-                if (serial === generation && loading) showLoadingIndicator = true;
-            }, 150);
+            loading = !created;
+            if (loading && continuingInitialLoad) showLoadingIndicator = true;
+            else if (loading) {
+                loadingIndicatorTimer = setTimeout(() => {
+                    if (serial === generation && loading) showLoadingIndicator = true;
+                }, 150);
+            }
         }
         const loadController = new AbortController();
         conversationLoadController = loadController;
         const { signal: loadSignal } = loadController;
-        const hydration = Promise.allSettled([
+        // A prior visit may still be changing this conversation. Read only after its PATCH settles.
+        const pending = permissionChanges.get(conv.conversationId)?.request;
+        const hydration = Promise.resolve(pending).catch(() => {}).then(() => Promise.allSettled([
             getV2ConversationConfiguration(conv.conversationId, loadSignal),
             getV2ConversationRuntimeSnapshot(conv.conversationId, loadSignal),
-        ]);
+        ]));
         try {
             try {
                 const page = await loadV2MessagesWithUsage(conv.conversationId, loadSignal);
@@ -2268,7 +2843,8 @@
                 if (serial !== generation || loadSignal.aborted) return;
                 clearTimeout(loadingIndicatorTimer); showLoadingIndicator = false;
                 if (!cached) messages = [];
-                error = errorMessage(cause); loading = false; transcriptRevealed = true;
+                reportChatError(cause);
+                loading = false; transcriptRevealed = true;
             }
 
             const [cfgResult, runtimeResult] = await hydration;
@@ -2282,18 +2858,17 @@
                 selectedModelId = (runtimeResult.status === 'fulfilled' ? runtimeResult.value.control.model_override : null)
                     ?? (cfgResult.status === 'fulfilled' ? cfgResult.value.selectedModelId : null) ?? initialModel;
             }
-            if (cfgResult.status === 'rejected' && runtimeResult.status === 'rejected' && !error) error = errorMessage(cfgResult.reason);
             let shouldReconnect = false;
             if (runtimeResult.status === 'fulfilled') {
                 const snap = runtimeResult.value;
                 applyRuntimeSnapshot(snap);
+                if (handoff.locked || serial !== generation) return;
                 if (snap.live_turn?.execution_backend) {
                     const liveBackend = normalizeExecutionBackendId(snap.live_turn.execution_backend);
                     selectedExecutionBackend = liveBackend;
                     selectedExternalModelId = liveBackend !== 'nola' && snap.live_turn.model ? snap.live_turn.model : liveBackend === 'nola' ? '' : selectedExternalModelId;
                 }
                 activeToolsetIds = [...(snap.control.active_toolset_ids ?? [])];
-                permissionProfile = snap.control.permission_profile;
                 reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
                 hasPerConversationReasoningOverride = reasoningEffort !== 'automatic';
                 restorePrompts(snap);
@@ -2310,32 +2885,19 @@
                 if (snap.phase === 'failed' && snap.last_error) error = snap.last_error;
                 shouldReconnect = isActiveConversationPhase(snap.phase);
                 if (shouldReconnect && snap.live_turn && !messages.some(m => m.streaming)) {
-                    const live = snap.live_turn;
-                    const liveId = `live-${live.run_id || Date.now()}`;
-                    const liveUiSurfaces = Array.isArray(live.ui_surfaces) ? live.ui_surfaces.filter((s): s is UiSnapshot => !!s && typeof s === 'object') : [];
-                    const liveExpertReplies = parseV2ExpertReplies(live.expert_replies);
-                    messages = [...messages, {
-                        id: liveId, renderKey: liveId, role: 'assistant',
-                        content: live.text || '', reasoning: live.reasoning || '',
-                        toolCalls: (live.tool_calls ?? []).map(tc => ({ callId: tc.call_id, name: tc.name, arguments: tc.arguments, status: tc.status, summary: tc.summary })),
-                        uiSurfaces: liveUiSurfaces.length ? liveUiSurfaces : undefined,
-                        expertReplies: liveExpertReplies.length ? liveExpertReplies : undefined,
-                        executionBackend: live.execution_backend ?? conv.executionBackend,
-                        modelId: live.model || conv.selectedModelId || undefined,
-                        replyAttribution: parseReplyAttribution(live.reply_attribution ?? live.replyAttribution),
-                        streaming: true,
-                    }];
-                    streaming = true;
+                    appendLiveTurn(snap.live_turn, conv);
                 }
             }
             await scrollToBottom(false);
             if (shouldReconnect && isCurrentConversation(conv.conversationId, serial)) void reconnectActiveTurn(conv.conversationId, serial);
         } catch (cause) {
             if (serial !== generation) return;
-            error = errorMessage(cause);
+            reportChatError(cause);
         } finally {
             if (conversationLoadController === loadController) conversationLoadController = null;
             if (serial === generation) {
+                const change = permissionChanges.get(conv.conversationId);
+                if (change && !change.request && change.profile === permissionProfile) permissionChanges.delete(conv.conversationId);
                 loading = false;
                 hydratingControls = false;
             }
@@ -2368,6 +2930,7 @@
         const sel = contentTabs.items.find(item => item.key === contentTabs.selected);
         syncUrl(active?.conversationId ?? null, sel?.kind === 'page' ? sel.path : null);
         if (key === conversationTabKey && prevTab?.kind === 'page' && isModelsTabPath(prevTab.path)) {
+            void refreshHostIdentity();
             void refreshModelChoices();
         }
     }
@@ -2395,6 +2958,7 @@
         const sel = contentTabs.items.find(item => item.key === contentTabs.selected);
         syncUrl(active?.conversationId ?? null, sel?.kind === 'page' ? sel.path : null);
         if (wasModelsTab && contentTabs.selected === conversationTabKey) {
+            void refreshHostIdentity();
             void refreshModelChoices();
         }
     }
@@ -2407,9 +2971,10 @@
 
     async function ensureActiveConversation(serial?: number): Promise<ChatConversation | null> {
         if (active) return active;
+        const requested = requestedNewProfile;
         const created = await createV2Conversation({
             ...executionSelection(),
-            permissionProfile,
+            permissionProfile: requested,
             reasoningEffort,
             ...(conversationWorkspacePath ? { workspace_root: conversationWorkspacePath } : {}),
         });
@@ -2421,8 +2986,18 @@
             if (serial !== undefined && serial !== generation) return null;
         }
         active = created;
+        handoff.bind(created.conversationId, false, true);
+        permissionProfile = created.permissionProfile ?? null;
         syncUrl(created.conversationId);
         void conversationManager?.refresh();
+        if (!permissionProfile || (requested && requested !== permissionProfile)) {
+            if (requested) permissionChanges.set(created.conversationId, { profile: requested });
+            saveDraftForKey(created.conversationId);
+            conversationDrafts.delete(NEW_DRAFT_KEY);
+            cancelNewDraftTimer();
+            writeNewDraft(null);
+            return null;
+        }
         return created;
     }
 
@@ -2439,9 +3014,9 @@
         }
     }
 
-    async function reloadActiveConversation(conversationId: string, serial = generation): Promise<void> {
+    async function reloadActiveConversation(conversationId: string, serial = generation, signal?: AbortSignal): Promise<void> {
         const [canonical, plan] = await refreshConversation(conversationId);
-        if (serial !== generation || active?.conversationId !== conversationId) return;
+        if (signal?.aborted || serial !== generation || active?.conversationId !== conversationId) return;
         applyCanonicalMessages(canonical.messages);
         applyHistoryUsage(canonical);
         if (plan) {
@@ -2487,6 +3062,7 @@
 
     async function handleFileSelect(event: Event) {
         const input = event.currentTarget as HTMLInputElement;
+        if (draftToolsDisabled) { input.value = ''; return; }
         const files = input.files;
         if (!files?.length) return;
         await addAttachmentFiles(files);
@@ -2496,7 +3072,7 @@
     function handleComposerDragOver(event: DragEvent) {
         if (!event.dataTransfer?.types.includes('Files')) return;
         event.preventDefault();
-        if (streaming) {
+        if (draftToolsDisabled) {
             if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
             return;
         }
@@ -2517,12 +3093,12 @@
         if (files?.length || event.dataTransfer?.types.includes('Files')) {
             event.preventDefault();
         }
-        if (streaming || !files?.length) return;
+        if (draftToolsDisabled || !files?.length) return;
         await addAttachmentFiles(files);
     }
 
     async function handleComposerPaste(event: ClipboardEvent) {
-        if (streaming) return;
+        if (draftToolsDisabled) return;
         const items = event.clipboardData?.items;
         const files: File[] = [];
         if (items) {
@@ -2558,12 +3134,14 @@
         rawText: string,
         attached: V2Attachment[] = [],
         uiAction?: V2UiActionPayload,
-        options: { queueItemId?: string; preserveDraft?: boolean; experts?: V2Expert[]; replacement?: { fromSeq: number; latestUserSeq: number } } = {},
+        options: { quote?: MessageQuote | null; queueItemId?: string; preserveDraft?: boolean; experts?: V2Expert[]; replacement?: { fromSeq: number; latestUserSeq: number } } = {},
     ) {
         const preserveDraft = Boolean(options.preserveDraft);
-        if (hydratingControls || modelSaving || (!preserveDraft && importingFiles)) return;
+        if (shielded || hydratingControls || permissionBlocked || modelSaving || (!preserveDraft && importingFiles)) return;
         const draftKeyBeforeSend = currentDraftKey();
-        let text = rawText.trim();
+        const text = rawText.trim();
+        const quote = options.quote;
+        if (quote && quotes.get(draftKeyBeforeSend) !== quote) return;
         if ((!text && !attached.length && !uiAction) || toolsetSaving || streaming || cancelling || sending) return;
         if (active && surfaceCommitConversation === active.conversationId) {
             pushToast(t($locale, 'chatPage.surfaceBusy'), 'error');
@@ -2576,6 +3154,8 @@
         const serial = generation;
         let queueAck: Promise<boolean> | undefined;
         let reconnectAfterSendConvId: string | null = null;
+        let completedNormally = false;
+        let hostCancelled = false;
         try {
             error = '';
             lastFailedPrompt = null;
@@ -2591,12 +3171,13 @@
             try {
                 conv = await ensureActiveConversation(serial);
             } catch (cause) {
-                if (serial === generation) error = errorMessage(cause);
+                if (serial === generation) reportChatError(cause);
                 return;
             }
-            if (!conv || serial !== generation) return;
+            if (!conv || serial !== generation || permissionBlocked) return;
 
-            const sentText = text;
+            const sentText = withQuote(text, quote);
+            const submitted = conversationDrafts.get(conv.conversationId);
             if (!uiAction && !options.replacement && !preserveDraft) {
                 // A platform without haptics must still send normally.
                 try { navigator.vibrate?.(8); } catch { /* unsupported WebView */ }
@@ -2607,15 +3188,21 @@
 
             function restoreSentDraft() {
                 if (preserveDraft || draft.trim() || !isCurrentConversation(sentConversationId, serial)) return;
-                draft = sentText;
+                if (quote) {
+                    if (acceptedByHost && !quotes.has(sentConversationId)) quotes.set(sentConversationId, quote);
+                    if (lastFailedPrompt) lastFailedPrompt.retryDraft = true;
+                }
+                draft = quote ? submitted?.text ?? rawText : sentText;
                 attachments = [...sentAttachments];
                 selectedExperts = [...sentExperts];
-                saveDraftForKey(sentConversationId, sentText, sentAttachments, sentExperts);
+                saveDraftForKey(sentConversationId, draft, sentAttachments, sentExperts);
             }
 
             function rememberFailedPrompt() {
+                if (options.queueItemId && !acceptedByHost) return;
                 lastFailedPrompt = {
                     text: sentText,
+                    retryDraft: !!quote && !acceptedByHost,
                     attachments: [...sentAttachments],
                     experts: [...sentExperts],
                     uiAction,
@@ -2628,6 +3215,7 @@
             let streamErrored = false;
             let sawTerminalEvent = false;
             let acceptedByHost = false;
+            explicitLiveFollow = false;
             isPinnedToBottom = true;
             pendingForceScroll = true;
             if (!preserveDraft) {
@@ -2637,8 +3225,8 @@
                     cancelNewDraftTimer();
                     writeNewDraft(null);
                 }
-                conversationDrafts.set(conv.conversationId, { text: '', attachments: [], experts: [] });
-                persistDraftToRuntime(conv.conversationId, '', true);
+                // Keep the original Core draft until this quoted send has been admitted.
+                if (!quote) saveDraftForKey(conv.conversationId, '', [], [], true);
                 attachments = [];
                 selectedExperts = [];
             }
@@ -2718,22 +3306,36 @@
                     conv.conversationId,
                     sentText,
                     {
-                        onAccepted: () => {
+                        onAccepted: (resumable, runId) => {
                             acceptedByHost = true;
+                            if (runId && isCurrentConversation(sentConversationId, serial)) {
+                                messages = messages.map(m => m.id === assistantId || m.id === userId ? { ...m, runId } : m);
+                            }
+                            if (quote) {
+                                if (quotes.get(sentConversationId) === quote) quotes.delete(sentConversationId);
+                                if (submitted && conversationDrafts.get(sentConversationId) === submitted) saveDraftForKey(sentConversationId, '', [], [], true);
+                            }
+                            if (!resumable && !controller.signal.aborted) legacyTurnReaders.add(controller);
                             if (options.queueItemId) {
+                                // Older hosts remove after admission. New hosts already
+                                // claimed the ID and return removed=false on this refresh.
                                 queueAck = removeV2QueuedMessage(sentConversationId, options.queueItemId).then(result => {
                                     if (isCurrentConversation(sentConversationId, serial)) {
                                         queuedMessages = result.queued_messages;
                                         if (admittingItem === options.queueItemId) admittingItem = null;
                                     }
-                                    return result.removed;
+                                    return !result.queued_messages.some(item => item.id === options.queueItemId);
                                 }).catch(cause => {
-                                    if (isCurrentConversation(sentConversationId, serial)) error = errorMessage(cause);
+                                    if (isCurrentConversation(sentConversationId, serial) && !(cause instanceof HostTransportError)) {
+                                        pushToast(errorMessage(cause), 'error');
+                                    }
                                     return false;
                                 });
                             }
                             if (options.replacement && isCurrentConversation(conv.conversationId, serial)) {
                                 confirmEditIndex = null;
+                                const selected = quotes.get(sentConversationId);
+                                if (selected && (selected.seq === undefined || selected.seq >= options.replacement.fromSeq)) quotes.delete(sentConversationId);
                                 messages = messages.filter(m => (m.seq !== undefined && m.seq < options.replacement!.fromSeq) || m.id === userId || m.id === assistantId);
                             }
                         },
@@ -2741,6 +3343,8 @@
                         onTurnCompleted: (finalText, _turnUsage, outcome, turnAttachments) => {
                             if (serial !== generation) return;
                             sawTerminalEvent = true;
+                            completedNormally = !outcome && !streamErrored;
+                            hostCancelled = outcome?.status === 'cancelled' && !streamErrored;
                             lastFailedPrompt = null;
                             flushStreamDeltas();
                             if (outcome || turnAttachments?.length) {
@@ -2770,8 +3374,10 @@
                             if (serial !== generation) return;
                             sawTerminalEvent = true;
                             streamErrored = true;
+                            completedNormally = false;
+                            hostCancelled = false;
                             flushStreamDeltas();
-                            updateAssistant(markRunningToolCallsFailed);
+                            updateAssistant(settleInterruptedToolCalls);
                             if (msg.includes('model_not_configured') || msg.includes('no_model_configured')) {
                                 needsModelConfig = true;
                             } else {
@@ -2782,11 +3388,12 @@
                     },
                     controller.signal,
                     {
+                        keepRunningOnDisconnect: true,
+                        queuedMessageId: options.queueItemId,
                         modelId: selectedExecutionBackend === 'nola' ? (selectedModelId || undefined) : undefined,
                         modelSource: selectedExecutionBackend === 'nola' && selectedModelId ? resolveModelSource(selectedModelId) : undefined,
                         executionBackend: selectedExecutionBackend,
                         executionModel: selectedExecutionBackend !== 'nola' && selectedExternalModelId ? selectedExternalModelId : undefined,
-                        permissionProfile,
                         reasoningEffort: reasoningEffort === 'automatic' ? undefined : reasoningEffort,
                         replacement: options.replacement,
                         attachments: sentAttachments,
@@ -2813,7 +3420,7 @@
                     }
                 }
                 if (serial === generation && !reconnectAfterSendConvId) {
-                    if (streamErrored) updateAssistant(markRunningToolCallsFailed);
+                    if (streamErrored) updateAssistant(settleInterruptedToolCalls);
                     const currentAssistant = messages.find(m => m.id === assistantId);
                     const ranSetWorkspace = Boolean(currentAssistant?.toolCalls?.some(tc => tc.name === 'set_workspace'));
                     if (preSendMessageCount === 0 || streamErrored || ranSetWorkspace) scheduleConversationListRefresh();
@@ -2837,26 +3444,46 @@
                     const staleEdit = options.replacement && cause instanceof ApiError && cause.status === 409 && errorMessage(cause).includes('conversation_revision_conflict');
                     const msg = staleEdit ? t($locale, 'chatEdit.stale') : unavailableExpert ? t($locale, 'rooms.mentionUnavailable') : errorMessage(cause);
                     const isBusyConflict = cause instanceof ApiError && cause.status === 409 && !unavailableExpert && !options.replacement;
+                    const staleQueue = isBusyConflict && options.queueItemId && cause.code === staleQueueError;
                     const missingModel = (cause instanceof ApiError && (cause.code === 'model_not_configured' || cause.code === 'no_model_configured')) || msg.includes('model_not_configured') || msg.includes('no_model_configured');
                     if (acceptedByHost && !sawTerminalEvent) {
                         reconnectAfterSendConvId = conv.conversationId;
+                    } else if (cause instanceof HostTransportError) {
+                        // No admission receipt. Keep the draft and reconcile with
+                        // Core on recovery, never resend an uncertain request.
+                        resetAutoSend();
+                        restoreSentDraft();
+                        messages = messages.filter(m => m.id !== userMsg.id && m.id !== assistantId);
+                    } else if (staleQueue) {
+                        messages = messages.filter(m => m.id !== userMsg.id && m.id !== assistantId);
+                        const snapshot = await refreshStaleQueue(sentConversationId, serial);
+                        if (!snapshot) return;
+                        try {
+                            if (isActiveConversationPhase(snapshot.phase)) reconnectAfterSendConvId = sentConversationId;
+                            else await reloadActiveConversation(sentConversationId, serial);
+                        } catch (cause) {
+                            if (serial === generation) reportChatError(cause);
+                        }
                     } else if (isBusyConflict || missingModel) {
+                        if (options.queueItemId) resetAutoSend();
                         if (missingModel) needsModelConfig = true;
                         restoreSentDraft();
                         messages = messages.filter(m => m.id !== userMsg.id && m.id !== assistantId);
                         if (isBusyConflict) reconnectAfterSendConvId = conv.conversationId;
                     } else {
-                        error = msg;
+                        if (options.queueItemId && !acceptedByHost) pushToast(msg, 'error');
+                        else error = msg;
                         rememberFailedPrompt();
-                        updateAssistant(markRunningToolCallsFailed);
+                        updateAssistant(settleInterruptedToolCalls);
                         await syncCanonicalAfterSend(true, true, true);
                     }
                 }
             } finally {
                 flushStreamDeltas();
+                legacyTurnReaders.delete(controller);
                 if (streamController === controller) streamController = null;
                 if (serial === generation && !reconnectAfterSendConvId) {
-                    if (streamErrored) updateAssistant(markRunningToolCallsFailed);
+                    if (streamErrored) updateAssistant(settleInterruptedToolCalls);
                     const finalAssistant = messages.find(m => m.id === assistantId);
                     if (finalAssistant && isEmptyAssistantMessage(finalAssistant)) {
                         messages = messages.filter(m => m.id !== assistantId);
@@ -2873,8 +3500,12 @@
         if (serial === generation && admittingItem === options.queueItemId) admittingItem = null;
         if (reconnectAfterSendConvId && serial === generation && active?.conversationId === reconnectAfterSendConvId) {
             void reconnectActiveTurn(reconnectAfterSendConvId, serial);
-        } else if (canDrain && serial === generation && active?.conversationId && queuedMessages.length > 0 && !streaming && !sending) {
-            await drainNextQueuedMessage(active.conversationId, serial);
+        } else if (serial === generation && active?.conversationId) {
+            // A deliberate interruption may release only the explicitly chosen
+            // item. Failures and ordinary Stop never authorize another send.
+            if (!canDrain || (!completedNormally && !hostCancelled)) resetAutoSend();
+            else if (hostCancelled) autoSend.ids = new Set();
+            if (canDrain && queuedMessages.length) await drainNextQueuedMessage(active.conversationId, serial);
         }
     }
 
@@ -2883,7 +3514,6 @@
         if (!isCurrentConversation(id, serial) || (runtimeSnapshot && snap.revision < runtimeSnapshot.revision)) return;
         applyRuntimeSnapshot(snap);
         const { control } = snap;
-        if (name === '/allow') permissionProfile = control.permission_profile;
         if (name === '/thinking' || name === '/model') {
             reasoningEffort = normalizeV2ReasoningEffort(control.reasoning_effort);
             hasPerConversationReasoningOverride = reasoningEffort !== 'automatic';
@@ -2900,8 +3530,9 @@
     // Interpret commands only when the user submits the editor. Replayed,
     // queued and edited turns already contain their final, literal text.
     async function submitCommand(command: { name: string; argument: string }) {
-        if (slashExecuting || loading || importingFiles) return;
+        if (shielded || slashExecuting || loading || importingFiles) return;
         const { name, argument } = command;
+        if (name === '/btw' && active) { openSideQuestion(argument, true); return; }
         const item = knownCommands.find(entry => entry.command === name);
         const running = streaming || cancelling || sending;
         if (!item || (!item.acceptsArgument && argument)) {
@@ -2941,8 +3572,15 @@
         };
         slashExecuting = true;
         try {
-            if (name === '/now' && argument && active && running) {
-                await enqueueActiveDraft('steer', argument);
+            if (name === '/now') {
+                if (!argument) {
+                    const head = queuedMessages[0];
+                    if (head && !cancelling) await steerQueuedNow(head.id, consume);
+                } else if (running) {
+                    if (active && !cancelling) await enqueueActiveDraft('steer', argument);
+                } else {
+                    await sendPrompt(argument, attachments, undefined, { quote: quotedMessage });
+                }
                 return;
             }
             if (name === '/new' || name === '/clear') {
@@ -3025,7 +3663,18 @@
     }
 
     async function send() {
-        if (hydratingControls || modelSaving || slashExecuting) return;
+        if (shielded) return;
+        if (hydratingControls && openingNewConversation) {
+            const ready = openingNewConversation;
+            const serial = generation;
+            const owner = currentDraftKey();
+            const submitted = conversationDrafts.get(owner);
+            openingNewConversation = null;
+            await ready;
+            if (serial !== generation || managementContentSelected || error ||
+                owner !== currentDraftKey() || submitted !== conversationDrafts.get(owner)) return;
+        }
+        if (loading || hydratingControls || permissionBlocked || modelSaving || slashExecuting) return;
         if (commandDraft) {
             await submitCommand(commandDraft);
             return;
@@ -3034,18 +3683,14 @@
             await enqueueActiveDraft('queue');
             return;
         }
-        let promptText = draft.startsWith('//') ? draft.slice(1) : draft;
-        if (quotedMessage && quotedMessage.content.trim()) {
-            const excerpt = quotedMessage.content
-                .trim()
-                .split('\n')
-                .slice(0, 4)
-                .map(line => `> ${line}`)
-                .join('\n');
-            promptText = promptText.trim() ? `${excerpt}\n\n${promptText}` : excerpt;
-            quotedMessage = null;
+        if (setupBeforeFirstSend && (draft.trim() || attachments.length)) {
+            if (importingFiles || loading || sending) return;
+            saveDraftForKey(NEW_DRAFT_KEY, draft, attachments, selectedExperts, true);
+            openManagementTab('/models');
+            return;
         }
-        await sendPrompt(promptText, attachments);
+        const promptText = draft.startsWith('//') ? draft.slice(1) : draft;
+        await sendPrompt(promptText, attachments, undefined, { quote: quotedMessage });
     }
 
     async function submitInteractionResponse(
@@ -3053,7 +3698,7 @@
         requestId: string,
         sendFn: (convId: string) => Promise<void>,
     ) {
-        if (!active || (kind === 'permission' ? permissionSubmitting : questionSubmitting)) return;
+        if (!active || prompts[0]?.requestId !== requestId || permissionSubmitting || questionSubmitting) return;
         const convId = active.conversationId;
         const serial = generation;
         if (kind === 'permission') permissionSubmitting = true;
@@ -3071,12 +3716,12 @@
                         if (!isCurrentConversation(convId, serial)) return;
                         restorePrompts(current);
                     } catch (refreshError) {
-                        if (isCurrentConversation(convId, serial)) error = errorMessage(refreshError);
+                        if (isCurrentConversation(convId, serial)) reportChatError(refreshError);
                         return;
                     }
                     setStatusNotice(t($locale, 'chatPermission.inactive'), 4000);
                 } else {
-                    error = errorMessage(cause);
+                    reportChatError(cause);
                 }
             }
         } finally {
@@ -3087,14 +3732,12 @@
         }
     }
 
-    async function handlePermissionDecision(decision: V2PermissionResolution) {
-        const prompt = pendingPermission;
-        if (prompt) await submitInteractionResponse('permission', prompt.requestId, convId => respondV2Permission(convId, prompt.requestId, decision));
+    async function handlePermissionDecision(requestId: string, decision: V2PermissionResolution) {
+        await submitInteractionResponse('permission', requestId, convId => respondV2Permission(convId, requestId, decision));
     }
 
-    async function handleQuestionAnswer(answer: string | null) {
-        const q = pendingQuestion;
-        if (q) await submitInteractionResponse('question', q.requestId, convId => respondV2UserInput(convId, q.requestId, answer));
+    async function handleQuestionAnswer(requestId: string, answer: string | null) {
+        await submitInteractionResponse('question', requestId, convId => respondV2UserInput(convId, requestId, answer));
     }
 
     function replaceSurfaceSnapshot(nextSnap: UiSnapshot) {
@@ -3127,6 +3770,7 @@
     }
 
     async function copyMessage(msg: V2Message) {
+        if (!msg.content.trim() || !messages.includes(msg)) return;
         if (!await copyTextToClipboard(msg.content)) { pushToast(t($locale, 'chatPage.copyFailed'), 'error'); return; }
         const prevTimer = copyTimers.get(msg.id);
         if (prevTimer !== undefined) clearTimeout(prevTimer);
@@ -3139,7 +3783,7 @@
         }, 1800));
     }
 
-    const isCurrentConversation = (convId: string, serial: number) => serial === generation && active?.conversationId === convId;
+    const isCurrentConversation = (convId: string, serial: number) => !handoff.locked && serial === generation && active?.conversationId === convId;
     const requestEditAndResend = (index: number) => { if (!streaming && !sending && active) confirmEditIndex = confirmEditIndex === index ? null : index; };
 
     async function replaceMessage(msg: V2Message, text: string) {
@@ -3168,8 +3812,9 @@
     }
 
     async function retryFailedTurn() {
-        if (streaming || sending) return;
+        if (streaming || sending || hydratingControls || permissionBlocked) return;
         const failed = lastFailedPrompt;
+        if (failed?.retryDraft) { if (canRetryError) await send(); return; }
         const userIdx = findLastUserMessageIndex();
         const userMsg = userIdx >= 0 ? messages[userIdx] : null;
         if (active && userMsg && typeof userMsg.seq === 'number' && (!failed || userMsg.content === failed.text)) {
@@ -3186,6 +3831,7 @@
     }
 
     function onComposerKeydown(event: KeyboardEvent) {
+        if (shielded) { event.preventDefault(); return; }
         const composing = isImeComposingKeyEvent(event, lastCompositionEndMs);
         if (composing) return;
         if (slashPickerOpen && filteredSlashCommands.length > 0) {
@@ -3206,8 +3852,16 @@
                 const target = candidate && !isDisabled(candidate) ? candidate : filteredSlashCommands.find(c => !isDisabled(c));
                 if (target) {
                     event.preventDefault();
-                    if (event.key === 'Tab') { closeSlashPicker(); draft = `${target.command} `; void focusComposerEnd(); }
-                    else void selectSlashCommand(target);
+                    if (target.command === '/btw') { openSideQuestion('', true); return; }
+                    if (event.key === 'Tab') {
+                        closeSlashPicker();
+                        draft = `${target.command} `;
+                        saveDraftForKey(currentDraftKey());
+                        void focusComposerEnd();
+                    } else if (target.command === '/now' && commandDraft?.name === '/now') {
+                        if (cachedSendShortcut === 'mod_enter' && !(event.metaKey || event.ctrlKey)) closeSlashPicker();
+                        else void send();
+                    } else void selectSlashCommand(target);
                     return;
                 }
             }
@@ -3236,6 +3890,7 @@
     }
 
     function handleSelectWelcomePrompt(prompt: string) {
+        if (shielded) return;
         draft = prompt;
         saveDraftForKey(currentDraftKey());
         void focusComposerEnd();
@@ -3243,9 +3898,15 @@
 
     onMount(() => {
         void ensureToolsetsLoaded();
-        if (!active) restoreDraftForKey(NEW_DRAFT_KEY);
         const listeners: Array<[string, EventListener]> = [
-            ['pagehide', () => flushAllDraftSyncTimers(true)],
+            ['pagehide', () => { flushAllDraftSyncTimers(true); handoff.dispose(); }],
+            ['pageshow', event => {
+                if ((event as PageTransitionEvent).persisted && active) {
+                    handoff.bind(active.conversationId, true);
+                    void handoff.refresh();
+                }
+            }],
+            ['focus', () => handoff.show(isConversationTabActive)],
             [workspaceContentNavigationEvent, event => {
                 if (!(event instanceof CustomEvent) || typeof event.detail !== 'string') return;
                 const target = new URL(event.detail, window.location.origin);
@@ -3262,37 +3923,69 @@
                 handleSelectWelcomePrompt(detail.prompt);
             }],
         ];
+        const updateHandoffVisibility = () => {
+            if (document.hidden && handoff.owned) flushAllDraftSyncTimers(true);
+            handoff.show(isConversationTabActive);
+        };
+        document.addEventListener('visibilitychange', updateHandoffVisibility);
         for (const [ev, fn] of listeners) window.addEventListener(ev, fn);
         const stopColorObserver = observeExpertBubbleColors(() => { expertColorVersion++; });
         void refreshModelChoices(); void ensureExpertsLoaded(); void refreshHostIdentity();
 
         let disposed = false;
-        const bootController = new AbortController();
         const bootGeneration = generation;
+        const bootCurrent = () => !disposed && !bootController.signal.aborted && generation === bootGeneration;
         void (async () => {
+            const url = new URL(window.location.href);
+            const requestedId = url.searchParams.get('conversation');
+            const initialContent = url.searchParams.get('content'), initialPrompt = url.searchParams.get('prompt');
             try {
-                const url = new URL(window.location.href);
-                const initialContent = url.searchParams.get('content'), initialPrompt = url.searchParams.get('prompt');
                 if (initialContent) openManagementTab(initialContent);
-                const requestedId = url.searchParams.get('conversation');
-                if (requestedId) {
-                    const conv = await getV2Conversation(requestedId, bootController.signal);
-                    if (disposed || bootController.signal.aborted || generation !== bootGeneration) return;
-                    await openConversation(conv, Boolean(initialContent));
-                } else if (url.searchParams.get('new') !== '1') {
-                    const existing = await listV2Conversations(bootController.signal);
-                    if (disposed || bootController.signal.aborted || generation !== bootGeneration) return;
-                    if (existing.length > 0) await openConversation(existing[0], Boolean(initialContent));
+                loadingIndicatorTimer = setTimeout(() => {
+                    if (bootCurrent() && loading) showLoadingIndicator = true;
+                }, 150);
+                const conv = requestedId
+                    ? await getV2Conversation(requestedId, bootController.signal)
+                    : url.searchParams.get('new') === '1' ? null : (await listV2Conversations(bootController.signal))[0];
+                if (!bootCurrent()) return;
+                if (conv) {
+                    const ready = openConversation(conv, Boolean(initialContent));
+                    const serial = generation;
+                    await ready;
+                    if (disposed || !isCurrentConversation(conv.conversationId, serial)) return;
+                } else {
+                    restoreDraftForKey(NEW_DRAFT_KEY);
                 }
-                if (initialPrompt && !disposed) handleSelectWelcomePrompt(initialPrompt);
-            } catch { /* Start cleanly with an empty workspace when no conversation exists yet. */ }
+                if (initialPrompt) handleSelectWelcomePrompt(initialPrompt);
+            } catch (cause) {
+                if (!bootCurrent()) return;
+                if (requestedId) {
+                    unavailableConversationId = requestedId;
+                    syncUrl(requestedId);
+                    return;
+                }
+                restoreDraftForKey(NEW_DRAFT_KEY);
+                reportChatError(cause);
+            } finally {
+                if (bootCurrent()) {
+                    clearTimeout(loadingIndicatorTimer);
+                    showLoadingIndicator = false;
+                    loading = false;
+                }
+            }
         })();
 
         return () => {
             disposed = true; bootController.abort();
+            ++modelRequest;
+            ++hostRequest;
             for (const [ev, fn] of listeners) window.removeEventListener(ev, fn);
             stopColorObserver();
+            for (const reader of legacyTurnReaders) reader.abort();
+            legacyTurnReaders.clear();
+            document.removeEventListener('visibilitychange', updateHandoffVisibility);
             cancelPendingScroll(); leaveConversation(); flushAllDraftSyncTimers();
+            handoff.dispose();
             if (statusNoticeTimer !== undefined) { clearTimeout(statusNoticeTimer); statusNoticeTimer = undefined; }
             if (conversationListRefreshTimer !== undefined) { clearTimeout(conversationListRefreshTimer); conversationListRefreshTimer = undefined; }
             for (const timer of copyTimers.values()) clearTimeout(timer);
@@ -3308,6 +4001,7 @@
         selectedNolaModelId={selectedModelId}
         {reasoningEffort}
         nolaModels={modelChoices}
+        needsModel={showModelSetup}
         {externalBackends}
         {enabledExternalModelIds}
         disabled={streaming || loading || hydratingControls || modelSaving}
@@ -3330,7 +4024,7 @@
         if (expertPickerOpen && !expertPopupEl?.contains(target) && !expertToggleBtnEl?.contains(target) && !composerEl?.contains(target)) closeExpertPicker();
     }}
     onkeydown={event => {
-        if (event.defaultPrevented) return;
+        if (event.defaultPrevented || shielded) return;
         if (event.key === 'Escape') {
             if (accessOpen) { event.preventDefault(); accessOpen = false; accessButton?.focus(); }
             else if (slashPickerOpen) { event.preventDefault(); closeSlashPicker(true); }
@@ -3349,7 +4043,12 @@
     }}
 />
 <svelte:head><title>{activeTabTitle} — Nola</title></svelte:head>
-<ConfirmationDialog bind:this={confirmation} />
+{#key handoff.locked}<ConfirmationDialog bind:this={confirmation} />{/key}
+{#if active && !shielded && sideQuestion !== null}
+    {#key active.conversationId}
+        <ChatSideQuestion id={active.conversationId} question={sideQuestion} onclose={() => { sideQuestion = null; }} />
+    {/key}
+{/if}
 {#if expertManagerOpen && ExpertRoomManagerView}
     <ExpertRoomManagerView
         open={expertManagerOpen}
@@ -3377,17 +4076,106 @@
     </svg>
 {/snippet}
 
+{#snippet latestButton()}
+    <button type="button" class="scroll-latest-btn" class:pending={!!interactionLabel} aria-label={jumpLabel} title={jumpLabel} onclick={jumpToLatestFromButton}>
+        {#if interactionLabel}<span role="status">{interactionLabel}</span>{/if}
+        <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7" /></svg>
+    </button>
+{/snippet}
+
 {#snippet composerContext()}
     <div class="composer-context-bar">
+        {#if !$hostDisconnected}
         <button type="button" class="composer-context-pill workspace-pill-btn"
             aria-label={t($locale, 'chatWorkspace.title') + (activeWorkspaceDisplay ? ' · ' + activeWorkspaceDisplay : '')}
-            title={activeWorkspaceFullPath || t($locale, 'chatWorkspace.title')} disabled={streaming} onclick={openWorkspacePicker}>
+            title={activeWorkspaceFullPath || t($locale, 'chatWorkspace.title')} disabled={draftToolsDisabled || streaming} onclick={openWorkspacePicker}>
             {@render folderIcon(13.5)}
             <span class="workspace-pill-label">{activeWorkspaceDisplay || t($locale, 'chatWorkspace.title')}</span>
             {#if hostWorkspaceIsScratch}<span class="workspace-sandbox-tag">{t($locale, 'chatWorkspace.sandboxBadge')}</span>{/if}
         </button>
+        {/if}
+        <div class="composer-permission-anchor">
+            <button type="button" class="composer-context-pill permission-control" bind:this={accessButton}
+                class:active={accessOpen} class:unrestricted={selectedExecutionBackend === 'nola' && permissionProfile === 'allow_all'}
+                aria-expanded={accessOpen} aria-label={[t($locale, 'chatSession.permission'), accessSummary].join(' · ')}
+                title={accessSummary} disabled={loading} onclick={toggleAccess}>
+                <svg class="permission-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 3 4 6v6c0 4.5 4 7.5 8 9 4-1.5 8-4.5 8-9V6Z" />
+                    {#if permissionProfile === 'allow_all'}
+                        <path d="M12 8v4m0 3v.1" />
+                    {:else if permissionProfile === 'cautious'}
+                        <rect x="9" y="11" width="6" height="5" rx="1" /><path d="M10 11V9a2 2 0 0 1 4 0v2" />
+                    {:else if permissionProfile}
+                        <path d="m8.5 12 2.5 2.5 4.5-5" />
+                    {/if}
+                </svg>
+                <span class="permission-name">{accessLabel} ·</span>
+                <span class="set-name">{selectedSetNames[0] ?? toolsetSummary}</span>
+                {#if selectedSetNames.length > 1}<span class="permission-extra">+{selectedSetNames.length - 1}</span>{/if}
+            </button>
+            {#if accessOpen}
+                <div class="toolset-popover" bind:this={accessPanel}>
+                    {#if selectedExecutionBackend === 'nola'}
+                        <label class="access-mode">
+                            {t($locale, 'chatSession.permission')}
+                            <select class="toolbar-select" aria-label={t($locale, 'chatSession.permission')}
+                                value={permissionChange?.profile ?? permissionProfile ?? ''}
+                                disabled={permissionSaving || permissionReadFailed || loading || hydratingControls || slashExecuting || (sending && !streaming) || (!active && conversationWriting)}
+                                onchange={e => void handlePermissionModeChange(e.currentTarget.value as V2PermissionProfile)}>
+                                {#if !permissionProfile}<option value="" disabled>{t($locale, 'chatSession.permission')}</option>{/if}
+                                <option value="workspace_auto">{t($locale, 'chatSession.workspaceAuto')}</option>
+                                <option value="cautious">{t($locale, 'chatSession.cautious')}</option>
+                                <option value="allow_all">{t($locale, 'chatSession.allowAll')}</option>
+                            </select>
+                        </label>
+                    {/if}
+                    <details bind:open={setsExpanded}>
+                        <summary class="disclosure-toggle">
+                            <span>
+                                {t($locale, 'customTools.chatToolsetsLabel')}
+                                <small>{toolsetSummary}</small>
+                                {#if hasReadOnlySet}<small>{t($locale, 'customTools.readOnly')}</small>{/if}
+                            </span>
+                        </summary>
+                        <button type="button" class="toolset-popover-item" class:selected={activeToolsetIds.length === 0}
+                            aria-pressed={activeToolsetIds.length === 0} disabled={toolsetSaving || streaming || sending || loading || hydratingControls}
+                            onclick={() => { void updateActiveToolsets([]); accessOpen = false; }}>
+                            <span class="toolset-popover-title">{t($locale, 'customTools.inherit')}</span>
+                        </button>
+                        {#if toolsetsLoadFailed}
+                            <div class="settings-recovery" role="alert">
+                                <span>{t($locale, 'settings.readFailed')}</span>
+                                <button type="button" onclick={() => void ensureToolsetsLoaded(true)}>{t($locale, 'chatOverview.retry')}</button>
+                            </div>
+                        {:else if availableToolsets.length === 0}
+                            <div class="toolset-popover-empty">{t($locale, 'customTools.chatToolsetsEmpty')}</div>
+                        {:else}
+                            {#each availableToolsets as ts (ts.id)}
+                                {@const tsDesc = localizedChatToolset(ts, 'desc')}
+                                <button type="button" class="toolset-popover-item" class:selected={activeToolsetIds.includes(ts.id)}
+                                    aria-pressed={activeToolsetIds.includes(ts.id)} disabled={toolsetSaving || streaming || sending || loading || hydratingControls}
+                                    onclick={() => toggleConversationToolset(ts.id)}>
+                                    <span class="toolset-popover-row">
+                                        <span class="toolset-popover-title">{localizedChatToolset(ts, 'name')}</span>
+                                        {#if expertSetIds.includes(ts.id)}<span class="toolset-popover-badge">{t($locale, 'rooms.experts')}</span>{/if}
+                                        {#if ts.read_only_only}<span class="toolset-popover-badge">{t($locale, 'customTools.readOnly')}</span>{/if}
+                                    </span>
+                                    {#if tsDesc}<span class="toolset-popover-desc">{tsDesc}</span>{/if}
+                                </button>
+                            {/each}
+                        {/if}
+                        <small class="toolset-note">{t($locale, 'customTools.strict')}</small>
+                        <div class="toolset-popover-foot">
+                            <button type="button" class="toolset-popover-manage" onclick={() => { accessOpen = false; navigateWorkspace('/capabilities?tab=toolsets'); }}>
+                                {t($locale, 'customTools.chatToolsetsManage')} →
+                            </button>
+                        </div>
+                    </details>
+                </div>
+            {/if}
+        </div>
         <button bind:this={expertToggleBtnEl} type="button" class="composer-context-pill" class:active={expertPickerOpen}
-            disabled={streaming} aria-expanded={expertPickerOpen} aria-label={t($locale, 'chatInspector.mentionExpert')} onclick={toggleExpertPicker}>
+            disabled={draftToolsDisabled} aria-expanded={expertPickerOpen} aria-label={t($locale, 'chatInspector.mentionExpert')} onclick={toggleExpertPicker}>
             <span class="context-at" aria-hidden="true">@</span>
             <span class="expert-label">{t($locale, 'rooms.experts')}</span>
         </button>
@@ -3404,7 +4192,7 @@
                 <button type="button" class="icon-btn sidebar-toggle" title={t($locale, 'shell.toggleSidebar')} aria-label={t($locale, 'shell.toggleSidebar')} aria-expanded={sidebarOpen} onclick={() => (sidebarOpen = !sidebarOpen)}>
                     <PrototypeIcon name="sidebar" size={16} />
                 </button>
-                <button type="button" class="icon-btn new-conversation" title={t($locale, 'shell.conversations.new')} aria-label={t($locale, 'shell.conversations.new')} onclick={() => (conversationManager ? void conversationManager.createConversation() : startNewChat())}>
+                <button type="button" class="icon-btn new-conversation" data-conversation-nav title={t($locale, 'shell.conversations.new')} aria-label={t($locale, 'shell.conversations.new')} disabled={conversationWriting} aria-busy={conversationWriting} onclick={createFromSidebar}>
                     <PrototypeIcon name="edit" size={16} />
                 </button>
                 <button type="button" class="icon-btn appearance-toggle" title={t($locale, 'shell.toggleAppearance')} aria-label={t($locale, 'shell.toggleAppearance')} onclick={toggleAppearance}>
@@ -3441,25 +4229,33 @@
         <div class="sidebar-body" hidden={!sidebarOpen}>
             <ChatConversationManager
                     bind:this={conversationManager}
+                    bind:writing={conversationWriting}
                     layout="sidebar"
-                    activePreview={activeSidebarPreview}
+                    activePreview={shielded ? '' : activeSidebarPreview}
+                    activeLocked={shielded ? true : handoff.available ? false : undefined}
                     activeId={active?.conversationId ?? null}
+                    highlightSelection={!managementContentSelected}
                     {generation}
+                    creationPermissionProfile={requestedNewProfile}
                     busy={streaming}
                     hasMessages={messages.length > 0}
-                    onselect={conv => void openConversation(conv)}
+                    onselect={(conv, created) => created ? void openNewConversation(conv) : void openConversation(conv)}
                     onchange={ev => {
                         if (ev.type === 'deleted') {
                             cancelDraftWrites(ev.conversationId);
                             conversationDrafts.delete(ev.conversationId);
+                            quotes.delete(ev.conversationId);
                             dirtyDrafts.delete(ev.conversationId);
+                            interruptedDrafts.delete(ev.conversationId);
+                            permissionChanges.delete(ev.conversationId);
                             draftSyncedMetaSigs.delete(ev.conversationId);
-                            conversationMessageCache.delete(ev.conversationId);
                             if (ev.conversationId === active?.conversationId) {
                                 beginConversation(null);
                                 permissionProfile = defaultPermissionProfile;
                                 syncUrl(null);
                             }
+                            conversationMessageCache.delete(ev.conversationId);
+                            suspendedAnswers.delete(ev.conversationId);
                         } else if ((ev.type === 'renamed' || ev.type === 'refreshed') && ev.conversation && ev.conversationId === active?.conversationId) {
                             active = ev.conversation;
                         }
@@ -3468,6 +4264,14 @@
         </div>
 
         <footer class="sidebar-footer">
+            <button type="button" class="sidebar-action sidebar-footer-item"
+                class:active={selectedContentTab?.kind === 'page' && (selectedContentTab.path.startsWith('/connections') || selectedContentTab.path.startsWith('/device-collaboration'))}
+                title={t($locale, 'settings.connections.tabTitle')} aria-label={t($locale, 'settings.connections.tabTitle')}
+                data-testid="sidebar-connections"
+                onclick={() => openManagementTab('/connections')}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>
+                {#if sidebarOpen}<span>{t($locale, 'settings.connections.tabTitle')}</span>{/if}
+            </button>
             <button type="button" class="sidebar-action sidebar-footer-item"
                 class:active={selectedContentTab?.kind === 'page' && selectedContentTab.path.startsWith('/settings')}
                 title={t($locale, 'shell.settings')} aria-label={t($locale, 'shell.settings')}
@@ -3485,7 +4289,7 @@
 
     <main id="page-main" tabindex="-1" class="chat-main">
         <header class="workspace-topbar">
-            {#if viewportWidth <= 760}
+            {#if viewportWidth <= 760 && isConversationTabActive}
                 <button type="button" class="icon-btn" aria-label={t($locale, 'chatPage.openConversations')} onclick={() => navigateWorkspace('/conversations')}>
                     <PrototypeIcon name="back" size={18} />
                 </button>
@@ -3495,19 +4299,31 @@
             {/if}
             <ConversationContentTabsView
                 bind:this={contentTitle}
-                modelPicker={viewportWidth <= 760 && isConversationTabActive ? modelPicker : undefined}
+                modelPicker={viewportWidth <= 760 && !shielded && isConversationTabActive && !active?.botId ? modelPicker : undefined}
                 state={contentTabs}
                 title={activeTabTitle}
                 pageTitles={pluginPageTitles}
                 {ownerKey}
                 conversationId={active?.conversationId ?? null}
-                canRename={!!active}
+                conversationActive={streaming || !!runtimeSnapshot?.active_run_id}
+                canRename={!!active && !shielded}
                 onselect={handleSelectContentTab}
                 onclose={handleCloseContentTab}
                 onrename={renameConversation}
             />
-            {#if isConversationTabActive}
+            {#if isConversationTabActive && shielded}
+                <span class="topbar-lock" role="img" aria-label={t($locale, 'chatConversations.locked')}>🔒</span>
+            {:else if isConversationTabActive}
                 <div class="topbar-actions">
+                    {#if active && handoff.available && (handoff.owned || viewportWidth <= 760 || isRemoteHost || isRelayTransportActive())}
+                        {@const transferLabel = t($locale, handoff.owned ? 'chatConversations.release' : 'chatConversations.acquire')}
+                        <button type="button" class="handoff-action" class:owned={handoff.owned} title={transferLabel}
+                            data-testid="handoff-action" aria-label={transferLabel} aria-pressed={handoff.owned}
+                            disabled={handoff.busy || hydratingControls || loading} onclick={() => void changeHandoff()}>
+                            <PrototypeIcon name="host" size={16} />
+                            <span>{t($locale, handoff.owned ? 'chatConversations.releaseShort' : 'chatConversations.acquireShort')}</span>
+                        </button>
+                    {/if}
                     {#snippet secondaryActions()}
                         {#if hostOnline && !isUnauthorizedError && isRemoteHost}
                             <button
@@ -3516,7 +4332,7 @@
                                 data-testid="host-status-pill"
                                 title={t($locale, 'chatPage.hostOnlinePill', { host: hostDisplayName || t($locale, 'chatPage.localHost') })}
                                 aria-label={t($locale, 'chatPage.hostOnlinePill', { host: hostDisplayName || t($locale, 'chatPage.localHost') })}
-                                onclick={() => { moreActions?.close(true); openManagementTab('/settings?section=host'); }}
+                                onclick={() => { moreActions?.close(true); openManagementTab('/connections?section=remoteHost'); }}
                             >
                                 <span class="host-status-dot" aria-hidden="true"></span>
                                 <svg class="topbar-svg-icon host-monitor-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -3572,6 +4388,14 @@
                     {/if}
                     <LocalModelStatusIndicator />
                     {#snippet searchAction(compact: boolean)}
+                        {#if active}
+                            <button type="button" class={compact ? "topbar-pill topbar-icon-pill" : "topbar-icon-btn"}
+                                data-testid="open-side-question" title={t($locale, 'chatConversations.sideTitle') + ' · /btw'}
+                                aria-label={t($locale, 'chatConversations.sideTitle')} onclick={() => openSideQuestion()}>
+                                <svg class="topbar-svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18l-2 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H5Z"/><path d="M10 8a2 2 0 1 1 3 1.8c-.7.4-1 1-1 1.7M12 14h.01"/></svg>
+                                {#if compact}<span class="topbar-btn-label">{t($locale, 'chatConversations.sideTitle')}</span>{/if}
+                            </button>
+                        {/if}
                         <button type="button" class={compact ? "topbar-pill topbar-icon-pill" : "topbar-icon-btn"} class:active={transcriptSearchOpen} data-testid="transcript-search-toggle" title={t($locale, 'chatPage.searchConversation')} aria-label={t($locale, 'chatPage.searchConversation')} aria-pressed={transcriptSearchOpen} onclick={() => { if (compact) moreActions?.close(); if (transcriptSearchOpen) closeTranscriptSearch(); else openTranscriptSearch(); }}>
                             <svg class="topbar-svg-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
                             {#if compact}<span class="topbar-btn-label">{t($locale, 'chatPage.searchConversation')}</span>{/if}
@@ -3598,77 +4422,6 @@
                         </button>
                     {/if}
                     {#if viewportWidth > 600}{@render searchAction(false)}{/if}
-                    <div class="topbar-permission-anchor">
-                        <button type="button" class="topbar-pill permission-control" bind:this={accessButton}
-                            class:active={accessOpen} class:unrestricted={selectedExecutionBackend === 'nola' && permissionProfile === 'allow_all'}
-                            aria-expanded={accessOpen} aria-label={[t($locale, 'chatSession.permission'), accessSummary].join(' · ')}
-                            title={accessSummary} onclick={toggleAccess}>
-                            <svg class="permission-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                                <path d="M12 3 4 6v6c0 4.5 4 7.5 8 9 4-1.5 8-4.5 8-9V6Z" />
-                                {#if permissionProfile === 'allow_all'}
-                                    <path d="M12 8v4m0 3v.1" />
-                                {:else if permissionProfile === 'cautious'}
-                                    <rect x="9" y="11" width="6" height="5" rx="1" /><path d="M10 11V9a2 2 0 0 1 4 0v2" />
-                                {:else}
-                                    <path d="m8.5 12 2.5 2.5 4.5-5" />
-                                {/if}
-                            </svg>
-                            <span class="permission-name">{accessLabel} ·</span>
-                            <span class="set-name">{selectedSetNames[0] ?? toolsetSummary}</span>
-                            {#if selectedSetNames.length > 1}<span class="permission-extra">+{selectedSetNames.length - 1}</span>{/if}
-                        </button>
-                        {#if accessOpen}
-                            <div class="toolset-popover" bind:this={accessPanel}>
-                                {#if selectedExecutionBackend === 'nola'}
-                                    <label class="access-mode">
-                                        {t($locale, 'chatSession.permission')}
-                                        <select class="toolbar-select" aria-label={t($locale, 'chatSession.permission')}
-                                            value={permissionProfile} disabled={permissionSaving || loading || hydratingControls}
-                                            onchange={e => void handlePermissionModeChange(e.currentTarget.value as V2PermissionProfile)}>
-                                            <option value="workspace_auto">{t($locale, 'chatSession.workspaceAuto')}</option>
-                                            <option value="cautious">{t($locale, 'chatSession.cautious')}</option>
-                                            <option value="allow_all">{t($locale, 'chatSession.allowAll')}</option>
-                                        </select>
-                                    </label>
-                                {/if}
-                                <details bind:open={setsExpanded}>
-                                    <summary>
-                                        {t($locale, 'customTools.chatToolsetsLabel')}
-                                        <small>{toolsetSummary}</small>
-                                        {#if hasReadOnlySet}<small>{t($locale, 'customTools.readOnly')}</small>{/if}
-                                    </summary>
-                                    <button type="button" class="toolset-popover-item" class:selected={activeToolsetIds.length === 0}
-                                        aria-pressed={activeToolsetIds.length === 0} disabled={toolsetSaving || streaming || sending || loading || hydratingControls}
-                                        onclick={() => { void updateActiveToolsets([]); accessOpen = false; }}>
-                                        <span class="toolset-popover-title">{t($locale, 'customTools.inherit')}</span>
-                                    </button>
-                                    {#if availableToolsets.length === 0}
-                                        <div class="toolset-popover-empty">{t($locale, 'customTools.chatToolsetsEmpty')}</div>
-                                    {:else}
-                                        {#each availableToolsets as ts (ts.id)}
-                                            {@const tsDesc = localizedChatToolset(ts, 'desc')}
-                                            <button type="button" class="toolset-popover-item" class:selected={activeToolsetIds.includes(ts.id)}
-                                                aria-pressed={activeToolsetIds.includes(ts.id)} disabled={toolsetSaving || streaming || sending || loading || hydratingControls}
-                                                onclick={() => toggleConversationToolset(ts.id)}>
-                                                <span class="toolset-popover-row">
-                                                    <span class="toolset-popover-title">{localizedChatToolset(ts, 'name')}</span>
-                                                    {#if expertSetIds.includes(ts.id)}<span class="toolset-popover-badge">{t($locale, 'rooms.experts')}</span>{/if}
-                                                    {#if ts.read_only_only}<span class="toolset-popover-badge">{t($locale, 'customTools.readOnly')}</span>{/if}
-                                                </span>
-                                                {#if tsDesc}<span class="toolset-popover-desc">{tsDesc}</span>{/if}
-                                            </button>
-                                        {/each}
-                                    {/if}
-                                    <small class="toolset-note">{t($locale, 'customTools.strict')}</small>
-                                    <div class="toolset-popover-foot">
-                                        <button type="button" class="toolset-popover-manage" onclick={() => { accessOpen = false; navigateWorkspace('/capabilities?tab=toolsets'); }}>
-                                            {t($locale, 'customTools.chatToolsetsManage')} →
-                                        </button>
-                                    </div>
-                                </details>
-                            </div>
-                        {/if}
-                    </div>
                     {#snippet inspectorActions(compact: boolean)}
                         <div class={compact ? "mobile-inspector-actions" : "topbar-inspector-segments"} role="group" aria-label={t($locale, 'chatInspector.panel')}>
                             {#each INSPECTOR_REGIONS as region (region.id)}
@@ -3676,7 +4429,9 @@
                                 {@const regionLabel = t($locale, region.labelKey)}
                                 <button type="button" id={!inspectorOverlay ? `inspector-tab-${region.id}` : undefined} class={compact ? "topbar-pill topbar-icon-pill" : "topbar-inspector-seg"} class:active={activeRegion} data-testid={`inspector-toggle-${region.id}`} title={regionLabel} aria-label={regionLabel} aria-pressed={activeRegion} onclick={() => { if (compact) moreActions?.close(); toggleInspectorRegion(region.id); }}>
                                     <PrototypeIcon name={region.id === 'tasks' ? 'progress' : region.id === 'artifacts' ? 'artifacts' : 'overview'} size={14} />
-                                    <span class={compact ? "topbar-btn-label" : "topbar-seg-label"}>{compact ? regionLabel : t($locale, region.shortLabelKey)}</span>
+                                    {#if compact || inspectorOpen}
+                                        <span class={compact ? "topbar-btn-label" : "topbar-seg-label"}>{compact ? regionLabel : t($locale, region.shortLabelKey)}</span>
+                                    {/if}
                                 </button>
                             {/each}
                         </div>
@@ -3715,8 +4470,24 @@
             aria-labelledby={contentTabDomId('tab', ownerKey, conversationTabKey)}
             hidden={managementContentSelected}
         >
-            <div class="chat-stage-columns">
-                <div class="chat-conversation-column" class:welcome={!loading && messages.length === 0} class:terminal-visible={externalTerminalVisible}>
+            {#if shielded}
+                <div class="handoff-mask" data-testid="handoff-lock" role="status">
+                    <div class="handoff-note">
+                        {#if handoff.locked}<span aria-hidden="true">🔒</span>{/if}
+                        <strong>{t($locale, revealing ? 'chatPage.loading' : handoff.lost ? 'chatConversations.lost' : 'chatConversations.locked')}</strong>
+                        {#if !revealing}
+                            <p>{t($locale, handoff.lost ? 'chatConversations.lostHint' : 'chatConversations.lockHint')}</p>
+                            <button type="button" onclick={() => void handoff.refresh(true).catch(cause =>
+                                pushToast(conversationActionError(cause, t($locale, 'chatConversations.transferFailed')), 'error'))}>
+                                {t($locale, 'chatConversations.refresh')}
+                            </button>
+                        {/if}
+                    </div>
+                </div>
+            {/if}
+            <div class="chat-stage-columns" class:protected={shielded || handoff.checking}
+                inert={shielded || handoff.checking || handoff.transferring} aria-hidden={shielded || handoff.checking}>
+                <div class="chat-conversation-column" class:terminal-visible={externalTerminalVisible}>
                     {#if transcriptSearchOpen}
                         <div class="transcript-search-bar" role="search" data-testid="transcript-search-bar">
                             <input bind:this={transcriptSearchInputEl} type="search" class="transcript-search-input"
@@ -3744,16 +4515,25 @@
                         bind:this={transcriptEl}
                         use:transcriptScrollListeners
                     >
-                        {#if showLoadingIndicator && messages.length === 0}
-                            <div class="transcript-opening-loader" role="status" aria-live="polite">
+                        {#if unavailableConversationId}
+                            <div class="conversation-recovery" role="alert">
+                                <strong>{t($locale, 'chatConversations.openFailed')}</strong>
+                                <div>
+                                    <button type="button" class="primary" disabled={loading} onclick={() => void retryOpenConversation()}>{t($locale, loading ? 'chatPage.loading' : 'chatOverview.retry')}</button>
+                                    <button type="button" onclick={startNewChat}>{t($locale, 'shell.conversations.new')}</button>
+                                </div>
+                            </div>
+                        {:else if (showLoadingIndicator || (!loading && checkingModels)) && messages.length === 0}
+                            <div class="transcript-opening-loader" class:checking={checkingModels && !showLoadingIndicator} role="status" aria-live="polite">
                                 <span class="opening-loader-dot" aria-hidden="true"></span>
                                 <span>{t($locale, 'chatPage.loading')}</span>
                             </div>
-                        {:else if !loading && messages.length === 0}
+                        {:else if !loading && messages.length === 0 && !$hostDisconnected}
                             <ChatEmptyState
-                                hasActiveConversation={Boolean(active)}
-                                showConfigureModel={selectedExecutionBackend === 'nola' && ((hostNeedsModel && modelChoices.length === 0) || needsModelConfig)}
+                                showConfigureModel={showModelSetup}
                                 onconfigureModel={() => openManagementTab('/models')}
+                                onconnectComputer={isRelayTransportActive() || isUnauthorizedError ? undefined
+                                    : () => openManagementTab('/connections?section=remoteHost')}
                                 onselectPrompt={handleSelectWelcomePrompt}
                             />
                         {:else if messages.length > 0}
@@ -3767,26 +4547,27 @@
                                 {#each messages as msg, msgIndex (messageRenderKey(msg))}
                                     {@const isStreamingMsg = streaming && msgIndex === messages.length - 1 && msg.role === 'assistant'}
                                     {@const activeBotIdentity = active?.botId ? { id: active.botId, name: active.botName || 'Bot', avatarColor: active.botAvatarColor, avatarImage: active.botAvatarImage } : null}
-                                    <ChatMessageItem {msg} {msgIndex} botIdentity={activeBotIdentity} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningOpen={isReasoningOpen(msg.id, false)} searchHighlighted={activeSearchMatchId === msg.id} resolveAccent={resolveExpertAccent} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
+                                    <ChatMessageItem {msg} {msgIndex} botIdentity={activeBotIdentity} interactionLabel={isStreamingMsg ? interactionLabel : ''} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningOpen={isReasoningOpen(msg.id, false)} searchHighlighted={activeSearchMatchId === msg.id} resolveAccent={resolveExpertAccent} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
                                 {/each}
 
-                                {#if pendingPermission && permissionSummary}
-                                    <ChatPermissionCard prompt={pendingPermission} summary={permissionSummary} queueCount={prompts.length} submitting={permissionSubmitting} ondecision={decision => void handlePermissionDecision(decision)} />
-                                {/if}
-
-                                {#if pendingQuestion}
-                                    <ChatQuestionCard question={pendingQuestion} queueCount={prompts.length} submitting={questionSubmitting} bind:draft={questionAnswerDraft} onanswer={answer => void handleQuestionAnswer(answer)} onskip={() => void handleQuestionAnswer(null)} />
+                                {#if interactionLabel}
+                                    {#key prompts[0].requestId}
+                                        {@const requestId = prompts[0].requestId}
+                                        <div class="pending-interaction" bind:this={interactionCard} tabindex="-1" role="group" aria-label={interactionLabel}>
+                                            {#if pendingPermission && permissionSummary}
+                                                <ChatPermissionCard prompt={pendingPermission} summary={permissionSummary} queueCount={prompts.length} submitting={permissionSubmitting || questionSubmitting} ondecision={decision => void handlePermissionDecision(requestId, decision)} />
+                                            {:else if pendingQuestion}
+                                                <ChatQuestionCard question={pendingQuestion} queueCount={prompts.length} submitting={permissionSubmitting || questionSubmitting} bind:draft={questionAnswerDraft} onanswer={answer => void handleQuestionAnswer(requestId, answer)} onskip={() => void handleQuestionAnswer(requestId, null)} />
+                                            {/if}
+                                        </div>
+                                    {/key}
                                 {/if}
                             </div>
                         {/if}
                     </div>
 
-                    {#if !isPinnedToBottom && messages.length > 0 && transcriptRevealed}
-                        <div class="scroll-anchor-bar">
-                            <button type="button" class="scroll-latest-btn" aria-label={t($locale, 'chatPage.latest')} title={t($locale, 'chatPage.latest')} onclick={() => void scrollToBottom(true)}>
-                                <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7" /></svg>
-                            </button>
-                        </div>
+                    {#if showJump && !dockJump}
+                        <div class="scroll-anchor-bar">{@render latestButton()}</div>
                     {/if}
                     </div>
 
@@ -3803,18 +4584,32 @@
                         </div>
                     {/if}
 
+                    {#if !unavailableConversationId}
                     <footer class="composer-wrap" inert={externalTerminalVisible}>
-                        {#if selectedExecutionBackend === 'nola' && needsModelConfig && messages.length > 0}
+                        {#if !$hostDisconnected && selectedExecutionBackend === 'nola' && needsModelConfig && messages.length > 0}
                             <div class="notice" role="status"><a href="/models" onclick={e => { e.preventDefault(); openManagementTab('/models'); }}>{t($locale, 'chatSession.configureModel')}</a></div>
                         {/if}
                         {#if showPlanBanner}
                             <ChatPlanBanner plan={conversationPlan} busy={planBusy} ondecision={action => void handlePlanDecision(action)} />
                         {/if}
-                        {#if cancellationNotice || statusNotice}
+                        {#if queueHint && !$hostDisconnected}
+                            <p class="notice queue-hint" role="status">{t($locale, queueHint)}</p>
+                        {/if}
+                        {#if !$hostDisconnected && (cancellationNotice || statusNotice)}
                             <p class="notice" role="status">{cancellationNotice ? t($locale, cancellationNotice) : statusNotice}</p>
                         {/if}
-                        {#if formattedError}
-                            <ChatErrorStrip {formattedError} canRetry={canRetryError} onretry={() => void retryFailedTurn()} ondismiss={() => { error = ''; lastFailedPrompt = null; }} />
+                        {#if $hostDisconnected}
+                            <ChatErrorStrip formattedError={t($locale, 'settings.connections.host.offline')}
+                                canRetry reconnect busy={reconnectingHost || hydratingControls} onretry={() => void reconnectHost()} />
+                        {:else if !hydratingControls && (permissionReadFailed || (permissionChange && !permissionSaving))}
+                            <div class="permission-recovery settings-recovery" role="alert">
+                                <span>{permissionReadFailed || !permissionChange
+                                    ? t($locale, 'chatConversations.permissionReadFailed')
+                                    : t($locale, 'chatConversations.permissionSaveFailed', { mode: permissionName(permissionChange.profile) })}</span>
+                                <button type="button" onclick={() => void retryPermission()}>{t($locale, 'chatOverview.retry')}</button>
+                            </div>
+                        {:else if formattedError}
+                            <ChatErrorStrip {formattedError} canRetry={canRetryError && !permissionBlocked} onretry={() => void retryFailedTurn()} ondismiss={() => { error = ''; lastFailedPrompt = null; }} />
                         {/if}
 
                         <div class="composer-anchor">
@@ -3863,14 +4658,14 @@
                                 {/if}
                                 {#key active?.conversationId}
                                 {#if queuedMessages.length > 0}
-                                    <div class="queued-messages-tray" transition:slide={{ duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 160 }} data-testid="queued-messages-tray" role="region" aria-label={t($locale, 'chatPage.queuedHeader', { count: queuedMessages.length })}>
+                                    <div class="queued-messages-tray" transition:slide={{ duration: 160 }} data-testid="queued-messages-tray" role="region" aria-label={t($locale, 'chatPage.queuedHeader', { count: queuedMessages.length })}>
                                         <div class="queued-tray-head"><span class="queued-tray-dot" aria-hidden="true"></span><span>{t($locale, 'chatPage.queuedHeader', { count: queuedMessages.length })}</span></div>
                                         <div class="queued-tray-list">
                                             {#each queuedMessages as item (item.id)}
                                                 <div class="queued-item" class:steering={item.mode === 'steer'}>
                                                     <span class="queued-item-text" title={item.content}>{item.content}</span>
                                                     <div class="queued-item-actions">
-                                                        <button type="button" class="queued-steer-btn" disabled={queueBusy} onclick={() => void steerQueuedNow(item.id)}>{t($locale, 'chatPage.steerNow')}</button>
+                                                        <button type="button" class="queued-steer-btn" disabled={queueBusy || permissionBlocked || hydratingControls || cancelling} onclick={() => void steerQueuedNow(item.id)}>{t($locale, streaming ? 'chatPage.interruptAndSend' : 'chatPage.steerNow')}</button>
                                                         <button type="button" class="chip-remove" title={t($locale, 'chatPage.queueRemove')} aria-label={t($locale, 'chatPage.queueRemove')} disabled={queueBusy} onclick={() => void removeQueuedItem(item.id, item.content)}>×</button>
                                                     </div>
                                                 </div>
@@ -3884,19 +4679,21 @@
                                         <span class="composer-quote-accent" aria-hidden="true"></span>
                                         <div class="composer-quote-copy">
                                             <span class="composer-quote-label">{t($locale, 'chatPage.quotingReply')}</span>
-                                            <span class="composer-quote-excerpt">{quotedMessage.content.trim().slice(0, 140)}</span>
+                                            <span class="composer-quote-excerpt">{quotedMessage.excerpt.slice(0, 140)}</span>
                                         </div>
-                                        <button type="button" class="chip-remove" title={t($locale, 'shell.cancel')} aria-label={t($locale, 'shell.cancel')} onclick={clearQuotedMessage}>×</button>
+                                        <button type="button" class="chip-remove" title={t($locale, 'chatPage.removeQuote')} aria-label={t($locale, 'chatPage.removeQuote')} onclick={clearQuotedMessage}>×</button>
                                     </div>
                                 {/if}
-                                <textarea id="chat-composer" bind:this={composerEl} bind:value={draft} rows="2" placeholder={composerPlaceholder} aria-label={composerPlaceholder} disabled={loading} oncompositionend={() => (lastCompositionEndMs = Date.now())} oninput={handleDraftInput} onkeydown={onComposerKeydown} onpaste={event => void handleComposerPaste(event)}></textarea>
+                                <textarea id="chat-composer" bind:this={composerEl} bind:value={draft} rows="2" placeholder={composerPlaceholder} aria-label={composerPlaceholder} disabled={loading || shielded} oncompositionend={() => (lastCompositionEndMs = Date.now())} oninput={handleDraftInput} onkeydown={onComposerKeydown} onpaste={event => void handleComposerPaste(event)}></textarea>
                                 <div class="composer-footer">
                                     <input bind:this={fileInputEl} type="file" multiple hidden onchange={handleFileSelect} />
-                                    <button type="button" class="toolbar-btn composer-plus-btn" title={t($locale, 'chatInspector.attach')} aria-label={t($locale, 'chatInspector.attach')} disabled={streaming} onclick={() => fileInputEl?.click()}>
+                                    <button type="button" class="toolbar-btn composer-plus-btn" title={t($locale, 'chatInspector.attach')} aria-label={t($locale, 'chatInspector.attach')} disabled={draftToolsDisabled} onclick={() => fileInputEl?.click()}>
                                         <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
                                     </button>
                                     {#if viewportWidth <= 760}{@render composerContext()}{/if}
-                                    <div class="composer-footer-spacer"></div>
+                                    <div class="composer-footer-spacer" bind:clientWidth={composerGapWidth}>
+                                        {#if showJump && dockJump}{@render latestButton()}{/if}
+                                    </div>
                                     {#if viewportWidth > 760}
                                         <div class="composer-toolbar-wrap" class:has-overflow-right={toolbarHasOverflowRight}>
                                             <div class="composer-toolbar" bind:this={toolbarEl} onscroll={updateToolbarOverflow}>
@@ -3914,11 +4711,12 @@
                                     <div class="composer-actions">
                                         {#if streaming || cancelling}
                                             {#if commandDraft}
-                                                <button type="submit" class="primary composer-send-btn" title={t($locale, 'chatPage.send')} aria-label={t($locale, 'chatPage.send')} disabled={slashExecuting || queueBusy || hydratingControls}>
+                                                {@const commandLabel = t($locale, commandDraft.name === '/now' ? 'chatPage.interruptAndSend' : 'chatPage.send')}
+                                                <button type="submit" class="primary composer-send-btn" title={commandLabel} aria-label={commandLabel} disabled={slashExecuting || queueBusy || hydratingControls || permissionBlocked || (commandDraft.name === '/now' && (!!queueHint || cancelling))}>
                                                     <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
                                                 </button>
                                             {:else if draft.trim() && active}
-                                                <button type="button" class="primary composer-send-btn composer-queue-btn" title={t($locale, 'chatPage.queueSend')} aria-label={t($locale, 'chatPage.queueSend')} disabled={queueBusy} onclick={() => void enqueueActiveDraft('queue')}>
+                                                <button type="button" class="primary composer-send-btn composer-queue-btn" title={t($locale, 'chatPage.queueSend')} aria-label={t($locale, 'chatPage.queueSend')} disabled={queueBusy || permissionBlocked || queueHasExtras} onclick={() => void send()}>
                                                     <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
                                                 </button>
                                             {/if}
@@ -3927,8 +4725,13 @@
                                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" /></svg>
                                             </button>
                                         {:else}
-                                            <button type="submit" class="primary composer-send-btn" title={t($locale, 'chatPage.send')} aria-label={t($locale, 'chatPage.send')} disabled={importingFiles || (!draft.trim() && !attachments.length) || loading || hydratingControls || modelSaving || sending || slashExecuting}>
-                                                <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+                                            {@const actionLabel = t($locale, setupBeforeFirstSend ? 'chatSession.configureModel' : 'chatPage.send')}
+                                            <button type="submit" class="primary composer-send-btn" title={actionLabel} aria-label={actionLabel}
+                                                data-setup-model={setupBeforeFirstSend || undefined}
+                                                disabled={!!queueHint || importingFiles || (!draft.trim() && !attachments.length) || loading || (hydratingControls && !openingNewConversation) || permissionBlocked || modelSaving || sending || slashExecuting}>
+                                                <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24">
+                                                    <path d={setupBeforeFirstSend ? 'M5 12h14m-7-7 7 7-7 7' : 'M12 19V5M5 12l7-7 7 7'} />
+                                                </svg>
                                             </button>
                                         {/if}
                                     </div>
@@ -3936,6 +4739,7 @@
                             </form>
                         </div>
                     </footer>
+                    {/if}
                 </div>
 
                 {#if inspectorOpen}
@@ -4039,10 +4843,11 @@
     .chat-shell.sidebar-collapsed .chat-sidebar { align-items: center; padding: 12px 6px; }
     .sidebar-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: var(--topbar-height, 52px); min-height: var(--topbar-height, 52px); margin: 0 -10px; padding: 0 10px 0 18px; border-bottom: 1px solid var(--hairline); flex: none; }
     .sidebar-top .icon-btn { width: 30px; height: 30px; }
-    .sidebar-brand { border: 0; background: transparent; padding: 2px 4px; min-height: 32px; font-size: 20px; font-weight: 700; letter-spacing: -0.03em; line-height: 1; color: var(--content); cursor: pointer; text-align: left; }
+    .sidebar-brand { border: 0; background: transparent; padding: 2px 4px; min-height: 32px; font-size: 18px; font-weight: 650; letter-spacing: -0.03em; line-height: 1; color: var(--content); cursor: pointer; text-align: left; }
     .sidebar-brand:hover { opacity: 0.84; }
     .chat-shell.sidebar-collapsed .sidebar-top { flex-direction: column; align-items: center; justify-content: flex-start; height: auto; min-height: 0; width: 100%; margin: 0; padding: 10px 0 10px; gap: 6px; }
     .sidebar-tools { display: flex; align-items: center; gap: 4px; }
+    .sidebar-tools .new-conversation:disabled { cursor: progress; }
     .chat-shell.sidebar-collapsed .sidebar-tools { flex-direction: column; align-items: center; }
     .sidebar-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; contain: layout style; }
     .sidebar-body[hidden] { display: none; }
@@ -4050,7 +4855,7 @@
     .sidebar-footer { display: flex; flex-direction: column; gap: 4px; padding-top: 10px; border-top: 1px solid var(--hairline); }
     .chat-shell.sidebar-collapsed .sidebar-footer { margin-top: auto; width: 100%; align-items: center; }
     .chat-shell.sidebar-collapsed .sidebar-footer-item { width: 36px; height: 36px; min-width: 36px; min-height: 36px; padding: 0; justify-content: center; }
-    .sidebar-footer-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 0 11px; border: 1px solid transparent; border-radius: 10px; background: transparent; box-shadow: none; color: var(--content); text-decoration: none; text-align: start; font: inherit; font-size: 13.5px; font-weight: 450; line-height: 1.4; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
+    .sidebar-footer-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 0 11px; border: 1px solid transparent; border-radius: 10px; background: transparent; box-shadow: none; color: var(--content); text-decoration: none; text-align: start; font: inherit; font-size: 14px; font-weight: 500; line-height: 1.4; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
     .sidebar-footer-item :global(svg) { color: var(--content); transition: color 140ms ease; }
     .sidebar-footer-item.active :global(svg), .sidebar-footer-item.active:hover:not(:disabled) :global(svg) { color: var(--accent, var(--primary)); }
     .sidebar-footer-item:hover:not(:disabled) { background: var(--sidebar-hover-bg); border-color: transparent; color: var(--content); }
@@ -4059,8 +4864,8 @@
     .icon-btn, .topbar-icon-btn, .transcript-search-btn { display: inline-flex; align-items: center; justify-content: center; padding: 0; border-radius: 999px; cursor: pointer; }
     .icon-btn { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid transparent; background: transparent; color: var(--muted); }
     .icon-btn:hover { color: var(--content); background: var(--composer-pill-hover-bg); border-color: transparent; }
-    .chat-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; --chat-paper: var(--canvas); background: var(--chat-paper); contain: layout style; }
-    .workspace-topbar { position: relative; z-index: 15; display: flex; align-items: center; min-height: var(--topbar-height, 54px); height: var(--topbar-height, 54px); padding: 0 16px; border-bottom: 1px solid var(--hairline); background: var(--chat-paper); gap: 8px; flex: none; overflow: visible; }
+    .chat-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--canvas); contain: layout style; }
+    .workspace-topbar { position: relative; z-index: 15; display: flex; align-items: center; min-height: var(--topbar-height, 54px); height: var(--topbar-height, 54px); padding: 0 16px; border-bottom: 1px solid var(--hairline); background: var(--canvas); gap: 8px; flex: none; overflow: visible; }
     .workspace-topbar .icon-btn { background: var(--glass-bg); border: 1px solid var(--glass-rim); box-shadow: var(--surface-shadow); color: var(--content); transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease; }
     .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; padding-block: 4px; margin-block: -4px; }
     .topbar-pill, .toolbar-btn, .toolbar-select { width: auto; height: 30px; min-height: 30px; min-width: 0; padding: 0 11px; border-radius: 999px; background-color: var(--composer-pill-bg); color: var(--content); font-size: 12px; font-weight: 500; cursor: pointer; transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease; }
@@ -4069,9 +4874,8 @@
     .toolbar-btn { display: inline-flex; align-items: center; gap: 5px; line-height: 1.2; }
     .toolbar-select { line-height: normal; padding: 0 24px 0 11px; background-image: var(--select-chevron); background-repeat: no-repeat; background-position: right 8px center; background-size: 12px 12px; }
     .toolbar-btn:hover:not(:disabled), .toolbar-select:hover:not(:disabled) { background-color: var(--composer-pill-hover-bg); border-color: var(--glass-rim); color: var(--content); }
-    .composer-context-bar { display: flex; align-items: center; min-width: 0; gap: 2px; flex: 0 1 auto; opacity: 0.82; transition: opacity 140ms ease; }
-    .composer-context-bar:hover, .composer-context-bar:focus-within { opacity: 1; }
-    .composer-context-pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; min-width: 28px; padding: 0 9px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
+    .composer-context-bar { display: flex; align-items: center; flex-wrap: nowrap; min-height: 28px; min-width: 0; gap: 2px; flex: 0 1 auto; }
+    .composer-context-pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; min-width: 28px; padding: 0 9px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--content); font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
     .composer-context-pill svg { flex: none; }
     .context-at { font-size: 16px; line-height: 1; }
     .composer-context-pill:not(.workspace-pill-btn) { flex: none; }
@@ -4088,12 +4892,12 @@
     .toolset-popover summary { cursor: pointer; }
     .toolset-popover summary small { display: block; margin: 4px 0 0 16px; color: var(--muted); overflow-wrap: anywhere; }
     .toolset-note { padding: 4px 10px; font-size: 12px; color: var(--muted); }
-    .topbar-permission-anchor { position: relative; display: inline-flex; align-items: center; flex: none; }
+    .composer-permission-anchor { position: relative; display: inline-flex; align-items: center; flex: none; }
 
     /* Shared floating popover surface */
     .toolset-popover,
     .slash-picker-popup { position: absolute; overflow-y: auto; padding: 6px; border-radius: 14px; border: 1px solid var(--glass-rim); box-shadow: var(--shadow-float); display: flex; flex-direction: column; }
-    .toolset-popover { top: calc(100% + 6px); right: 0; z-index: 40; width: min(320px, calc(100vw - 24px)); max-height: min(380px, 56dvh); overscroll-behavior: contain; background: var(--surface); gap: 4px; }
+    .toolset-popover { bottom: calc(100% + 8px); top: auto; left: 0; right: auto; z-index: 45; width: min(320px, calc(100vw - 24px)); max-height: min(380px, 56dvh); overscroll-behavior: contain; background: var(--surface); gap: 4px; }
     .slash-picker-popup { left: 0; right: 0; bottom: calc(100% + 8px); z-index: 30; gap: 2px; max-height: min(260px, 40dvh); background: var(--dialog-bg, var(--surface)); backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter); }
     .slash-result-card { margin-bottom: 8px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--border); background: var(--surface); box-shadow: var(--shadow-float); display: flex; flex-direction: column; gap: 6px; }
     .slash-result-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.8125rem; color: var(--muted); }
@@ -4114,7 +4918,13 @@
     .toolset-popover-manage { width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 12px; text-align: left; cursor: pointer; }
     .toolset-popover-manage:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
 
-    .composer-footer-spacer { flex: 1 1 auto; min-width: 6px; }
+    .composer-footer-spacer { flex: 1 1 auto; min-width: 6px; position: relative; display: grid; place-items: center; }
+    .composer-footer-spacer .scroll-latest-btn { position: absolute; inset-inline-end: 4px; box-shadow: none; }
+    .composer-footer-spacer .scroll-latest-btn.pending {
+        background: color-mix(in srgb, var(--warning) 9%, var(--surface-elevated));
+        border-color: color-mix(in srgb, var(--warning) 34%, var(--border));
+    }
+    .composer-footer-spacer .scroll-latest-btn.pending span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .workspace-topbar .icon-btn:not(:disabled):active,
     .topbar-pill:not(:disabled):active,
     .composer-plus-btn:not(:disabled):active,
@@ -4139,11 +4949,11 @@
     .composer-send-btn,
     .composer-stop-btn { width: 32px; height: 32px; min-width: 32px; min-height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
     .composer-plus-btn { flex-shrink: 0; border: none; background: var(--composer-pill-bg); color: var(--muted); }
-    .composer-plus-btn:hover:not(:disabled) { color: var(--content); }
+    .composer-plus-btn:hover:not(:disabled) { color: var(--content); background: var(--composer-pill-hover-bg); }
     .composer-icon-svg,
     .topbar-svg-icon { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
     .composer-icon-svg { width: 16px; height: 16px; stroke-width: 2.2; }
-    .topbar-svg-icon { width: 14px; height: 14px; flex-shrink: 0; stroke-width: 1.5; }
+    .topbar-svg-icon { width: 16px; height: 16px; flex-shrink: 0; stroke-width: 1.5; }
     .topbar-icon-pill { display: inline-flex; align-items: center; gap: 6px; }
     .topbar-pill:hover:not(:disabled) { border-color: var(--border); background: var(--sidebar-hover-bg); }
     .bg-tasks-pill { gap: 6px; padding-inline: 10px; font-variant-numeric: tabular-nums; color: var(--content); background: var(--surface-elevated); border-color: var(--border); }
@@ -4158,6 +4968,20 @@
     .transcript,
     .chat-conversation-column { flex: 1; min-height: 0; display: flex; flex-direction: column; }
     .chat-stage[hidden] { display: none; }
+    .chat-stage { position: relative; isolation: isolate; }
+    .chat-stage-columns.protected { filter: blur(16px); user-select: none; pointer-events: none; opacity: .48; overflow: hidden; }
+    .handoff-mask { position: absolute; inset: 0; z-index: 5; display: grid; align-items: center; justify-items: center; padding: 20px; overflow-y: auto; background: color-mix(in srgb, var(--canvas) 48%, transparent); }
+    .handoff-note { text-align: center; width: min(100%, 380px); font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
+    .handoff-note > span { display: block; font-size: 29px; margin-bottom: 8px; }
+    .handoff-note strong { font-size: 19px; }
+    .handoff-note p { margin: 8px 0 18px; }
+    .handoff-note button { min-height: 42px; }
+    .topbar-lock { margin-inline: 6px; }
+    .handoff-action { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 0 10px; color: var(--content); background: var(--control-bg); border-radius: 99px; border: 0; font-size: 13px; font-weight: 550; }
+    .handoff-action.owned { background: var(--content); color: var(--canvas); }
+    @media (max-width: 480px) { .handoff-action { min-height: 40px; padding-inline: 8px; } .handoff-action :global(svg) { display: none; } }
+    .handoff-note { animation: reveal-handoff 180ms ease-out; }
+    @keyframes reveal-handoff { from { transform: translateY(6px); opacity: 0; } }
     .chat-stage-columns { flex: 1; min-height: 0; display: flex; flex-direction: row; }
     .chat-conversation-column { --transcript-width: 960px; --transcript-inset: 28px; min-width: 0; position: relative; }
     .transcript-stage { position: relative; }
@@ -4173,6 +4997,16 @@
         cursor: pointer;
         transition: transform 160ms ease-out, background-color 160ms ease-out, box-shadow 160ms ease-out;
     }
+    .pending-interaction { min-width: 0; scroll-margin-block-start: 10px; border-radius: var(--panel-radius); }
+    .scroll-latest-btn.pending {
+        display: inline-flex; width: auto; max-width: 100%; min-height: 36px; height: auto; gap: 6px;
+        padding: 6px 12px; border-radius: 999px; color: var(--content); font-size: 13px; overflow-wrap: anywhere;
+    }
+    .scroll-latest-btn.pending svg { flex-shrink: 0; }
+    @media (pointer: coarse), (max-width: 760px) {
+        .scroll-latest-btn { min-width: 44px; min-height: 44px; }
+        .scroll-latest-btn.pending { min-height: 44px; }
+    }
     .scroll-latest-btn:hover { background: var(--surface-elevated); border-color: color-mix(in srgb, var(--content) 22%, var(--border)); transform: scale(1.04); box-shadow: 0 4px 14px rgb(0 0 0 / 0.18); }
     .scroll-latest-btn:active { transform: scale(0.95); }
     .messages-list > .toolbar-btn { align-self: center; }
@@ -4185,7 +5019,7 @@
     .expert-chip { border-color: var(--info); color: var(--content); }
     .chip-remove { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 2px; min-width: 0; min-height: 0; }
 
-    .composer-wrap { max-width: calc(var(--transcript-width) + 2 * var(--transcript-inset)); width: 100%; margin: 0 auto; padding: 10px var(--transcript-inset) max(18px, env(safe-area-inset-bottom)); background: var(--scrim-bottom); display: flex; flex-direction: column; gap: 8px; contain: layout style; }
+    .composer-wrap { max-width: calc(var(--transcript-width) + 2 * var(--transcript-inset)); width: 100%; margin: 0 auto; padding: 10px var(--transcript-inset) max(18px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 8px; contain: layout style; }
     .composer-footer { container-type: inline-size; display: flex; align-items: center; justify-content: space-between; gap: 4px; padding-top: 2px; }
     .permission-control { display: inline-flex; align-items: center; gap: 5px; max-width: min(220px, 28vw); flex: none; }
     .permission-control .permission-name { flex-shrink: 0; max-width: 55%; }
@@ -4209,26 +5043,39 @@
     .queued-steer-btn { min-height: 24px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--composer-pill-bg); color: var(--content); font-size: 11.5px; font-weight: 550; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease; }
     .queued-steer-btn:hover:not(:disabled) { background: var(--accent); color: var(--on-accent, var(--canvas)); border-color: transparent; }
     .queued-steer-btn:active:not(:disabled) { transform: scale(0.96); }
+    @media (pointer: coarse), (max-width: 760px) {
+        .queued-item { padding: 2px 2px 2px 8px; }
+        .queued-item-actions { gap: 2px; }
+        .queued-item-actions button { min-width: 44px; min-height: 44px; margin: 0; }
+        .queued-steer-btn { border-color: transparent; background: transparent; font-size: 13px; font-weight: 600; }
+    }
     .composer-queue-btn { animation: queueTrayIn 160ms cubic-bezier(0.22, 1, 0.36, 1); }
     .composer-anchor { position: relative; }
     .inspector-split-wrap { position: relative; display: flex; min-height: 0; flex-shrink: 0; }
-    .composer-box { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px 10px; border: 1px solid var(--composer-border); border-radius: 20px; background: var(--composer-bg); box-shadow: var(--composer-shadow); transition: border-color var(--motion-base) var(--motion-spring), box-shadow var(--motion-base) var(--motion-spring), background-color var(--motion-fast) ease; }
+    .composer-box { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 14px 12px 10px; border: 1px solid var(--composer-border); border-radius: 20px; background: var(--composer-bg); box-shadow: var(--composer-shadow); transition: border-color var(--motion-base) var(--motion-spring), box-shadow var(--motion-base) var(--motion-spring), background-color var(--motion-fast) ease; }
     .composer-box.drag-over { border-color: var(--info); background: color-mix(in srgb, var(--info) 8%, var(--composer-bg)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--info) 24%, transparent); }
     .composer-box:focus-within { border-color: var(--composer-focus-border); box-shadow: var(--composer-focus-shadow); }
-    #chat-composer { width: 100%; min-width: 0; min-height: 34px; max-height: 152px; field-sizing: content; padding: 2px 4px 0; resize: none; border: none; background: transparent; box-shadow: none; color: var(--content); font: inherit; font-family: var(--font-reading, var(--font-interface)); font-size: 16px; line-height: 1.5; }
+    #chat-composer { width: 100%; min-width: 0; min-height: 34px; max-height: 152px; field-sizing: content; padding: 2px 4px 0; border-radius: 0; resize: none; border: none; background: transparent; box-shadow: none; color: var(--content); font: inherit; font-family: var(--font-reading, var(--font-interface)); font-size: 16px; line-height: 1.5; }
     #chat-composer::placeholder { color: var(--ink-muted); }
     #chat-composer:focus, #chat-composer:hover { border: none; outline: none; box-shadow: none; }
     .composer-actions { flex: none; display: flex; align-items: center; gap: 6px; }
     .composer-send-btn, .composer-stop-btn { border: 0; border-radius: 999px; background: var(--accent); color: var(--on-accent, var(--canvas)); white-space: nowrap; cursor: pointer; transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, opacity var(--motion-fast) ease; }
     .composer-stop-btn { background: var(--danger-solid); border: 1px solid var(--danger-solid); color: var(--on-danger-solid); }
-    @media (prefers-reduced-motion: no-preference) { .composer-stop-btn svg { animation: stop-in 200ms var(--motion-spring); } }
+    .composer-stop-btn svg { animation: stop-in 200ms var(--motion-spring); }
     @keyframes stop-in { from { transform: scale(.72); opacity: .6; } }
     .composer-send-btn:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 88%, var(--canvas)); color: var(--on-accent, var(--on-primary)); }
     .composer-send-btn:not(:disabled):active { background: color-mix(in srgb, var(--accent) 78%, var(--canvas)); color: var(--on-accent, var(--on-primary)); }
     .composer-send-btn:disabled { background: var(--composer-pill-bg); border-color: transparent; color: var(--muted); opacity: 0.72; box-shadow: none; }
     .composer-stop-btn:not(:disabled):hover { background: var(--danger-solid-hover); border-color: var(--danger-solid-hover); color: var(--on-danger-solid); }
     .composer-stop-btn:not(:disabled):active { background: color-mix(in srgb, var(--danger-solid-hover) 88%, #000000); border-color: var(--danger-solid-hover); color: var(--on-danger-solid); }
+    .notice.queue-hint { font-size: 14px; line-height: 1.45; color: var(--content); }
     .notice { margin: 0; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); font-size: 13px; }
+    .conversation-recovery { display: grid; gap: 16px; margin: auto; text-align: center; color: var(--content); }
+    .conversation-recovery > div { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+    .settings-recovery { display: flex; align-items: center; gap: 12px; padding: 3px 8px; font-size: 14px; line-height: 1.45; color: var(--content); }
+    .settings-recovery span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .settings-recovery button, .conversation-recovery button { flex: none; min-height: 34px; }
+    @media (pointer: coarse), (max-width: 760px) { .settings-recovery button, .conversation-recovery button { min-height: 44px; } }
     .muted { color: var(--muted); }
 
     /* Workspace picker & status pills */
@@ -4262,12 +5109,6 @@
     .host-status-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--success); flex: none; }
     .workspace-sandbox-banner { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent); background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); font-size: 0.84rem; line-height: 1.45; }
 
-    /* Dark appearance overrides (explicit + system) */
-    :global(:root[data-appearance='dark']) .chat-main { --chat-paper: var(--canvas); }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .chat-main { --chat-paper: var(--canvas); }
-    }
-
     .slash-option {
         display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 10px; border: 0; border-radius: 9px;
         background: transparent; color: var(--content); text-align: left; cursor: pointer; font: inherit; font-size: 13px;
@@ -4278,17 +5119,17 @@
     .slash-command-name { font-weight: 600; color: var(--content); flex: none; }
     .slash-command-desc { color: var(--muted); font-size: 12.5px; }
 
-    .topbar-icon-btn { width: 32px; height: 32px; min-width: 32px; min-height: 32px; border-radius: 10px; border: 1px solid var(--hairline); background: transparent; color: var(--muted); transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease; }
+    .topbar-icon-btn { width: 36px; height: 36px; min-width: 36px; min-height: 36px; border-radius: 50%; border: 1px solid var(--hairline); background: transparent; color: var(--muted); transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease; }
     .topbar-icon-btn:hover { background: var(--sidebar-hover-bg); color: var(--content); border-color: var(--border); }
     .topbar-icon-btn.active { background: var(--sidebar-active-bg); color: var(--content); border-color: var(--border); }
-    .topbar-inspector-segments { display: inline-flex; align-items: center; height: 32px; gap: 2px; padding: 2px; border-radius: 10px; border: 1px solid var(--hairline); background: var(--glass-track-bg); box-sizing: border-box; }
+    .topbar-inspector-segments { display: inline-flex; align-items: center; height: 36px; gap: 2px; padding: 2px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--glass-bg); box-shadow: var(--surface-shadow); box-sizing: border-box; }
     .topbar-inspector-seg {
-        display: inline-flex; align-items: center; gap: 5px; height: 26px; min-height: 26px; min-width: 0; padding: 0 9px; border: 1px solid transparent; border-radius: 8px;
+        display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 30px; min-height: 30px; min-width: 32px; padding: 0 8px; border: 1px solid transparent; border-radius: 999px;
         background: transparent; color: var(--muted); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
         transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
     }
     .topbar-inspector-seg:hover { background: var(--sidebar-hover-bg); color: var(--content); }
-    .topbar-inspector-seg.active { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); color: var(--content); font-weight: 600; box-shadow: var(--glass-pill-shadow); }
+    .topbar-inspector-seg.active { background: var(--row-selected); border-color: var(--hairline); color: var(--content); font-weight: 600; }
 
     .transcript-search-bar { display: flex; align-items: center; gap: 6px; padding: 6px 16px; border-bottom: 1px solid var(--hairline); background: var(--surface); flex: none; }
     .transcript-search-input { flex: 1; min-width: 0; height: 30px; min-height: 30px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--canvas); color: var(--content); font-size: 12.5px; }
@@ -4298,7 +5139,9 @@
     .transcript-search-btn:disabled { opacity: 0.45; cursor: not-allowed; }
     .messages-list { transition: opacity 160ms ease-out; }
     .messages-list.transcript-hydrating { opacity: 0; pointer-events: none; transition: none; }
-    .transcript-opening-loader { display: inline-flex; align-items: center; gap: 10px; padding: 10px 18px; border-radius: 999px; background: var(--glass-pill-bg, var(--surface)); border: 1px solid var(--hairline); color: var(--muted); font-size: 12.5px; font-weight: 500; box-shadow: var(--glass-pill-shadow, none); backdrop-filter: blur(12px); margin: auto; }
+    .transcript-opening-loader { display: inline-flex; align-items: center; gap: 10px; padding: 10px 18px; border-radius: 999px; background: var(--glass-pill-bg, var(--surface)); border: 1px solid var(--hairline); color: var(--muted); font-size: 12.5px; font-weight: 500; box-shadow: var(--glass-pill-shadow, none); margin: auto; }
+    .transcript-opening-loader.checking { animation: show-model-check 120ms ease-out 220ms backwards; }
+    @keyframes show-model-check { from { opacity: 0; } to { opacity: 1; } }
     .opening-loader-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent, var(--info)); animation: nola-opening-pulse 1.1s ease-in-out infinite; }
     @keyframes nola-opening-pulse { 0%, 100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.1); } }
 
@@ -4306,7 +5149,12 @@
     .composer-quote-accent { width: 3px; align-self: stretch; border-radius: 999px; background: var(--accent, var(--info)); flex: none; }
     .composer-quote-copy { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 1px; }
     .composer-quote-label { font-size: 11px; font-weight: 600; color: var(--muted); }
-    .composer-quote-excerpt { color: var(--content); }
+    .composer-quote-excerpt { color: var(--content); font-size: 13px; }
+    .composer-quote-bar .chip-remove { display: grid; place-items: center; min-width: 32px; min-height: 32px; margin: -4px -6px -4px 0; border-radius: 50%; color: var(--content); }
+    .composer-quote-bar .chip-remove:hover { background: var(--composer-pill-hover-bg); }
+    @media (pointer: coarse), (max-width: 760px) {
+        .composer-quote-bar .chip-remove { min-width: 44px; min-height: 44px; }
+    }
     .composer-effort-pill {
         width: auto; height: 28px; min-height: 28px; max-width: 156px; padding: 0 24px 0 11px; background-position: right 8px center;
         border: 1px solid var(--hairline); border-radius: 999px; background-color: var(--composer-pill-bg); color: var(--content);
@@ -4321,12 +5169,6 @@
         .permission-control::after { content: ''; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); }
         .composer-context-bar .workspace-pill-btn::after { margin: -3px 4px 0 12px; }
         .permission-control::after { flex: none; margin: -3px 2px 0 4px; }
-        .workspace-topbar .permission-control:not(.active, .unrestricted, :hover) { background: transparent; border-color: var(--hairline); box-shadow: none; }
-    }
-    @media (min-width: 761px) and (min-height: 680px) {
-        .chat-conversation-column.welcome { justify-content: center; }
-        .welcome .transcript-stage { flex: 0 1 auto; }
-        .welcome .transcript { flex: 0 1 auto; padding-bottom: 14px; }
     }
     @container (max-width: 545px) {
         .composer-context-bar .expert-label { display: none; }
@@ -4335,10 +5177,6 @@
         .composer-context-bar .workspace-sandbox-tag { flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; }
     }
     @container (max-width: 235px) { .composer-context-bar .workspace-pill-label { display: none; } }
-    @media (max-width: 1520px) {
-        .topbar-seg-label { display: none; }
-        .topbar-inspector-seg { padding: 0 7px; }
-    }
     @media (pointer: coarse), (max-width: 760px) {
         .composer-context-bar .composer-context-pill { min-width: 44px; min-height: 44px; padding: 0 6px; }
         .chip-remove { min-width: 36px; min-height: 36px; display: inline-flex; align-items: center; justify-content: center; margin: -4px -6px -4px 0; border-radius: 999px; }
@@ -4348,17 +5186,20 @@
         .chat-shell.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
         .chat-sidebar,
         .host-status-text,
-        .workspace-topbar .permission-control .permission-name,
-        .workspace-topbar .permission-control .set-name,
-        .workspace-topbar .permission-control .permission-extra { display: none; }
+        .composer-context-bar .permission-control .permission-name,
+        .composer-context-bar .permission-control .set-name,
+        .composer-context-bar .permission-control .permission-extra,
+        .composer-context-bar .permission-control::after { display: none; }
+        .composer-permission-anchor { position: static; }
+        .composer-context-bar .permission-control { width: 40px; min-width: 40px; min-height: 40px; padding: 0; justify-content: center; }
+        .composer-context-bar .permission-control .permission-icon { width: 16px; height: 16px; }
+        .toolset-popover { left: 0; right: 0; bottom: calc(100% + 8px); top: auto; width: auto; max-width: calc(100vw - 24px); }
         .workspace-topbar { padding: 4px 8px; gap: 4px; flex-wrap: nowrap; height: auto; min-height: 52px; }
         .topbar-actions { gap: 4px; flex-shrink: 0; overflow: visible; }
         .topbar-actions .topbar-icon-pill { flex: none; }
         .topbar-btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
         .workspace-topbar .icon-btn,
-        .workspace-topbar .topbar-icon-pill,
-        .workspace-topbar .permission-control { width: 40px; min-width: 40px; min-height: 40px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
-        .workspace-topbar .permission-control .permission-icon { width: 16px; height: 16px; }
+        .workspace-topbar .topbar-icon-pill { width: 40px; min-width: 40px; min-height: 40px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
         .workspace-topbar .host-status-pill { width: 44px; padding: 0; gap: 2px; }
         .chat-conversation-column { --transcript-inset: 18px; }
         .composer-wrap { padding: 8px 12px max(12px, env(safe-area-inset-bottom)); }
@@ -4376,8 +5217,6 @@
     }
     @media (max-width: 600px) {
         .workspace-topbar { padding-inline: 4px; gap: 2px; }
-        .topbar-permission-anchor { position: static; }
-        .toolset-popover { top: calc(100% + 4px); right: 8px; width: min(320px, calc(100vw - 16px)); }
         .composer-footer { gap: 4px; }
         .composer-toolbar-wrap.has-overflow-right::after,
         .topbar-more .host-status-dot { display: none; }

@@ -814,16 +814,20 @@ async function verifyToolDetails(page, snap) {
 async function verifyReasoning(page, snap, results) {
     await sendChatMessage(page, '[GEO_LONG_REASONING] 请进行深度架构分析并给出结论。');
 
-    const reasoningPre = page.locator('.reasoning-box.open pre.reasoning-scroll').last();
+    const disclosure = page.locator('.process-disclosure').last();
+    const toggle = disclosure.locator('.process-trigger[aria-expanded]');
+    await toggle.waitFor({ state: 'visible', timeout: 10_000 });
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+    const reasoningPre = disclosure.locator('.reasoning-prose');
     await reasoningPre.waitFor({ state: 'visible', timeout: 10_000 });
 
-    // Wait until live streaming reasoning genuinely overflows its 180px max-height viewport
+    // Wait until live streaming reasoning genuinely overflows its 320px max-height viewport
     let liveReasoningMetrics = null;
     const sampleDeadline = Date.now() + 8_000;
     while (Date.now() < sampleDeadline) {
         const metrics = await page.evaluate(() => {
-            const pre = document.querySelector('.reasoning-box.open pre.reasoning-scroll');
-            const stopBtn = document.querySelector('.composer-actions button.danger');
+            const pre = document.querySelector('.process-disclosure.open .reasoning-prose');
+            const stopBtn = document.querySelector('.composer-stop-btn');
             if (!pre) return null;
             const rect = pre.getBoundingClientRect();
             return {
@@ -850,8 +854,8 @@ async function verifyReasoning(page, snap, results) {
         'Expected live streaming reasoning box to overflow internally (scrollHeight > clientHeight + 40)',
     );
     assert.ok(
-        liveReasoningMetrics.height <= 181.5,
-        `Live reasoning box expanded beyond bounded 180px max-height: got ${liveReasoningMetrics.height}px`,
+        liveReasoningMetrics.height <= 321.5,
+        `Live reasoning box expanded beyond bounded 320px max-height: got ${liveReasoningMetrics.height}px`,
     );
     assert.ok(
         liveReasoningMetrics.height >= 80,
@@ -870,38 +874,36 @@ async function verifyReasoning(page, snap, results) {
     await waitForStreamComplete(page);
     const reasoningReplyText = await page.locator('.message.assistant .message-body').last().innerText();
     assert.match(reasoningReplyText, /LONG_REASONING_BOUNDED_OK/);
-    const disclosure = page.locator('.reasoning-box').last();
-    for (const opening of [true, false]) {
-        const heights = await disclosure.evaluate(async (box, open) => {
-            const button = box.querySelector('button');
-            const body = box.querySelector('.reasoning-reveal');
-            const samples = [body.getBoundingClientRect().height];
-            button.click();
-            const start = performance.now();
-            do {
-                await new Promise(requestAnimationFrame);
-                samples.push(body.getBoundingClientRect().height);
-            } while (performance.now() - start < 360);
-            if (button.getAttribute('aria-expanded') !== String(open) || body.inert === open) {
-                throw new Error('Reasoning visibility and accessibility state disagree');
-            }
-            return samples;
-        }, opening);
-        const max = Math.max(...heights);
-        assert.ok(max > 0 && heights.some(h => h > 0 && h < max), 'Reasoning must animate through intermediate heights');
-        assert.equal(heights.at(-1), opening ? max : 0);
+    if (await toggle.getAttribute('aria-expanded') === 'true') await toggle.click();
+    await disclosure.locator('.process-history').waitFor({ state: 'detached' });
+    for (const reducedMotion of ['reduce', 'no-preference']) {
+        await page.emulateMedia({ reducedMotion });
+        for (const opening of [true, false]) {
+            const heights = await disclosure.evaluate(async (box, open) => {
+                const button = box.querySelector('button');
+                const height = () => Math.round(box.querySelector('.process-history')?.getBoundingClientRect().height ?? 0);
+                const samples = [height()];
+                button.click();
+                const start = performance.now();
+                do {
+                    await new Promise(requestAnimationFrame);
+                    samples.push(height());
+                } while (performance.now() - start < 360);
+                if (button.getAttribute('aria-expanded') !== String(open) || Boolean(box.querySelector('.process-history')) !== open) {
+                    throw new Error('Reasoning visibility and accessibility state disagree');
+                }
+                return samples;
+            }, opening);
+            const max = Math.max(...heights);
+            assert.ok(max > 0 && heights.some(h => h > 0 && h < max), 'Reasoning must animate through intermediate heights');
+            assert.equal(heights.at(-1), opening ? max : 0);
+        }
     }
-    const toggle = disclosure.locator('.reasoning-trigger');
     await toggle.click();
     await page.waitForTimeout(85);
     await toggle.click();
     await page.waitForTimeout(300);
-    assert.equal(await disclosure.locator('.reasoning-reveal').evaluate(el => el.offsetHeight), 0);
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    await toggle.click();
-    assert.equal(await disclosure.evaluate(box => box.getAnimations({subtree: true}).length), 0);
-    await toggle.click();
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    assert.equal(await disclosure.locator('.process-history').count(), 0);
     results.suite2LiveReasoning = { ok: true, ...liveReasoningMetrics };
     console.log('[geometry-e2e] Suite 2 PASSED (Live Streaming Long Reasoning Bounded Viewport)');
 }

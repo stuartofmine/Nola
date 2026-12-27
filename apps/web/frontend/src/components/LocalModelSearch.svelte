@@ -449,7 +449,7 @@
     .acquisition { display: grid; gap: 14px; padding-block: 8px 20px; }
     .search-bar { display: flex; gap: 8px; align-items: stretch; }
     .search-bar input { flex: 1; min-width: 0; min-height: 42px; }
-    .search-btn { flex: none; min-height: 42px; padding-inline: 18px; border-radius: 999px; }
+    .search-btn { flex: none; min-height: 42px; padding-inline: 18px; border-radius: var(--field-radius); }
     .info-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; font-size: .8125rem; }
     .host-summary { min-width: 0; overflow-wrap: anywhere; }
     .inline-retry { min-height: 28px; padding: 2px 10px; border-radius: 999px; font-size: .75rem; margin-inline-start: 6px; }
@@ -461,7 +461,10 @@
     .engine-select { display: inline-flex; margin: 0; }
     .engine-select select { min-height: 34px; padding: 4px 28px 4px 10px; font-size: .8125rem; width: auto; }
     .candidate-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
-    .candidate-card { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 16px 20px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); }
+    .candidate-card {
+        display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+        padding: 16px; border-radius: var(--panel-radius); background: var(--group-bg);
+    }
     .candidate-main { display: grid; gap: 6px; min-width: 0; flex: 1; }
     .candidate-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .candidate-title-row strong { font-size: .9375rem; }
@@ -476,7 +479,7 @@
     .installed-pill { font-size: .75rem; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); color: var(--muted); white-space: nowrap; }
     .download-btn { flex: none; align-self: center; }
     .technical { margin-top: 2px; }
-    .technical > summary { font-size: .75rem; color: var(--muted); padding: 2px 0; min-height: 28px; cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 6px; }
+    .technical > summary { font-size: .875rem; color: var(--content); padding: 4px 0; min-height: 44px; width: 100%; cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; }
     .technical > summary::-webkit-details-marker { display: none; }
     .technical > summary::before { content: ''; width: 12px; height: 12px; flex: none; background: currentColor; opacity: .7; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center / contain no-repeat; transition: transform var(--motion-fast) ease; }
     .technical[open] > summary::before { transform: rotate(90deg); }
@@ -491,6 +494,9 @@
     dd { margin: 0; font-size: .8125rem; }
     .attribution { margin: 4px 0 0; font-size: .75rem; color: var(--muted); }
     .attribution a { color: inherit; text-decoration: underline; }
+    @media (pointer: coarse), (max-width: 760px) {
+        .search-bar input, .search-btn, .source-toggle button, .engine-select select { min-height: 44px; }
+    }
     @media (max-width: 760px) {
         .search-bar { flex-direction: column; }
         .candidate-card { flex-direction: column; }

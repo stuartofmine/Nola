@@ -10,6 +10,9 @@ import com.nola.core.nonBlankExactStr
 import com.nola.core.obj
 import com.nola.core.str
 import com.nola.data.remote.api.RemoteSubmissionIdentity
+import com.nola.data.remote.api.HandoffStatus
+import com.nola.data.remote.api.TranscriptPage
+import com.nola.data.remote.api.decodeSideAnswer
 import com.nola.data.remote.api.RemoteSubmissionIntent
 import com.nola.data.remote.api.RemoteSubmissionReceipt
 import com.nola.data.remote.api.decodeRemoteSubmissionIntent
@@ -107,6 +110,42 @@ class AndroidApplicationRuntime(
     internal fun intelligenceSnapshot() = rwLock.read { AgentCoreNative.nativeApplicationIntelligenceSnapshot(handle) }
     internal fun intelligenceClear() = rwLock.write { AgentCoreNative.nativeApplicationIntelligenceClear(handle) }
 
+    class RelayClientTunnelInfo(
+        val tunnelId: String,
+        val localOrigin: String,
+        val logicalOrigin: String,
+        val localAccessToken: String,
+        val roomId: String,
+    )
+
+    fun startRelayClientTunnel(pairingUrl: String): RelayClientTunnelInfo {
+        // This loopback tunnel lives only in the current process. Keep its invitation
+        // out of the durable retry journal while retaining the normal JNI receipt checks.
+        val raw = rwLock.read {
+            val request = transportEnvelope(cmd("relay_client_start") { put("pairing_url", pairingUrl.trim()) })
+            terminalResult(transmitEnvelope(request)).jsonObject
+        }
+        val tunnelId = (raw["tunnel_id"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+            ?: error("Missing relay tunnel_id")
+        val localOrigin = (raw["local_origin"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+            ?: error("Missing relay local_origin")
+        val roomId = (raw["room_id"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+            ?: error("Missing relay room_id")
+        val logicalOrigin = (raw["logical_origin"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+            ?: "http://relay-${roomId.lowercase()}.localhost"
+        val token = (raw["local_access_token"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+            ?: error("Missing relay local_access_token")
+        return RelayClientTunnelInfo(tunnelId, localOrigin, logicalOrigin, token, roomId)
+    }
+
+    fun stopRelayClientTunnel(tunnelId: String? = null) {
+        runCatching {
+            mutate("relay_client_stop") {
+                if (!tunnelId.isNullOrBlank()) put("tunnel_id", tunnelId)
+            }
+        }
+    }
+
     fun startChildPump(input: JsonObject): Long = rwLock.read {
         check(handle != 0L) { "Application is closed" }
         AgentCoreNative.nativeChildPumpStart(handle, input.toString().encodeToByteArray()).also { check(it != 0L) { "Core child pump did not start" } }
@@ -198,14 +237,56 @@ class AndroidApplicationRuntime(
     private inline fun queueAction(action: String, conversationId: String, block: JsonObjectBuilder.() -> Unit = {}): ConversationQueueResponse =
         ConversationRuntimeSnapshotDecoder.decodeQueueResponse(exec("conversation_queue_$action") { put("conversation_id", conversationId); block() })
 
+    fun conversationPermissionMode(conversationId: String): com.nola.core.AndroidAgentPermissionMode {
+        val control = query("conversation_control_get") { put("conversation_id", conversationId) }.jsonObject
+        return com.nola.core.AndroidAgentPermissionMode.fromWireValue(control.reqStr("permission_profile"))
+    }
+
     fun conversationRuntimeSnapshot(conversationId: String): ConversationRuntimeSnapshot =
         ConversationRuntimeSnapshotDecoder.decode(conversationId, exec("conversation_runtime_snapshot") { put("conversation_id", conversationId) })
+
+    internal fun conversationHandoff(id: String) = HandoffStatus.decode(
+        query("conversation_handoff_status") { put("conversation_id", id) }.jsonObject, id,
+    )
+
+    internal fun transcriptPage(id: String, offset: Long, revision: Long?, locale: String) = TranscriptPage.decode(
+        query("conversation_transcript") {
+            put("conversation_id", id); put("locale", locale); put("limit", 65536); put("offset", offset)
+            revision?.let { put("revision", it) }
+        }.jsonObject, id, offset, revision,
+    )
+
+    internal fun sideAnswer(id: String, question: String, locale: String): String {
+        // This is a billable, transient request. Never replay it from pending commands.
+        // Retain the shared application handle for the call without holding up approvals.
+        val request = transportEnvelope(cmd("conversation_side_question") {
+            put("conversation_id", id); put("question", question); put("locale", locale)
+        })
+        val retained = rwLock.read {
+            check(handle != 0L)
+            AgentCoreNative.nativeMobileMcpRetain(handle).also { check(it != 0L) }
+        }
+        return try {
+            decodeSideAnswer(terminalResult(transmitEnvelope(request, target = retained)).jsonObject, id)
+        } finally {
+            AgentCoreNative.nativeApplicationFree(retained)
+        }
+    }
     fun patchConversationControlState(conversationId: String, patch: ConversationControlPatch): ConversationRuntimeSnapshot =
         ConversationRuntimeSnapshotDecoder.decode(conversationId, exec("conversation_control_patch") { put("conversation_id", conversationId); put("patch", patch.toJsonObject()) })
-    fun enqueueConversationMessage(conversationId: String, content: String, mode: String = "queue"): ConversationQueueResponse =
-        queueAction("enqueue", conversationId) { put("content", content); put("mode", mode) }
-    fun steerQueuedMessageNow(conversationId: String, itemId: String): ConversationQueueResponse =
-        queueAction("steer_now", conversationId) { put("item_id", itemId) }
+    fun enqueueConversationMessage(
+        conversationId: String, content: String, mode: String = "queue", expectedRunId: String? = null,
+    ): ConversationQueueResponse = queueAction("enqueue", conversationId) {
+        put("content", content)
+        put("mode", mode)
+        if (mode == "steer") expectedRunId?.let { put("expected_run_id", it) }
+    }
+    fun steerQueuedMessageNow(
+        conversationId: String, itemId: String, expectedRunId: String? = null,
+    ): ConversationQueueResponse = queueAction("steer_now", conversationId) {
+        put("item_id", itemId)
+        expectedRunId?.let { put("expected_run_id", it) }
+    }
     fun removeQueuedMessage(conversationId: String, itemId: String): ConversationQueueResponse =
         queueAction("remove", conversationId) { put("item_id", itemId) }
     fun popNextQueuedMessage(conversationId: String): ConversationQueueResponse = queueAction("pop", conversationId)
@@ -416,11 +497,11 @@ class AndroidApplicationRuntime(
         submissionJournal.prepare(command, AgentCoreNative.nativeApplicationProtocolVersion(), requestId, expectedRevision)
     } catch (pending: ApplicationSubmissionJournal.PendingSubmission) { throw PendingMutation(pending.requestId) }
 
-    private fun transmitEnvelope(request: JsonObject, readOnly: Boolean = false): JsonObject {
-        check(handle != 0L) { "Nola Application runtime is closed" }
+    private fun transmitEnvelope(request: JsonObject, readOnly: Boolean = false, target: Long = handle): JsonObject {
+        check(target != 0L) { "Nola Application runtime is closed" }
         requireCurrentEnvelope(request)
         val response = try {
-            AgentCoreNative.nativeApplicationSubmit(handle, request.toString().encodeToByteArray())
+            AgentCoreNative.nativeApplicationSubmit(target, request.toString().encodeToByteArray())
         } catch (error: Exception) {
             if (readOnly) { runCatching { Log.e("AndroidApplicationRuntime", "Read-only JNI submit failed", error) }; throw error }
             throw PendingMutation(request.reqStr("request_id"))
@@ -525,6 +606,12 @@ class AndroidApplicationRuntime(
         productSetting(PRODUCT_SETTING_SUBAGENT_ROUTING)?.let { SubagentRoutingConfig.fromValueJson(it.valueJson) } ?: SubagentRoutingConfig()
     fun saveSubagentRoutingConfig(config: SubagentRoutingConfig, updatedAtMs: Long = System.currentTimeMillis()): SubagentRoutingConfig =
         SubagentRoutingConfig.fromValueJson(putProductSetting(PRODUCT_SETTING_SUBAGENT_ROUTING, config.normalized().toValueJson(), updatedAtMs).valueJson)
+    internal fun patchSubagentRoutingConfig(previous: SubagentRoutingConfig, config: SubagentRoutingConfig): SubagentRoutingConfig {
+        val changes = config.changesFrom(previous)
+        if (changes.isEmpty()) return subagentRoutingConfig()
+        val saved = putProductSetting(PRODUCT_SETTING_SUBAGENT_ROUTING, changes.toString(), System.currentTimeMillis())
+        return SubagentRoutingConfig.fromValueJson(saved.valueJson)
+    }
     fun deleteProductSetting(key: String): Boolean = mutate("delete_product_setting") { put("key", key) }.extractOkBoolean()
 
     fun upsertModelProfile(profile: CanonicalModelProfile) {
@@ -923,11 +1010,13 @@ class AndroidApplicationRuntime(
     fun prepareRemoteSubmission(
         sourceHostId: String, clientId: String, conversationId: String, conversationTitle: String,
         submissionId: String, userText: String, userContentJson: String?, createdAtMs: Long, userMessageId: String = submissionId,
+        queuedMessageId: String? = null,
     ): RemoteSubmissionIntent = decodeRemoteSubmissionIntent(exec("prepare_remote_submission") {
         put("input", buildJsonObject {
             put("source_host_id", sourceHostId); put("client_id", clientId); put("conversation_id", conversationId)
             put("conversation_title", conversationTitle); put("submission_id", submissionId); put("user_message_id", userMessageId)
             put("user_part_id", "$userMessageId:text"); put("user_text", userText); put("user_content_json", userContentJson)
+            queuedMessageId?.let { put("queued_message_id", it) }
             put("assistant_message_id", "$submissionId:assistant"); put("assistant_part_id", "$submissionId:assistant:text")
             put("context_checkpoint_id", JsonNull); put("created_at_ms", createdAtMs)
         })

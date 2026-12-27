@@ -16,10 +16,12 @@ import {
     type CanonicalError,
 } from './api';
 import {
-    encodeConversationSegment,
+    encodeConversationSegment, handoffStatus, type HandoffStatus,
     sameConversationId,
     parseChatConversation,
     parseChatConversations,
+    parsePermissionProfile,
+    type ChatPermissionProfile,
     conversationUrl,
     type ChatConversation,
 } from './chatConversations';
@@ -41,7 +43,7 @@ export {
     type ReplyAttributionKind,
 };
 
-export type V2PermissionProfile = 'workspace_auto' | 'cautious' | 'allow_all';
+export type V2PermissionProfile = ChatPermissionProfile;
 export type V2PermissionScope = 'once' | 'session' | 'always';
 export type V2PermissionResolution = 'allow_once' | 'allow_session' | 'allow_always' | 'deny';
 export type V2ReasoningEffort =
@@ -113,7 +115,6 @@ async function orOn404<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
     try { return await fn(); } catch (cause) { if (cause instanceof ApiError && cause.status === 404) return fallback; throw cause; }
 }
 
-export const normalizeV2PermissionProfile = (value: unknown): V2PermissionProfile => value === 'allow_all' || value === 'cautious' ? value : 'workspace_auto';
 const VALID_REASONING_EFFORTS = new Set<V2ReasoningEffort>(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 export const normalizeV2ReasoningEffort = (value: unknown): V2ReasoningEffort => {
     if (typeof value !== 'string') return 'automatic';
@@ -126,18 +127,20 @@ export const normalizeV2ReasoningEffort = (value: unknown): V2ReasoningEffort =>
 
 export interface V2ToolCall {
     callId: string; name: string; arguments?: unknown;
-    status: 'running' | 'completed' | 'failed' | 'unknown';
-    summary?: string; startedAtMs?: number; finishedAtMs?: number;
+    status: 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown';
+    summary?: string; startedAtMs?: number; finishedAtMs?: number; stage?: string; title?: string;
 }
 
 function reconcileToolCall(previous: V2ToolCall | undefined, incoming: V2ToolCall): V2ToolCall {
     if (!previous) return incoming;
     // A replayed start may supply missing arguments after the terminal event.
     const terminal = previous.status === 'completed' || previous.status === 'failed';
-    const keepStatus = incoming.status === 'unknown' || (incoming.status === 'running' && terminal);
+    const keepStatus = previous.status === 'cancelled' || incoming.status === 'unknown' || (incoming.status === 'running' && terminal);
     return {
         ...previous, ...incoming, status: keepStatus ? previous.status : incoming.status,
         arguments: incoming.arguments ?? previous.arguments,
+        stage: incoming.stage ?? previous.stage,
+        title: incoming.title ?? previous.title,
         summary: incoming.summary || previous.summary,
         startedAtMs: incoming.startedAtMs ?? previous.startedAtMs,
         finishedAtMs: incoming.finishedAtMs ?? previous.finishedAtMs,
@@ -159,14 +162,19 @@ export function parseV2ToolCalls(raw: unknown, prefix: string): V2ToolCall[] {
         if (!item || typeof item !== 'object') return;
         const state = item.status ?? item.state;
         let status: V2ToolCall['status'] = 'unknown';
-        if (state === 'failed' || state === 'error' || item.ok === false || item.is_error === true) status = 'failed';
+        // Core keeps v2's failed status for older readers when a call was cancelled.
+        if (item.cancelled === true || state === 'cancelled') status = 'cancelled';
+        else if (state === 'failed' || state === 'error' || item.ok === false || item.is_error === true) status = 'failed';
         else if (state === 'running') status = 'running';
-        else if (state === 'completed' || item.ok === true || item.is_error === false) status = 'completed';
-        const callId = String(item.callId ?? item.call_id ?? `${prefix}-${index}`);
+        else if (state === 'completed' || state === 'sealed' || item.ok === true || item.is_error === false) status = 'completed';
+        const callId = String(item.callId ?? item.call_id ?? item.tool_call_id ?? `${prefix}-${index}`);
         calls.set(callId, reconcileToolCall(calls.get(callId), {
             callId,
-            name: String(item.name ?? 'tool'), arguments: item.arguments,
+            name: String(item.name ?? item.capability_id ?? 'tool'), arguments: item.arguments ?? item.input,
             status, summary: typeof item.summary === 'string' ? item.summary : undefined,
+            stage: pickTrim(item, 'stage', 'execution_stage') ?? (item.execution_stage?.kind === 'inline'
+                ? pickTrim(item.execution_stage, 'value') : undefined),
+            title: pickTrim(item, 'title'),
             startedAtMs: readOptionalMs(item.started_at_ms ?? item.startedAtMs),
             finishedAtMs: readOptionalMs(item.finished_at_ms ?? item.finishedAtMs),
         }));
@@ -315,6 +323,8 @@ export interface V2ConversationPlan {
 }
 export interface V2SubagentTask {
     id: string; parentId?: string; title: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'waiting';
+    waitingForCoordinator?: boolean;
+    verifyCheckNumber?: number;
     kind?: string; agent?: string; detail?: string; progress?: number; updatedAt?: string; childSessionId?: string;
     worktreePath?: string; branch?: string; activeTool?: string; steps?: number; updatedAtMs?: number;
     executionBackend?: string; resolvedModel?: string; reasoningEffort?: string;
@@ -333,6 +343,7 @@ export function formatTaskExecutionTarget(
 export interface V2GitWorktree { id: string; path: string; branch: string; head?: string; isMain: boolean; detached?: boolean; locked?: boolean; prunable?: boolean; dirty?: boolean; status?: string; }
 export interface V2TurnObservation {
     active: boolean; needsResponse?: boolean; status?: string; runId?: string; text?: string; reasoning?: string;
+    pendingInteractions?: V2RuntimePendingInteraction[];
     toolCalls?: V2ToolCall[]; pendingPermission?: V2PermissionPrompt | null; pendingQuestion?: V2UserQuestion | null; usage?: V2TokenUsage | null; step?: string;
 }
 export interface V2BrowserState { managedAvailable: boolean; managedConnected: boolean; nativeConnected: boolean; previewUrl?: string; pages: Array<{ id: string; title: string; url: string; active?: boolean }>; }
@@ -346,18 +357,19 @@ interface V2TurnOutcome { status: 'failed' | 'cancelled' | 'incomplete'; stopRea
 
 function parseTurnOutcome(record: Obj): V2TurnOutcome | undefined {
     const stopReason = pickStr(record, 'stop_reason');
-    const status = record.status ?? (record.cancelled === true ? 'cancelled' : stopReason ? 'incomplete' : undefined);
+    const status = record.cancelled === true ? 'cancelled' : record.status ?? (stopReason ? 'incomplete' : undefined);
     return status === 'failed' || status === 'cancelled' || status === 'incomplete'
         ? { status, stopReason, error: pickStr(record, 'error') } : undefined;
 }
 
 export interface V2Message {
-    outcome?: V2TurnOutcome; id: string; renderKey?: string; seq?: number; role: 'user' | 'assistant' | 'system';
+    outcome?: V2TurnOutcome; id: string; renderKey?: string; seq?: number; runId?: string; role: 'user' | 'assistant' | 'system';
     content: string; reasoning?: string; toolCalls?: V2ToolCall[]; uiSurfaces?: UiSnapshot[]; attachments?: V2Attachment[];
     expertId?: string; expertName?: string; expertColor?: string; executionBackend?: string; modelId?: string;
     replyAttribution?: ReplyAttribution; reply_attribution?: ReplyAttribution; expertReplies?: V2ExpertReply[];
     expertMentions?: Pick<V2Expert, 'id' | 'name'>[]; createdAtMs?: number; startedAtMs?: number; finishedAtMs?: number;
     stage?: string; stepCount?: number; stageTimeline?: V2StageTimelineEntry[]; streaming?: boolean;
+    compaction?: { summary: string; before?: number; after?: number };
 }
 
 export function messageRenderKey(msg: Pick<V2Message, 'id' | 'renderKey'>): string {
@@ -418,6 +430,7 @@ export function reconcileCanonicalMessages(
             const prev = unmatchedOptimistic[p];
             let matchIdx = -1;
             for (let i = result.length - 1; i >= 0; i -= 1) {
+                if (prev.runId && result[i].runId && prev.runId !== result[i].runId) continue;
                 if (!matchedIncomingIndices.has(i) && !pairedIncoming.has(i) && result[i].role === prev.role) {
                     matchIdx = i;
                     break;
@@ -458,12 +471,13 @@ export interface V2ModelChoice {
 }
 
 export interface V2SendOptions {
+    keepRunningOnDisconnect?: boolean;
+    queuedMessageId?: string;
     replacement?: { fromSeq: number; latestUserSeq: number };
     modelId?: string;
     modelSource?: string;
     executionBackend?: string;
     executionModel?: string;
-    permissionProfile?: V2PermissionProfile;
     reasoningEffort?: Exclude<V2ReasoningEffort, 'automatic'>;
     attachments?: V2Attachment[];
     selectedExperts?: string[];
@@ -493,13 +507,13 @@ export interface V2DeviceToolRequest {
 }
 
 export interface V2StreamCallbacks {
-    onAccepted?: () => void;
+    onAccepted?: (resumable: boolean, runId?: string) => void;
     onSessionStarted?: (sessionId: string) => void;
     onStreamReset?: () => void;
     onTextDelta?: (delta: string) => void;
     onReasoningDelta?: (delta: string) => void;
-    onToolStarted?: (callId: string, name: string, argumentsJson?: unknown) => void;
-    onToolFinished?: (callId: string, name: string, ok: boolean, summary: string) => void;
+    onToolStarted?: (call: V2ToolCall) => void;
+    onToolFinished?: (call: V2ToolCall) => void;
     onUiSurface?: (snapshot: UiSnapshot) => void;
     onPermissionRequested?: (prompt: V2PermissionPrompt) => void;
     onPermissionResolved?: (requestId: string) => void;
@@ -508,7 +522,7 @@ export interface V2StreamCallbacks {
     onDeviceToolRequest?: (request: V2DeviceToolRequest) => void;
     onStatusNotice?: (notice: V2StatusNotice) => void;
     onExpertReply?: (reply: V2ExpertReply) => void;
-    onCompacted?: (summary: string) => void;
+    onCompacted?: (summary: string, before?: number, after?: number) => void;
     onTurnCompleted?: (finalText?: string, usage?: V2TokenUsage, outcome?: V2TurnOutcome, attachments?: V2Attachment[]) => void;
     onError?: (message: string) => void;
 }
@@ -561,10 +575,17 @@ export async function createV2Conversation(
 }
 
 export async function getV2Conversation(id: string, signal?: AbortSignal): Promise<ChatConversation> {
-    return parseChatConversation(await api(`${conversationUrl(id)}?header_only=true`, { signal }));
+    const conversation = parseChatConversation(await api(`${conversationUrl(id)}?header_only=true`, { signal }));
+    if (!sameConversationId(id, conversation.conversationId)) throw new Error('chatConversations.invalidResponse');
+    return conversation;
 }
 
 export async function listV2ModelChoices(signal?: AbortSignal): Promise<V2ModelChoice[]> {
+    return (await loadV2ModelChoices(signal)).choices;
+}
+
+/** Only a complete Core catalog can establish that the user has no model choices. */
+export async function loadV2ModelChoices(signal?: AbortSignal): Promise<{ choices: V2ModelChoice[]; complete: boolean }> {
     type RemoteItem = { id?: string; displayName?: string; modelName?: string; enabled?: boolean; selected?: boolean; capabilities?: string[]; reasoning?: ReasoningConfiguration; endpoint?: { id?: string; enabled?: boolean; wireProtocol?: string } };
     type LocalItem = { id?: string; displayName?: string; name?: string; runtime?: string; installed?: boolean; selected?: boolean };
     const [remoteRes, localRes] = await Promise.allSettled([
@@ -593,7 +614,11 @@ export async function listV2ModelChoices(signal?: AbortSignal): Promise<V2ModelC
             endpointId: String(m.runtime || 'local'), selected: m.selected === true, source: 'local',
         });
     }
-    return choices;
+    return {
+        choices,
+        complete: remoteRes.status === 'fulfilled' && Array.isArray(remoteRes.value.profiles)
+            && localRes.status === 'fulfilled' && Array.isArray(localRes.value.models),
+    };
 }
 
 function parseExpertReply(row: Obj, live = false): V2ExpertReply {
@@ -634,6 +659,7 @@ export async function loadV2MessagesWithUsage(
         const timeline = parseV2StageTimeline(m.stageTimeline ?? m.stage_timeline);
         return {
             id: pickStr(m, 'id') ?? `msg-${idx}`, seq: pickNum(m, 'seq'), role, outcome: parseTurnOutcome(m),
+            runId: pickTrim(m, 'run_id', 'runId'),
             content: pickStr(m, 'content') ?? '', reasoning: typeof m.reasoning === 'string' && m.reasoning ? m.reasoning : undefined,
             toolCalls: toolCalls.length ? toolCalls : undefined, uiSurfaces: uiSurfaces.length ? uiSurfaces : undefined,
             attachments: attachments.length ? attachments : undefined,
@@ -661,6 +687,8 @@ export async function getV2ConversationConfiguration(
     signal?: AbortSignal,
 ): Promise<V2ConversationConfiguration> {
     const res = await api<Obj>(`${conversationUrl(conversationId)}/configuration?header_only=true`, { signal });
+    const owner = res.conversationId ?? res.conversation_id;
+    if (owner != null && (typeof owner !== 'string' || !sameConversationId(owner, conversationId))) throw new Error('chatConversations.invalidResponse');
     const kObj = asObj(res.knowledge);
     const keyPointsMarkdown = typeof res.knowledge === 'string'
         ? res.knowledge
@@ -668,7 +696,7 @@ export async function getV2ConversationConfiguration(
     const wikiMarkdown = kObj ? (pickStr(kObj, 'wikiMarkdown', 'wiki') ?? '') : '';
     const rawModelId = pickStr(res, 'selectedModelId', 'selected_model_id');
     return {
-        permissionProfile: normalizeV2PermissionProfile(res.permissionProfile ?? res.permission_profile),
+        permissionProfile: parsePermissionProfile(res.permissionProfile ?? res.permission_profile),
         reasoningEffort: normalizeV2ReasoningEffort(res.reasoningEffort ?? res.reasoning_effort),
         knowledge: keyPointsMarkdown,
         keyPointsMarkdown,
@@ -889,8 +917,13 @@ export function dispatchV2StreamFrame(
         case 'stream_reset': callbacks.onStreamReset?.(); break;
         case 'text_delta': if (typeof ev.delta === 'string') callbacks.onTextDelta?.(ev.delta); break;
         case 'reasoning_delta': if (typeof ev.delta === 'string') callbacks.onReasoningDelta?.(ev.delta); break;
-        case 'tool_started': callbacks.onToolStarted?.(String(ev.call_id ?? ''), String(ev.name ?? 'tool'), ev.arguments); break;
-        case 'tool_finished': callbacks.onToolFinished?.(String(ev.call_id ?? ''), String(ev.name ?? 'tool'), ev.is_error !== true && ev.ok !== false, String(ev.summary ?? '')); break;
+        case 'tool_started':
+        case 'tool_finished': {
+            const started = type === 'tool_started';
+            const [call] = parseV2ToolCalls([{ ...ev, status: started ? 'running' : ev.status ?? 'completed' }], 'stream-tool');
+            if (started) callbacks.onToolStarted?.(call); else callbacks.onToolFinished?.(call);
+            break;
+        }
         case 'ui_surface': if (ev.snapshot && typeof ev.snapshot === 'object') callbacks.onUiSurface?.(ev.snapshot as UiSnapshot); break;
         case 'permission_requested': { const p = parsePermissionPrompt(ev); if (p) callbacks.onPermissionRequested?.(p); break; }
         case 'permission_resolved': if (typeof ev.request_id === 'string') callbacks.onPermissionResolved?.(ev.request_id); break;
@@ -917,17 +950,9 @@ export function dispatchV2StreamFrame(
             if (message) callbacks.onStatusNotice?.({ message, title, detail, text });
             break;
         }
-        case 'compacted': {
-            const explicit = pickTrim(ev, 'summary');
-            if (explicit) { callbacks.onCompacted?.(explicit); break; }
-            const before = pickNum(ev, 'tokens_before'), after = pickNum(ev, 'tokens_after');
-            const micro = pickNum(ev, 'micro_tools') ?? 0, sumMsgs = pickNum(ev, 'summary_messages') ?? 0;
-            callbacks.onCompacted?.([
-                before !== undefined && after !== undefined ? `${before.toLocaleString()} -> ${after.toLocaleString()} tokens` : '',
-                micro > 0 ? `micro_tools: ${micro}` : '', sumMsgs > 0 ? `summary_messages: ${sumMsgs}` : '',
-            ].filter(Boolean).join(' · '));
+        case 'compacted':
+            callbacks.onCompacted?.(pickTrim(ev, 'summary') ?? '', pickNum(ev, 'tokens_before'), pickNum(ev, 'tokens_after'));
             break;
-        }
         case 'expert_reply': case 'room_reply': {
             const reply = parseExpertReply(pickObj(ev, 'reply') ?? ev, true);
             if (reply.content || reply.expertName) callbacks.onExpertReply?.(reply);
@@ -1029,6 +1054,8 @@ export async function streamV2ChatMessage(
         method: 'POST',
         body: JSON.stringify({
             content,
+            ...(options.keepRunningOnDisconnect ? { keep_running_on_disconnect: true } : {}),
+            ...(options.queuedMessageId ? { queued_message_id: options.queuedMessageId } : {}),
             ...(options.replacement ? {replacement: options.replacement} : {}),
             ...(options.modelId ? { modelId: options.modelId } : {}),
             ...(options.modelSource !== undefined
@@ -1036,7 +1063,7 @@ export async function streamV2ChatMessage(
                 : {}),
             ...(options.executionBackend ? { execution_backend: options.executionBackend } : {}),
             ...(options.executionModel ? { execution_model: options.executionModel } : {}),
-            ...(options.permissionProfile ? { permissionProfile: options.permissionProfile } : {}),
+            // A profile here is a persistent override. Only creation and explicit control edits change it.
             ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
             ...(options.attachments?.length ? { attachments: options.attachments } : {}),
             expert_dispatch: 'main_agent',
@@ -1046,7 +1073,10 @@ export async function streamV2ChatMessage(
         signal,
         headers: { Accept: 'text/event-stream' },
     }))!;
-    callbacks.onAccepted?.();
+    callbacks.onAccepted?.(
+        options.keepRunningOnDisconnect === true && response.headers.get('X-Nola-Resumable') === '1',
+        response.headers.get('X-Nola-Run-Id') || undefined,
+    );
     let sawTerminalEvent = false;
 
     const trackedCallbacks: V2StreamCallbacks = {
@@ -1350,9 +1380,12 @@ function parseSubagentTask(raw: unknown, idx = 0): V2SubagentTask | null {
     const title = String(o.title ?? o.label ?? o.name ?? o.content ?? o.subject ?? o.task ?? o.goal ?? o.prompt ?? '').trim();
     if (!id || !title) return null;
     const updatedAtMs = pickNum(o, 'updated_at_ms', 'updatedAtMs');
+    const checkNumber = pickNum(o, 'verify_check_number', 'verifyCheckNumber');
     return {
         id, parentId: pickNonBlank(o, 'parent_task_id', 'parentTaskId', 'parent_id', 'parentId'), title,
+        verifyCheckNumber: checkNumber && Number.isSafeInteger(checkNumber) && checkNumber > 0 ? checkNumber : undefined,
         status: normalizeSubagentTaskStatus(o.status ?? o.state), kind: pickStr(o, 'kind', 'type'),
+        waitingForCoordinator: pickBool(o, 'waiting_for_coordinator', 'waitingForCoordinator'),
         agent: pickStr(o, 'agent', 'expert', 'role'), detail: pickStr(o, 'detail', 'summary', 'message'),
         progress: pickNum(o, 'progress'), updatedAt: pickStr(o, 'updated_at', 'updatedAt') ?? (updatedAtMs !== undefined ? new Date(updatedAtMs).toLocaleTimeString() : undefined),
         childSessionId: pickNonBlank(o, 'child_session_id', 'childSessionId'), worktreePath: pickNonBlank(o, 'worktree_path', 'worktreePath'),
@@ -1496,17 +1529,21 @@ function parseTurnObservation(raw: unknown): V2TurnObservation {
     const pendingPermission = rawPerm ? parsePermissionPrompt(rawPerm) : null;
     const rawQ = ['pendingQuestion', 'pending_question', 'pendingQuestions', 'pending_questions', 'questions'].map(k => firstRecord(o[k])).find(Boolean) ?? null;
     const pendingQuestion = rawQ ? parseUserQuestion(rawQ) : null;
-    const needsResponse = o.needsResponse === true || o.needs_response === true || Boolean(pendingPermission) || Boolean(pendingQuestion);
+    const pendingInteractions = Array.isArray(o.pending_interactions)
+        ? parseRuntimeInteractions(o, pickTrim(o, 'conversationId', 'conversation_id') ?? '') : undefined;
+    const needsResponse = pendingInteractions ? pendingInteractions.length > 0
+        : o.needsResponse === true || o.needs_response === true || Boolean(pendingPermission) || Boolean(pendingQuestion);
     const active = o.active === true || o.running === true || o.in_progress === true || o.inProgress === true || needsResponse || ACTIVE_OBSERVE_STATUSES.has(status);
     return {
         active, needsResponse, status: status || undefined, runId: pickStr(o, 'run_id', 'runId'),
         text: pickStr(o, 'text', 'partial_text', 'content'), reasoning: pickStr(o, 'reasoning', 'partial_reasoning'),
-        toolCalls: toolCalls.length ? toolCalls : undefined, pendingPermission, pendingQuestion,
+        toolCalls: toolCalls.length ? toolCalls : undefined, pendingInteractions, pendingPermission, pendingQuestion,
         usage: parseV2TokenUsage(o.usage), step: pickStr(o, 'step', 'current_step'),
     };
 }
 
 function mergeObservations(a: V2TurnObservation, b: V2TurnObservation): V2TurnObservation {
+    if (a.runId && b.runId && a.runId !== b.runId) return b;
     return {
         ...a, ...b, active: a.active || b.active, needsResponse: a.needsResponse || b.needsResponse,
         pendingPermission: b.pendingPermission ?? a.pendingPermission ?? null,
@@ -1520,7 +1557,7 @@ export async function observeV2ConversationProgress(conversationId: string, sign
     let progressObs: V2TurnObservation | null = null;
     try {
         progressObs = parseTurnObservation(await api<Obj>(`${conversationUrl(conversationId)}/progress`, { signal }));
-        if (!progressObs.needsResponse || progressObs.pendingPermission || progressObs.pendingQuestion) return progressObs;
+        if (progressObs.pendingInteractions || !progressObs.needsResponse || progressObs.pendingPermission || progressObs.pendingQuestion) return progressObs;
     } catch (cause) {
         if (signal?.aborted) throw cause;
     }
@@ -1535,7 +1572,7 @@ export async function observeV2ConversationProgress(conversationId: string, sign
 
 export async function streamV2ConversationObserve(
     conversationId: string,
-    callbacks: V2StreamCallbacks & { onSnapshot?: (obs: V2TurnObservation) => void },
+    callbacks: V2StreamCallbacks & { onSnapshot?: (obs: V2TurnObservation) => boolean | void },
     signal?: AbortSignal,
 ): Promise<void> {
     const response = await openCheckedResponse(`${conversationUrl(conversationId)}/observe`, {
@@ -1548,12 +1585,12 @@ export async function streamV2ConversationObserve(
     if (contentType.includes('application/json')) {
         // Polling fallback when /observe returns JSON snapshots instead of SSE
         let obs = parseTurnObservation(await response.json());
-        callbacks.onSnapshot?.(obs);
+        if (callbacks.onSnapshot?.(obs) === false) return;
         while (obs.active && !signal?.aborted) {
             await sleepWithAbort(900, signal);
             if (signal?.aborted) break;
             obs = await observeV2ConversationProgress(conversationId, signal);
-            callbacks.onSnapshot?.(obs);
+            if (callbacks.onSnapshot?.(obs) === false) return;
         }
         if (!obs.active) {
             callbacks.onTurnCompleted?.(obs.text, obs.usage ?? undefined);
@@ -1600,7 +1637,7 @@ export interface V2RuntimePendingInteraction {
 }
 export interface V2LiveTurnSnapshot {
     run_id: string; model: string; text: string; reasoning: string;
-    tool_calls: Array<{ call_id: string; name: string; arguments?: unknown; status: 'running' | 'completed' | 'failed'; is_error?: boolean; summary?: string; started_at_ms?: number; finished_at_ms?: number }>;
+    tool_calls: Array<{ call_id: string; name: string; arguments?: unknown; status: 'running' | 'completed' | 'failed'; cancelled?: boolean; is_error?: boolean; summary?: string; started_at_ms?: number; finished_at_ms?: number; stage?: string; title?: string }>;
     ui_surfaces: unknown[]; expert_replies: unknown[]; execution_backend?: string | null;
     reply_attribution?: ReplyAttribution | null; replyAttribution?: ReplyAttribution | null; compaction_notice?: string | null;
     usage?: V2TokenUsage; stage?: string | null; stage_detail?: string | null; step_count?: number | null;
@@ -1608,6 +1645,7 @@ export interface V2LiveTurnSnapshot {
 }
 export interface V2QueuedMessageItem { id: string; content: string; mode: 'queue' | 'steer' | string; created_at_ms: number; }
 export interface V2ConversationRuntimeSnapshot {
+    handoff?: HandoffStatus;
     schema_version: number; conversation_id: string; revision: number; phase: V2ConversationPhase;
     active_run_id?: string | null; live_turn?: V2LiveTurnSnapshot | null; pending_interactions: V2RuntimePendingInteraction[];
     control: V2ConversationControlState; queued_messages?: V2QueuedMessageItem[]; background_tasks: V2SubagentTask[];
@@ -1615,24 +1653,28 @@ export interface V2ConversationRuntimeSnapshot {
 }
 
 type QueueMutResult = { ok: boolean; item: V2QueuedMessageItem; queued_messages: V2QueuedMessageItem[]; cancelled_active: boolean };
-export const enqueueV2ConversationMessage = (id: string, content: string, mode: 'queue' | 'steer' = 'queue') =>
-    postJson<QueueMutResult>(`${conversationUrl(id)}/queue`, { content, mode });
-export const steerV2QueuedMessageNow = (id: string, itemId: string) =>
-    postJson<QueueMutResult>(`${conversationUrl(id)}/queue/${encodeURIComponent(itemId)}/steer`, {});
+export const enqueueV2ConversationMessage = (id: string, content: string, mode: 'queue' | 'steer' = 'queue', expectedRunId?: string) =>
+    postJson<QueueMutResult>(`${conversationUrl(id)}/queue`, { content, mode, expected_run_id: expectedRunId });
+export const steerV2QueuedMessageNow = (id: string, itemId: string, expectedRunId: string) =>
+    postJson<QueueMutResult>(`${conversationUrl(id)}/queue/${encodeURIComponent(itemId)}/steer`, { expected_run_id: expectedRunId });
 export const removeV2QueuedMessage = (id: string, itemId: string) =>
     api<{ ok: boolean; removed: boolean; queued_messages: V2QueuedMessageItem[] }>(`${conversationUrl(id)}/queue/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
 export const popV2QueuedMessage = (id: string) =>
     postJson<{ ok: boolean; item: V2QueuedMessageItem | null; queued_messages: V2QueuedMessageItem[] }>(`${conversationUrl(id)}/queue/pop`, {});
 
-export function extractPendingInteractionsFromSnapshot(snapshot: V2ConversationRuntimeSnapshot | null | undefined) {
-    const permissions: V2PermissionPrompt[] = [], questions: V2UserQuestion[] = [];
-    for (const item of snapshot?.pending_interactions ?? []) {
-        const o = asObj(item);
-        if (!o || !item?.request_id) continue;
-        if (item.kind === 'approval') { const p = parsePermissionPrompt({ ...o, arguments: o.arguments ?? {} }); if (p) permissions.push(p); }
-        else if (item.kind === 'user_question') { const q = parseUserQuestion(o); if (q) questions.push(q); }
+export type V2PendingPrompt = { requestId: string; permission?: V2PermissionPrompt; question?: V2UserQuestion };
+
+/** InteractionHub defines a single FIFO, including device requests completed out of band. */
+export function projectPendingInteractions(owner: string, items: V2RuntimePendingInteraction[]): V2PendingPrompt[] {
+    const prompts: V2PendingPrompt[] = [];
+    for (const item of items) {
+        if (!sameConversationId(item.conversation_id, owner)) continue;
+        const prompt: V2PendingPrompt = { requestId: item.request_id };
+        if (item.kind === 'approval') prompt.permission = parsePermissionPrompt({ ...item, arguments: item.arguments ?? {} }) ?? undefined;
+        if (item.kind === 'user_question') prompt.question = parseUserQuestion({ ...item }) ?? undefined;
+        prompts.push(prompt);
     }
-    return { permissions, questions };
+    return prompts;
 }
 
 export interface V2ExecutionBackendUsageBucket { id: string; group: string; window: string; remaining_percent: number; reset_time?: string | null; }
@@ -1664,10 +1706,11 @@ export async function saveV2ConversationDraft(
     patch: Pick<V2ConversationControlPatch, 'draft_attachments' | 'draft_experts'> & { draft_text: string },
     signal: AbortSignal,
     keepalive = false,
+    handoffKey?: string,
 ): Promise<void> {
     const body = JSON.stringify(patch);
     await api(`${conversationUrl(conversationId)}/runtime-state`, {
-        method: 'PATCH', signal, headers: { Prefer: 'return=minimal' }, body,
+        method: 'PATCH', signal, headers: { Prefer: 'return=minimal', ...(handoffKey ? { 'X-Nola-Handoff-Key': handoffKey } : {}) }, body,
         keepalive: keepalive && new Blob([body]).size <= 64 * 1024,
     });
 }
@@ -1679,11 +1722,8 @@ export async function patchV2ConversationRuntimeState(conversationId: string, pa
     }));
 }
 
-export function parseRuntimeSnapshot(fallbackConversationId: string, raw: Obj): V2ConversationRuntimeSnapshot {
-    const ctrlRaw = pickObj(raw, 'control') ?? {};
-    const rawPhase = String(raw.phase ?? 'idle');
-    const phase: V2ConversationPhase = rawPhase === 'running' || rawPhase === 'waiting_interaction' || rawPhase === 'cancelling' || rawPhase === 'failed' ? rawPhase : 'idle';
-    const pending_interactions = mapObjList<V2RuntimePendingInteraction>(pickArr(raw, 'pending_interactions'), o => {
+function parseRuntimeInteractions(raw: Obj, fallbackConversationId: string): V2RuntimePendingInteraction[] {
+    return mapObjList<V2RuntimePendingInteraction>(pickArr(raw, 'pending_interactions'), o => {
         const request_id = pickTrim(o, 'request_id');
         if (!request_id || (o.kind !== 'approval' && o.kind !== 'user_question' && o.kind !== 'device_tool')) return null;
         return {
@@ -1695,6 +1735,16 @@ export function parseRuntimeSnapshot(fallbackConversationId: string, raw: Obj): 
             expires_at_ms: pickNum(o, 'expires_at_ms'),
         };
     });
+}
+
+export function parseRuntimeSnapshot(fallbackConversationId: string, raw: Obj): V2ConversationRuntimeSnapshot {
+    if (raw.conversation_id != null && (typeof raw.conversation_id !== 'string' || !sameConversationId(raw.conversation_id, fallbackConversationId))) {
+        throw new Error('chatConversations.invalidResponse');
+    }
+    const ctrlRaw = pickObj(raw, 'control') ?? {};
+    const rawPhase = String(raw.phase ?? 'idle');
+    const phase: V2ConversationPhase = rawPhase === 'running' || rawPhase === 'waiting_interaction' || rawPhase === 'cancelling' || rawPhase === 'failed' ? rawPhase : 'idle';
+    const pending_interactions = parseRuntimeInteractions(raw, fallbackConversationId);
     const lt = pickObj(raw, 'live_turn');
     const live_turn: V2LiveTurnSnapshot | null = lt ? (() => {
         const timeline = parseV2StageTimeline(lt.stage_timeline ?? lt.stageTimeline);
@@ -1711,6 +1761,7 @@ export function parseRuntimeSnapshot(fallbackConversationId: string, raw: Obj): 
     });
     const lastErrorDetail = parseCanonicalError(raw.last_error_detail) ?? null;
     return {
+        handoff: handoffStatus(raw.handoff, fallbackConversationId),
         schema_version: Number(raw.schema_version ?? 1), conversation_id: String(raw.conversation_id ?? fallbackConversationId),
         revision: Number(raw.revision ?? 0), phase, active_run_id: pickStr(raw, 'active_run_id') ?? null,
         live_turn, pending_interactions,
@@ -1718,7 +1769,7 @@ export function parseRuntimeSnapshot(fallbackConversationId: string, raw: Obj): 
             draft_text: pickStr(ctrlRaw, 'draft_text') ?? '',
             draft_attachments: Array.isArray(ctrlRaw.draft_attachments) ? ctrlRaw.draft_attachments.filter(x => typeof x?.name === 'string' && typeof x?.mimeType === 'string') : [],
             draft_experts: Array.isArray(ctrlRaw.draft_experts) ? ctrlRaw.draft_experts.map(parseExpertItem).filter((x): x is V2Expert => x !== null) : [],
-            permission_profile: normalizeV2PermissionProfile(ctrlRaw.permission_profile), plan_mode: ctrlRaw.plan_mode === true,
+            permission_profile: parsePermissionProfile(ctrlRaw.permission_profile), plan_mode: ctrlRaw.plan_mode === true,
             projection_cursor: Number(ctrlRaw.projection_cursor ?? 0), model_override: pickStr(ctrlRaw, 'model_override') ?? null,
             reasoning_effort: pickStr(ctrlRaw, 'reasoning_effort') ?? null,
             active_toolset_ids: Array.isArray(ctrlRaw.active_toolset_ids) ? ctrlRaw.active_toolset_ids.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : [],

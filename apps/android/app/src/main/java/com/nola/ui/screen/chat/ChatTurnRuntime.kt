@@ -24,6 +24,7 @@ internal class ChatTurnRuntime {
 
     fun hasActiveGeneration(): Boolean = generationJob?.isActive == true
     fun hasOutstandingGeneration(): Boolean = generationJob?.isCompleted == false
+    suspend fun awaitGenerationEnd() { generationJob?.join() }
 
     fun replaceGeneration(job: Job) {
         generationJob?.cancel()

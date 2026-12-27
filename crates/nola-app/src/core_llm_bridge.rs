@@ -258,8 +258,20 @@ pub(crate) fn native_route(
             Some(nola_types::sha256_hex(&serde_json::to_vec(&namespace).ok()?))
         });
 
-    let mut capabilities = explicit_caps.unwrap_or_default();
+    let mut capabilities = explicit_caps
+        .unwrap_or_else(|| crate::model_catalog::infer_model_capabilities(model, None));
     capabilities.sampling_parameters = sampling_parameters;
+    let mut headers = std::collections::BTreeMap::new();
+    if let Some(hobj) = obj.get("headers").and_then(Value::as_object) {
+        for (k, v) in hobj {
+            if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                let key = k.trim();
+                if !key.is_empty() {
+                    headers.insert(key.to_string(), s.to_string());
+                }
+            }
+        }
+    }
     Ok(ModelRouteConfig {
         connection_id: obj.str_non_empty(&["connection_id"]).unwrap_or(default_connection)
             .to_string(),
@@ -276,7 +288,7 @@ pub(crate) fn native_route(
         reasoning_effort,
         prompt_cache_key,
         capabilities,
-        headers: Default::default(),
+        headers,
     })
 }
 
@@ -653,6 +665,7 @@ fn run_stream_worker(
 
         let mut call_index_by_id: HashMap<String, usize> = HashMap::new();
         let mut call_name_by_id: HashMap<String, String> = HashMap::new();
+        let mut call_args_emitted: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut next_call_idx = 0usize;
 
         let res = client.complete_with_call_params(
@@ -664,6 +677,7 @@ fn run_stream_worker(
                 if reset_pending.swap(false, Ordering::Acquire) {
                     call_index_by_id.clear();
                     call_name_by_id.clear();
+                    call_args_emitted.clear();
                     next_call_idx = 0;
                 }
                 match delta {
@@ -694,6 +708,9 @@ fn run_stream_worker(
                             next_call_idx += 1;
                             i
                         });
+                        if !delta.is_empty() {
+                            call_args_emitted.insert(call_id.clone());
+                        }
                         let name = call_name_by_id.get(&call_id).cloned().unwrap_or_default();
                         let _ = tx.send(json!({
                             "kind": "tool_call_delta",
@@ -711,6 +728,7 @@ fn run_stream_worker(
         if reset_pending.load(Ordering::Acquire) {
             call_index_by_id.clear();
             call_name_by_id.clear();
+            call_args_emitted.clear();
             next_call_idx = 0;
         }
 
@@ -745,11 +763,14 @@ fn run_stream_worker(
                 // `tool_call_delta` events before `completed` so native Apple/Android stream clients
                 // receive and execute them identically to native provider tool calls.
                 for tc in &resp.tool_calls {
-                    if !call_index_by_id.contains_key(&tc.call_id) {
-                        let idx = next_call_idx;
-                        next_call_idx += 1;
-                        call_index_by_id.insert(tc.call_id.clone(), idx);
+                    if !call_args_emitted.contains(&tc.call_id) {
+                        let idx = *call_index_by_id.entry(tc.call_id.clone()).or_insert_with(|| {
+                            let i = next_call_idx;
+                            next_call_idx += 1;
+                            i
+                        });
                         call_name_by_id.insert(tc.call_id.clone(), tc.name.clone());
+                        call_args_emitted.insert(tc.call_id.clone());
                         let args_str = serde_json::to_string(&tc.arguments)
                             .unwrap_or_else(|_| "{}".to_string());
                         let _ = tx.send(json!({

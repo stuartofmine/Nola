@@ -1,48 +1,18 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "goal.feedback.foreground" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "本机目标只在前台执行。到时或稍后打开此会话即可继续。", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "本機目標只在前景執行。屆時或稍後開啟此對話即可繼續。", "state": "translated"}}, "en": {"stringUnit": {"value": "Local goals run in the foreground. Open this conversation at or after the scheduled time to continue.", "state": "translated"}}, "ja": {"stringUnit": {"value": "この端末の目標はフォアグラウンドでのみ実行されます。指定時刻以降にこの会話を開くと再開します。", "state": "translated"}}, "ko": {"stringUnit": {"value": "로컬 목표는 앱이 화면에 표시될 때만 실행됩니다. 예약한 시간 이후에 이 대화를 열면 계속됩니다.", "state": "translated"}}, "de": {"stringUnit": {"value": "Lokale Ziele laufen nur im Vordergrund. Öffne diese Unterhaltung ab dem geplanten Zeitpunkt, um fortzufahren.", "state": "translated"}}, "es": {"stringUnit": {"value": "Los objetivos locales se ejecutan en primer plano. Abre esta conversación a la hora prevista o después para continuar.", "state": "translated"}}, "fr": {"stringUnit": {"value": "Les objectifs locaux s’exécutent au premier plan. Ouvrez cette conversation à partir de l’heure prévue pour continuer.", "state": "translated"}}, "ru": {"stringUnit": {"value": "Локальные цели выполняются на переднем плане. Чтобы продолжить, откройте этот чат в назначенное время или позже.", "state": "translated"}}}},
-    "goal.feedback.host_model" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "使用主节点配置的模型和工具权限。", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "使用主節點設定的模型和工具權限。", "state": "translated"}}, "en": {"stringUnit": {"value": "Uses the model and tool permissions set on the host.", "state": "translated"}}, "ja": {"stringUnit": {"value": "ホストで設定されたモデルとツールの権限を使用します。", "state": "translated"}}, "ko": {"stringUnit": {"value": "호스트에 설정된 모델과 도구 권한을 사용합니다.", "state": "translated"}}, "de": {"stringUnit": {"value": "Nutzt das Modell und die Werkzeugberechtigungen des Hosts.", "state": "translated"}}, "es": {"stringUnit": {"value": "Se usan el modelo y los permisos de herramientas del anfitrión.", "state": "translated"}}, "fr": {"stringUnit": {"value": "Utilise le modèle et les autorisations d’outils définis sur l’hôte.", "state": "translated"}}, "ru": {"stringUnit": {"value": "Используются модель и разрешения инструментов, заданные на главном узле.", "state": "translated"}}}},
-    "goal.feedback.new" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "新建目标", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "新增目標", "state": "translated"}}, "en": {"stringUnit": {"value": "New goal", "state": "translated"}}, "ja": {"stringUnit": {"value": "新しい目標", "state": "translated"}}, "ko": {"stringUnit": {"value": "새 목표", "state": "translated"}}, "de": {"stringUnit": {"value": "Neues Ziel", "state": "translated"}}, "es": {"stringUnit": {"value": "Nuevo objetivo", "state": "translated"}}, "fr": {"stringUnit": {"value": "Nouvel objectif", "state": "translated"}}, "ru": {"stringUnit": {"value": "Новая цель", "state": "translated"}}}},
-    "goal.feedback.paused" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "准备好后，选择“继续”。", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "準備好後，選擇「繼續」。", "state": "translated"}}, "en": {"stringUnit": {"value": "Select Continue when you’re ready.", "state": "translated"}}, "ja": {"stringUnit": {"value": "準備ができたら「続ける」を選択してください。", "state": "translated"}}, "ko": {"stringUnit": {"value": "준비되면 ‘계속’을 선택하세요.", "state": "translated"}}, "de": {"stringUnit": {"value": "Wähle „Weiter“, wenn du bereit bist.", "state": "translated"}}, "es": {"stringUnit": {"value": "Selecciona «Continuar» cuando quieras seguir.", "state": "translated"}}, "fr": {"stringUnit": {"value": "Sélectionnez « Continuer » quand vous êtes prêt.", "state": "translated"}}, "ru": {"stringUnit": {"value": "Когда будете готовы, нажмите «Продолжить».", "state": "translated"}}}},
-    "goal.feedback.invalid" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "无法识别这次目标操作。请刷新后重试。", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "無法識別這次目標操作。請重新整理後再試。", "state": "translated"}}, "en": {"stringUnit": {"value": "Refresh the goal and try the action again.", "state": "translated"}}, "ja": {"stringUnit": {"value": "目標を更新してからもう一度操作してください。", "state": "translated"}}, "ko": {"stringUnit": {"value": "목표를 새로고침한 후 다시 시도하세요.", "state": "translated"}}, "de": {"stringUnit": {"value": "Aktualisiere das Ziel und versuche es erneut.", "state": "translated"}}, "es": {"stringUnit": {"value": "Actualiza el objetivo y vuelve a intentarlo.", "state": "translated"}}, "fr": {"stringUnit": {"value": "Actualisez l’objectif et réessayez.", "state": "translated"}}, "ru": {"stringUnit": {"value": "Обновите цель и повторите действие.", "state": "translated"}}}},
-    "goal.feedback.owner" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "无法核对这次操作的来源。请重新打开原会话。", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "無法核對這次操作的來源。請重新開啟原對話。", "state": "translated"}}, "en": {"stringUnit": {"value": "Couldn’t verify where this action came from. Reopen the original conversation.", "state": "translated"}}, "ja": {"stringUnit": {"value": "操作の送信元を確認できません。元の会話を開き直してください。", "state": "translated"}}, "ko": {"stringUnit": {"value": "작업 출처를 확인할 수 없습니다. 원래 대화를 다시 여세요.", "state": "translated"}}, "de": {"stringUnit": {"value": "Die Quelle der Aktion ließ sich nicht bestätigen. Öffne die ursprüngliche Unterhaltung erneut.", "state": "translated"}}, "es": {"stringUnit": {"value": "No se pudo verificar el origen de la acción. Vuelve a abrir la conversación original.", "state": "translated"}}, "fr": {"stringUnit": {"value": "Impossible de vérifier l’origine de l’action. Rouvrez la conversation d’origine.", "state": "translated"}}, "ru": {"stringUnit": {"value": "Не удалось проверить источник действия. Снова откройте исходный диалог.", "state": "translated"}}}},
-    "goal.feedback.previous" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "上次操作尚未确认，请先重试已保存的操作。", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "上次操作尚未確認，請先重試已儲存的操作。", "state": "translated"}}, "en": {"stringUnit": {"value": "The previous action is unconfirmed. Retry the saved action first.", "state": "translated"}}, "ja": {"stringUnit": {"value": "前の操作が未確認です。先に保存済みの操作を再試行してください。", "state": "translated"}}, "ko": {"stringUnit": {"value": "이전 작업이 확인되지 않았습니다. 저장된 작업을 먼저 다시 시도하세요.", "state": "translated"}}, "de": {"stringUnit": {"value": "Die letzte Aktion wurde noch nicht bestätigt. Wiederhole zuerst die gespeicherte Aktion.", "state": "translated"}}, "es": {"stringUnit": {"value": "La acción anterior sigue sin confirmarse. Vuelve a intentar primero la acción guardada.", "state": "translated"}}, "fr": {"stringUnit": {"value": "L’action précédente reste à confirmer. Réessayez d’abord l’action enregistrée.", "state": "translated"}}, "ru": {"stringUnit": {"value": "Предыдущее действие пока не подтверждено. Сначала повторите сохранённое действие.", "state": "translated"}}}},
-    "goal.feedback.in_flight" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "正在确认这次操作。", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "正在確認這次操作。", "state": "translated"}}, "en": {"stringUnit": {"value": "Waiting for confirmation.", "state": "translated"}}, "ja": {"stringUnit": {"value": "操作を確認しています。", "state": "translated"}}, "ko": {"stringUnit": {"value": "작업을 확인하는 중입니다.", "state": "translated"}}, "de": {"stringUnit": {"value": "Warte auf Bestätigung.", "state": "translated"}}, "es": {"stringUnit": {"value": "Esperando confirmación.", "state": "translated"}}, "fr": {"stringUnit": {"value": "En attente de confirmation.", "state": "translated"}}, "ru": {"stringUnit": {"value": "Ожидается подтверждение.", "state": "translated"}}}},
-    "goal.feedback.conflict" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "目标状态已变化。请刷新并核对最新进度。", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "目標狀態已變更。請重新整理並核對最新進度。", "state": "translated"}}, "en": {"stringUnit": {"value": "The goal changed. Refresh to check its latest progress.", "state": "translated"}}, "ja": {"stringUnit": {"value": "目標の状態が変わりました。更新して最新の進捗を確認してください。", "state": "translated"}}, "ko": {"stringUnit": {"value": "목표가 변경되었습니다. 새로고침하여 최신 진행 상황을 확인하세요.", "state": "translated"}}, "de": {"stringUnit": {"value": "Das Ziel hat sich geändert. Aktualisiere die Ansicht, um den neuen Stand zu prüfen.", "state": "translated"}}, "es": {"stringUnit": {"value": "El objetivo ha cambiado. Actualiza para comprobar el progreso.", "state": "translated"}}, "fr": {"stringUnit": {"value": "L’objectif a changé. Actualisez pour vérifier son avancement.", "state": "translated"}}, "ru": {"stringUnit": {"value": "Цель изменилась. Обновите страницу и проверьте ход работы.", "state": "translated"}}}},
-    "goal.feedback.model" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "请先在主机上选择可用的默认聊天模型，再重试。", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "請先在主機上選擇可用的預設聊天模型，再試一次。", "state": "translated"}}, "en": {"stringUnit": {"value": "Select an available default chat model on the Host, then try again.", "state": "translated"}}, "ja": {"stringUnit": {"value": "ホストで利用可能な既定のチャットモデルを選んでから再試行してください。", "state": "translated"}}, "ko": {"stringUnit": {"value": "호스트에서 사용 가능한 기본 채팅 모델을 선택하고 다시 시도하세요.", "state": "translated"}}, "de": {"stringUnit": {"value": "Wähle auf dem Host ein verfügbares Standard-Chatmodell und versuche es erneut.", "state": "translated"}}, "es": {"stringUnit": {"value": "Elige un modelo de chat predeterminado disponible en el host y vuelve a intentarlo.", "state": "translated"}}, "fr": {"stringUnit": {"value": "Choisissez un modèle de discussion par défaut disponible sur l’hôte et réessayez.", "state": "translated"}}, "ru": {"stringUnit": {"value": "Выберите доступную модель чата по умолчанию на хосте и повторите попытку.", "state": "translated"}}}},
-    "goal.feedback.unconfirmed" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "操作尚未确认。请先核对目标状态再重试。", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "操作尚未確認。請先核對目標狀態再試一次。", "state": "translated"}}, "en": {"stringUnit": {"value": "The action is unconfirmed. Check the goal before retrying.", "state": "translated"}}, "ja": {"stringUnit": {"value": "操作が未確認です。目標の状態を確認してから再試行してください。", "state": "translated"}}, "ko": {"stringUnit": {"value": "작업이 확인되지 않았습니다. 목표 상태를 확인한 후 다시 시도하세요.", "state": "translated"}}, "de": {"stringUnit": {"value": "Die Aktion ist noch nicht bestätigt. Prüfe vor dem nächsten Versuch den Status des Ziels.", "state": "translated"}}, "es": {"stringUnit": {"value": "La acción sigue sin confirmarse. Comprueba el objetivo antes de reintentar.", "state": "translated"}}, "fr": {"stringUnit": {"value": "L’action reste à confirmer. Vérifiez l’état de l’objectif avant de réessayer.", "state": "translated"}}, "ru": {"stringUnit": {"value": "Действие пока не подтверждено. Перед повтором проверьте состояние цели.", "state": "translated"}}}},
-    "goal.feedback.schedule" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "定时继续", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "排程繼續", "state": "translated"}}, "en": {"stringUnit": {"value": "Schedule continuation", "state": "translated"}}, "ja": {"stringUnit": {"value": "再開を予約", "state": "translated"}}, "ko": {"stringUnit": {"value": "계속할 시간 예약", "state": "translated"}}, "de": {"stringUnit": {"value": "Fortsetzung planen", "state": "translated"}}, "es": {"stringUnit": {"value": "Programar continuación", "state": "translated"}}, "fr": {"stringUnit": {"value": "Planifier la reprise", "state": "translated"}}, "ru": {"stringUnit": {"value": "Запланировать продолжение", "state": "translated"}}}},
-    "goal.feedback.future" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "请选择未来的时间。", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "請選擇未來的時間。", "state": "translated"}}, "en": {"stringUnit": {"value": "Choose a time in the future.", "state": "translated"}}, "ja": {"stringUnit": {"value": "現在より後の時刻を選択してください。", "state": "translated"}}, "ko": {"stringUnit": {"value": "현재보다 나중인 시간을 선택하세요.", "state": "translated"}}, "de": {"stringUnit": {"value": "Wähle einen Zeitpunkt in der Zukunft.", "state": "translated"}}, "es": {"stringUnit": {"value": "Elige una hora futura.", "state": "translated"}}, "fr": {"stringUnit": {"value": "Choisissez une heure à venir.", "state": "translated"}}, "ru": {"stringUnit": {"value": "Выберите время в будущем.", "state": "translated"}}}},
-    "inspector.state.scheduled" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "已定时", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "已排程", "state": "translated"}}, "en": {"stringUnit": {"value": "Scheduled", "state": "translated"}}, "ja": {"stringUnit": {"value": "実行予約済み", "state": "translated"}}, "ko": {"stringUnit": {"value": "예약됨", "state": "translated"}}, "de": {"stringUnit": {"value": "Geplant", "state": "translated"}}, "es": {"stringUnit": {"value": "Programado", "state": "translated"}}, "fr": {"stringUnit": {"value": "Planifié", "state": "translated"}}, "ru": {"stringUnit": {"value": "Запланировано", "state": "translated"}}}},
-    "inspector.state.verified" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "已验证", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "已驗證", "state": "translated"}}, "en": {"stringUnit": {"value": "Verified", "state": "translated"}}, "ja": {"stringUnit": {"value": "検証済み", "state": "translated"}}, "ko": {"stringUnit": {"value": "검증됨", "state": "translated"}}, "de": {"stringUnit": {"value": "Geprüft", "state": "translated"}}, "es": {"stringUnit": {"value": "Verificado", "state": "translated"}}, "fr": {"stringUnit": {"value": "Vérifié", "state": "translated"}}, "ru": {"stringUnit": {"value": "Проверено", "state": "translated"}}}},
-    "inspector.state.interrupted" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "已中断", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "已中斷", "state": "translated"}}, "en": {"stringUnit": {"value": "Interrupted", "state": "translated"}}, "ja": {"stringUnit": {"value": "中断", "state": "translated"}}, "ko": {"stringUnit": {"value": "중단됨", "state": "translated"}}, "de": {"stringUnit": {"value": "Unterbrochen", "state": "translated"}}, "es": {"stringUnit": {"value": "Interrumpido", "state": "translated"}}, "fr": {"stringUnit": {"value": "Interrompu", "state": "translated"}}, "ru": {"stringUnit": {"value": "Прервано", "state": "translated"}}}},
-    "inspector.state.waiting_permission" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "等待授权", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "等待授權", "state": "translated"}}, "en": {"stringUnit": {"value": "Awaiting approval", "state": "translated"}}, "ja": {"stringUnit": {"value": "承認待ち", "state": "translated"}}, "ko": {"stringUnit": {"value": "승인 대기 중", "state": "translated"}}, "de": {"stringUnit": {"value": "Freigabe ausstehend", "state": "translated"}}, "es": {"stringUnit": {"value": "Pendiente de aprobación", "state": "translated"}}, "fr": {"stringUnit": {"value": "En attente d’approbation", "state": "translated"}}, "ru": {"stringUnit": {"value": "Ожидает подтверждения", "state": "translated"}}}},
-    "inspector.state.succeeded" : {"extractionState": "manual", "localizations": {"zh-Hans": {"stringUnit": {"value": "已成功", "state": "translated"}}, "zh-Hant": {"stringUnit": {"value": "已成功", "state": "translated"}}, "en": {"stringUnit": {"value": "Succeeded", "state": "translated"}}, "ja": {"stringUnit": {"value": "成功", "state": "translated"}}, "ko": {"stringUnit": {"value": "성공", "state": "translated"}}, "de": {"stringUnit": {"value": "Erfolgreich", "state": "translated"}}, "es": {"stringUnit": {"value": "Correcto", "state": "translated"}}, "fr": {"stringUnit": {"value": "Réussi", "state": "translated"}}, "ru": {"stringUnit": {"value": "Успешно", "state": "translated"}}}},
     "Chrome could not be opened. Install Chrome and try again." : {
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chrome could not be opened. Install Chrome and try again."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法打开 Chrome。请安装 Chrome 后重试。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法打開 Chrome。請安裝 Chrome 後重試。"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Chrome konnte nicht geöffnet werden. Installiere Chrome und versuche es erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chrome could not be opened. Install Chrome and try again."
           }
         },
         "es" : {
@@ -74,23 +44,23 @@
             "state" : "translated",
             "value" : "Не удалось открыть Chrome. Установите Chrome и повторите попытку."
           }
-        }
-      }
-    },
-    "Diff preview is shortened. Open full review to inspect all changes." : {
-      "localizations" : {
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "差异预览已截短。打开完整审查可查看所有更改。"
+            "value" : "无法打开 Chrome。请安装 Chrome 后重试。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "差異預覽已截短。打開完整審查可查看所有更改。"
+            "value" : "無法打開 Chrome。請安裝 Chrome 後重試。"
           }
-        },
+        }
+      }
+    },
+    "Diff preview is shortened. Open full review to inspect all changes." : {
+      "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
@@ -126,34 +96,34 @@
             "state" : "translated",
             "value" : "Предпросмотр различий сокращён. Откройте полный обзор, чтобы проверить все изменения."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "差异预览已截短。打开完整审查可查看所有更改。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "差異預覽已截短。打開完整審查可查看所有更改。"
+          }
         }
       }
     },
     "Diff preview is shortened. Open in a tab to review the full changes." : {
       "extractionState" : "stale",
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diff preview is shortened. Open in a tab to review the full changes."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "差异预览已缩短。请在标签页中查看完整变更。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "差異預覽已縮短。請在標籤頁中查看完整變更。"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Die Diff-Vorschau ist gekürzt. Öffne sie in einem Tab, um alle Änderungen anzusehen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diff preview is shortened. Open in a tab to review the full changes."
           }
         },
         "es" : {
@@ -185,33 +155,33 @@
             "state" : "translated",
             "value" : "Предпросмотр различий сокращён. Откройте изменения во вкладке, чтобы проверить их полностью."
           }
-        }
-      }
-    },
-    "Goal controls are unavailable. Refresh to confirm the current goal state." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Goal controls are unavailable. Refresh to confirm the current goal state."
-          }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "目标控件暂不可用。请刷新以确认当前目标状态。"
+            "value" : "差异预览已缩短。请在标签页中查看完整变更。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "目標控件暫不可用。請刷新以確認當前目標狀態。"
+            "value" : "差異預覽已縮短。請在標籤頁中查看完整變更。"
           }
-        },
+        }
+      }
+    },
+    "Goal controls are unavailable. Refresh to confirm the current goal state." : {
+      "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Die Zielsteuerung ist nicht verfügbar. Aktualisiere, um den aktuellen Zielstatus zu bestätigen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Goal controls are unavailable. Refresh to confirm the current goal state."
           }
         },
         "es" : {
@@ -242,6 +212,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Настройки цели недоступны. Обновите страницу, чтобы проверить текущее состояние цели."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标控件暂不可用。请刷新以确认当前目标状态。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目標控件暫不可用。請刷新以確認當前目標狀態。"
           }
         }
       }
@@ -419,6 +401,773 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "例如：整理專案資料，提供附來源的摘要。"
+          }
+        }
+      }
+    },
+    "goal.feedback.conflict" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Ziel hat sich geändert. Aktualisiere die Ansicht, um den neuen Stand zu prüfen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The goal changed. Refresh to check its latest progress."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El objetivo ha cambiado. Actualiza para comprobar el progreso."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’objectif a changé. Actualisez pour vérifier son avancement."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目標の状態が変わりました。更新して最新の進捗を確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "목표가 변경되었습니다. 새로고침하여 최신 진행 상황을 확인하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Цель изменилась. Обновите страницу и проверьте ход работы."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标状态已变化。请刷新并核对最新进度。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目標狀態已變更。請重新整理並核對最新進度。"
+          }
+        }
+      }
+    },
+    "goal.feedback.foreground" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lokale Ziele laufen nur im Vordergrund. Öffne diese Unterhaltung ab dem geplanten Zeitpunkt, um fortzufahren."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local goals run in the foreground. Open this conversation at or after the scheduled time to continue."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los objetivos locales se ejecutan en primer plano. Abre esta conversación a la hora prevista o después para continuar."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les objectifs locaux s’exécutent au premier plan. Ouvrez cette conversation à partir de l’heure prévue pour continuer."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この端末の目標はフォアグラウンドでのみ実行されます。指定時刻以降にこの会話を開くと再開します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "로컬 목표는 앱이 화면에 표시될 때만 실행됩니다. 예약한 시간 이후에 이 대화를 열면 계속됩니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Локальные цели выполняются на переднем плане. Чтобы продолжить, откройте этот чат в назначенное время или позже."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机目标只在前台执行。到时或稍后打开此会话即可继续。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本機目標只在前景執行。屆時或稍後開啟此對話即可繼續。"
+          }
+        }
+      }
+    },
+    "goal.feedback.future" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wähle einen Zeitpunkt in der Zukunft."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose a time in the future."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige una hora futura."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisissez une heure à venir."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現在より後の時刻を選択してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "현재보다 나중인 시간을 선택하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выберите время в будущем."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请选择未来的时间。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請選擇未來的時間。"
+          }
+        }
+      }
+    },
+    "goal.feedback.host_model" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nutzt das Modell und die Werkzeugberechtigungen des Hosts."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uses the model and tool permissions set on the host."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se usan el modelo y los permisos de herramientas del anfitrión."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilise le modèle et les autorisations d’outils définis sur l’hôte."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ホストで設定されたモデルとツールの権限を使用します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "호스트에 설정된 모델과 도구 권한을 사용합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Используются модель и разрешения инструментов, заданные на главном узле."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用主节点配置的模型和工具权限。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用主節點設定的模型和工具權限。"
+          }
+        }
+      }
+    },
+    "goal.feedback.in_flight" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Warte auf Bestätigung."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for confirmation."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esperando confirmación."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En attente de confirmation."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作を確認しています。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "작업을 확인하는 중입니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ожидается подтверждение."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在确认这次操作。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在確認這次操作。"
+          }
+        }
+      }
+    },
+    "goal.feedback.invalid" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktualisiere das Ziel und versuche es erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refresh the goal and try the action again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actualiza el objetivo y vuelve a intentarlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actualisez l’objectif et réessayez."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目標を更新してからもう一度操作してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "목표를 새로고침한 후 다시 시도하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обновите цель и повторите действие."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法识别这次目标操作。请刷新后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法識別這次目標操作。請重新整理後再試。"
+          }
+        }
+      }
+    },
+    "goal.feedback.model" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wähle auf dem Host ein verfügbares Standard-Chatmodell und versuche es erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select an available default chat model on the Host, then try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige un modelo de chat predeterminado disponible en el host y vuelve a intentarlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisissez un modèle de discussion par défaut disponible sur l’hôte et réessayez."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ホストで利用可能な既定のチャットモデルを選んでから再試行してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "호스트에서 사용 가능한 기본 채팅 모델을 선택하고 다시 시도하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выберите доступную модель чата по умолчанию на хосте и повторите попытку."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先在主机上选择可用的默认聊天模型，再重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請先在主機上選擇可用的預設聊天模型，再試一次。"
+          }
+        }
+      }
+    },
+    "goal.feedback.new" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neues Ziel"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New goal"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nuevo objetivo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nouvel objectif"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい目標"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "새 목표"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новая цель"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建目标"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增目標"
+          }
+        }
+      }
+    },
+    "goal.feedback.owner" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Quelle der Aktion ließ sich nicht bestätigen. Öffne die ursprüngliche Unterhaltung erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t verify where this action came from. Reopen the original conversation."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo verificar el origen de la acción. Vuelve a abrir la conversación original."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de vérifier l’origine de l’action. Rouvrez la conversation d’origine."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作の送信元を確認できません。元の会話を開き直してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "작업 출처를 확인할 수 없습니다. 원래 대화를 다시 여세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось проверить источник действия. Снова откройте исходный диалог."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法核对这次操作的来源。请重新打开原会话。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法核對這次操作的來源。請重新開啟原對話。"
+          }
+        }
+      }
+    },
+    "goal.feedback.paused" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wähle „Weiter“, wenn du bereit bist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select Continue when you’re ready."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Selecciona «Continuar» cuando quieras seguir."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sélectionnez « Continuer » quand vous êtes prêt."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "準備ができたら「続ける」を選択してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "준비되면 ‘계속’을 선택하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Когда будете готовы, нажмите «Продолжить»."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "准备好后，选择“继续”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "準備好後，選擇「繼續」。"
+          }
+        }
+      }
+    },
+    "goal.feedback.previous" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die letzte Aktion wurde noch nicht bestätigt. Wiederhole zuerst die gespeicherte Aktion."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The previous action is unconfirmed. Retry the saved action first."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La acción anterior sigue sin confirmarse. Vuelve a intentar primero la acción guardada."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’action précédente reste à confirmer. Réessayez d’abord l’action enregistrée."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前の操作が未確認です。先に保存済みの操作を再試行してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 작업이 확인되지 않았습니다. 저장된 작업을 먼저 다시 시도하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Предыдущее действие пока не подтверждено. Сначала повторите сохранённое действие."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上次操作尚未确认，请先重试已保存的操作。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上次操作尚未確認，請先重試已儲存的操作。"
+          }
+        }
+      }
+    },
+    "goal.feedback.schedule" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fortsetzung planen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schedule continuation"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Programar continuación"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Planifier la reprise"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再開を予約"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "계속할 시간 예약"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запланировать продолжение"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "定时继续"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "排程繼續"
+          }
+        }
+      }
+    },
+    "goal.feedback.unconfirmed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Aktion ist noch nicht bestätigt. Prüfe vor dem nächsten Versuch den Status des Ziels."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The action is unconfirmed. Check the goal before retrying."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La acción sigue sin confirmarse. Comprueba el objetivo antes de reintentar."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’action reste à confirmer. Vérifiez l’état de l’objectif avant de réessayer."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作が未確認です。目標の状態を確認してから再試行してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "작업이 확인되지 않았습니다. 목표 상태를 확인한 후 다시 시도하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Действие пока не подтверждено. Перед повтором проверьте состояние цели."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作尚未确认。请先核对目标状态再重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作尚未確認。請先核對目標狀態再試一次。"
           }
         }
       }
@@ -632,6 +1381,12 @@
             "value" : "コンテキスト使用量"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "컨텍스트 사용량"
+          }
+        },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
@@ -648,12 +1403,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "上下文用量"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "컨텍스트 사용량"
           }
         }
       }
@@ -1187,7 +1936,6 @@
       }
     },
     "inspector.section.goal" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1835,6 +2583,65 @@
         }
       }
     },
+    "inspector.state.interrupted" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unterbrochen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interrupted"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interrumpido"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interrompu"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中断"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "중단됨"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прервано"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已中断"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已中斷"
+          }
+        }
+      }
+    },
     "inspector.state.needs_user" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -2307,6 +3114,65 @@
         }
       }
     },
+    "inspector.state.scheduled" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geplant"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scheduled"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Programado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Planifié"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "実行予約済み"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "예약됨"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запланировано"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已定时"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已排程"
+          }
+        }
+      }
+    },
     "inspector.state.sealed" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -2362,6 +3228,65 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "執行已封存"
+          }
+        }
+      }
+    },
+    "inspector.state.succeeded" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erfolgreich"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Succeeded"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Correcto"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réussi"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "成功"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "성공"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Успешно"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已成功"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已成功"
           }
         }
       }
@@ -2542,6 +3467,65 @@
         }
       }
     },
+    "inspector.state.verified" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geprüft"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verified"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verificado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vérifié"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "検証済み"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "검증됨"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверено"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已验证"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已驗證"
+          }
+        }
+      }
+    },
     "inspector.state.waiting" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -2601,14 +3585,67 @@
         }
       }
     },
-    "New Goal" : {
+    "inspector.state.waiting_permission" : {
+      "extractionState" : "manual",
       "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Freigabe ausstehend"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Awaiting approval"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pendiente de aprobación"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En attente d’approbation"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "承認待ち"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "승인 대기 중"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ожидает подтверждения"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新建目标"
+            "value" : "等待授权"
           }
         },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待授權"
+          }
+        }
+      }
+    },
+    "New Goal" : {
+      "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2645,6 +3682,12 @@
             "value" : "Новая цель"
           }
         },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建目标"
+          }
+        },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2655,28 +3698,16 @@
     },
     "No textual diff is available for this file." : {
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No textual diff is available for this file."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此文件暂无可显示的文本差异。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此文件暫無可顯示的文本差異。"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Für diese Datei ist kein Text-Diff verfügbar."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No textual diff is available for this file."
           }
         },
         "es" : {
@@ -2708,33 +3739,33 @@
             "state" : "translated",
             "value" : "Для этого файла нет текстовых различий."
           }
-        }
-      }
-    },
-    "The Chrome extension could not be installed. Check file access and try again." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The Chrome extension could not be installed. Check file access and try again."
-          }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Chrome 扩展安装失败。请检查文件访问权限后重试。"
+            "value" : "此文件暂无可显示的文本差异。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Chrome 擴展安裝失敗。請檢查文件訪問權限後重試。"
+            "value" : "此文件暫無可顯示的文本差異。"
           }
-        },
+        }
+      }
+    },
+    "The Chrome extension could not be installed. Check file access and try again." : {
+      "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Die Chrome-Erweiterung konnte nicht installiert werden. Prüfe den Dateizugriff und versuche es erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Chrome extension could not be installed. Check file access and try again."
           }
         },
         "es" : {
@@ -2765,6 +3796,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не удалось установить расширение Chrome. Проверьте доступ к файлу и повторите попытку."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chrome 扩展安装失败。请检查文件访问权限后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chrome 擴展安裝失敗。請檢查文件訪問權限後重試。"
           }
         }
       }

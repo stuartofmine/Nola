@@ -243,7 +243,37 @@ final class AppleLanHostBrowser: ObservableObject {
     }
 
     private func publishSortedHosts() {
-        hosts = hostsByServiceName.values.sorted { lhs, rhs in
+        var byCanonicalID: [String: AppleDiscoveredLanHost] = [:]
+        var seenOrigins: [String: String] = [:]
+
+        func qualityScore(_ host: AppleDiscoveredLanHost) -> Int {
+            var score = 0
+            if let hostId = host.hostId, !hostId.isEmpty { score += 4 }
+            let hostPart = host.origin.host ?? ""
+            if !hostPart.contains(":") { score += 2 }
+            if host.displayName != host.hostId { score += 1 }
+            return score
+        }
+
+        for candidate in hostsByServiceName.values {
+            let originKey = candidate.origin.absoluteString.lowercased()
+            let canonicalKey = (candidate.hostId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+                .flatMap { $0.isEmpty ? nil : "id:\($0)" }
+                ?? seenOrigins[originKey]
+                ?? "origin:\(originKey)"
+
+            if let existing = byCanonicalID[canonicalKey] {
+                if qualityScore(candidate) > qualityScore(existing)
+                    || (qualityScore(candidate) == qualityScore(existing) && candidate.lastSeenAt > existing.lastSeenAt) {
+                    byCanonicalID[canonicalKey] = candidate
+                }
+            } else {
+                byCanonicalID[canonicalKey] = candidate
+            }
+            seenOrigins[originKey] = canonicalKey
+        }
+
+        hosts = byCanonicalID.values.sorted { lhs, rhs in
             let nameOrder = lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName)
             if nameOrder != .orderedSame {
                 return nameOrder == .orderedAscending
@@ -373,6 +403,9 @@ final class AppleLanHostBrowser: ObservableObject {
             return true
         }
         if lower == "127.0.0.1" || lower == "::1" || lower == "localhost" || lower.hasPrefix("127.") {
+            return true
+        }
+        if lower.hasPrefix("fe80:") {
             return true
         }
         return false

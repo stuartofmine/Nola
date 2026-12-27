@@ -69,14 +69,14 @@
 </script>
 
 <details class="capability">
-    <summary>{t($locale, 'connections.probeTitle')}</summary>
+    <summary class="disclosure-toggle">{t($locale, 'connections.probeTitle')}</summary>
     <p role="status">{message || t($locale, verified ? 'connections.probeVerified' : 'connections.probeUnknown')}</p>
     <p>{snapshot.document.connection.display_name} · {model.display_name} · {protocolTitle(model.protocol)}</p>
     <p>{t($locale, 'connections.probeCost')}</p>
     <label><input type="checkbox" disabled={!credentialBinding || !snapshot.document.connection.enabled || pending} bind:checked={confirmed} /> {t($locale, 'connections.probeConsent')}</label>
     <button type="button" disabled={!confirmed || pending || !credentialBinding || !snapshot.document.connection.enabled} onclick={() => void probe()}>{t($locale, 'connections.probeSend')}</button>
     <details>
-        <summary>{t($locale, 'connections.overrideTitle')} · {t($locale, assessment?.user_override ? 'connections.enabled' : 'connections.disabled')}</summary>
+        <summary class="disclosure-toggle">{t($locale, 'connections.overrideTitle')} · {t($locale, assessment?.user_override ? 'connections.enabled' : 'connections.disabled')}</summary>
         <p>{t($locale, 'connections.overrideHint')}</p>
         <fieldset disabled={pending}>
             <label><input type="checkbox" bind:checked={override.toolCalls} /> {t($locale, 'remote.execution.tool_calls')}</label>
@@ -99,10 +99,14 @@
     </details>
 </details>
 <style>
-    .capability { font-size: .85rem; margin: 0; padding: 16px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); overflow-wrap: anywhere; }
+    .capability {
+        font-size: var(--text-panel); margin: 0; padding: 6px 14px; border-radius: var(--panel-radius);
+        background: var(--group-bg); overflow-wrap: anywhere;
+    }
     fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
     p { margin: .5rem 0; font-size: .875rem; }
-    summary { cursor: pointer; font-weight: 500; }
+    .capability > details { border-top: 1px solid var(--row-divider); }
+    summary { width: 100%; min-height: 44px; cursor: pointer; font-weight: 550; line-height: 1.4; }
     label { display: flex; gap: .55rem; align-items: baseline; }
     input[type="checkbox"] { width: 1rem; height: 1rem; min-height: 0; accent-color: var(--accent); }
     .output-field { display: grid; margin-block: .5rem; }

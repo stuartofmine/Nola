@@ -1,4 +1,5 @@
 export const memoryKinds = ['fact', 'preference', 'episode', 'decision', 'procedure', 'identity', 'project', 'feedback', 'reference', 'other'];
+export interface CoreProfileItem { id: string; title: string; content: string; kind?: string }
 export interface MemoryRecord {
     id: string; scope: string; kind: string; content: string; summary: string | null;
     tags: string[]; source: string; confidence: number; supersedes: string[];

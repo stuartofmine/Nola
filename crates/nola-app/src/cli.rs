@@ -47,6 +47,7 @@ use crate::config::{
 use crate::tui::i18n::TuiLocale;
 use crate::tui::TuiLaunchOptions;
 
+mod agent_cmd;
 mod domain_cmds;
 mod channel_cmd;
 mod mcp_serve_cmd;
@@ -56,7 +57,9 @@ pub(crate) mod model_siwc;
 mod plugin_cmd;
 mod relay_cmd;
 mod run_turn;
+mod verify_cmd;
 mod worker_cmd;
+pub(crate) use worker_cmd::desktop_worker_slots;
 
 #[allow(unused_imports)]
 pub(crate) use model_import::{extract_import_candidates_with_options, ExtractedImportCandidate};
@@ -113,6 +116,8 @@ fn is_known_subcommand(cmd: &str) -> bool {
         cmd,
         "help" | "version" | "config" | "sessions" | "update" | "web" | "tui"
             | "session" | "server" | "daemon" | "run" | "model" | "worker" | "relay"
+            | "verify" | "nodes" | "agent" | "agents" | "room" | "rooms" | "orch"
+            | "channel" | "channels"
             | "model-import-bridge" | "model-siwc-bridge" | "memory" | "plugin" | "scheduler"
             | "mcp-serve"
     )
@@ -166,7 +171,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
         if rest.iter().any(|a| a == "--help" || a == "-h") {
             print_command_help("worker");
             println!("  nola worker [install] --pair IP:PORT --model-source host|worker|delegated\n  nola worker install <pairing flags> [--tasks all|models|commands] [--slots 1..32]\n  nola worker start|stop|status|uninstall\n  nola worker preview --stdin | install --stdin (pairing JSON on stdin)\n  Windows service install requires --account <domain\\user> and an interactive logon password.");
-            println!("  --model-source host    Use the host model via the active job lease (default).\n  --model-source worker  Use the worker model from --config or ~/.nola/config.jsonc (.json).\n  --model-source delegated  Use the host API key in a trusted single-job Runner. Requires --trust from pairing.\n  Only goal-based agent tasks call a model. Commands always run directly.");
+            println!("  --model-source host    Use the host model via the active job lease (default).\n  --model-source worker  Use the worker model from --config, ~/.nola/config.jsonc (macOS/Linux), or %USERPROFILE%\\.nola\\config.jsonc (Windows).\n  --model-source delegated  {}\n  Only goal-based agent tasks call a model. Commands always run directly.", worker_cmd::delegated_requirement());
             return Ok(0);
         }
         return worker_cmd::handle_worker_cmd(rest);
@@ -286,6 +291,10 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             "model-siwc-bridge" => handle_model_siwc_bridge_cmd(&store, &db_path, rest),
             "memory" => handle_memory_cmd(&store, rest, opts.lang.as_deref()),
             "relay" => relay_cmd::handle_relay_cmd(&store, rest, opts.json_mode),
+            "verify" | "nodes" => verify_cmd::handle_verify_cmd(&store, rest, opts.json_mode),
+            "agent" | "agents" | "room" | "rooms" | "orch" => {
+                agent_cmd::handle_agent_cmd(&store, &suite, &workspace, cmd, rest, opts.json_mode)
+            }
             "mcp-serve" => mcp_serve_cmd::handle_mcp_serve_cmd(&suite, &workspace),
             "plugin" => handle_plugin_cmd(&store, &suite, &db_path, rest),
             "scheduler" => handle_scheduler_cmd(&store, &suite, &opts, rest),
@@ -340,7 +349,9 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
         let in_non_agent_subcmd = matches!(
             opts.positional.first().map(String::as_str),
             Some("config" | "model" | "model-import-bridge" | "model-siwc-bridge" | "memory"
-                | "sessions" | "session" | "plugin" | "update" | "web" | "server" | "daemon" | "relay")
+                | "sessions" | "session" | "plugin" | "update" | "web" | "server" | "daemon"
+                | "relay" | "verify" | "nodes" | "agent" | "agents" | "room" | "rooms" | "orch"
+                | "channel" | "channels")
         );
         let prev_takes_subcmd_value = opts.positional.last().is_some_and(|p| {
             SHARED_VALUE_FLAGS.contains(&p.as_str())
@@ -770,13 +781,29 @@ fn handle_config_cmd(store: &Store, workspace: &Path, args: &[String], lang: Opt
 }
 
 const CLI_USAGE: &str = "Nola v2 — Local-First Personal AI Assistant\n\n\
-         Usage:\n  \
+         Interactive & Execution:\n  \
            nola [--resume] [--session <id>] [-m <model>] [--permission-profile <profile>] [--lang <locale>] [--project <dir>] [--db <path>]\n  \
+           nola tui [--resume] [--session <id>] [-m <model>] [--lang <locale>]\n  \
+           nola run --prompt <text> [--session <id>] [-m <model>] [--json]\n  \
+           nola sessions [list | show <id> | delete <id> | backup <dest>]\n\n\
+         Multi-Agent & Orchestration:\n  \
+           nola agent [status | bots | experts | templates | rooms | room-show <id> | room-create --name <name> | orch | orch-diff <id> | orch-cancel <id>] [--json]\n  \
+           nola room [show <id> | create --name <name>] [--json]\n  \
+           nola orch [runs | diff <work_id> | cancel <run_id>] [--json]\n\n\
+         Cross-Network & Heterogeneous Verify:\n  \
            nola web [--host 127.0.0.1] [--port 5001] [--web-root <dir>] [--json]\n  \
-           nola worker --host <url> --token <nola_wrk_...> [--trust <certificate>] [--os <os>] [--cap <cap>] [--slots <n>] [--model-source host|worker|delegated] [--config <file>] [--work-dir <dir>] [--once]\n  \
+           nola server [--host 127.0.0.1] [--port 5001] [--json]\n  \
+           nola relay [status | enable [--relays <urls>] | disable | pair [--role mobile|worker] [--os auto|windows|macos|linux] | revoke <id>|--rotate-room | connect --stdin]\n  \
+           nola verify [nodes | runs | show <run_id> | cancel <run_id> | pair [--relay|--lan] [--os auto|windows|macos|linux] [--cap default|gui|headless]] [--json]\n  \
+           nola worker [--relay-stdin | --pair <ip:port> | --host <url> --token <nola_wrk_...>] [--cap <cap>] [--slots <n>] [--model-source host|worker|delegated]\n\n\
+         Platform & Extensions:\n  \
+           nola model [list | add | default | test | remove]\n  \
+           nola memory [list | search <query> | save | delete]\n  \
+           nola plugin [list | install | enable | disable | remove]\n  \
            nola channel [list | add <telegram|feishu|weixin> ... | approve <id> <code> | remove <id> | run]\n  \
+           nola scheduler [list | add | run | remove]\n  \
+           nola mcp-serve\n  \
            nola config [init [--force] | check [path] | apply [path] [--dry-run] | example | edit [path]]\n  \
-           nola sessions [list | show <id> | delete <id> | backup <dest>]\n  \
            nola update [check [manifest_url] | download <dest_dir>]\n  \
            nola version [--json]\n  \
            nola help";

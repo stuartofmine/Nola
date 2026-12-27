@@ -84,7 +84,7 @@
     <section class="login-card" aria-labelledby="login-title">
         <div class="topline">
             <div class="brand"><span class="mark" aria-hidden="true">n</span><span class="wordmark">Nola</span></div>
-            <label class="language-selector">{t($locale, 'shell.language')}
+            <label class="language-selector"><span>{t($locale, 'shell.language')}</span>
                 <select value={$localePreference} onchange={event => setLocale(event.currentTarget.value as Locale | 'system')}>
                     <option value="system">{t($locale, 'shell.language.system')}</option>
                     {#each supportedLocales as language}<option value={language} lang={language}>{languageNames[language]}</option>{/each}
@@ -107,7 +107,7 @@
             {#if canReturn}<button type="button" disabled={busy} onclick={() => window.location.replace(next)}>{t($locale, 'shell.cancel')}</button>{/if}
         </form>
         <details>
-            <summary>{t($locale, 'shell.login.need_token')}</summary>
+            <summary class="disclosure-toggle">{t($locale, 'shell.login.need_token')}</summary>
             <p>{t($locale, 'shell.login.token_location')}</p>
             <div class="token-paths">
                 {#if isWindows}
@@ -123,28 +123,70 @@
 </main>
 
 <style>
-    .login-shell { min-height: 100dvh; display: grid; place-items: center; padding: 40px 20px; background: var(--canvas); }
-    .login-card { width: 100%; max-width: 480px; display: grid; gap: 20px; padding: 32px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); }
-    .brand { display: inline-flex; align-items: center; gap: 10px; padding: 0; }
-    .mark { width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--radius-control); background: var(--primary-bg); border: 1px solid var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); font: italic 600 20px/1 Georgia, serif; }
+    .login-shell {
+        min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center;
+        padding: max(24px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px))
+            max(24px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+        background: var(--canvas);
+    }
+    .login-card {
+        width: min(100%, 480px); display: grid; grid-template-columns: minmax(0, 1fr);
+        gap: 20px; padding: clamp(18px, 5vw, 30px);
+        background: var(--surface); border: 1px solid var(--hairline);
+        border-radius: 20px; box-shadow: var(--surface-shadow);
+    }
+    .topline, .brand, .language-selector { display: flex; align-items: center; gap: 8px; }
+    .topline { justify-content: space-between; }
+    .brand { flex: none; }
+    .mark {
+        display: grid; place-items: center; width: 30px; height: 30px;
+        background: var(--content); color: var(--canvas); border-radius: 9px;
+        font: italic 600 20px/1 Georgia, serif;
+    }
     .wordmark { font-size: 20px; font-weight: 650; letter-spacing: -.015em; }
-    .topline { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-    .language-selector { display: flex; align-items: center; gap: 8px; white-space: nowrap; font-size: 12px; color: var(--muted); }
-    .language-selector select { width: auto; min-width: 0; min-height: 44px; }
-    header h1 { margin: 0; }
-    header p { margin: 8px 0 0; }
-    form { display: grid; gap: 8px; }
-    form p { font-size: 12px; margin: 0; }
-    .secret { display: flex; align-items: center; gap: 8px; }
-    .secret input { flex: 1; min-width: 0; }
-    .secret button { min-width: 60px; flex: none; }
-    .connect { margin-top: 8px; min-height: max(44px, var(--control-hit-size)); }
-    details { border-top: 1px solid var(--border); color: var(--muted); }
-    summary { cursor: pointer; padding-block: 12px; min-height: 44px; color: var(--content); }
-    details p { margin: 0 0 8px; }
-    .token-paths { display: grid; gap: 6px; }
-    .token-paths > div { display: grid; gap: 2px; }
-    .path-label { font-size: 11px; font-weight: 600; color: var(--content); }
-    code { user-select: text; overflow-wrap: anywhere; font-size: 12px; }
-    @media (max-width: 480px) { .login-shell { padding: 16px; } .login-card { padding: 24px 20px; } .secret { flex-wrap: wrap; } .secret input { flex: 1 1 100%; } }
+    .language-selector { min-width: 0; font-size: var(--text-detail); color: var(--muted); }
+    .language-selector select {
+        width: auto; min-width: 0; min-height: 44px; color: var(--content); text-overflow: ellipsis;
+        background-color: transparent; border-color: transparent; box-shadow: none;
+        text-align: end; text-align-last: end;
+    }
+    .language-selector select:hover { background-color: var(--row-hover); }
+    .language-selector select:focus-visible { border-color: var(--input-focus-border); }
+    header h1 { margin: 0; font-size: 1.5rem; line-height: 1.3; }
+    header p { margin: 6px 0 0; color: var(--content); line-height: 1.5; }
+    form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    form > label { font-size: var(--text-panel); font-weight: 550; }
+    form p { margin: 0; font-size: var(--text-panel); line-height: 1.5; }
+    form p.muted { color: var(--content); }
+    .secret { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; }
+    .secret input, form button { min-height: 44px; border-radius: var(--field-radius); }
+    .secret input { min-width: 0; }
+    .secret button { min-width: 60px; }
+    .secret button[aria-pressed='true'] { background: var(--row-selected); border-color: var(--input-focus-border); }
+    .connect { margin-top: 8px; font-size: var(--text-panel); }
+    form > button:not(.primary) { background: transparent; box-shadow: none; border-color: transparent; }
+    form > button:not(.primary):hover:not(:disabled) { background: var(--row-hover); }
+    details { border-top: 1px solid var(--row-divider); }
+    summary {
+        width: 100%; min-height: 44px; padding-top: 8px; cursor: pointer;
+        color: var(--content); font-size: var(--text-body); font-weight: 550;
+    }
+    details p { margin: 4px 0 12px; line-height: 1.5; }
+    .token-paths {
+        display: grid; grid-template-columns: minmax(0, 1fr); padding: 0 14px;
+        border-radius: var(--panel-radius); background: var(--group-bg);
+    }
+    .token-paths > div { display: grid; gap: 5px; padding: 12px 0; }
+    .token-paths > div + div { border-top: 1px solid var(--row-divider); }
+    .path-label { font-size: var(--text-panel); font-weight: 600; }
+    code { user-select: text; overflow-wrap: anywhere; font-size: var(--text-panel); line-height: 1.5; }
+    @media (max-width: 480px) {
+        .login-card { gap: 16px; }
+        .language-selector span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+        .secret { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .secret input { grid-column: 1 / -1; }
+    }
+    @media (prefers-contrast: more), (forced-colors: active) {
+        .login-card, .language-selector select, form > button:not(.primary) { border-color: currentColor; }
+    }
 </style>

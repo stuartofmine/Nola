@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Core history metadata shared by both Apple clients; no execution authority.
 import Foundation
+
+// Core reserves these IDs for scheduled occurrences and Web-triggered runs.
+// Opening an existing run must not add it to the editable chat directory.
+nonisolated enum AppleActivityConversation {
+    static func isAutomation(_ id: String) -> Bool {
+        id.hasPrefix("automation:") || id.hasPrefix("auto-")
+    }
+}
+
 nonisolated struct AppleActivityCursor: Codable, Sendable {
     let created_at_ms: Int64
     let run_id: String

@@ -2,6 +2,16 @@
 // Conversation-local composer state; asynchronous imports never target selection.
 import Foundation
 
+nonisolated extension ComposerCommand {
+    static func parseIOSInput(_ text: String) -> (command: Self?, argument: String)? {
+        if let parsed = parse(text) { return parsed }
+        guard text.first?.isWhitespace == true else { return nil }
+        let trimmed = text.drop(while: \.isWhitespace)
+        guard trimmed.first == "/", let parsed = parse(String(trimmed)), parsed.command == .btw else { return nil }
+        return parsed
+    }
+}
+
 struct ConversationComposerDraftStore {
     nonisolated enum Owner: Hashable, Codable, Sendable {
         case conversation(UUID)
@@ -10,7 +20,9 @@ struct ConversationComposerDraftStore {
     nonisolated struct Draft: Sendable {
         private(set) var textRevision = UUID()
         var text = "" { didSet { if text != oldValue { textRevision = UUID() } } }
-        var mentions: [AppleDraftMention] = []
+        var mentions: [AppleDraftMention] = [] {
+            didSet { if mentions != oldValue { textRevision = UUID() } }
+        }
         var attachments: [ChatAttachmentDraft] = []
         var notice: String?
         var importID: UUID?
@@ -35,6 +47,9 @@ struct ConversationComposerDraftStore {
     }
     private(set) var selected: Owner = .unsent(UUID())
     private var drafts: [Owner: Draft] = [:]
+    // The temporary command lives only in the editor. Imports and model
+    // changes still persist against the user's original text and mentions.
+    private var beforeSideQuestion: [Owner: (text: String, mentions: [AppleDraftMention], revision: UUID?)] = [:]
     private let repository: (any ConversationDraftRepository)?
     var repositoryIdentity: UUID? { repository?.identity }
     private var ownerErrors: [Owner: String] = [:]
@@ -59,15 +74,50 @@ struct ConversationComposerDraftStore {
         } catch { persistenceError = error.localizedDescription }
     }
 
+    private func persistedDraft(_ owner: Owner) -> Draft? {
+        guard var draft = drafts[owner] else { return nil }
+        if let saved = beforeSideQuestion[owner] {
+            draft.text = saved.text
+            draft.mentions = saved.mentions
+        }
+        return draft
+    }
+
     private mutating func persist(_ owner: Owner) {
-        guard let draft = drafts[owner] else { return }
+        guard let draft = persistedDraft(owner) else { return }
         do { try repository?.save(draft, owner: owner) }
         catch { ownerErrors[owner] = error.localizedDescription }
     }
 
     var current: Draft {
         get { drafts[selected] ?? Draft() }
-        set { drafts[selected] = newValue; persist(selected) }
+        set {
+            let previous = drafts[selected]
+            drafts[selected] = newValue
+            let text = newValue.text
+            if Self.isTemporaryQuestion(text) {
+                if beforeSideQuestion[selected] == nil {
+                    beforeSideQuestion[selected] = (previous?.text ?? "", previous?.mentions ?? [], previous?.textRevision)
+                }
+                if newValue.attachments == (previous?.attachments ?? []),
+                   newValue.configuration == previous?.configuration { return }
+            } else {
+                beforeSideQuestion[selected] = nil
+            }
+            persist(selected)
+        }
+    }
+    /// Keep partial command names in memory too, so typing the final
+    /// character does not replace the main draft with a "/bt" prefix.
+    static func isTemporaryQuestion(_ text: String) -> Bool {
+        let value = text.drop(while: \.isWhitespace)
+        guard value.first == "/" else { return false }
+        let command = "/" + ComposerCommand.btw.rawValue
+        let name = value.prefix { !$0.isWhitespace }
+        if name.utf8.count < command.utf8.count {
+            return name.endIndex == value.endIndex && command.hasPrefix(name.lowercased())
+        }
+        return name.utf8.count == command.utf8.count && name.lowercased() == command
     }
     nonisolated struct TextSubmissionTicket: Equatable, Sendable {
         let owner: Owner
@@ -76,13 +126,19 @@ struct ConversationComposerDraftStore {
     func textSubmissionTicket() -> TextSubmissionTicket {
         .init(owner: selected, revision: current.textRevision)
     }
-    /// An acknowledgement owns the original text revision, even if the user
-    /// changed conversations or later typed the identical text again.
+    /// An acknowledgement owns only the submitted text and mention bindings.
+    /// Selecting an expert can change the binding without changing the text.
     @discardableResult
     mutating func acknowledgeSubmittedText(_ ticket: TextSubmissionTicket) -> Bool {
+        if let saved = beforeSideQuestion[ticket.owner], saved.revision == ticket.revision {
+            beforeSideQuestion[ticket.owner] = ("", [], nil)
+            persist(ticket.owner)
+            return true
+        }
         guard var draft = drafts[ticket.owner], draft.textRevision == ticket.revision else { return false }
-        draft.text = ""
-        draft.mentions = []
+        let saved = beforeSideQuestion.removeValue(forKey: ticket.owner)
+        draft.text = saved?.text ?? ""
+        draft.mentions = saved?.mentions ?? []
         drafts[ticket.owner] = draft
         persist(ticket.owner)
         return true
@@ -108,10 +164,12 @@ struct ConversationComposerDraftStore {
     mutating func bindPending(to conversationID: UUID) throws {
         guard case .unsent = selected else { return }
         let draft = current
-        try repository?.movePendingDraft(draft, from: selected, to: conversationID)
+        try repository?.movePendingDraft(persistedDraft(selected) ?? draft, from: selected, to: conversationID)
+        let saved = beforeSideQuestion.removeValue(forKey: selected)
         drafts[selected] = nil
         selected = .conversation(conversationID)
         drafts[selected] = draft
+        beforeSideQuestion[selected] = saved
     }
 
     mutating func beginImport() -> Import? {
@@ -153,6 +211,7 @@ struct ConversationComposerDraftStore {
         let sourceOwner = selected
         let ticket = try repository?.stageSubmission(owner: sourceOwner, conversationID: conversationID,
             userMessageID: identity.visibleUserMessageID, configurationRevision: configurationRevision, draft: current)
+        beforeSideQuestion[sourceOwner] = nil
         drafts[sourceOwner] = nil
         ownerErrors[sourceOwner] = nil
         writeErrors[sourceOwner] = nil
@@ -171,9 +230,19 @@ struct ConversationComposerDraftStore {
         let owner = Owner.conversation(conversationID)
         let current = drafts[owner]
         if let current, !current.text.isEmpty || !current.attachments.isEmpty { return false }
-        let stored = try repository?.load(owner)
+        let stored: Draft?
+        do {
+            stored = try repository?.load(owner)
+        } catch {
+            // Retain the captured text in memory while storage is unavailable.
+            // A failed read cannot authorize overwriting a newer disk revision.
+            drafts[owner] = submission.originalDraft
+            ownerErrors[owner] = error.localizedDescription
+            throw error
+        }
         let matchesUncommittedOriginal = stored.map {
             $0.text == submission.originalDraft.text
+                && $0.mentions == submission.originalDraft.mentions
                 && $0.attachments == submission.originalDraft.attachments
         } ?? false
         if let stored, !stored.text.isEmpty || !stored.attachments.isEmpty, !matchesUncommittedOriginal {
@@ -182,10 +251,16 @@ struct ConversationComposerDraftStore {
         var draft = submission.originalDraft
         draft.configuration = current?.configuration ?? stored?.configuration ?? draft.configuration
         draft.restored = true
-        if !matchesUncommittedOriginal {
-            try repository?.save(draft, owner: owner)
-        }
         drafts[owner] = draft
+        if !matchesUncommittedOriginal {
+            do { try repository?.save(draft, owner: owner) }
+            catch {
+                // Preserve the user's input for recovery. Do not retire the
+                // original submission on a storage error or a CAS conflict.
+                writeErrors[owner] = error.localizedDescription
+                throw error
+            }
+        }
         if let ticket = submission.ticket { try submission.repository?.retireRejectedSubmission(ticket) }
         return true
     }
@@ -195,6 +270,7 @@ struct ConversationComposerDraftStore {
         if case .unsent = selected {
             do { try repository?.retire(selected) } catch { persistenceError = error.localizedDescription; return false }
         }
+        beforeSideQuestion[selected] = nil
         drafts[selected] = nil
         ownerErrors[selected] = nil
         writeErrors[selected] = nil
@@ -205,6 +281,7 @@ struct ConversationComposerDraftStore {
     }
 
     mutating func remove(_ conversationID: UUID) {
+        beforeSideQuestion[.conversation(conversationID)] = nil
         drafts[.conversation(conversationID)] = nil
         do { try repository?.remove(.conversation(conversationID)) }
         catch { ownerErrors[.conversation(conversationID)] = error.localizedDescription }

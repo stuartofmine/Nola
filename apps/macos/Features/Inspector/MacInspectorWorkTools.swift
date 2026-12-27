@@ -334,7 +334,7 @@ struct MacInspectorReviewView: View {
     @ViewBuilder
     private func reviewActions(_ repository: URL) -> some View {
         Button(String(localized: "Open Full Review")) { openReview(repository) }
-        if let openWorktrees, model.workspaceURL != nil {
+        if let openWorktrees, model.workspaceURL != nil, snapshot?.hasCommits == true {
             Button { openWorktrees(repository) } label: {
                 Label(String(localized: "Worktree Fanout"), systemImage: "arrow.triangle.branch")
             }
@@ -396,6 +396,11 @@ struct MacInspectorReviewView: View {
                     }
                     .buttonStyle(MacActionButtonStyle())
                     .controlSize(.small)
+                    if !snapshot.hasCommits, openWorktrees != nil, model.workspaceURL != nil {
+                        Label(String(localized: "worktree.initialCommit"), systemImage: "arrow.triangle.branch")
+                            .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 if loading && snapshot == nil && !isNotRepository { ProgressView() }
                 if isNotRepository {

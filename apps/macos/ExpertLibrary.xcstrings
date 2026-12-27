@@ -4,58 +4,58 @@
     "Bubble & avatar accent" : {
       "extractionState" : "manual",
       "localizations" : {
-        "zh-Hans" : {
+        "de" : {
           "stringUnit" : {
-            "value" : "气泡和头像配色",
-            "state" : "translated"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "value" : "對話框與頭像配色",
-            "state" : "translated"
+            "state" : "translated",
+            "value" : "Farbe für Sprechblase und Avatar"
           }
         },
         "en" : {
           "stringUnit" : {
-            "value" : "Bubble and avatar color",
-            "state" : "translated"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "value" : "吹き出しとアバターの色",
-            "state" : "translated"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "value" : "말풍선 및 아바타 색상",
-            "state" : "translated"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "value" : "Farbe für Sprechblase und Avatar",
-            "state" : "translated"
+            "state" : "translated",
+            "value" : "Bubble and avatar color"
           }
         },
         "es" : {
           "stringUnit" : {
-            "value" : "Color del mensaje y del avatar",
-            "state" : "translated"
+            "state" : "translated",
+            "value" : "Color del mensaje y del avatar"
           }
         },
         "fr" : {
           "stringUnit" : {
-            "value" : "Couleur de la bulle et de l’avatar",
-            "state" : "translated"
+            "state" : "translated",
+            "value" : "Couleur de la bulle et de l’avatar"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "吹き出しとアバターの色"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "말풍선 및 아바타 색상"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "value" : "Цвет сообщения и аватара",
-            "state" : "translated"
+            "state" : "translated",
+            "value" : "Цвет сообщения и аватара"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "气泡和头像配色"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "對話框與頭像配色"
           }
         }
       }
@@ -179,58 +179,58 @@
     "Define this expert's persona, workflow, and boundaries..." : {
       "extractionState" : "manual",
       "localizations" : {
-        "zh-Hans" : {
+        "de" : {
           "stringUnit" : {
-            "value" : "描述这位专家的角色、工作方式和职责边界…",
-            "state" : "translated"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "value" : "描述這位專家的角色、工作方式與職責範圍…",
-            "state" : "translated"
+            "state" : "translated",
+            "value" : "Beschreibe Rolle, Arbeitsweise und Grenzen des Experten…"
           }
         },
         "en" : {
           "stringUnit" : {
-            "value" : "Describe this expert’s role, workflow, and limits…",
-            "state" : "translated"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "value" : "エキスパートの役割、作業の流れ、対応範囲を入力…",
-            "state" : "translated"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "value" : "전문가의 역할, 작업 방식, 업무 범위를 설명하세요…",
-            "state" : "translated"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "value" : "Beschreibe Rolle, Arbeitsweise und Grenzen des Experten…",
-            "state" : "translated"
+            "state" : "translated",
+            "value" : "Describe this expert’s role, workflow, and limits…"
           }
         },
         "es" : {
           "stringUnit" : {
-            "value" : "Describe la función, la forma de trabajar y los límites del experto…",
-            "state" : "translated"
+            "state" : "translated",
+            "value" : "Describe la función, la forma de trabajar y los límites del experto…"
           }
         },
         "fr" : {
           "stringUnit" : {
-            "value" : "Décrivez le rôle, la méthode de travail et les limites de cet expert…",
-            "state" : "translated"
+            "state" : "translated",
+            "value" : "Décrivez le rôle, la méthode de travail et les limites de cet expert…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エキスパートの役割、作業の流れ、対応範囲を入力…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "전문가의 역할, 작업 방식, 업무 범위를 설명하세요…"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "value" : "Опишите роль, порядок работы и ограничения эксперта…",
-            "state" : "translated"
+            "state" : "translated",
+            "value" : "Опишите роль, порядок работы и ограничения эксперта…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "描述这位专家的角色、工作方式和职责边界…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "描述這位專家的角色、工作方式與職責範圍…"
           }
         }
       }
@@ -944,7 +944,6 @@
       }
     },
     "Unsaved changes" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {

@@ -202,6 +202,8 @@ Web `TimelineMessage.canonicalSnapshot` 将 canonical Message 与返回它的真
 ## 宿主机可共享根目录与会话工作区切换
 
 - `GET /api/agent/settings`（及 `/api/mobile/agent/settings`）除原有 `allowed_dirs` / `model_profiles` / `default_chat_model_resolution` 外，增量返回 `shared_root_dirs`、`default_workspace_dir`、`workspace_root`、`is_scratch_workspace` 与 `recent_workspaces`。未配置 `default_workspace_dir` 时默认使用宿主机沙盒目录（`Workspaces/Default`）。
+- `GET /api/agent/settings?view=models` 与对应的移动端路径用于验证连接和选择模型。它们实时返回主机身份、权限档位、工作区、消息通道概况、模型列表及默认模型解析结果，沿用完整设置的鉴权和主机身份校验。查询钩子、外部执行后端的安装状态或可用模型时使用完整设置请求。
+- `GET /api/agent/settings?view=capabilities` 及对应的移动端路径用于能力库，返回与完整设置一致的 `skills`、`mcp_servers`、`skill_settings_backup_key`，以及 `execution_backends` 中各项的 `id`、`display_name` 和 `capabilities`。权限说明来自 Core 的后端定义，读取时无需启动外部 CLI。`POST` 可带同样的查询参数精简写入回执，鉴权、主机身份检查、版本冲突检测及写入行为保持不变。旧主机可能返回完整设置，客户端按需读取。
 - `POST /api/agent/settings` 校验 `shared_root_dirs` 与 `default_workspace_dir`：拒绝不存在路径、非目录路径及敏感目录（`.ssh`、`.nola`、`.aws`、`.gnupg`、`.env`、`Application Support/Nola/State` 等），并保持 `shared_root_dirs` 与 `allowed_dirs` 同步。
 - `GET /api/workspace/directories?path=<optional>`（及 `/api/mobile/workspace/directories`）：只读浏览宿主机允许共享的目录。`path` 省略时返回 `shared_root_dirs` 根列表与 `recent_workspaces`；传入 `path` 时经规范化校验必须位于 `shared_root_dirs` 内且非敏感目录，返回直接子目录列表（排除隐藏目录与敏感目录）与白名单内父目录。
 - `PATCH /api/chat/conversations/{id}/workspace`（及 `/api/mobile/chat/conversations/{id}/workspace`）：按会话更新 `sessions.workspace_root`。传入 `"default"` 或空串重置为 `default_workspace_dir`；传入具体路径必须通过 `validate_host_workspace_directory` 白名单与敏感路径校验，仅影响目标会话，不修改其他会话。

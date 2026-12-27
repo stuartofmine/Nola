@@ -24,11 +24,22 @@ internal class CanonicalDataSourceOverrides(
 
     fun resolve(conversationId: String, nowMs: Long, disclosesToCloud: Boolean = false): List<CanonicalDataSourceSelection> {
         require(conversationId.isNotBlank())
+        return selections(conversationId, nowMs, disclosesToCloud)
+    }
+
+    fun resolveDefaults(nowMs: Long, disclosesToCloud: Boolean): List<CanonicalDataSourceSelection> =
+        selections(null, nowMs, disclosesToCloud)
+
+    private fun selections(
+        conversationId: String?,
+        nowMs: Long,
+        disclosesToCloud: Boolean,
+    ): List<CanonicalDataSourceSelection> {
         val result = execute(buildJsonObject {
             put("type", "data_source")
             put("command", buildJsonObject {
                 put("type", "resolve_for_conversation")
-                put("conversation_id", conversationId)
+                if (conversationId != null) put("conversation_id", conversationId)
                 put("now_ms", nowMs)
                 put("discloses_to_cloud", disclosesToCloud)
             })

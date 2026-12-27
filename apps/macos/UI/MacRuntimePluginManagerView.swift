@@ -266,17 +266,17 @@ struct MacAddPluginSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(Self.localized(
+                let sourceLabel = Self.localized(
                     zhHans: "插件名称、仓库地址或本地路径", zhHant: "外掛名稱、儲存庫位址或本機路徑",
                     en: "Plugin name, repository URL, or local path",
                     ja: "プラグイン名、リポジトリ URL、またはローカルパス", ko: "플러그인 이름, 저장소 URL 또는 로컬 경로",
                     de: "Plugin-Name, Repository-URL oder lokaler Pfad", es: "Nombre del plugin, URL o ruta local",
                     fr: "Nom du plugin, URL du dépôt ou chemin local", ru: "Имя плагина, URL или локальный путь"
-                ))
-                .font(.headline)
+                )
+                Text(sourceLabel).font(.headline)
                 HStack(spacing: 8) {
                     TextField(
-                        "",
+                        sourceLabel,
                         text: $source,
                         prompt: Text(verbatim: "dsh-ppt · @scope/package · https://github.com/org/repo")
                     )
@@ -445,7 +445,9 @@ struct MacPluginConfigurationSheet: View {
                 Text(verbatim: title)
                 if field.type == "secret" {
                     SecureField(stored ? String(localized: "plugin_bundle_stored") : "", text: binding)
-                } else { TextField("", text: binding) }
+                } else {
+                    TextField(String(), text: binding).accessibilityLabel(title)
+                }
             }.textFieldStyle(.roundedBorder)
         }
     }

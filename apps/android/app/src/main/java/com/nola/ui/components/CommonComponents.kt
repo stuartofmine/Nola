@@ -200,7 +200,7 @@ fun StreamingDotsIndicator(modifier: Modifier = Modifier) {
 private fun WaitingForReply(modifier: Modifier) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(stringResource(R.string.chat_thinking), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        StreamingDotsIndicator()
+        StreamingDotsIndicator(Modifier.testTag("chat.assistant.streamingDots"))
     }
 }
 
@@ -312,6 +312,8 @@ internal fun ThinkingBody(thinking: String, modifier: Modifier = Modifier, finis
 fun HostToolCard(
     toolName: String,
     status: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
     modifier: Modifier = Modifier,
     argsPreview: String = "",
     resultSummary: String? = null,
@@ -327,8 +329,8 @@ fun HostToolCard(
     screenshotWarning: String? = null,
     sensitive: Boolean = false,
     error: Boolean = false,
+    showHeader: Boolean = true,
 ) {
-    var expanded by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     fun openUriOrToast(uri: String) {
@@ -343,8 +345,12 @@ fun HostToolCard(
         argsPreview, resultSummary, detailPreview, fullOutputRef, nextAction,
         screenshotUrl, finalUrl, pageTitle, downloadUrl, downloadFilename, screenshotWarning,
     )
-    val redactedSummary = redactHostToolText(resultSummary)
-    val redactedDetail = redactHostToolText(detailPreview).trim().take(8_000)
+    val locale = LocalConfiguration.current.locales[0]
+    val label = remember(toolName, resultSummary, locale) {
+        resultSummary?.let { BuiltinToolNames.summary(toolName, it, locale) }
+    }
+    val redactedSummary = remember(label) { redactHostToolText(label) }
+    val redactedDetail = remember(detailPreview) { redactHostToolText(detailPreview).trim() }
     val visibleFullOutputRef = redactHostToolText(fullOutputRef).trim()
     val recoveryGuidance = when (recovery) {
         "retry_idempotent" -> stringResource(R.string.chat_host_tool_recovery_retry)
@@ -353,11 +359,11 @@ fun HostToolCard(
         "correct_or_alternate" -> stringResource(R.string.chat_host_tool_recovery_correct)
         else -> redactHostToolText(nextAction).trim()
     }
-    val redactedArgs = redactHostToolText(argsPreview).trim()
+    val redactedArgs = remember(argsPreview) { redactHostToolText(argsPreview).trim() }
     val fileSummary = hostToolFileSummary(redactedArgs)
     val isFilePayloadTool = hostToolCarriesFilePayload(toolName, redactedArgs)
-    val visibleSummary = if (isFilePayloadTool) fileSummary else redactedSummary.take(1200)
-    val visibleArgs = if (isFilePayloadTool) "" else redactedArgs.take(1200)
+    val visibleSummary = if (isFilePayloadTool && label == resultSummary) fileSummary else redactedSummary.take(1200)
+    val visibleArgs = if (isFilePayloadTool) "" else redactedArgs
     val redactedScreenshotWarning = redactHostToolText(screenshotWarning).takeIf { it.isNotBlank() }
     val visualKind = resolveHostToolVisualKind(status, error)
     val tint = hostToolTint(status, error)
@@ -369,11 +375,12 @@ fun HostToolCard(
     }
     val iconGap = 8.dp
     Column(modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded }.heightIn(min = 48.dp).padding(vertical = 8.dp),
+        if (showHeader) Row(
+            modifier = Modifier.fillMaxWidth().testTag("chat.tool.call")
+                .clickable(role = Role.Button, onClick = onToggle).heightIn(min = 48.dp).padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            HostToolStatusGlyph(icon, tint, running = visualKind == HostToolVisualKind.Running)
+            Icon(icon, null, Modifier.size(hostToolGlyphSize), tint = tint)
             Spacer(Modifier.width(iconGap))
             Column(Modifier.weight(1f)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -392,9 +399,9 @@ fun HostToolCard(
             NolaDisclosureChevron(expanded, Modifier.size(18.dp), stringResource(if (expanded) R.string.common_collapse else R.string.common_expand), reasoning = true)
         }
         AnimatedVisibility(visible = expanded, enter = nolaDisclosureEnter(true), exit = nolaDisclosureExit(true)) {
-            Column(Modifier.padding(start = hostToolGlyphSize + iconGap)) {
+            Column(Modifier.padding(start = if (showHeader) hostToolGlyphSize + iconGap else 0.dp)) {
                 if (!containsSensitiveData) {
-                    ToolPayloadPanel(redactedDetail.ifBlank { visibleSummary }, visibleArgs, visualKind == HostToolVisualKind.Failed)
+                    ToolPayloadPanel(redactedDetail.ifBlank { if (isFilePayloadTool && label == resultSummary) fileSummary else redactedSummary }, visibleArgs, visualKind == HostToolVisualKind.Failed)
                     if (fileSummary.isNotBlank() && (fileSummary != visibleSummary || redactedDetail.isNotBlank())) {
                         HostToolDetailBlock(stringResource(R.string.chat_host_tool_files), fileSummary)
                     }
@@ -499,24 +506,7 @@ internal fun hostToolIcon(toolName: String): ImageVector {
     }
 }
 
-private val hostToolGlyphSize = 28.dp
-
-@Composable
-private fun HostToolStatusGlyph(icon: ImageVector, tint: Color, running: Boolean) {
-    val pulse = if (running) {
-        rememberInfiniteTransition(label = "tool-status")
-            .animateFloat(0.88f, 1.12f, infiniteRepeatable(tween(1_300), RepeatMode.Reverse), label = "tool-status-pulse").value
-    } else 1f
-    Box(Modifier.size(hostToolGlyphSize), contentAlignment = Alignment.Center) {
-        Box(
-            Modifier.size(26.dp).graphicsLayer {
-                scaleX = pulse; scaleY = pulse; alpha = if (running) 0.15f else 0.12f
-            }.clip(CircleShape).background(tint),
-        )
-        if (running) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = tint, trackColor = tint.copy(alpha = 0.24f))
-        else Icon(icon, null, Modifier.size(16.dp), tint = tint)
-    }
-}
+private val hostToolGlyphSize = 16.dp
 
 @Composable
 private fun HostToolDetailBlock(title: String, text: String) {

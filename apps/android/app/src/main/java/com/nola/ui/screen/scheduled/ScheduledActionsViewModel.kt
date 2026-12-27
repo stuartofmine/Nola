@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nola.data.local.db.entity.ExecutionResultEntity
 import com.nola.data.local.db.entity.ScheduledActionEntity
+import com.nola.data.repository.AndroidDataSourceRepository
 import com.nola.data.repository.ScheduledActionRepository
 import com.nola.work.ScheduledActionScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -35,7 +36,10 @@ data class ScheduledActionsUiState(
 class ScheduledActionsViewModel @Inject constructor(
     private val repo: ScheduledActionRepository,
     private val scheduler: ScheduledActionScheduler,
+    private val dataSources: AndroidDataSourceRepository,
 ) : ViewModel() {
+    internal suspend fun sourceChoices() = dataSources.automationChoices()
+
     private suspend fun cancel(id: String) = withContext(Dispatchers.IO) { scheduler.cancel(id) }
 
     private val _uiState = MutableStateFlow(ScheduledActionsUiState())

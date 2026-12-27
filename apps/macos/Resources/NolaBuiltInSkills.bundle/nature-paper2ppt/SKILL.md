@@ -117,7 +117,7 @@ When a real PPTX has been generated, run `scripts/audit_pptx_quality.py` unless 
 ## Nola built-in execution path
 
 1. Read the source paper and build an evidence-backed slide outline before creating files.
-2. Write a JSON specification with a deck `title` and a `slides` array. Each slide contains a concise `title`, up to five `bullets`, and speaker `notes` with source/evidence details.
+2. Write a JSON specification with a deck `title` and a `slides` array. Give each slide a finding as its `title`, a visible `source` (figure, table or page), and speaker `notes` covering the method and limits. Use `layout: "compare"` with two `labels` and two `bullets` for a matched comparison, or `layout: "metric"` with `metric`, `metric_label` and short points for a single result. Keep uncertainty and the population visible. Use `bars` only for directly reported comparable nonnegative values. Use `layout: "figure"` and `figures: [{"path":"figures/panel.png","alt":"…","caption":"…"}]` for approved static PNGs within the spec directory. Prefer one complete figure per slide, preserving labels, units, legend and scale bars. Never infer data from a graphic or replace a required paper figure with invented shapes. Use up to five bullets on a text slide.
 3. Run `scripts/create_paper_presentation.py --spec <spec.json> --output <deck.pptx>`. This is the supported creation entry point and produces an editable native PPTX.
 4. Inspect `scripts/audit_pptx_quality.py --help`, then run the audit against the generated deck. Resolve structural, density, bounds, cropping, and templated-language findings.
 5. Render every slide and perform a visual review. A successful package audit alone is not delivery evidence.

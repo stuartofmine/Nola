@@ -2,6 +2,26 @@ import type { Locale } from '../i18n';
 
 const languages: Locale[] = ['zh-Hans', 'en', 'de', 'es', 'fr', 'ja', 'ru', 'zh-Hant', 'ko'];
 const entries: Record<string, readonly [string, string, string, string, string, string, string, string, string]> = {
+    anyPlatform: ['不限系统', 'Any system', 'Alle Systeme', 'Cualquier sistema', 'Tous systèmes', 'すべての OS', 'Любая ОС', '不限系統', '모든 운영 체제'],
+    openRun: ['查看任务', 'View task', 'Aufgabe öffnen', 'Ver tarea', 'Voir la tâche', 'タスクを表示', 'К задаче', '查看任務', '작업 보기'],
+    lanModelOnly: [
+        '{model}（仅限局域网）', '{model} (LAN only)', '{model} (nur im LAN)', '{model} (solo red local)',
+        '{model} (réseau local uniquement)', '{model}（LAN のみ）', '{model} (только в локальной сети)',
+        '{model}（僅限區域網路）', '{model} (로컬 네트워크만)',
+    ],
+    relayModelChoice: [
+        '中继不支持设备直连供应商。请选择「由主机调用」或「协作设备的模型」，也可以切回局域网配对。',
+        'Direct provider access needs a LAN connection. Switch back to LAN or use the host or device model over relay.',
+        'Der direkte Anbieterzugriff erfordert ein lokales Netzwerk. Wechsle zurück zum LAN oder nutze das Modell des Hosts oder Geräts per Relay.',
+        'El acceso directo al proveedor requiere una red local. Vuelve a la red local o usa el modelo del host o del dispositivo por retransmisión.',
+        'L’accès direct au fournisseur nécessite un réseau local. Revenez au réseau local ou utilisez le modèle de l’hôte ou de l’appareil via le relais.',
+        'プロバイダーへの直接接続には LAN が必要です。LAN に戻すか、中継でホストまたは端末のモデルを選んでください。',
+        'Для прямого доступа к провайдеру нужна локальная сеть. Вернитесь к ней или выберите модель хоста либо устройства для подключения через ретранслятор.',
+        '中繼不支援裝置直連供應商。請選擇「由主機呼叫」或「協作裝置的模型」，也可以切回區域網路配對。',
+        '제공업체에 직접 연결하려면 로컬 네트워크가 필요합니다. 로컬 네트워크로 돌아가거나 릴레이에서 호스트 또는 기기 모델을 선택하세요.',
+    ],
+    missingRun: ['这次任务已不在当前会话中。', 'This task is no longer in this conversation.', 'Diese Aufgabe ist in diesem Chat nicht mehr verfügbar.', 'Esta tarea ya no está en esta conversación.', 'Cette tâche ne figure plus dans cette conversation.', 'この会話に該当するタスクはもうありません。', 'Этой задачи больше нет в текущем чате.', '這次任務已不在目前的對話中。', '이 대화에 더 이상 해당 작업이 없습니다.'],
+    waitingForCoordinator: ['等待主 Agent 回复', 'Awaiting the main agent’s reply', 'Wartet auf Antwort des Hauptagenten', 'Esperando al agente principal', 'En attente de l’agent principal', 'メインエージェントの回答待ち', 'Ожидание ответа основного агента', '等待主 Agent 回覆', '메인 에이전트의 응답 대기 중'],
     toDispatch: ['前往派发任务', 'Go to tasks', 'Zu den Aufgaben', 'Ir a las tareas', 'Accéder aux tâches', 'タスクの送信へ', 'Перейти к задачам', '前往派發任務', '작업 보내기로 이동'],
     subtitle: ['节点接收 Git 快照和历史记录。全部检查通过后可批准当前快照。', 'Workers receive the Git snapshot and history. Approve the snapshot after all checks pass.', 'Nodes erhalten Git-Snapshot und Verlauf. Freigabe nach bestandenen Prüfungen.', 'Los nodos reciben la instantánea y el historial de Git. Aprueba cuando pasen todas las pruebas.', 'Les nœuds reçoivent le snapshot Git et son historique. Validez après réussite des contrôles.', 'ノードに Git スナップショットと履歴を送信します。全検証の成功後に承認できます。', 'Узлы получают снимок Git и историю. Одобрение доступно после всех проверок.', '節點接收 Git 快照和歷程記錄。所有檢查通過後可核准目前快照。', '노드에 Git 스냅샷과 기록을 전송합니다. 모든 검증을 통과하면 승인할 수 있습니다.'],
     onlineNodes: ['在线验证节点', 'Online Workers', 'Aktive Nodes', 'Nodos en línea', 'Nœuds en ligne', 'オンラインノード', 'Активные узлы', '線上驗證節點', '온라인 워커'],

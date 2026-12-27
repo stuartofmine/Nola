@@ -43,15 +43,15 @@
 <nav class="primary-quick-nav" class:compact aria-label={t($locale, 'shell.quickNav.label')}>
     <a
         href="/bots"
-        title={t($locale, 'botEditor.title')}
-        aria-label={t($locale, 'botEditor.title')}
+        title={t($locale, 'shell.nav.bots')}
+        aria-label={t($locale, 'shell.nav.bots')}
         aria-current={isBotsActive ? 'page' : undefined}
         data-testid="quick-nav-bots"
         onpointerenter={() => warmRoute('/bots')}
         onclick={event => handleLinkClick(event, '/bots')}
     >
         <PrototypeIcon name="person" size={16} />
-        {#if !compact}<span>{t($locale, 'botEditor.title')}</span>{/if}
+        {#if !compact}<span>{t($locale, 'shell.nav.bots')}</span>{/if}
     </a>
     <a
         href="/models"
@@ -115,14 +115,14 @@
         display: flex;
         align-items: center;
         gap: 9px;
-        min-height: 34px;
+        min-height: 36px;
         padding: 0 11px;
         border-radius: 10px;
         border: 1px solid transparent;
         color: var(--content);
         text-decoration: none;
-        font-size: 13.5px;
-        font-weight: 450;
+        font-size: 14px;
+        font-weight: 500;
         transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
     }
     a :global(svg) {
@@ -139,6 +139,10 @@
         height: 34px;
         padding: 0;
         border-radius: 10px;
+    }
+    @media (pointer: coarse) {
+        .primary-quick-nav a { min-height: 44px; }
+        .primary-quick-nav.compact a { min-width: 44px; }
     }
     a span {
         min-width: 0;

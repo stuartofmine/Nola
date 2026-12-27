@@ -43,7 +43,14 @@ struct MacActivityCenterView: View {
                     try await Task.detached { try client.listActivity(query) }.value
                 }, detail: { entry in
                     try await Task.detached { try client.activityDetail(entry) }.value
-                }, openSource: { source in openWindow(value: source) }, executeAction: { action, entry in
+                }, openAutomations: {
+                    if automationOnly, let navigationAction { navigationAction() }
+                    else { openWindow(id: "automation-center") }
+                }, openSource: { source in
+                    MacMainChatNavigationHandoff.openConversationInMainWorkspace(
+                        conversationID: source, openWindow: openWindow
+                    )
+                }, executeAction: { action, entry in
                     let payload: [String: Any]?
                     switch action.id {
                     case "merge_branch":

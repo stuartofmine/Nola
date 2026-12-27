@@ -19,10 +19,12 @@ use reqwest::blocking::Client;
 use serde_json::{json, Value};
 
 mod identity;
+mod questions;
 mod relay_worker;
 mod runner;
 mod screenshot;
 mod service;
+pub(crate) use service::desktop_worker_slots;
 mod code;
 #[cfg(windows)]
 mod windows_sandbox;
@@ -59,6 +61,21 @@ fn default_os_name() -> &'static str {
         "macos"
     } else {
         "linux"
+    }
+}
+
+pub(super) fn delegated_requirement() -> &'static str {
+    use crate::tui::i18n::TuiLocale;
+    match TuiLocale::detect() {
+        TuiLocale::En => "A trusted single-job runner uses the host API key. Direct TLS only. Use --trust from pairing. For relay, choose --model-source host or worker.",
+        TuiLocale::ZhHans => "受信任的单任务执行进程使用主机的 API 密钥。仅支持 TLS 直连，需使用配对时生成的 --trust。中继连接请选择 --model-source host 或 worker。",
+        TuiLocale::ZhHant => "受信任的單一任務執行程序使用主機的 API 金鑰。僅支援 TLS 直連，請使用配對時產生的 --trust。中繼連線請選擇 --model-source host 或 worker。",
+        TuiLocale::Ja => "信頼された単一タスク用プロセスがホストの API キーを使用します。TLS 直接接続専用です。ペアリング時の --trust を使用してください。中継では --model-source host または worker を選択してください。",
+        TuiLocale::Ko => "신뢰할 수 있는 단일 작업 프로세스에서 호스트 API 키를 사용합니다. TLS 직접 연결만 지원합니다. 페어링 시 생성된 --trust를 사용하세요. 릴레이는 --model-source host 또는 worker를 선택하세요.",
+        TuiLocale::De => "Ein vertrauenswürdiger Prozess verwendet den API-Schlüssel des Hosts für eine Aufgabe. Nur direkte TLS-Verbindungen mit --trust aus der Kopplung. Für Relay --model-source host oder worker wählen.",
+        TuiLocale::Es => "Un proceso de confianza usa la clave API del anfitrión para una sola tarea. Solo TLS directo con --trust del emparejamiento. Para retransmisión, elige --model-source host o worker.",
+        TuiLocale::Fr => "Un processus de confiance utilise la clé API de l’hôte pour une seule tâche. TLS direct uniquement avec --trust fourni lors du jumelage. Pour le relais, choisissez --model-source host ou worker.",
+        TuiLocale::Ru => "Доверенный процесс использует ключ API хоста для одной задачи. Только прямое соединение TLS с параметром --trust, полученным при сопряжении. Для ретранслятора выберите --model-source host или worker.",
     }
 }
 
@@ -133,6 +150,9 @@ fn parse_worker_args(args: &[String]) -> Result<WorkerCliConfig, String> {
         i += 1;
     }
 
+    if model_source == "delegated" && (relay_stdin || cert.is_none()) {
+        return Err(format!("--model-source delegated: {}", delegated_requirement()));
+    }
     let relay_uri = if relay_stdin {
         let mut buf = String::new();
         std::io::stdin()
@@ -187,9 +207,6 @@ fn parse_worker_args(args: &[String]) -> Result<WorkerCliConfig, String> {
     match model_source.as_str() {
         "host" | "delegated" if config_path.is_some() => {
             return Err("--config requires --model-source worker".into())
-        }
-        "delegated" if cert.is_none() => {
-            return Err("Delegation requires a new pairing command with --trust".into());
         }
         "worker" | "host" | "delegated" => {}
         _ => return Err("--model-source must be host, worker or delegated".into()),
@@ -441,6 +458,7 @@ fn pull_job(
         .json(&json!({
             "slot_id": slot_id,
             "lease_protocol": 2,
+            "question_protocol": 1,
             "runner_protocol": if cfg.model_source=="delegated"{3}else if cfg.pin.is_some(){2}else{1},
             "model_source": cfg.model_source,
             "task_scope":cfg.tasks,
@@ -609,7 +627,7 @@ fn renew_during_job(
                 .post(&url)
                 .timeout(Duration::from_secs(5))
                 .bearer_auth(&renew_cfg.token)
-                .json(&json!({ "progress": "running", "lease_id": renew_lease }))
+                .json(&json!({ "lease_id": renew_lease }))
                 .send()
                 .and_then(|r| r.error_for_status())
                 .and_then(|r| r.json::<Value>())
@@ -761,7 +779,7 @@ fn execute_slot_job(
             cancelled.store(true, Ordering::Release);
             return Err("Cancelled".into());
         }
-        let mut result = runner::run(cfg, job, &repo, &home, timeout, &cancelled, stop)?;
+        let mut result = runner::run(cfg, job, &repo, &home, timeout, &cancelled, stop, questions::Transport::Http(client))?;
         let (screenshots, notes) = screenshot::collect_compressed_screenshots(&home);
         for note in notes {
             if !result.summary.is_empty() {
@@ -1056,7 +1074,7 @@ fn execute_relay_slot_job(
             }
             last = Instant::now();
             let active = renew_relay
-                .renew_job(&renew_job_id, &renew_lease, "running")
+                .renew_job(&renew_job_id, &renew_lease)
                 .is_ok_and(|v| v["cancel"] == false);
             if !active {
                 renew_cancelled.store(true, Ordering::Release);
@@ -1097,7 +1115,7 @@ fn execute_relay_slot_job(
         if cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
             return Err("Worker stopped".into());
         }
-        let mut out = runner::run(cfg, job, &repo, &home, timeout, &cancelled, stop)?;
+        let mut out = runner::run(cfg, job, &repo, &home, timeout, &cancelled, stop, questions::Transport::Relay(relay))?;
         let (screenshots, notes) = screenshot::collect_compressed_screenshots(&home);
         for note in notes {
             if !out.summary.is_empty() {

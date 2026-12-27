@@ -9,7 +9,7 @@ nonisolated struct IOSCoreAgentTurnCallbacks: Sendable {
     let onReasoningDelta: @MainActor @Sendable (String) -> Void
     let onStreamReset: @MainActor @Sendable () -> Void
     let onToolStarted: @MainActor @Sendable (_ callId: String, _ name: String, _ argsPreview: String) -> Void
-    let onToolFinished: @MainActor @Sendable (_ callId: String, _ name: String, _ isError: Bool, _ summary: String) -> Void
+    let onToolFinished: @MainActor @Sendable (_ callId: String, _ name: String, _ status: HostAgentToolEvent.Status, _ summary: String) -> Void
     let onJournalCommitted: @MainActor @Sendable () -> Void
     let onApprovalRequest: @MainActor @Sendable (_ request: IOSAgentPermissionRequest, _ expiresAtMs: Int64) async -> AgentCorePermissionDecision
     let onUserQuestion: @MainActor @Sendable (_ requestId: String, _ question: String, _ options: [String]) async -> String?
@@ -18,11 +18,16 @@ nonisolated struct IOSCoreAgentTurnCallbacks: Sendable {
 nonisolated struct IOSCoreAgentTurnResult: Sendable {
     let finalText: String
     let cancelled: Bool
+    let incomplete: Bool
+}
+
+nonisolated struct IOSStaleQueuedMessage: Error {
+    static let code = "queued_message_stale"
 }
 
 nonisolated enum IOSCoreAgentTurnRunner {
     private static let rustNativeTools: Set<String> = [
-        "web_search", "web_fetch", "memory_search", "memory_store", "memory_delete", "skill_invoke"
+        "web_search", "web_fetch", "conversation_history", "conversation_recall", "memory_search", "memory_store", "memory_delete", "skill_invoke"
     ]
 
     @MainActor
@@ -104,6 +109,21 @@ nonisolated enum IOSCoreAgentTurnRunner {
         }
     }
 
+    private static func withActivePump(
+        _ pump: AppleCoreAgentTurnPump, operation: () async throws -> IOSCoreAgentTurnResult
+    ) async throws -> IOSCoreAgentTurnResult {
+        let outcome: Result<IOSCoreAgentTurnResult, Error>
+        do {
+            outcome = .success(try await withTaskCancellationHandler(operation: operation, onCancel: { pump.cancel() }))
+        } catch {
+            outcome = .failure(error)
+        }
+        // The final Rust release joins the worker, including the journal
+        // commit and slot release. Keep that wait off the UI actor.
+        await Task.detached { pump.close() }.value
+        return try outcome.get()
+    }
+
     static func buildMediaPayloads(attachments: [ModelInput.Attachment], userContentJSON: String?) -> [[String: Any]] {
         var result: [[String: Any]] = []
         var seenKeys = Set<String>()
@@ -156,7 +176,8 @@ nonisolated enum IOSCoreAgentTurnRunner {
     static func run(
         runtime: IOSApplicationRuntime, conversationID: String, runID: String,
         userMessageID: String, assistantMessageID: String, prompt: String,
-        userContentJSON: String? = nil, goalInstruction: AgentCoreJSONValue? = nil, systemPrompt: String,
+        userContentJSON: String? = nil, goalInstruction: AgentCoreJSONValue? = nil,
+        queuedMessageID: String? = nil, systemPrompt: String,
         media: [[String: Any]] = [], documents: [[String: String]] = [], systemBlocks: [[String: Any]] = [],
         route: [String: Any], deviceTools: [[String: Any]],
         healthTool: IOSHealthTool? = nil, dataTools: IOSDataSourceTools? = nil,
@@ -175,6 +196,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
         ]
         if let userContentJSON { req["user_content_json"] = userContentJSON }
         if let goalInstruction { req["goal_instruction"] = try goalInstruction.foundationValue() }
+        if let queuedMessageID { req["queued_message_id"] = queuedMessageID }
         if !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { req["system_prompt"] = systemPrompt }
         if !documents.isEmpty { req["attachments"] = documents }
         if !media.isEmpty { req["media"] = media }
@@ -184,16 +206,16 @@ nonisolated enum IOSCoreAgentTurnRunner {
             throw NolaError.llm(.invalidResponse(reason: "Failed to start Core agent turn pump"))
         }
         await onPumpCreated(pump)
-        defer { pump.close() }
-
-        return try await withTaskCancellationHandler {
+        return try await withActivePump(pump) {
             while true {
                 if Task.isCancelled { pump.cancel(); throw CancellationError() }
                 guard let event = await Self.pollNextEvent(pump: pump, waitMs: 120),
                       let kind = event["kind"] as? String else { continue }
                 switch kind {
                 case "idle": continue
-                case "eof": return IOSCoreAgentTurnResult(finalText: "", cancelled: Task.isCancelled)
+                case "eof":
+                    try Task.checkCancellation()
+                    throw NolaError.llm(.invalidResponse(reason: String(localized: "Incomplete")))
                 case "user_message_committed": await callbacks.onUserMessageCommitted()
                 case "text_delta":
                     if let delta = event["delta"] as? String, !delta.isEmpty { await callbacks.onTextDelta(delta) }
@@ -201,14 +223,19 @@ nonisolated enum IOSCoreAgentTurnRunner {
                     if let delta = event["delta"] as? String, !delta.isEmpty { await callbacks.onReasoningDelta(delta) }
                 case "stream_reset": await callbacks.onStreamReset()
                 case "tool_started":
+                    guard let callID = event["call_id"] as? String, !callID.isEmpty else { continue }
                     let toolName = event["name"] as? String ?? "tool"
-                    Logger.shared.log(.debug, "CoreTurn", "Tool started: \(toolName)", metadata: ["tool": toolName, "conversationId": conversationID])
-                    await callbacks.onToolStarted(event["call_id"] as? String ?? UUID().uuidString, toolName, Self.stringifyCompact(event["arguments"]))
+                    Logger.shared.log(.debug, "CoreTurn", "Tool started", metadata: ["tool": toolName, "conversationId": conversationID])
+                    let arguments = AppleV2StreamEventPayload.toolArguments(in: event) ?? ""
+                    await callbacks.onToolStarted(callID, toolName, arguments)
                 case "tool_finished":
+                    guard let callID = event["call_id"] as? String, !callID.isEmpty else { continue }
                     let toolName = event["name"] as? String ?? "tool"
-                    let isErr = (event["is_error"] as? Bool) ?? false
-                    Logger.shared.log(isErr ? .warn : .debug, "CoreTurn", "Tool finished: \(toolName) (error=\(isErr))", metadata: ["tool": toolName, "status": isErr ? "error" : "ok", "conversationId": conversationID])
-                    await callbacks.onToolFinished(event["call_id"] as? String ?? "", toolName, isErr, event["summary"] as? String ?? "")
+                    let status: HostAgentToolEvent.Status = event["cancelled"] as? Bool == true
+                        ? .cancelled : (event["is_error"] as? Bool == true ? .failed : .succeeded)
+                    Logger.shared.log(status == .failed ? .warn : .debug, "CoreTurn", "Tool finished",
+                                      metadata: ["tool": toolName, "status": status.rawValue, "conversationId": conversationID])
+                    await callbacks.onToolFinished(callID, toolName, status, event["summary"] as? String ?? "")
                 case "journal_committed": await callbacks.onJournalCommitted()
                 case "device_tool_request":
                     let reqId = event["request_id"] as? String ?? ""
@@ -242,7 +269,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
                     let request = IOSAgentPermissionRequest(
                         coreRequestID: reqId, callID: reqId, capabilityID: tool,
                         allowConversation: event["allow_session_grant"] as? Bool ?? false,
-                        rationale: reason.isEmpty ? tool : reason, scope: Self.stringifyCompact(event["arguments"]),
+                        rationale: reason.isEmpty ? tool : reason, scope: AppleV2StreamEventPayload.toolArguments(in: event),
                         originKind: "core_approval", targetPreview: event["target_preview"] as? String,
                         suggestedPrefix: event["suggested_prefix"] as? String, instructions: [], childOwner: nil
                     )
@@ -255,11 +282,17 @@ nonisolated enum IOSCoreAgentTurnRunner {
                     let answer = await callbacks.onUserQuestion(reqId, event["question"] as? String ?? "", event["options"] as? [String] ?? [])
                     _ = pump.respond(answer.map { ["request_id": reqId, "answer": $0] } ?? ["request_id": reqId, "cancelled": true])
                 case "turn_completed":
-                    let cancelled = (event["cancelled"] as? Bool) ?? false
+                    let flags = AppleV2StreamEventPayload.terminalFlags(event)
+                    let status = flags.cancelled ? "cancelled" : flags.incomplete ? "incomplete" : "completed"
                     let textLen = (event["final_text"] as? String)?.count ?? 0
-                    Logger.shared.log(.info, "CoreTurn", "Turn completed (cancelled=\(cancelled), chars=\(textLen))", metadata: ["status": cancelled ? "cancelled" : "completed", "count": "\(textLen)", "conversationId": conversationID])
-                    return IOSCoreAgentTurnResult(finalText: event["final_text"] as? String ?? "", cancelled: cancelled)
+                    Logger.shared.log(.info, "CoreTurn", "Turn settled (status=\(status), chars=\(textLen))", metadata: ["status": status, "count": "\(textLen)", "conversationId": conversationID])
+                    return IOSCoreAgentTurnResult(finalText: event["final_text"] as? String ?? "", cancelled: flags.cancelled,
+                                                  incomplete: flags.incomplete)
                 case "turn_failed":
+                    let canonical = (event["canonical_error"] ?? event["error_detail"]) as? [String: Any]
+                    if queuedMessageID != nil, canonical?["code"] as? String == IOSStaleQueuedMessage.code {
+                        throw IOSStaleQueuedMessage()
+                    }
                     let errMsg = event["error"] as? String ?? "Agent turn failed"
                     let cancelled = (event["cancelled"] as? Bool) == true
                     Logger.shared.log(cancelled ? .info : .error, "CoreTurn", "Turn failed: \(errMsg)", metadata: ["error": errMsg, "status": cancelled ? "cancelled" : "failed", "conversationId": conversationID])
@@ -268,7 +301,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
                 default: continue
                 }
             }
-        } onCancel: { pump.cancel() }
+        }
     }
 
     private static func handleDeviceToolRequest(
@@ -289,6 +322,15 @@ nonisolated enum IOSCoreAgentTurnRunner {
             return
         }
         _ = pump.respond(["request_id": requestId, "is_error": result.isError, "output": encodedOutput])
+    }
+
+    // The local model's compact transcript is separate from the complete
+    // structured input displayed when a user opens a tool call.
+    private static func stringifyCompact(_ value: Any?) -> String {
+        guard let value, JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value),
+              let str = String(data: data, encoding: .utf8) else { return value.map { "\($0)" } ?? "" }
+        return String(str.prefix(240))
     }
 
     private static func formatLocalModelMessages(_ messages: [[String: Any]]) -> String {
@@ -356,10 +398,4 @@ nonisolated enum IOSCoreAgentTurnRunner {
         }
     }
 
-    private static func stringifyCompact(_ value: Any?) -> String {
-        guard let value, JSONSerialization.isValidJSONObject(value),
-              let data = try? JSONSerialization.data(withJSONObject: value),
-              let str = String(data: data, encoding: .utf8) else { return value.map { "\($0)" } ?? "" }
-        return String(str.prefix(240))
-    }
 }

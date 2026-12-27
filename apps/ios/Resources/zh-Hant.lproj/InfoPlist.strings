@@ -7,3 +7,4 @@
 "NSHealthShareUsageDescription" = "Nola 讀取你選擇的健康類別，用來顯示活動與健康摘要。在對話中啟用健康資料來源後，摘要會傳送給所選模型，包括雲端模型。";
 "NSHealthUpdateUsageDescription" = "Nola 需要 HealthKit 寫入權限，以記錄匯總指標，方便您追蹤趨勢並與兼容的健康服務共享洞察。";
 "NSLocalNetworkUsageDescription" = "當您選擇 Nola Web host 模型時，Nola 會連接到本地網絡中的自托管 Web 服務。";
+"NSCameraUsageDescription" = "Nola 使用相機掃描電腦上的配對 QR 碼，或依你的要求拍照。";

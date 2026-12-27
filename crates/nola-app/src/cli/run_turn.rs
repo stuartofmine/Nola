@@ -180,7 +180,7 @@ pub(super) fn handle_run_subcommand(
             execution_backend: req.str_non_empty(&["execution_backend", "executionBackend", "backend_id", "backendId"]).map(str::to_owned),
             execution_model: req.str_non_empty(&["execution_model", "executionModel"]).map(str::to_owned),
             external_session_id: req.str_non_empty(&["external_session_id", "externalSessionId"]).map(str::to_owned),
-            permission_profile: req.str_any(&["permission_profile", "permissionProfile"]).and_then(|s| PermissionProfile::parse_strict(s).ok()),
+            permission_profile: crate::runtime_state::request_permission_profile(&req)?,
             plan_mode: req.bool_any(&["plan_mode", "planMode"]),
             memory_enabled: req.bool_any(&["memory_enabled", "memoryEnabled", "auto_recall_memory"]).or_else(|| {
                 std::env::var("NOLA_LONG_TERM_MEMORY_ENABLED").ok().and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
@@ -333,6 +333,8 @@ pub(super) fn execute_agent_turn(
         }
     }
     let effective_session_id = session_id.unwrap_or_else(new_id);
+    let _turn_permit = crate::continuity::TurnPermit::reserve(store, &effective_session_id)
+        .map_err(|(_, message)| message)?;
     let queued_text = overrides.as_ref().and_then(|o| o.queued_user_command_id.as_deref())
         .map(|id| nola_modules::a2ui::queued_ui_action_text(store, &format!("agent_cmd_queue:{effective_session_id}"), id))
         .transpose()?;
@@ -345,24 +347,17 @@ pub(super) fn execute_agent_turn(
         initial_turn_policy.network_allowed
     };
 
-    let (turn_policy, profile, workspace_trusted, mut policy) = if let Some(explicit) = explicit_profile {
-        crate::runtime_state::override_permission_profile_for_turn(store, &effective_session_id, explicit).map_err(|e| e.to_string())?;
-        let tp = crate::turn_context::resolve_turn_policy(store, &cfg, Some(&effective_session_id), explicit_memory_override, Some(explicit));
-        let p = tp.effective_permission_profile;
-        let trusted = p == PermissionProfile::AllowAll;
-        (tp, p, trusted, EffectivePolicy::load(workspace, home.as_deref(), trusted, Some(p), network_allowed))
-    } else {
-        let mut loaded = EffectivePolicy::load(workspace, home.as_deref(), false, None, network_allowed);
-        let initial = if loaded.profile != PermissionProfile::default() { loaded.profile } else { initial_turn_policy.effective_permission_profile };
-        crate::runtime_state::permission_profile_for_turn(store, &effective_session_id, initial).map_err(|e| e.to_string())?;
-        let tp = crate::turn_context::resolve_turn_policy(store, &cfg, Some(&effective_session_id), explicit_memory_override, None);
-        let p = tp.effective_permission_profile;
-        let trusted = p == PermissionProfile::AllowAll;
-        if trusted || p != loaded.profile {
-            loaded = EffectivePolicy::load(workspace, home.as_deref(), trusted, Some(p), network_allowed);
-        }
-        (tp, p, trusted, loaded)
-    };
+    let loaded = explicit_profile.is_none()
+        .then(|| EffectivePolicy::load(workspace, home.as_deref(), false, None, network_allowed));
+    let initial = loaded.as_ref().map(|policy| policy.profile)
+        .filter(|&profile| profile != PermissionProfile::default());
+    let turn_policy = crate::turn_context::resolve_session_turn_policy(
+        store, &cfg, &effective_session_id, explicit_memory_override, initial, explicit_profile,
+    ).map_err(|error| error.to_string())?;
+    let profile = turn_policy.effective_permission_profile;
+    let workspace_trusted = profile == PermissionProfile::AllowAll;
+    let mut policy = loaded.filter(|policy| !workspace_trusted && policy.profile == profile)
+        .unwrap_or_else(|| EffectivePolicy::load(workspace, home.as_deref(), workspace_trusted, Some(profile), network_allowed));
     crate::web_api::apply_store_user_permission_rules(store, &mut policy);
     crate::turn_context::apply_local_dev_tools_policy(&mut policy, turn_policy.enable_local_dev_tools);
     crate::turn_context::apply_security_domain_policies(&mut policy, &turn_policy);
@@ -1007,13 +1002,14 @@ fn run_canonical_mac_host_turn(
                 tool_count += 1;
                 emit_trace("tool.started", "running", Some(call_id), json!({"call_id": call_id, "tool_name": name}));
             }
-            AgentEvent::ToolFinished { ref call_id, ref name, is_error, ref summary, .. } => {
-                emit_trace("tool.completed", if is_error { "failed" } else { "completed" }, Some(call_id),
+            AgentEvent::ToolFinished { ref call_id, ref name, is_error, ref summary, cancelled, .. } => {
+                let state = if cancelled { "cancelled" } else if is_error { "failed" } else { "completed" };
+                emit_trace("tool.completed", state, Some(call_id),
                     json!({"call_id": call_id, "tool_name": name, "summary": summary}));
             }
             AgentEvent::Compacted { tokens_before, tokens_after, .. } => {
                 let pos = tool_count + compactions.len();
-                let call_id = format!("compaction:{}", pos + 1);
+                let call_id = format!("compaction:{}", compactions.len() + 1);
                 let now = now_ms();
                 compactions.push((pos, json!({
                     "id": call_id, "call_id": call_id, "name": "context.compacted",
@@ -1071,11 +1067,13 @@ fn run_canonical_mac_host_turn(
         Ok(res) => {
             emit_streaming_ui_output(ui_compiler.finish(), &mut visible_text_acc, &mut journal_pub, &mut recorded_surfaces);
             let eff_text = if ui_compiler.surface_count() > 0 || !visible_text_acc.is_empty() { visible_text_acc.as_str() } else { res.final_text.as_str() };
-            let was_cancelled = res.cancelled || cancel.load(Ordering::Relaxed);
-            let incomplete = res.stop_reason.is_some();
-            let status = if was_cancelled { "cancelled" } else if incomplete { "incomplete" } else { "completed" };
-            let Some(artifact) = host_runtime.finish_turn_ok(conv_id, eff_text, res.usage.clone(), was_cancelled) else { return Ok(1) };
+            let Some(artifact) = host_runtime.finish_turn_ok(conv_id, eff_text, res.usage.clone(), res.cancelled) else { return Ok(1) };
+            let was_cancelled = artifact.cancelled;
             let (final_text, acc_reasoning, recorded_tools) = transcript(artifact);
+            let status = nola_engine::runtime::turn_completion_status(
+                was_cancelled, res.stop_reason.as_deref(), &final_text, !recorded_surfaces.is_empty(),
+            );
+            let incomplete = status == "incomplete";
             let finished_journal = journal_pub.finish_parts(store, status, &final_text, &acc_reasoning, false);
             if !was_cancelled || !final_text.is_empty() || !acc_reasoning.is_empty() || !recorded_tools.is_empty() || !recorded_surfaces.is_empty() {
                 let mut payload = json!({
@@ -1084,7 +1082,7 @@ fn run_canonical_mac_host_turn(
                     "cancelled": was_cancelled, "toolCalls": recorded_tools, "uiSurfaces": recorded_surfaces, "usage": res.usage
                 });
                 crate::turn_context::apply_reply_attribution_fields(&mut payload, effective_attribution_model, false, turn_execution_backend, None, None);
-                let _ = store.append_event(conv_id, "chat_assistant", payload, 50_000);
+                store.append_event(conv_id, "chat_assistant", payload, 50_000).map_err(|e| e.to_string())?;
                 if let Ok(Some(mut sess)) = store.get_session(conv_id) {
                     sess.updated_at_ms = now_ms();
                     let _ = store.upsert_session(&sess);
@@ -1105,7 +1103,8 @@ fn run_canonical_mac_host_turn(
                 "type": if incomplete { "turn_failed" } else { "turn_completed" }, "protocol_version": 1,
                 "session_id": core_session_id, "turn_id": run_id, "canonical_run_id": run_id, "cursor": seq, "revision": seq, "usage": res.usage
             });
-            if let Some(reason) = res.stop_reason.as_deref() {
+            if incomplete {
+                let reason = res.stop_reason.as_deref().unwrap_or("incomplete");
                 terminal_event["code"] = json!(reason);
                 terminal_event["reason"] = json!(crate::tui::incomplete_turn_notice(reason, effective_lang));
             }
@@ -1122,6 +1121,7 @@ fn run_canonical_mac_host_turn(
                 host_runtime.finish_turn_error(conv_id, err_msg.clone())
             };
             let Some(artifact) = artifact else { return Ok(1) };
+            let was_cancelled = artifact.cancelled;
             let (acc_text, acc_reasoning, recorded_tools) = transcript(artifact);
             let status = if was_cancelled { "cancelled" } else { "failed" };
             let finished_err = journal_pub.finish_parts(store, status, &acc_text, &acc_reasoning, false);
@@ -1292,6 +1292,11 @@ impl nola_tools::ToolHandler for MacHostComputerProxyTool {
             || ctx.cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst));
         if is_cancelled() {
             return nola_types::ToolExecutionResult::err_structured("cancelled", "computer action cancelled", None);
+        }
+        // Share routing with CLI, Web and daemon. The signed Nola app remains
+        // the fallback for native operations, with its own TCC permissions.
+        if let Some(result) = nola_tools::computer::try_codex(ctx, &args, is_cancelled) {
+            return result;
         }
         let req_id = format!("mac_comp_{}", nola_types::new_id());
         let user_supplied_path = args.str_any(&["path"]).is_some_and(|s| !s.trim().is_empty());

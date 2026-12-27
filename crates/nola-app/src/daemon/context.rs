@@ -671,9 +671,13 @@ fn projection_response(
     store: &Store, sess: &Session, offset: usize, limit: Option<usize>,
     before_ordinal: Option<i64>, strict_projection_v1: bool, window_only: bool,
 ) -> Value {
-    // Read the cursor before the transcript so a racing append cannot stamp an
-    // older snapshot with a newer cursor. A rewind also advances this cursor.
-    let history_cursor = store.latest_event_sequence(&sess.id).unwrap_or(0);
+    // Read both monotonic cursors before the transcript so a racing append cannot
+    // stamp an older snapshot with a newer cursor. A rewind also advances this cursor.
+    let history_cursor = store.latest_event_sequence(&sess.id).unwrap_or(0).max(0);
+    let proj_sequence = latest_projection_sequence(
+        store,
+        &projection_event_scope_key("conversation", Some(&sess.id)),
+    ) as i64;
     // Embedded turns publish their first journal head before the final assistant
     // event. Resolve the active identity before loading messages so completion
     // cannot leave a gap between the live placeholder and the committed row.
@@ -821,11 +825,8 @@ fn projection_response(
         .last()
         .and_then(|e| e.i64_any(&["seq"]))
         .unwrap_or(0);
-    let proj_sequence = latest_projection_sequence(
-        store,
-        &projection_event_scope_key("conversation", Some(&sess.id)),
-    ) as i64;
-    let event_sequence = raw_event_sequence.max(history_cursor).max(proj_sequence);
+    let raw_seq = raw_event_sequence.max(history_cursor).max(0);
+    let event_sequence = raw_seq.saturating_add(proj_sequence.max(0));
 
     // The active assistant occupies one position in the transcript, including in offset pages.
     let (start, end, next_before_ordinal) = if let Some(before) = before_ordinal {
@@ -889,15 +890,26 @@ fn projection_response(
                             }));
                         }
                         for (tidx, tc) in tool_calls.iter().enumerate() {
-                            let call_id = tc.str_any(&["call_id", "id"])
-                                .filter(|s| !s.trim().is_empty())
+                            // Runtime chat history uses callId, while journal and CLI
+                            // events use call_id. A reload must keep the same disclosure.
+                            let call_id = tc.str_non_empty(&["call_id", "callId", "id"])
                                 .map(ToString::to_string)
                                 .unwrap_or_else(|| format!("{msg_id}:call:{}", tidx + 1));
                             let name = tc.str_any(&["name", "tool"])
                                 .filter(|s| !s.trim().is_empty())
                                 .unwrap_or("tool");
-                            let is_error = tc.bool_any(&["is_error", "isError"])
-                                .unwrap_or(false);
+                            let prior = tc.str_or(&["status", "state"], "");
+                            let interrupted = matches!(prior, "running" | "pending" | "unknown");
+                            let tool_state = if tc.bool_any(&["cancelled"]) == Some(true)
+                                || prior == "cancelled" || (interrupted && state == "cancelled") {
+                                "cancelled"
+                            } else if matches!(prior, "failed" | "incomplete")
+                                || tc.bool_any(&["is_error", "isError"]) == Some(true)
+                                || tc.bool_any(&["ok"]) == Some(false) || interrupted {
+                                "failed"
+                            } else {
+                                "completed"
+                            };
                             let summary = tc.str_any(&["summary"])
                                 .filter(|s| !s.is_empty());
                             let arguments = tc
@@ -924,7 +936,7 @@ fn projection_response(
                                 "execution_stage": execution_stage,
                                 "origin": {"kind": "core"},
                                 "permission": Value::Null,
-                                "state": if is_error { "failed" } else { "completed" },
+                                "state": tool_state,
                                 "display_key": Value::Null,
                                 "input": arguments,
                                 "output_preview": summary,

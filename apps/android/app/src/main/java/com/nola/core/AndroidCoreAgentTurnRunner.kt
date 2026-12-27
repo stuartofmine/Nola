@@ -29,7 +29,7 @@ internal data class CoreTurnStartResult(
 )
 
 internal object AndroidCoreAgentTurnRunner {
-    private val rustNativeTools = setOf("web_search", "web_fetch", "memory_search", "memory_store", "memory_delete", "skill_invoke")
+    private val rustNativeTools = setOf("web_search", "web_fetch", "conversation_history", "conversation_recall", "memory_search", "memory_store", "memory_delete", "skill_invoke")
 
     fun buildRouteJson(model: AndroidTurnModelSnapshot, enableThinking: Boolean): JsonObject {
         val cfg = model.openAiConfig ?: return buildJsonObject {
@@ -114,6 +114,7 @@ internal object AndroidCoreAgentTurnRunner {
         val reqJson = buildJsonObject {
             put("conversation_id", d.conversationId); put("run_id", d.submissionId)
             put("user_message_id", d.userMessageId); put("assistant_message_id", d.assistantMessageId); put("prompt", request.input)
+            d.queuedMessageId?.let { put("queued_message_id", it) }
             request.goalInstruction?.let { put("goal_instruction", it) }
             d.userContentJson?.let { put("user_content_json", it) }
             if (sysPrompt.isNotBlank()) put("system_prompt", sysPrompt)
@@ -123,7 +124,12 @@ internal object AndroidCoreAgentTurnRunner {
             put("resume", !isEditedResend)
             if (isEditedResend) { put("is_edited_resend", true); d.editedResendOperationId?.let { put("edited_resend_operation_id", it) } }
             put("plan_mode", planMode); put("mobile_safe_builtins", true); put("publish_live_journal", true)
-            put("persist_user_message", true); put("permission_profile", request.toolPlan.permissionMode.wireValue)
+            put("persist_user_message", true)
+            // An advertised device tool plan is not a request to change the Core conversation policy.
+            d.automationSpec?.permissionProfile?.let {
+                require(it == request.toolPlan.permissionMode.wireValue)
+                put("permission_profile", it)
+            }
             put("stream", true); put("route", buildRouteJson(model, enableThinking)); put("device_tools", buildDeviceToolsJson(request.toolPlan))
         }
         val sessionRef = AtomicReference<CoreAgentTurnSession?>(null)
@@ -139,12 +145,17 @@ internal object AndroidCoreAgentTurnRunner {
             sessionRef.set(session)
             if (cancelledFlag.get()) session.cancel()
             try {
-                emit(DeviceAgentCoordinatorEvent.Admitted(d.conversationId, d.submissionId))
                 var terminalEmitted = false
                 session.events().collect { ev ->
                     when (ev) {
+                        is CoreAgentTurnEvent.UserMessageCommitted -> {
+                            // The pump handle exists before Core validates the queued head.
+                            require(ev.conversationId == d.conversationId && ev.messageId == d.userMessageId)
+                            emit(DeviceAgentCoordinatorEvent.Admitted(d.conversationId, d.submissionId))
+                        }
                         is CoreAgentTurnEvent.JournalCommitted -> ev.frame.obj("through")?.let { emit(DeviceAgentCoordinatorEvent.JournalPublications(listOf(it))) }
                         is CoreAgentTurnEvent.DeviceToolRequest -> {
+                            if (cancelledFlag.get()) return@collect
                             if (ev.toolName in AndroidConversationDataTools.names) {
                                 val r = dataTools.call(d.conversationId, cloud, ev.toolName, ev.arguments)
                                 session.respondDeviceTool(ev.requestId, r.output, r.error, r.code, r.summary); return@collect
@@ -152,7 +163,7 @@ internal object AndroidCoreAgentTurnRunner {
                             val res = hostExecutor.execute(AndroidAgentHostCallRequest(ev.requestId, ev.toolName, resolveCapability(ev.toolName, request.toolPlan), ev.arguments, null), request.toolPlan)
                             session.respondDeviceTool(ev.requestId, res.output, res.isError)
                         }
-                        is CoreAgentTurnEvent.LocalModelRequest -> handleLocalModelRequest(session, ev, localClient)
+                        is CoreAgentTurnEvent.LocalModelRequest -> if (!cancelledFlag.get()) handleLocalModelRequest(session, ev, localClient)
                         is CoreAgentTurnEvent.ApprovalRequest -> {
                             check((ev.conversationId == null || ev.conversationId == d.conversationId) && (ev.runId == null || ev.runId == d.submissionId)) { permissionBroker.inactiveApprovalMessage }
                             val permReq = AndroidAgentPermissionRequest(
@@ -162,32 +173,61 @@ internal object AndroidCoreAgentTurnRunner {
                             )
                             val deferred = bridge.register(ev.requestId)
                             val decision = try {
+                                // The stop can precede this event's registration on the UI thread.
+                                if (cancelledFlag.get()) return@collect
                                 permissionBroker.bindCoreConfirmation(permReq); emit(DeviceAgentCoordinatorEvent.PermissionRequested(permReq))
                                 withTimeoutOrNull((ev.expiresAtMs - System.currentTimeMillis()).coerceAtMost(300_000L)) { deferred.await() }
                             } finally { permissionBroker.clearPermissionRequest(ev.requestId); bridge.remove(ev.requestId) }
+                            if (cancelledFlag.get()) return@collect
                             val accepted = session.respondApproval(ev.requestId, d.conversationId, decision?.decision ?: AndroidAgentPermissionUserDecision.Deny)
                             check(accepted || cancelledFlag.get()) { permissionBroker.inactiveApprovalMessage }
                         }
                         is CoreAgentTurnEvent.UserQuestion -> {
                             val deferred = bridge.register(ev.requestId)
-                            emit(DeviceAgentCoordinatorEvent.PermissionRequested(AndroidAgentPermissionRequest(
-                                allowConversation = false, requestId = ev.requestId, callId = ev.requestId, toolName = "request_user_input",
-                                capability = "user_question", authorization = "confirm", rationale = ev.question, scope = null,
-                                questionOptions = ev.options, allowsInstruction = true, originKind = "user_question",
-                            )))
-                            val decision = try { deferred.await() } finally { bridge.remove(ev.requestId) }
+                            val decision = try {
+                                if (cancelledFlag.get()) return@collect
+                                emit(DeviceAgentCoordinatorEvent.PermissionRequested(AndroidAgentPermissionRequest(
+                                    allowConversation = false, requestId = ev.requestId, callId = ev.requestId, toolName = "request_user_input",
+                                    capability = "user_question", authorization = "confirm", rationale = ev.question, scope = null,
+                                    questionOptions = ev.options, allowsInstruction = true, originKind = "user_question",
+                                )))
+                                deferred.await()
+                            } finally { bridge.remove(ev.requestId) }
+                            if (cancelledFlag.get()) return@collect
                             val answer = decision.instruction?.takeIf { decision.decision == AndroidAgentPermissionUserDecision.ProvideInstruction && it.isNotBlank() }
                             check(session.respondUserQuestion(ev.requestId, answer, cancelled = answer == null) || cancelledFlag.get()) { permissionBroker.inactiveApprovalMessage }
                         }
                         is CoreAgentTurnEvent.TurnCompleted -> {
                             val seal = loadAndroidCanonicalTerminalSeal(d, d.conversationId, applicationRuntime::executeQuery) ?: AndroidCanonicalRunTerminalSeal(
                                 d.conversationId, d.submissionId, d.assistantMessageId, d.conversationId,
-                                buildJsonObject { putJsonObject("value") { put("kind", if (ev.cancelled) "cancelled" else "answered"); put("final_text", ev.finalText) } },
+                                buildJsonObject {
+                                    putJsonObject("value") {
+                                        put("kind", when (ev.status) {
+                                            "cancelled" -> "cancelled"
+                                            "failed" -> "failed"
+                                            "completed", null -> "answered"
+                                            else -> "incomplete"
+                                        })
+                                        put("final_text", ev.finalText)
+                                    }
+                                },
                                 "", "",
                             )
-                            terminalEmitted = true; emit(DeviceAgentCoordinatorEvent.Completed(seal))
+                            terminalEmitted = true
+                            emit(DeviceAgentCoordinatorEvent.Completed(seal, ev.status))
                         }
-                        is CoreAgentTurnEvent.TurnFailed -> throw if (ev.cancelled) CancellationException(ev.error) else IllegalStateException(ev.error)
+                        is CoreAgentTurnEvent.TurnFailed -> {
+                            if (!ev.cancelled && d.queuedMessageId != null && ev.code == "queued_message_stale") {
+                                throw AndroidApplicationRuntime.RejectedMutation(ev.error, ev.code)
+                            }
+                            if (!ev.cancelled) throw IllegalStateException(ev.error)
+                            // Core may publish an explicit cancellation as turn_failed after
+                            // committing the terminal journal. Preserve that final projection.
+                            val seal = loadAndroidCanonicalTerminalSeal(d, d.conversationId, applicationRuntime::executeQuery)
+                                ?: throw CancellationException(ev.error)
+                            terminalEmitted = true
+                            emit(DeviceAgentCoordinatorEvent.Completed(seal, "cancelled"))
+                        }
                         else -> Unit
                     }
                 }

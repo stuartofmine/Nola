@@ -59,6 +59,7 @@ data class ConversationProjectionV1(
             val permission: ToolPermissionDisplay? = null, val outputPreview: String? = null,
             val fullOutput: ToolOutputOwner? = null, val artifacts: List<PartArtifact> = emptyList(),
             val startedAtMs: ULong? = null, val finishedAtMs: ULong? = null,
+            val executionStage: String? = null,
         ) : Part
 
         data class Source(
@@ -302,6 +303,7 @@ object ConversationProjectionV1Decoder {
                     title = part.requiredString("title"), summary = part.optionalString("summary"),
                     origin = PublicPartSemanticsDecoder.origin(part.getValue("origin")),
                     permission = PublicPartSemanticsDecoder.permission(part["permission"]),
+                    executionStage = part.toolExecutionStage(),
                     outputPreview = part.optionalString("output_preview"), fullOutput = outputOwner,
                     artifacts = part.requiredArray("artifacts").map(PublicPartSemanticsDecoder::artifact),
                     startedAtMs = PublicPartSemanticsDecoder.unsigned(part["started_at_ms"]),
@@ -451,6 +453,14 @@ private fun JsonObject.requiredObject(key: String): JsonObject = required(key).j
 private fun JsonObject.optionalObject(key: String): JsonObject? = optional(key)?.jsonObject
 private fun JsonObject.requiredArray(key: String): JsonArray = required(key).jsonArray
 private fun JsonObject.requiredString(key: String): String = required(key).jsonPrimitive.let { require(it.isString) { "$key must be a string" }; it.content }
+// This optional label hint is inline in journal records and plain text in
+// public conversation projections. A missing or newer hint cannot hide a turn.
+private fun JsonObject.toolExecutionStage(): String? {
+    val stage = this["execution_stage"]
+    val value = if (stage is JsonObject && stage["kind"] == JsonPrimitive("inline")) stage["value"] else stage
+    return (value as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+}
+
 private fun JsonObject.optionalString(key: String): String? = optional(key)?.jsonPrimitive?.let { require(it.isString) { "$key must be a string" }; it.content }
 private fun JsonObject.requiredLong(key: String): Long = required(key).jsonPrimitive.long
 private fun JsonObject.optionalLong(key: String): Long? = optional(key)?.jsonPrimitive?.long

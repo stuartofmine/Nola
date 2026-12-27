@@ -60,6 +60,46 @@ pub(crate) fn resolve_v1_endpoint(base: &str, suffix: &str) -> String {
     }
 }
 
+/// Resolve Anthropic Messages endpoints, preserving `/v1` for third-party sub-path gateways
+/// (e.g. `https://api.minimaxi.com/anthropic` -> `.../anthropic/v1/messages`,
+/// `https://open.bigmodel.cn/api/anthropic` -> `.../api/anthropic/v1/messages`,
+/// `https://dashscope.aliyuncs.com/apps/anthropic` -> `.../apps/anthropic/v1/messages`).
+pub(crate) fn resolve_anthropic_endpoint(base: &str, suffix: &str) -> String {
+    let trimmed = base.trim().trim_end_matches('/');
+    if trimmed.ends_with(suffix) {
+        return trimmed.to_string();
+    }
+    if trimmed.ends_with("/v1") {
+        format!("{trimmed}{suffix}")
+    } else {
+        format!("{trimmed}/v1{suffix}")
+    }
+}
+
+/// Remove internal Nola-only JSON schema extension keys (e.g. `x-nola-read-only`)
+/// recursively so strict provider JSON Schema validators never reject tool definitions.
+pub(crate) fn sanitize_tool_parameters(schema: &Value) -> Value {
+    fn strip_nola_extension_keys(val: &mut Value) {
+        match val {
+            Value::Object(map) => {
+                map.retain(|k, _| !k.starts_with("x-nola-"));
+                for v in map.values_mut() {
+                    strip_nola_extension_keys(v);
+                }
+            }
+            Value::Array(arr) => {
+                for v in arr.iter_mut() {
+                    strip_nola_extension_keys(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut cleaned = schema.clone();
+    strip_nola_extension_keys(&mut cleaned);
+    cleaned
+}
+
 pub(crate) fn normalized_media_mime(mime: &str) -> String {
     let lower = mime.trim().to_ascii_lowercase();
     if lower == "image/jpg" {

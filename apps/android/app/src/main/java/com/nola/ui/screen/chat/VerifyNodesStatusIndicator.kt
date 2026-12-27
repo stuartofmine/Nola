@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import com.nola.ui.components.rememberWorkerPairingStrings
@@ -29,7 +30,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
@@ -78,21 +82,23 @@ private fun verificationStatus(state: String) = when (state) {
     else -> R.string.verify_pending
 }
 
+private enum class VerifyPage { Runs, Task, Pairing }
+
 private data class VerifyAction(val run: VerifyRun, val decision: VerifyDecision?)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun VerifyNodesStatusIndicator(
-    target: ChatViewModel.HostConversationTarget, viewModel: ChatViewModel, chooseProject: () -> Unit,
+    target: ChatViewModel.HostConversationTarget, viewModel: ChatViewModel,
+    chooseConversation: () -> Unit, conversationActive: Boolean, chooseProject: () -> Unit,
 ) {
     val draft = remember(target) { WorkerTaskDraft() }
-    var composing by remember { mutableStateOf(false) }
+    var page by remember(target) { mutableStateOf(VerifyPage.Runs) }
     var confirming by remember { mutableStateOf<VerifyAction?>(null) }
     val copy = rememberWorkerPairingStrings()
     var status by remember { mutableStateOf<VerifyNodes?>(null) }
     var runs by remember { mutableStateOf<List<VerifyRunSummary>?>(null) }
     var expanded by remember { mutableStateOf(false) }
-    var pairing by remember { mutableStateOf(false) }
     var refreshDecision by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var nodeFailed by remember { mutableStateOf(false) }
@@ -105,7 +111,10 @@ internal fun VerifyNodesStatusIndicator(
     val scope = rememberCoroutineScope()
     val hasConversation = !target.owner.isNullOrBlank()
 
-    val polling = !actionBusy && !pairing && !composing && confirming == null
+    // Observe the page even during submission. The sheet and its polling effect
+    // must switch back to the run list together when a receipt arrives.
+    val currentPage = page
+    val polling = currentPage == VerifyPage.Runs && !actionBusy && confirming == null
     LaunchedEffect(target, expanded, refresh, polling, lifecycle) {
         if (!polling) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -139,7 +148,7 @@ internal fun VerifyNodesStatusIndicator(
                 failures = if (nodeFailed || runsFailed) (failures + 1).coerceAtMost(4) else 0
                 delay(when {
                     failures > 0 -> (2_000L shl failures).coerceAtMost(30_000L)
-                    status?.host?.invoked == true -> 3_000L
+                    status?.host?.active == true -> 3_000L
                     expanded -> 6_000L
                     else -> 12_000L
                 })
@@ -150,8 +159,7 @@ internal fun VerifyNodesStatusIndicator(
     fun close() {
         if (actionBusy) return
         expanded = false
-        pairing = false
-        composing = false
+        page = VerifyPage.Runs
         confirming = null
         refreshDecision = false
         runs = null
@@ -179,6 +187,8 @@ internal fun VerifyNodesStatusIndicator(
     }
 
     val host = status?.host
+    val active = !nodeFailed && (conversationActive || host?.active == true)
+    val connected = !nodeFailed && host != null
     val title = stringResource(R.string.verify_title)
     val availability = when {
         nodeFailed -> stringResource(R.string.verify_unavailable)
@@ -190,19 +200,32 @@ internal fun VerifyNodesStatusIndicator(
         onClick = { expanded = true },
         modifier = Modifier.testTag("chat.verify.nodes.indicator").semantics {
             contentDescription = title
-            stateDescription = availability
+            stateDescription = when {
+                active -> copy("activity") + " · " + availability
+                connected -> copy("sharedHost") + " · " + availability
+                else -> availability
+            }
         },
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = if (active || connected) NolaColors.info.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = when {
             nodeFailed -> MaterialTheme.colorScheme.error
-            host?.invoked == true -> MaterialTheme.colorScheme.primary
+            active || connected -> NolaColors.info
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         },
     ) {
         Row(Modifier.defaultMinSize(minWidth = 38.dp).padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Icon(if (nodeFailed) Icons.Filled.Warning else Icons.Filled.Hub, null, Modifier.size(17.dp))
+            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                Icon(if (nodeFailed) Icons.Filled.Warning else Icons.Filled.Hub, null, Modifier.size(16.dp))
+                if (active) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(24.dp).clearAndSetSemantics { },
+                        color = LocalContentColor.current,
+                        strokeWidth = 1.7.dp,
+                    )
+                }
+            }
             if (!nodeFailed && host != null && host.totalNodes > 0) Text(host.onlineNodes.toString(), style = MaterialTheme.typography.labelMedium)
         }
     }
@@ -214,25 +237,25 @@ internal fun VerifyNodesStatusIndicator(
             confirmValueChange = { !actionBusy || it != SheetValue.Hidden },
         ),
     ) {
-        if (composing) {
+        if (currentPage == VerifyPage.Task) {
             WorkerTaskEditor(
                 target, viewModel, draft, operation,
-                onBack = { composing = false },
+                onBack = { page = VerifyPage.Runs },
                 onProject = { close(); chooseProject() },
                 onFinish = { receipt ->
                     if (receipt != null) runs = listOf(receipt) + runs.orEmpty().filter { it.run.id != receipt.run.id }
                     actionFailed = receipt == null
                     refreshDecision = true
-                    composing = false
+                    page = VerifyPage.Runs
                     refresh++
                 },
             )
             return@ModalBottomSheet
         }
-        if (pairing) {
+        if (currentPage == VerifyPage.Pairing) {
             WorkerPairingContent(
                 target, viewModel, operation,
-                onDone = { pairing = false; refresh++ },
+                onDone = { page = VerifyPage.Runs; refresh++ },
             )
             return@ModalBottomSheet
         }
@@ -291,24 +314,35 @@ internal fun VerifyNodesStatusIndicator(
             if (actionFailed) item("action-error") {
                 Text(stringResource(R.string.verify_action_error), color = MaterialTheme.colorScheme.error)
             }
-            if (host != null) {
+            if (nodeFailed) item("host-error") {
+                Text(availability, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+            } else if (host != null) {
                 item("host") { HostCard(host) }
                 item("availability") { Text(availability, style = MaterialTheme.typography.titleSmall) }
                 val nodes = status?.nodes.orEmpty()
-                if (nodes.isEmpty()) item("no-nodes") { SecondaryCopy(stringResource(R.string.verify_empty)) }
+                if (nodes.isEmpty()) item("no-nodes") {
+                    Text(stringResource(R.string.verify_empty), style = MaterialTheme.typography.bodyMedium)
+                }
                 if (host.onlineNodes > 0 && hasConversation) item("new-task") {
                     Button(
-                        onClick = { composing = true },
+                        onClick = { page = VerifyPage.Task },
                         modifier = Modifier.fillMaxWidth().testTag("worker.task.open"),
-                        enabled = !nodeFailed && !runsFailed && !actionBusy && !actionFailed && !refreshDecision,
+                        enabled = !runsFailed && !actionBusy && !actionFailed && !refreshDecision,
                     ) { Text(copy("newTask")) }
                 }
-                if (host.onlineNodes > 0 && !hasConversation) item("project-hint") { SecondaryCopy(copy("requireGit")) }
+                if (host.onlineNodes > 0 && !hasConversation) item("project-hint") {
+                    Text(copy("requireGit"), style = MaterialTheme.typography.bodyMedium)
+                    Button(
+                        onClick = { close(); chooseConversation() },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp).testTag("worker.task.chooseConversation"),
+                        enabled = !actionBusy,
+                    ) { Text(stringResource(R.string.chat_choose_conversation)) }
+                }
                 item("pair-device") {
                     OutlinedButton(
-                        onClick = { pairing = true },
+                        onClick = { page = VerifyPage.Pairing },
                         modifier = Modifier.fillMaxWidth().testTag("worker.pair.open"),
-                        enabled = !nodeFailed && !actionBusy,
+                        enabled = !actionBusy,
                     ) {
                         Icon(Icons.Filled.Hub, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
@@ -317,17 +351,22 @@ internal fun VerifyNodesStatusIndicator(
                 }
                 items(nodes, key = { "worker-" + it.id }) { node -> WorkerCard(node) }
             } else item("host-status") {
-                if (nodeFailed) SecondaryCopy(availability) else LoadingIndicatorRow()
+                LoadingIndicatorRow()
             }
             if (hasConversation) {
                 item("tasks") { Text(stringResource(R.string.verify_mine), style = MaterialTheme.typography.titleSmall) }
                 val visible = runs
-                if (runsFailed) item("error") { SecondaryCopy(stringResource(R.string.verify_runs_unavailable)) }
+                if (runsFailed) item("error") {
+                    Text(
+                        stringResource(R.string.verify_runs_unavailable),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 when {
                     visible == null -> if (!runsFailed) item("loading") { LoadingIndicatorRow() }
-                    visible.isEmpty() -> item("empty") { SecondaryCopy(stringResource(R.string.verify_no_runs)) }
+                    visible.isEmpty() -> if (!runsFailed) item("empty") { SecondaryCopy(stringResource(R.string.verify_no_runs)) }
                     else -> items(visible, key = { "check-" + it.run.id }) { entry ->
-                        RunCard(entry, !actionBusy && !refreshDecision && !nodeFailed && !runsFailed && !actionFailed) { run, decision ->
+                        RunCard(entry, fresh = !runsFailed && !nodeFailed, canDecide = !actionBusy && !refreshDecision && !actionFailed) { run, decision ->
                             confirming = VerifyAction(run, decision)
                         }
                     }
@@ -347,6 +386,28 @@ private fun LoadingIndicatorRow() {
 @Composable
 internal fun SecondaryCopy(text: String) {
     Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+internal fun numberedVerifyCheck(number: Int?): String? {
+    if (number == null || number !in 1..16) return null
+    return rememberWorkerPairingStrings()("numberedCheck", "number" to number.toString())
+}
+
+@Composable
+internal fun WorkerCoordinatorNotice() {
+    Row(
+        modifier = Modifier.fillMaxWidth().testTag("worker.task.coordinator")
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(Icons.Filled.Schedule, null, Modifier.padding(top = 2.dp).size(18.dp), tint = MaterialTheme.colorScheme.primary)
+        Text(
+            stringResource(R.string.verify_waiting_for_coordinator_hint),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
 }
 
 @Composable
@@ -382,7 +443,10 @@ private fun WorkerCard(node: VerifyNodes.Node) {
             Icon(verifyOsIcon(node.os), null, tint = if (node.online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(node.id, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                SecondaryCopy(verifyOsName(node.os) + " · " + stringResource(R.string.verify_slots, node.busySlots, node.maxSlots))
+                val system = verifyOsName(node.os)
+                SecondaryCopy(if (node.online) {
+                    system + " · " + stringResource(R.string.verify_slots, node.busySlots, node.maxSlots)
+                } else system)
             }
             NolaBadge(
                 stringResource(when {
@@ -401,7 +465,9 @@ private fun WorkerCard(node: VerifyNodes.Node) {
 }
 
 @Composable
-private fun RunCard(entry: VerifyRunSummary, canDecide: Boolean, decide: (VerifyRun, VerifyDecision?) -> Unit) {
+private fun RunCard(
+    entry: VerifyRunSummary, fresh: Boolean, canDecide: Boolean, decide: (VerifyRun, VerifyDecision?) -> Unit,
+) {
     val run = entry.run
     val workerCopy = rememberWorkerPairingStrings()
     val jobs = entry.jobs.filter { it.epoch == run.epoch }
@@ -434,24 +500,40 @@ private fun RunCard(entry: VerifyRunSummary, canDecide: Boolean, decide: (Verify
         }
         jobs.forEach { job ->
             key(job.id) {
-                SecondaryCopy(listOfNotNull(
-                    verifyOsName(job.targetOs), job.claimedByNodeId, stringResource(verificationStatus(job.status)),
-                ).joinToString(" · "))
-                SelectionContainer {
-                    Text(
-                        job.command?.takeIf { it.isNotBlank() } ?: job.goal?.takeIf { it.isNotBlank() } ?: job.subtaskId,
-                        fontFamily = if (job.command.isNullOrBlank()) FontFamily.Default else FontFamily.Monospace,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                val checkTitle = numberedVerifyCheck(job.verifyCheckNumber)
+                Text(
+                    listOfNotNull(
+                        checkTitle,
+                        job.targetOs.takeUnless { it.equals("any", ignoreCase = true) }?.let(::verifyOsName),
+                        job.claimedByNodeId, stringResource(verificationStatus(job.status)),
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                if (fresh && run.phase == "VERIFYING" && job.status == "running" && job.waitingForCoordinator) {
+                    WorkerCoordinatorNotice()
+                }
+                val instruction = job.command?.takeIf { it.isNotBlank() } ?: job.goal?.takeIf { it.isNotBlank() }
+                    ?: job.subtaskId.takeIf { checkTitle == null }
+                if (instruction != null) {
+                    SelectionContainer {
+                        Text(
+                            instruction,
+                            fontFamily = if (job.command.isNullOrBlank()) FontFamily.Default else FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                 }
                 if (!job.summary.isNullOrBlank()) {
                     var showing by remember { mutableStateOf(false) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { showing = !showing }, modifier = Modifier.testTag("worker.task.results")) {
+                        TextButton(
+                            onClick = { showing = !showing },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("worker.task.results"),
+                        ) {
                             Text(workerCopy("results"))
+                            Spacer(Modifier.weight(1f))
                             Icon(if (showing) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null)
                         }
-                        Spacer(Modifier.weight(1f))
                         if (showing) MessageCopyAction(job.summary, compact = true)
                     }
                     if (showing) Surface(
@@ -459,7 +541,7 @@ private fun RunCard(entry: VerifyRunSummary, canDecide: Boolean, decide: (Verify
                     ) {
                         SelectionContainer {
                             Text(
-                                job.summary, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall,
+                                job.summary, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium,
                                 fontFamily = if (job.command.isNullOrBlank()) FontFamily.Default else FontFamily.Monospace,
                             )
                         }
@@ -471,19 +553,19 @@ private fun RunCard(entry: VerifyRunSummary, canDecide: Boolean, decide: (Verify
         if (branch != null) {
             SelectionContainer { Text(branch, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
         } else if (run.phase == "AWAITING_APPROVAL") {
-            SecondaryCopy(stringResource(R.string.verify_review_note))
+            Text(stringResource(R.string.verify_review_note), style = MaterialTheme.typography.bodyMedium)
             Button(
                 onClick = { decide(run, VerifyDecision.APPROVE) },
-                enabled = canDecide,
+                enabled = fresh && canDecide,
                 modifier = Modifier.fillMaxWidth().testTag("worker.task.approve"),
             ) { Text(stringResource(R.string.verify_approve_btn)) }
             OutlinedButton(
                 onClick = { decide(run, VerifyDecision.REQUEST_CHANGES) },
-                enabled = canDecide,
+                enabled = fresh && canDecide,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(stringResource(R.string.verify_request_changes_btn)) }
         } else if (run.phase == "VERIFYING" || run.phase == "FIXING") {
-            OutlinedButton(onClick = { decide(run, null) }, enabled = canDecide, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = { decide(run, null) }, enabled = fresh && canDecide, modifier = Modifier.fillMaxWidth()) {
                 Text(workerCopy("cancelRun"), color = MaterialTheme.colorScheme.error)
             }
         }

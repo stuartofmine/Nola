@@ -102,4 +102,21 @@
         <div class="actions"><button type="button" onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={!dirty || !!validation || addressBlocked}>{t($locale, 'remote.save_endpoint')}</button></div>
     </form>{/if}
 </dialog>
-<style>fieldset { display: grid; gap: 16px; border: 0; padding: 0; min-width: 0; } .toggle { display: flex; align-items: center; gap: 8px; } .toggle input { width: auto; }</style>
+<style>
+    dialog { border-radius: var(--panel-radius); }
+    header h2 { font-size: 1rem; }
+    header p { margin: 4px 0 0; font-size: var(--text-panel); line-height: 1.5; }
+    fieldset {
+        display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px;
+        border: 0; margin: 0; padding: 16px;
+        background: var(--group-bg); border-radius: var(--panel-radius); min-width: 0;
+    }
+    fieldset label { gap: 6px; font-size: var(--text-panel); }
+    fieldset input:not([role="switch"]), fieldset select { border-radius: var(--field-radius); }
+    .toggle {
+        display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: center;
+        min-height: 44px; gap: 8px; padding-top: 8px; border-top: 1px solid var(--row-divider); cursor: pointer;
+    }
+    .actions { border-top: 1px solid var(--row-divider); padding-top: 14px; }
+    @media (max-width: 600px) { fieldset { padding: 12px; } }
+</style>

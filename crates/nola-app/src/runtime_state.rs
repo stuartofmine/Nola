@@ -5,6 +5,8 @@
 //! All platforms (Web, macOS, iOS, Android, CLI/TUI) read and patch conversation control state
 //! through this module so no client needs to maintain divergent local draft/mode state machines.
 
+pub(crate) mod queue;
+
 use crate::json_args::JsonValueExt;
 use nola_engine::{
     planning::decode_plan_mode, BackgroundTaskSummary, ConversationControlState, ConversationRuntime,
@@ -97,6 +99,49 @@ pub(crate) fn permission_profile_for_turn(
     })
 }
 
+/// Both spellings are published. Accept equal aliases and reject ambiguity.
+pub(crate) fn request_permission_profile(request: &Value) -> Result<Option<PermissionProfile>, String> {
+    let mut profile = None;
+    for key in ["permission_profile", "permissionProfile"] {
+        if let Some(raw) = request.get(key) {
+            let value = PermissionProfile::parse_strict(raw.as_str().ok_or("permission profile must be a string")?)?;
+            if profile.is_some_and(|previous| previous != value) {
+                return Err("conflicting permission profiles".into());
+            }
+            profile = Some(value);
+        }
+    }
+    Ok(profile)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RevisionOwner {
+    Control,
+    // configure_with_settings checks the previous revision and advances it
+    // once for the entire edit, in the same transaction.
+    Configuration,
+}
+
+fn write_explicit_permission(
+    tx: &nola_store::StoreTx<'_>, conversation_id: &str, meta: &mut Value,
+    profile: PermissionProfile, owner: RevisionOwner,
+) -> Result<(), nola_store::StoreError> {
+    // A change via HTTP/FFI or a CLI override must invalidate stale settings
+    // windows just as a revision-checked configuration edit would.
+    let changed = meta.str_any(&["permissionProfile", "permission_profile"]) != Some(profile.as_str());
+    let current = meta.i64_any(&["configurationRevision", "configuration_revision"]).unwrap_or(1).max(1);
+    let fields = meta.as_object_mut()
+        .ok_or_else(|| nola_store::StoreError::Other("invalid conversation metadata".into()))?;
+    if changed && owner == RevisionOwner::Control {
+        let next = current.checked_add(1)
+            .ok_or_else(|| nola_store::StoreError::Other("configuration revision overflow".into()))?;
+        fields.insert("configurationRevision".into(), json!(next));
+    }
+    fields.insert("permissionProfile".into(), json!(profile.as_str()));
+    fields.remove("permission_profile");
+    mirror_permission(tx, conversation_id, Some(profile))
+}
+
 /// Persist an explicit caller-supplied permission profile override (e.g. CLI `--yes` /
 /// `--permission-profile` / `NOLA_PERMISSION_PROFILE`) onto `session_meta:{conversation_id}` so
 /// stale `"cautious"` metadata on resumed sessions does not downgrade execution.
@@ -113,13 +158,8 @@ pub(crate) fn override_permission_profile_for_turn(
             return Err(nola_store::StoreError::Other("conversation_deleted".into()));
         }
         let mut meta = tx.get_kv(&key)?.unwrap_or_else(|| json!({}));
-        let fields = meta
-            .as_object_mut()
-            .ok_or_else(|| nola_store::StoreError::Other("invalid conversation metadata".into()))?;
-        fields.insert("permissionProfile".into(), json!(profile.as_str()));
-        fields.remove("permission_profile");
+        write_explicit_permission(tx, conversation_id, &mut meta, profile, RevisionOwner::Control)?;
         tx.set_kv(&key, &meta)?;
-        mirror_permission(tx, conversation_id, Some(profile))?;
         Ok(profile)
     })
 }
@@ -170,8 +210,9 @@ pub(crate) fn read_control(
     );
     let persisted_cursor = draft_kv.u64_any(&["projection_cursor"]).unwrap_or(0);
     let projection = Store::conversation_projection_scope(conversation_id);
-    let live_seq = store.latest_event_sequence(conversation_id)?
-        .max(store.latest_event_sequence(&projection)?).max(0) as u64;
+    let raw_seq = store.latest_event_sequence(conversation_id)?.max(0) as u64;
+    let proj_seq = store.latest_event_sequence(&projection)?.max(0) as u64;
+    let live_seq = raw_seq.saturating_add(proj_seq);
     let updated_at_ms = draft_kv.i64_any(&["updated_at_ms"]).unwrap_or(0);
 
     let permission_profile = match stored_permission(&|key| store.get_kv(key), conversation_id) {
@@ -311,6 +352,12 @@ pub(crate) fn task_projection_in_snapshot(
             "reasoning_effort":item.reasoning_effort,
             "lineage":{"parent_task_id":item.parent_task_id,"child_session_id":item.child_session_id}
         });
+        if let Some(number) = item.verify_check_number {
+            projection["tasks"][&item.id]["verify_check_number"] = json!(number);
+        }
+        if item.waiting_for_coordinator {
+            projection["tasks"][&item.id]["waiting_for_coordinator"] = json!(true);
+        }
     }
     Ok(projection)
 }
@@ -471,6 +518,8 @@ fn background_tasks_in_snapshot(
             .i64_any(&["updated_at_ms", "ended_at_ms", "started_at_ms"])
             .unwrap_or(stored_at);
         tasks.push(BackgroundTaskSummary {
+            verify_check_number: None,
+            waiting_for_coordinator: false,
             id,
             title,
             role,
@@ -526,7 +575,7 @@ pub(crate) fn conversation_task_list(
     })?;
     let mut tasks: Vec<Value> = background.into_iter()
         .map(|task| {
-            json!({
+            let mut row = json!({
                 "id": task.id,
                 "title": task.title,
                 "role": task.role,
@@ -544,7 +593,14 @@ pub(crate) fn conversation_task_list(
                 "resolved_model": task.resolved_model,
                 "reasoning_effort": task.reasoning_effort,
                 "updated_at_ms": task.updated_at_ms
-            })
+            });
+            if let Some(number) = task.verify_check_number {
+                row["verify_check_number"] = json!(number);
+            }
+            if task.waiting_for_coordinator {
+                row["waiting_for_coordinator"] = json!(true);
+            }
+            row
         })
         .collect();
     tasks.extend(nola_engine::planning::session_todo_items(&todos).into_iter().map(|todo| json!({
@@ -561,12 +617,34 @@ pub fn hydrated_conversation_snapshot(
     runtime: &ConversationRuntime,
     conversation_id: &str,
 ) -> ConversationSnapshot {
-    let conversation_id_owned = resolve_canonical_session_id(store, conversation_id);
-    let conversation_id = conversation_id_owned.as_str();
-    let control = load_conversation_control_state(store, conversation_id);
-    let mut snapshot = runtime.snapshot_with_control(conversation_id, control);
-    snapshot.background_tasks = load_conversation_background_tasks(store, conversation_id);
-    snapshot
+    // Durable receipts retain their acknowledgement even if the database is
+    // temporarily unreadable. Report the failed refresh in the projection.
+    try_hydrated_conversation_snapshot(store, runtime, conversation_id).unwrap_or_else(|_| {
+        let mut snapshot = runtime.snapshot(conversation_id);
+        snapshot.last_error = Some("storage_error".into());
+        snapshot
+    })
+}
+
+pub(crate) fn try_hydrated_conversation_snapshot(
+    store: &Store, runtime: &ConversationRuntime, conversation_id: &str,
+) -> Result<ConversationSnapshot, nola_store::StoreError> {
+    // Resolve casing, the draft, queue, phone lease and background tasks on
+    // one WAL snapshot. A handoff between reads must not mix two owners.
+    let (owner, control, queued, handoff, tasks) = store.with_read_snapshot(|view| {
+        let session = session_in_snapshot(view, conversation_id)?;
+        let id = session.as_ref().map_or(conversation_id, |s| s.id.as_str());
+        let control = read_control(view, id)?;
+        let queued = queue::in_snapshot(view, id)?;
+        let handoff = crate::continuity::status_in_snapshot(view, id)?;
+        let tasks = if session.is_some() { background_tasks_in_snapshot(view, id)? } else { Vec::new() };
+        Ok((id.to_owned(), control, queued, handoff, tasks))
+    })?;
+    let mut snapshot = runtime.snapshot_with_control(&owner, control);
+    snapshot.queued_messages = queued;
+    snapshot.handoff = Some(handoff);
+    snapshot.background_tasks = tasks;
+    Ok(snapshot)
 }
 
 /// Validate and atomically persist a partial patch to `ConversationControlState`,
@@ -590,16 +668,15 @@ pub(crate) fn patch_control_with_commit(
     patch: &Value,
     commit: impl FnOnce(&nola_store::StoreTx<'_>) -> Result<(), nola_store::StoreError>,
 ) -> Result<ConversationSnapshot, (&'static str, String)> {
-    let mut snapshot = commit_control(store, runtime, conversation_id, patch, commit, |id| runtime.snapshot(id))?;
-    snapshot.background_tasks = load_conversation_background_tasks(store, &snapshot.conversation_id);
-    Ok(snapshot)
+    let owner = commit_control(store, runtime, conversation_id, patch, RevisionOwner::Control, commit, str::to_owned)?;
+    Ok(hydrated_conversation_snapshot(store, runtime, &owner))
 }
 
 /// Acknowledgement-only callers must not hydrate the live transcript or task history.
 pub(crate) fn patch_control_ack(
     store: &Store, runtime: &ConversationRuntime, id: &str, patch: &Value,
 ) -> Result<(), ControlError> {
-    commit_control(store, runtime, id, patch, |_| Ok(()), |_| ())
+    commit_control(store, runtime, id, patch, RevisionOwner::Control, |_| Ok(()), |_| ())
 }
 
 fn commit_control<T>(
@@ -607,22 +684,15 @@ fn commit_control<T>(
     runtime: &ConversationRuntime,
     conversation_id: &str,
     patch: &Value,
+    revision_owner: RevisionOwner,
     commit: impl FnOnce(&nola_store::StoreTx<'_>) -> Result<(), nola_store::StoreError>,
     project: impl FnOnce(&str) -> T,
 ) -> Result<T, ControlError> {
     let conversation_id_owned = resolve_canonical_session_id(store, conversation_id);
     let conversation_id = conversation_id_owned.as_str();
     let field = |snake: &str, camel: &str| patch.get(snake).or_else(|| patch.get(camel));
-    let permission = field("permission_profile", "permissionProfile")
-        .map(|value| {
-            let raw = value.as_str().ok_or((
-                "invalid_permission_profile",
-                "permission_profile must be a string".to_owned(),
-            ))?;
-            PermissionProfile::parse_strict(raw)
-                .map_err(|error| ("invalid_permission_profile", error))
-        })
-        .transpose()?;
+    let permission = request_permission_profile(patch)
+        .map_err(|error| ("invalid_permission_profile", error))?;
     let selection = field("active_toolset_ids", "activeToolsetIds")
         .map(|value| {
             let invalid = || ("invalid_toolset", "invalid_toolset_selection".to_owned());
@@ -661,6 +731,7 @@ fn commit_control<T>(
     let _guard = conversation_commit_guard();
     let state = store
         .with_write_tx(|tx| {
+            crate::continuity::authorize_tx(tx, conversation_id)?;
             if tx.conversation_deleted(conversation_id)? {
                 return Ok(None);
             }
@@ -698,14 +769,12 @@ fn commit_control<T>(
             if permission.is_some() || model.is_some() || reasoning.is_some() {
                 let meta_key = session_meta_key(conversation_id);
                 let mut meta = tx.get_kv(&meta_key)?.unwrap_or_else(|| json!({}));
+                if let Some(profile) = permission {
+                    write_explicit_permission(tx, conversation_id, &mut meta, profile, revision_owner)?;
+                }
                 let fields = meta.as_object_mut().ok_or_else(|| {
                     nola_store::StoreError::Other("invalid conversation metadata".into())
                 })?;
-                if let Some(profile) = permission {
-                    fields.insert("permissionProfile".into(), json!(profile.as_str()));
-                    fields.remove("permission_profile");
-                    mirror_permission(tx, conversation_id, Some(profile))?;
-                }
                 for (incoming, draft_key, meta_key, alias) in [
                     (
                         model,
@@ -753,7 +822,7 @@ fn commit_control<T>(
             commit(tx)?;
             read_control(&tx.snapshot(), conversation_id).map(Some)
         })
-        .map_err(|error| ("storage_error", error.to_string()))?;
+        .map_err(crate::continuity::map_storage)?;
     let Some(state) = state else {
         return Err((
             "conversation_not_found",
@@ -811,16 +880,17 @@ pub(crate) fn configure_with_settings(
     for (source, target) in [
         ("selectedModelId", "model_override"),
         ("reasoningEffort", "reasoning_effort"),
-        ("permissionProfile", "permission_profile"),
-        ("permission_profile", "permission_profile"),
     ] {
         if let Some(value) = body.get(source) {
-            if target != "permission_profile" && !value.is_string() && !value.is_null() {
+            if !value.is_string() && !value.is_null() {
                 return Err(("invalid_argument", format!("invalid {source}")));
             }
-            if target != "permission_profile" || !clear {
-                patch[target] = value.clone();
-            }
+            patch[target] = value.clone();
+        }
+    }
+    if !clear || body.get("permission_profile").is_some() {
+        for key in ["permissionProfile", "permission_profile"] {
+            if let Some(value) = body.get(key) { patch[key] = value.clone(); }
         }
     }
     if native.is_some() {
@@ -830,7 +900,7 @@ pub(crate) fn configure_with_settings(
     }
     let mut result = None;
     let mut failure = None;
-    let outcome = commit_control(store, runtime, id, &patch, |tx| {
+    let outcome = commit_control(store, runtime, id, &patch, RevisionOwner::Configuration, |tx| {
         let mut abort = |code: &'static str, message: String| {
             failure = Some((code, message));
             nola_store::StoreError::Other(code.into())
@@ -1104,7 +1174,13 @@ pub fn delete_conversation_control_state(
         let _verification = crate::verify_runtime::verify_mutation_guard();
         let _guard = conversation_commit_guard();
         let owners = store.delete_conversation_tree(
-            conversation_id, crate::verify_runtime::retire_conversation_runs,
+            conversation_id, |tx, ids| {
+                crate::continuity::authorize_tx(tx, conversation_id)?;
+                for owner in ids {
+                    tx.delete_kv(&format!("{}{owner}", crate::continuity::PREFIX))?;
+                }
+                crate::verify_runtime::retire_conversation_runs(tx, ids)
+            },
         )?;
         for owner in &owners {
             runtime.delete_conversation(owner);

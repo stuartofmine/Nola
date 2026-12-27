@@ -4,10 +4,15 @@ import com.nola.domain.projection.ConversationProjectionV1
 
 /** Published text remains visible when a later tool or UI surface arrives. */
 internal fun executionAnswer(parts: List<ConversationProjectionV1.Part>, fallback: String): String {
+    // Only legacy messages with no Parts at all use the flattened body. A
+    // tool-only turn can have metadata there, or a review may withhold text.
+    if (parts.isEmpty()) return fallback
     val text = parts.filterIsInstance<ConversationProjectionV1.Part.Text>()
-    // Canonical disclosure wins even when it is empty: never reveal a withheld
-    // review through a stale flattened message string.
-    return if (text.isEmpty()) fallback else text.joinToString("") { it.disclosedMarkdown }
+    if (text.size == 1) return text.single().disclosedMarkdown
+    if (text.isNotEmpty()) return text.joinToString("") { it.disclosedMarkdown }
+    return parts.asSequence().filterIsInstance<ConversationProjectionV1.Part.Historical>()
+        .filter { it.projection.canonicalKind == "text" }
+        .joinToString("") { it.projection.timelineText.orEmpty() }
 }
 
 /** Message liveness wins over stale part state when restoring history. */
@@ -32,6 +37,7 @@ internal fun isActivityBlockLive(
     isStreaming: Boolean,
 ): Boolean {
     if (!isStreaming) return false
+    if (block.parts.any { it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES }) return true
     if (blocks.lastOrNull()?.key != block.key) return false
     return block.parts.any { part ->
         when (part) {

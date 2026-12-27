@@ -54,7 +54,7 @@ import com.nola.data.local.CorePresentationPolicy
 import com.nola.ui.screen.chat.rememberConversationDirectoryPreferences
 import com.nola.ui.screen.models.ModelsViewModel
 import com.nola.ui.screen.models.SubagentRoutingSection
-import com.nola.ui.screen.models.routesThroughHost
+import com.nola.ui.screen.models.subagentRoutingUsesHost
 import com.nola.ui.screen.models.buildSubagentRoutingModelOptions
 import com.nola.ui.screen.notifications.NotificationCenterScreen
 import com.nola.ui.theme.NolaContinuousShape
@@ -864,16 +864,17 @@ private fun SettingsSubagentRoutingCard(modelsViewModel: ModelsViewModel = hiltV
     val modelsState by modelsViewModel.uiState.collectAsStateWithLifecycle()
     var expanded by rememberSaveable { mutableStateOf(false) }
     val options = remember(
-        modelsState.routesThroughHost, modelsState.activeHostOnline, modelsState.hostModelProfiles, modelsState.configuredApiModels,
+        modelsState.subagentRoutingUsesHost, modelsState.activeHostOnline, modelsState.hostModelProfiles, modelsState.configuredApiModels,
         modelsState.officialModels, modelsState.chatGptPlan, modelsState.installedLocalModels,
     ) { buildSubagentRoutingModelOptions(modelsState) }
-    val owner = if (modelsState.routesThroughHost) {
+    val owner = if (modelsState.subagentRoutingUsesHost) {
         modelsState.savedWebHosts.firstOrNull { it.id == modelsState.activeWebHostId }?.displayName?.takeIf { it.isNotBlank() }
             ?: stringResource(R.string.models_web_host)
     } else stringResource(R.string.permission_location_device)
     SubagentRoutingSection(
         config = modelsState.subagentRouting,
         owner = owner,
+        hostOffline = modelsState.subagentRoutingUsesHost && !modelsState.activeHostOnline && modelsState.subagentRoutingError != null,
         loaded = modelsState.subagentRoutingLoaded,
         options = options,
         saving = modelsState.subagentRoutingSaving,

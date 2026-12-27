@@ -5,7 +5,15 @@ import SwiftUI
 struct IOSModelSetupDraft {
     var endpoint = ""
     var secret = ""
-    var modelID = ""
+    var modelID = "" {
+        didSet { modelFromList = false }
+    }
+    private(set) var modelFromList = false
+    mutating func pickModel(_ id: String) {
+        modelID = id
+        modelFromList = true
+    }
+
     var name = ""
     var wire = "chat_completions"
     var savedModel: ModelInfo?
@@ -13,6 +21,17 @@ struct IOSModelSetupDraft {
     var hasChanges: Bool {
         !endpoint.isEmpty || !secret.isEmpty || !modelID.isEmpty || !name.isEmpty
             || wire != "chat_completions" || savedModel != nil
+    }
+}
+
+private extension ModelWireProtocol {
+    var menuTitle: String {
+        switch self {
+        case .chatCompletions: "Chat Completions"
+        case .responses: "Responses"
+        case .anthropic: "Anthropic Messages"
+        case .gemini: "Google Gemini"
+        }
     }
 }
 
@@ -34,151 +53,108 @@ struct IOSModelSetupForm: View {
     @State private var discoveryAttempt: UUID?
     private var discoveryRoute: [String] { [draft.endpoint, draft.secret, draft.wire, draft.name] }
 
+    @State private var presets: [AppleModelProviderPreset] = []
+    @State private var presetLoadFailed = false
+    @State private var presetAttempt = 0
+
+    private var selectedPreset: AppleModelProviderPreset? {
+        let address = draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        return presets.first { !$0.isCustom && $0.endpoint == address && $0.wire == draft.wire }
+    }
+    private var needsKey: Bool {
+        draft.savedModel == nil && selectedPreset?.requiresAPIKey == true && draft.secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    private var keyHint: String {
+        selectedPreset?.requiresAPIKey == true ? String(localized: "model.setup.api_key") : String(localized: "model.setup.key_hint")
+    }
+
     private var saveDisabled: Bool {
-        busy || draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        busy || needsKey || draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || draft.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private struct ProviderPreset: Identifiable {
-        let id: String
-        let title: String
-        let endpoint: String
-        let wire: String
-        let defaultName: String
-        let suggestedModels: [String]
-    }
-
-    private var presets: [ProviderPreset] {
-        [
-            .init(id: "openai", title: "OpenAI", endpoint: "https://api.openai.com/v1", wire: "responses", defaultName: "OpenAI", suggestedModels: ["gpt-5.4", "gpt-5.4-mini", "o3"]),
-            .init(id: "anthropic", title: "Anthropic", endpoint: "https://api.anthropic.com/v1", wire: "anthropic", defaultName: "Anthropic", suggestedModels: ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-3-5"]),
-            .init(id: "gemini", title: "Google Gemini", endpoint: "https://generativelanguage.googleapis.com/v1beta", wire: "gemini", defaultName: "Google Gemini", suggestedModels: ["gemini-2.5-pro", "gemini-2.5-flash"]),
-            .init(id: "deepseek", title: "DeepSeek", endpoint: "https://api.deepseek.com/v1", wire: "chat_completions", defaultName: "DeepSeek", suggestedModels: ["deepseek-chat", "deepseek-reasoner"]),
-            .init(id: "openrouter", title: "OpenRouter", endpoint: "https://openrouter.ai/api/v1", wire: "chat_completions", defaultName: "OpenRouter", suggestedModels: ["openai/gpt-5.4", "anthropic/claude-sonnet-4.5"]),
-            .init(id: "ollama", title: "Ollama", endpoint: "http://127.0.0.1:11434/v1", wire: "chat_completions", defaultName: "Ollama", suggestedModels: ["llama3.2", "qwen2.5-coder:14b"]),
-            .init(id: "custom", title: NSLocalizedString("model.setup.preset.custom", value: "Custom", comment: "Custom provider preset"), endpoint: "", wire: "chat_completions", defaultName: "", suggestedModels: [])
-        ]
-    }
-
-    private var selectedPreset: ProviderPreset? {
-        presets.first(where: { isPresetSelected($0) })
-    }
-
     @ViewBuilder
-    private func stepPill(number: Int, title: String, active: Bool) -> some View {
-        HStack(spacing: 5) {
-            Text("\(number)")
-                .font(.caption2.weight(.bold).monospacedDigit())
-                .foregroundStyle(active ? (colorScheme == .dark ? Color.black : Color.white) : .secondary)
-                .frame(width: 18, height: 18)
-                .background(active ? DesignTokens.contentColor : Color.secondary.opacity(0.22), in: Circle())
-            Text(title)
-                .font(.caption.weight(active ? .semibold : .regular))
-                .foregroundStyle(active ? .primary : .secondary)
-                .lineLimit(1)
+    private var providerPicker: some View {
+        if presetLoadFailed {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("model.setup.presets_unavailable").font(.subheadline)
+                Button("common.retry") { presetAttempt += 1 }.frame(minHeight: 44)
+            }
+        } else {
+            Menu {
+                ForEach(presets) { preset in
+                    let title = preset.isCustom ? String(localized: "model.setup.preset.custom") : preset.title
+                    Button { applyPreset(preset) } label: {
+                        if preset.id == selectedPreset?.id || (preset.isCustom && selectedPreset == nil && !draft.endpoint.isEmpty) {
+                            Label(title, systemImage: "checkmark")
+                        } else { Text(title) }
+                    }
+                    .accessibilityIdentifier("model.setup.preset.\(preset.id)")
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Text("model.setup.step_provider").font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 4)
+                    if presets.isEmpty {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text(selectedPreset?.title ?? String(localized: "model.setup.preset.custom"))
+                            .multilineTextAlignment(.trailing)
+                        Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold))
+                    }
+                }
+                .foregroundStyle(DesignTokens.contentColor)
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .disabled(presets.isEmpty || busy || draft.savedModel != nil)
+            .accessibilityIdentifier("model.setup.provider")
         }
-    }
-
-    private func isPresetSelected(_ preset: ProviderPreset) -> Bool {
-        let trimmed = draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        if preset.id == "custom" {
-            return !trimmed.isEmpty && !presets.dropLast().contains(where: { $0.endpoint.caseInsensitiveCompare(trimmed) == .orderedSame })
-        }
-        return preset.endpoint.caseInsensitiveCompare(trimmed) == .orderedSame
     }
 
     private func changeEndpoint(_ value: String) {
         guard value != draft.endpoint else { return }
-        cancelDiscovery()
-        discoveredModels = []
-        if draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines) != value.trimmingCharacters(in: .whitespacesAndNewlines),
-           !draft.secret.isEmpty {
-            draft.secret = ""
-            clearedDraftKey = true
+        if draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines) != value.trimmingCharacters(in: .whitespacesAndNewlines) {
+            clearSuggestedModel()
+            if selectedPreset?.defaultName == draft.name { draft.name = "" }
+            if !draft.secret.isEmpty {
+                draft.secret = ""
+                clearedDraftKey = true
+            }
         }
         showSecret = false
         draft.endpoint = value
     }
 
-    private func applyPreset(_ preset: ProviderPreset) {
+    private func clearSuggestedModel() {
+        if draft.modelFromList { draft.modelID = "" }
+        cancelDiscovery()
+        discoveredModels = []
+    }
+
+    private func applyPreset(_ preset: AppleModelProviderPreset) {
         error = nil
-        if preset.id == "custom" {
-            if presets.dropLast().contains(where: { $0.endpoint.caseInsensitiveCompare(draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame }) {
-                changeEndpoint("")
-                draft.name = ""
-            }
-            draft.wire = preset.wire
+        let previous = selectedPreset
+        if preset.isCustom && previous == nil {
             focusedField = .endpoint
-        } else {
+            return
+        }
+        if previous?.id != preset.id {
+            let useDefaultName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || previous?.defaultName == draft.name
+            if draft.endpoint == preset.endpoint && draft.wire != preset.wire { clearSuggestedModel() }
             changeEndpoint(preset.endpoint)
             draft.wire = preset.wire
-            if draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                || presets.dropLast().contains(where: { $0.defaultName == draft.name }) {
-                draft.name = preset.defaultName
-            }
-            focusedField = preset.id == "ollama" ? .model : .key
+            if useDefaultName { draft.name = preset.defaultName }
         }
+        focusedField = preset.isCustom ? .endpoint : preset.requiresAPIKey ? .key : .model
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            // 3-step visual progress bar
-            HStack(spacing: 6) {
-                let hasEndpoint = !draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                let hasModel = !draft.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                stepPill(number: 1, title: String(localized: "model.setup.step_provider"), active: true)
-                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
-                stepPill(number: 2, title: String(localized: "model.setup.step_credentials"), active: hasEndpoint)
-                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
-                stepPill(number: 3, title: String(localized: "model.setup.step_model"), active: hasModel)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(colorScheme == .dark ? Color.white.opacity(0.05) : DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("1. " + NSLocalizedString("model.setup.presets", value: "Provider presets", comment: "Provider presets heading"))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(presets) { preset in
-                            let selected = isPresetSelected(preset)
-                            Button {
-                                applyPreset(preset)
-                            } label: {
-                                Text(preset.title)
-                                    .font(.footnote.weight(selected ? .semibold : .medium))
-                                    .foregroundStyle(selected ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
-                                    .padding(.horizontal, 14)
-                                    .frame(minHeight: 36)
-                                    .background(
-                                        selected
-                                            ? (colorScheme == .dark ? Color.white.opacity(0.13) : DesignTokens.surfaceColor)
-                                            : (colorScheme == .dark ? Color.white.opacity(0.045) : DesignTokens.rowFillColor),
-                                        in: Capsule()
-                                    )
-                                    .overlay(
-                                        Capsule().strokeBorder(
-                                            selected ? DesignTokens.focusBorderColor(for: colorScheme) : DesignTokens.hairlineBorderColor(for: colorScheme),
-                                            lineWidth: selected ? 1 : 0.75
-                                        )
-                                    )
-                                    .frame(minHeight: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(busy || draft.savedModel != nil)
-                            .accessibilityIdentifier("model.setup.preset.\(preset.id)")
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
-
-            Text("2. " + String(localized: "model.setup.endpoint_title"))
+            providerPicker
+            Text("model.setup.endpoint_title")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
 
@@ -200,12 +176,12 @@ struct IOSModelSetupForm: View {
             field(NSLocalizedString("model.setup.api_key", value: "API key", comment: "API key"), focused: focusedField == .key) {
                 HStack(spacing: 8) {
                     if showSecret {
-                        TextField(NSLocalizedString("model.setup.key_hint", value: "As required by your service", comment: "API key hint"), text: $draft.secret)
+                        TextField(keyHint, text: $draft.secret)
                             .focused($focusedField, equals: .key)
                             .submitLabel(.next).onSubmit { focusedField = .model }
                             .accessibilityIdentifier("model.setup.key")
                     } else {
-                        SecureField(NSLocalizedString("model.setup.key_hint", value: "As required by your service", comment: "API key hint"), text: $draft.secret)
+                        SecureField(keyHint, text: $draft.secret)
                             .focused($focusedField, equals: .key)
                             .submitLabel(.next).onSubmit { focusedField = .model }
                             .accessibilityIdentifier("model.setup.key")
@@ -230,15 +206,15 @@ struct IOSModelSetupForm: View {
             .onChange(of: draft.secret) { _, value in if !value.isEmpty { clearedDraftKey = false } }
             if clearedDraftKey {
                 Label("model.setup.key_cleared", systemImage: "key")
-                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.subheadline).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 10) {
-                Text("3. " + String(localized: "model.setup.pick_model"))
+                Text("model.setup.pick_model")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
-                Text("model.setup.discovery_choice")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text(needsKey ? LocalizedStringKey("model.setup.key_needed") : LocalizedStringKey("model.setup.discovery_choice"))
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 10) {
@@ -257,7 +233,7 @@ struct IOSModelSetupForm: View {
                     }
                     .buttonStyle(NolaSecondaryButtonStyle())
                     .accessibilityIdentifier("model.setup.discover")
-                    .disabled(discovering || draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy || draft.savedModel != nil)
+                    .disabled(discovering || needsKey || draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy || draft.savedModel != nil)
 
                     if discovering {
                         Button(NSLocalizedString("model.connections.cancel", comment: "Cancel discovery")) { cancelDiscovery() }
@@ -275,7 +251,7 @@ struct IOSModelSetupForm: View {
                                 ForEach(discoveredModels, id: \.id) { item in
                                     let isPicked = draft.modelID.trimmingCharacters(in: .whitespacesAndNewlines) == item.id
                                     Button {
-                                        draft.modelID = item.id
+                                        draft.pickModel(item.id)
                                     } label: {
                                         Text(item.displayName)
                                             .font(.footnote.weight(isPicked ? .semibold : .medium))
@@ -312,7 +288,7 @@ struct IOSModelSetupForm: View {
                                 ForEach(suggested, id: \.self) { modelID in
                                     let isPicked = draft.modelID.trimmingCharacters(in: .whitespacesAndNewlines) == modelID
                                     Button {
-                                        draft.modelID = modelID
+                                        draft.pickModel(modelID)
                                     } label: {
                                         Text(modelID)
                                             .font(.footnote.weight(isPicked ? .semibold : .medium))
@@ -349,26 +325,34 @@ struct IOSModelSetupForm: View {
             }
             DisclosureGroup(isExpanded: $showsAdvanced) {
                 VStack(alignment: .leading, spacing: 14) {
-                    field(NSLocalizedString("model.connections.protocol", comment: "Protocol")) {
-                        Picker(NSLocalizedString("model.connections.protocol", comment: "Protocol"), selection: $draft.wire) {
-                            Text(verbatim: "Chat Completions").tag("chat_completions")
-                            Text(verbatim: "Responses").tag("responses")
-                            Text(verbatim: "Anthropic Messages").tag("anthropic")
-                            Text(verbatim: "Google Gemini").tag("gemini")
-                        }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    let title = NSLocalizedString("model.connections.protocol", comment: "Protocol")
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+                        NolaMenuField(
+                            title: title,
+                            selection: Binding(
+                                get: { draft.wire },
+                                set: { value in
+                                    guard value != draft.wire else { return }
+                                    clearSuggestedModel()
+                                    draft.wire = value
+                                }
+                            ),
+                            choices: [ModelWireProtocol.chatCompletions, .responses, .anthropic, .gemini].map {
+                                .init(id: $0.rawValue, title: $0.menuTitle)
+                            }
+                        )
+                        .disabled(busy || draft.savedModel != nil)
                         .accessibilityIdentifier("model.setup.protocol")
                     }
                     Text(NSLocalizedString("model.protocol.guidance", value: "For tools with reasoning, choose Responses if your service supports it. Some Chat Completions models require reasoning to be disabled explicitly.", comment: "API protocol compatibility guidance"))
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.subheadline).foregroundStyle(.primary)
                 }.padding(.top, 8)
             } label: {
                 Text(NSLocalizedString("model.setup.advanced", value: "Advanced settings", comment: "Advanced settings"))
                     .frame(minHeight: 44)
             }
-            .disclosureGroupStyle(NolaRowDisclosureStyle())
+            .disclosureGroupStyle(NolaRowDisclosureStyle(toggleIdentifier: "model.setup.advanced"))
             if let error {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(error).font(.callout).foregroundStyle(DesignTokens.dangerColor).textSelection(.enabled).accessibilityIdentifier("model.setup.error")
@@ -401,6 +385,16 @@ struct IOSModelSetupForm: View {
         }
         .textInputAutocapitalization(.never).autocorrectionDisabled()
         .onChange(of: discoveryRoute) { _, _ in cancelDiscovery(); discoveredModels = [] }
+        .task(id: presetAttempt) {
+            guard presets.isEmpty else { return }
+            presetLoadFailed = false
+            do {
+                let received = try await service.providerPresets()
+                if !Task.isCancelled { presets = received }
+            } catch {
+                if !Task.isCancelled { presetLoadFailed = true }
+            }
+        }
         .onDisappear { cancelDiscovery() }
     }
 
@@ -439,6 +433,7 @@ struct IOSModelSetupForm: View {
                 let result = try await service.discover(endpoint: address, wireProtocol: route[2], secret: route[1], name: route[3])
                 guard !Task.isCancelled, discoveryAttempt == token, discoveryRoute == route else { return }
                 discoveredModels = result
+                if !result.isEmpty { clearedDraftKey = false }
                 if result.isEmpty { error = NSLocalizedString("model.setup.discovery_empty", value: "No models were returned. You can enter a model ID manually.", comment: "Empty discovery") }
             } catch {
                 guard !Task.isCancelled, discoveryAttempt == token, discoveryRoute == route else { return }
@@ -545,10 +540,9 @@ struct IOSModelProtocolEditor: View {
                 Text(model.effectiveUpstreamModelId).textSelection(.enabled)
                 Text(model.baseURL ?? "").font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
                 Picker(NSLocalizedString("model.connections.protocol", comment: "Protocol"), selection: $wire) {
-                    Text(verbatim: "Responses").tag(ModelWireProtocol.responses)
-                    Text(verbatim: "Chat Completions").tag(ModelWireProtocol.chatCompletions)
-                    Text(verbatim: "Anthropic Messages").tag(ModelWireProtocol.anthropic)
-                    Text(verbatim: "Google Gemini").tag(ModelWireProtocol.gemini)
+                    ForEach([ModelWireProtocol.responses, .chatCompletions, .anthropic, .gemini], id: \.self) { option in
+                        Text(verbatim: option.menuTitle).tag(option)
+                    }
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("model.protocol.selection")

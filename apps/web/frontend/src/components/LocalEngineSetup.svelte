@@ -581,7 +581,10 @@
 
 <style>
     .engine-setup { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; border-block-end: 1px solid var(--border); padding: 12px 0; }
-    .runtime-card { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid var(--glass-rim, var(--border)); border-radius: var(--radius-card, 12px); background: var(--surface, transparent); margin-block-end: 4px; }
+    .runtime-card {
+        display: grid; gap: 10px; min-width: 0; padding: 14px 16px; margin-block-end: 4px;
+        border-radius: var(--panel-radius); background: var(--group-bg);
+    }
     .runtime-header { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
     .status { display: inline-flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; font-size: .875rem; }
     .runtime-title { font-size: .875rem; font-weight: 600; color: var(--content, inherit); }

@@ -22,16 +22,17 @@
     let questionCompositionEndMs = 0;
 </script>
 
-<div class="interactive-card question-card" role="region" aria-label={t($locale, 'chatPage.stateWaitingInput')}>
+<div class="interactive-card question-card">
     <header class="interactive-head">
         <div class="permission-title-row">
-            <strong>{question.question}</strong>
+            <span class="answer-label">{t($locale, 'chatPage.stateWaitingInput')}</span>
             {#if queueCount > 1}
                 <span class="queue-count-badge" aria-label={`1 / ${queueCount}`}>
                     1 / {queueCount} · {t($locale, 'chatInspector.queueMore', { count: queueCount - 1 })}
                 </span>
             {/if}
         </div>
+        <strong role="status">{question.question}</strong>
     </header>
     {#if question.options.length}
         <div class="question-options">
@@ -67,7 +68,7 @@
             bind:value={draft}
             disabled={submitting}
             placeholder={t($locale, 'chatInspector.questionPlaceholder')}
-            aria-label={t($locale, 'chatPage.stateWaitingInput')}
+            aria-label={question.question || t($locale, 'chatPage.stateWaitingInput')}
             oncompositionend={() => (questionCompositionEndMs = Date.now())}
             onkeydown={e => {
                 if (e.key === 'Enter' && !e.shiftKey) {
@@ -95,19 +96,16 @@
 </div>
 
 <style>
-    .interactive-card {
-        border: 1px solid color-mix(in srgb, var(--warning) 28%, var(--dialog-border));
-        border-radius: 20px;
-        padding: 18px 20px;
-        background: var(--dialog-bg, var(--surface));
-        box-shadow: var(--dialog-shadow);
+    .question-card {
+        border: 1px solid var(--hairline);
+        border-radius: var(--panel-radius);
+        padding: clamp(12px, 3vw, 18px);
+        background: var(--surface);
+        box-shadow: var(--surface-shadow);
         display: flex;
         flex-direction: column;
         gap: 14px;
-    }
-    .question-card {
-        border-color: var(--dialog-border);
-        background: var(--dialog-bg, var(--surface));
+        overflow-wrap: anywhere;
     }
     .interactive-head {
         display: flex;
@@ -120,6 +118,8 @@
         gap: 9px;
         flex-wrap: wrap;
     }
+    .answer-label { font-size: 13px; font-weight: 600; color: color-mix(in srgb, var(--info) 72%, var(--content)); }
+    .interactive-head strong { white-space: pre-wrap; line-height: 1.5; font-size: 15px; }
     .queue-count-badge {
         margin-inline-start: auto;
         padding: 2px 7px;
@@ -130,7 +130,7 @@
         font-weight: 500;
         font-variant-numeric: tabular-nums;
         color: var(--muted);
-        white-space: nowrap;
+        max-width: 100%;
     }
     .permission-status {
         margin: 0;
@@ -145,6 +145,7 @@
     .question-form-actions {
         display: flex;
         align-items: center;
+        flex-wrap: wrap;
         justify-content: flex-end;
         gap: 8px;
     }
@@ -175,6 +176,7 @@
     .question-choice-label {
         flex: 1;
         min-width: 0;
+        white-space: pre-wrap;
     }
     .question-choice-chevron {
         width: 14px;
@@ -217,6 +219,10 @@
         min-height: 38px;
         padding: 0 16px;
         border-radius: 12px;
+    }
+    @media (pointer: coarse), (max-width: 760px) {
+        .question-form-actions button { min-height: 44px; }
+        .question-form textarea { font-size: 16px; }
     }
     .muted {
         color: var(--muted);

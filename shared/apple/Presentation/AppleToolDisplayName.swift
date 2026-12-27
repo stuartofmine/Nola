@@ -14,6 +14,93 @@ nonisolated enum AppleToolDisplayName {
         return try? JSONDecoder().decode(Catalog.self, from: data)
     }()
 
+    static func isCommand(_ capabilityID: String, executionStage: String? = nil) -> Bool {
+        // Core can refine a shell call to Git, tests, a build or a device
+        // inspection. A refined stage never relaxes the command preview rules.
+        switch executionStage {
+        case "command", "testing", "building", "inspecting_device": return true
+        default: break
+        }
+        switch CorePresentationPolicy.toolStage(capabilityID) {
+        case "command", "testing", "building", "inspectingDevice", "inspecting_device": return true
+        default: return false
+        }
+    }
+
+    struct CommandDetails: Sendable {
+        let text: String
+        let note: String?
+        let options: String?
+    }
+
+    /// Split only after disclosure. A shell command, a model's explanation
+    /// and extra execution options have different copy and display semantics.
+    static func commandDetails(_ input: AppleCoreJSONValue) -> CommandDetails? {
+        guard var fields = input.journalObject else { return nil }
+        if fields.count == 2, fields["protocol_version"]?.journalInt64 == 1,
+           let wrapped = fields["value"]?.journalObject {
+            fields = wrapped
+        }
+        // Ambiguous invocations must remain visible in their entirety.
+        guard (fields["command"] == nil) != (fields["cmd"] == nil),
+              let command = fields.removeValue(forKey: fields["command"] == nil ? "cmd" : "command")?.journalString,
+              !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        var note: String?
+        if let description = fields["description"]?.journalString, description.utf8.count <= 1024 {
+            note = description
+            fields.removeValue(forKey: "description")
+        }
+        var options: String?
+        if !fields.isEmpty {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            guard let data = try? encoder.encode(fields) else { return nil }
+            options = String(decoding: data, as: UTF8.self)
+        }
+        return CommandDetails(text: command, note: note, options: options)
+    }
+
+    static func singleCommand(_ input: AppleCoreJSONValue) -> String? {
+        guard let details = commandDetails(input), details.note == nil, details.options == nil else { return nil }
+        return details.text
+    }
+
+    /// Read only the approved review payload, never a hidden argument source.
+    static func commandText(_ raw: String, tool: String) -> String? {
+        guard raw.utf8.count <= 32_768, isCommand(tool) else { return nil }
+        let prefix = tool + " "
+        let json = raw.hasPrefix(prefix) ? raw.dropFirst(prefix.count) : raw[...]
+        guard let input = try? AppleJSONCodec.decoder.decode(AppleCoreJSONValue.self, from: Data(json.utf8)) else { return nil }
+        return singleCommand(input)
+    }
+
+    /// Collapsed rows can be visible to others. Use only known executable
+    /// names, never paths, arguments, descriptions, results or arbitrary text.
+    static func commandPreview(capabilityID: String, arguments: String?, executionStage: String? = nil) -> String? {
+        guard let arguments, arguments.utf8.count <= 16_384, isCommand(capabilityID, executionStage: executionStage),
+              let input = try? AppleJSONCodec.decoder.decode(AppleCoreJSONValue.self, from: Data(arguments.utf8))
+        else { return nil }
+        return commandPreview(capabilityID: capabilityID, input: input, executionStage: executionStage)
+    }
+
+    static func commandPreview(capabilityID: String, input: AppleCoreJSONValue, executionStage: String? = nil) -> String? {
+        guard isCommand(capabilityID, executionStage: executionStage), var fields = input.journalObject,
+              fields["sensitive"]?.journalBool != true else { return nil }
+        if let version = fields["protocol_version"] {
+            guard version.journalInt64 == 1, let value = fields["value"]?.journalObject else { return nil }
+            fields = value
+        }
+        guard fields["sensitive"]?.journalBool != true, let command = (fields["command"] ?? fields["cmd"])?.journalString,
+              command.utf8.count <= 8_192 else { return nil }
+        let words = command.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard let executable = words.first?.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last,
+              executable.utf8.allSatisfy({ $0 < 128 }) else { return nil }
+        var program = executable.lowercased()
+        if program.hasSuffix(".exe") { program.removeLast(4) }
+        guard CorePresentationPolicy.commandPreviewPrograms.contains(program) else { return nil }
+        return words.count > 1 ? program + " …" : program
+    }
+
     static func localized(_ id: String, title: String? = nil, language: String? = nil) -> String? {
         let key = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: "-", with: "_")
         guard let catalog else { return nil }
@@ -123,7 +210,7 @@ struct AppleToolPayload<Output: View, Input: View>: View {
                         }
                     } else {
                         Text(verbatim: hasOutput ? outputTitle : inputTitle)
-                            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            .font(.subheadline.weight(.medium)).foregroundStyle(.primary)
                             .padding(.vertical, 8)
                     }
                     Spacer(minLength: 8)
@@ -136,7 +223,6 @@ struct AppleToolPayload<Output: View, Input: View>: View {
                                 Button {
                                     copyToClipboard(text)
                                     copied = true
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
                                 } label: {
                                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
                                         .font(.system(size: 11, weight: .semibold))
@@ -187,6 +273,18 @@ struct AppleToolPayload<Output: View, Input: View>: View {
             .padding(.horizontal, 12)
             .background(Color.primary.opacity(scheme == .dark ? 0.065 : 0.035),
                         in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            // Only a mounted, open payload has a reader. Keep the input they
+            // saw while the command was running when its result arrives.
+            .onChange(of: hasOutput, initial: true) { _, available in
+                if !available && hasInput { selectedInput = true }
+            }
+            .onChange(of: showingInput) { _, _ in copied = false }
+            .task(id: copied) {
+                guard copied else { return }
+                do { try await Task.sleep(for: .milliseconds(1500)) }
+                catch { return }
+                copied = false
+            }
         }
     }
 
@@ -204,7 +302,7 @@ struct AppleToolPayload<Output: View, Input: View>: View {
         let ink = scheme == .dark ? Color.white : Color.black
         return Button { selectedInput = input } label: {
             Text(verbatim: title)
-                .font(.caption.weight(selected ? .semibold : .regular))
+                .font(.subheadline.weight(selected ? .semibold : .regular))
                 .foregroundStyle(ink.opacity(selected ? 0.94 : 0.62))
                 #if os(iOS)
                 .frame(minHeight: 44)
@@ -217,6 +315,7 @@ struct AppleToolPayload<Output: View, Input: View>: View {
                 }
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier(input ? "chat.tool.payload.input" : "chat.tool.payload.output")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

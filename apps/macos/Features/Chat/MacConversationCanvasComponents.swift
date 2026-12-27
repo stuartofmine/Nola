@@ -6,19 +6,25 @@ import Combine
 import Observation
 import SwiftUI
 
+// ViewThatFits may rebuild the question form during resizing. A transient
+// draft follows its exact Core request, independently of the visible window.
+@Observable final class MacUserInputDraft {
+    var selectedOptions: [String: String] = [:]
+    var writtenAnswers: [String: String] = [:]
+}
+
 struct MacUserInputCard: View {
     let request: MacRemoteUserInputRequest
     let submit: ([MacUserInputAnswer]) -> Void
     let cancel: () -> Void
     let later: () -> Void
     var errorMessage: String? = nil
-    @State private var selectedOptions: [String: String] = [:]
-    @State private var writtenAnswers: [String: String] = [:]
+    let draft: MacUserInputDraft
     @Environment(\.colorScheme) private var colorScheme
 
     private var answers: [MacUserInputAnswer] {
         request.questions.compactMap { question in
-            if let optionID = selectedOptions[question.id], question.options.contains(where: { $0.id == optionID }) {
+            if let optionID = draft.selectedOptions[question.id], question.options.contains(where: { $0.id == optionID }) {
                 return MacUserInputAnswer(questionID: question.id, optionID: optionID, text: nil)
             }
             let text = normalizedText(for: question)
@@ -29,7 +35,7 @@ struct MacUserInputCard: View {
 
     private var canSubmit: Bool {
         request.isOpen && !request.questions.isEmpty && request.questions.allSatisfy { question in
-            if selectedOptions[question.id].map({ selected in question.options.contains { $0.id == selected } }) == true {
+            if draft.selectedOptions[question.id].map({ selected in question.options.contains { $0.id == selected } }) == true {
                 return true
             }
             let text = normalizedText(for: question)
@@ -39,7 +45,7 @@ struct MacUserInputCard: View {
     }
 
     private func normalizedText(for question: MacRemoteUserInputQuestion) -> String {
-        (writtenAnswers[question.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        (draft.writtenAnswers[question.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var body: some View {
@@ -61,7 +67,7 @@ struct MacUserInputCard: View {
                         .accessibilityAddTraits(.isHeader)
                     Text(String(localized: "Your answers help Nola continue. You can answer later."))
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
@@ -99,12 +105,6 @@ struct MacUserInputCard: View {
                 .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
         }
         .accessibilityIdentifier("user-input-card-\(request.id)")
-        .onChange(of: request) { oldRequest, newRequest in
-            guard oldRequest.id != newRequest.id || oldRequest.revision != newRequest.revision
-                || oldRequest.schemaDigest != newRequest.schemaDigest else { return }
-            selectedOptions = [:]
-            writtenAnswers = [:]
-        }
     }
 
     @ViewBuilder
@@ -132,21 +132,26 @@ struct MacUserInputCard: View {
                     MacUserInputOptionRow(
                         label: option.label,
                         detail: option.detail,
-                        isSelected: selectedOptions[question.id] == option.id,
+                        isSelected: draft.selectedOptions[question.id] == option.id,
                         isEnabled: request.isOpen,
-                        action: { selectedOptions[question.id] = option.id }
+                        action: {
+                            let selected = draft.selectedOptions[question.id] == option.id
+                            draft.selectedOptions[question.id] = (selected && question.allowsFreeform) ? nil : option.id
+                        }
                     )
-                    .accessibilityAddTraits(selectedOptions[question.id] == option.id ? .isSelected : [])
+                    .accessibilityAddTraits(draft.selectedOptions[question.id] == option.id ? .isSelected : [])
                     .accessibilityIdentifier("user-input-option-\(question.id)-\(option.id)")
                 }
             }
 
             if question.allowsFreeform {
                 TextField(String(localized: "Write an answer"), text: Binding(
-                    get: { writtenAnswers[question.id] ?? "" },
+                    // Only the answer that will be submitted should be visible.
+                    // Deselecting an option restores the previous free-form draft.
+                    get: { draft.selectedOptions[question.id] == nil ? draft.writtenAnswers[question.id] ?? "" : "" },
                     set: { value in
-                        writtenAnswers[question.id] = value
-                        selectedOptions[question.id] = nil
+                        draft.writtenAnswers[question.id] = value
+                        draft.selectedOptions[question.id] = nil
                     }
                 ), axis: .vertical)
                 .textFieldStyle(.roundedBorder)
@@ -155,16 +160,16 @@ struct MacUserInputCard: View {
                 .accessibilityLabel(question.prompt)
                 .accessibilityIdentifier("user-input-text-\(question.id)")
 
-                if selectedOptions[question.id] == nil && normalizedText(for: question).unicodeScalars.count > question.maxTextCharacters {
+                if draft.selectedOptions[question.id] == nil && normalizedText(for: question).unicodeScalars.count > question.maxTextCharacters {
                     Label(String(localized: "Answer is too long. Limit: \(question.maxTextCharacters) characters."), systemImage: "exclamationmark.circle")
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if !question.required && (selectedOptions[question.id] != nil || !normalizedText(for: question).isEmpty) {
+            if !question.required && (draft.selectedOptions[question.id] != nil || !normalizedText(for: question).isEmpty) {
                 Button(String(localized: "Clear answer")) {
-                    selectedOptions[question.id] = nil
-                    writtenAnswers[question.id] = nil
+                    draft.selectedOptions[question.id] = nil
+                    draft.writtenAnswers[question.id] = nil
                 }
                 .buttonStyle(MacActionButtonStyle())
                 .controlSize(.small)
@@ -666,6 +671,13 @@ struct MacExternalTerminalPanel: View {
     @State private var grid = Grid(cols: 120, rows: 32)
     @Environment(\.scenePhase) private var scenePhase
 
+    private struct Monitor: Equatable {
+        let conversationID: String
+        let revision: Int
+        let busy: Bool
+        let foreground: Bool
+    }
+
     private struct Grid: Equatable, Sendable {
         let cols: Int
         let rows: Int
@@ -691,6 +703,7 @@ struct MacExternalTerminalPanel: View {
             snapshot = nil
             return
         }
+        if let snapshot, let session = next.ptySessionID, session == snapshot.ptySessionID, next.seq < snapshot.seq { return }
         guard snapshot?.seq != next.seq || snapshot?.mode != next.mode ||
               snapshot?.ptySessionID != next.ptySessionID else { return }
         snapshot = next
@@ -701,7 +714,7 @@ struct MacExternalTerminalPanel: View {
     }
 
     private var statusColor: Color {
-        if isInteractivePTY { return .green }
+        if isInteractivePTY { return MacDesignColor.success }
         if snapshot?.running == true { return MacDesignColor.brand }
         if let code = snapshot?.exitCode, code != 0 { return MacDesignColor.danger }
         return .secondary
@@ -866,10 +879,10 @@ struct MacExternalTerminalPanel: View {
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(Color.white.opacity(0.88))
                         Text(String(localized: "Raw stdout/stderr streams here in real time. Take over with an interactive PTY anytime to answer prompts, log in, or debug stalls."))
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color.white.opacity(0.55))
+                            .font(.body)
+                            .foregroundStyle(Color.white.opacity(0.85))
                             .multilineTextAlignment(.center)
-                            .frame(maxWidth: 360)
+                            .frame(maxWidth: 420)
                         Button {
                             startTakeover()
                         } label: {
@@ -962,27 +975,27 @@ struct MacExternalTerminalPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: isInteractivePTY, initial: true) { _, active in isInputFocused = active }
-        .task(id: conversationID) {
-            snapshot = nil
-            commandInput = ""
-            errorMessage = nil
+        .task(id: Monitor(conversationID: conversationID, revision: actionRevision,
+                          busy: isBusy, foreground: scenePhase != .background)) {
+            guard !isBusy else { return }
+            // Any user action replaces the idle timer. Read the first CLI frame promptly,
+            // then resume the normal cadence once there is something to display.
+            let revision = actionRevision, client = port, cid = conversationID
+            let startup = ContinuousClock.now + .seconds(5)
             while !Task.isCancelled {
-                let cid = conversationID
-                let revision = actionRevision
-                let client = port
-                if !isBusy && (scenePhase != .background || snapshot == nil) {
-                    do {
-                        let snap = try await Task.detached(priority: .utility) {
-                            try client.externalTerminalSnapshot(conversationID: cid)
-                        }.value
-                        if !Task.isCancelled && revision == actionRevision {
-                            applyTerminalSnapshot(snap)
-                        }
-                    } catch {
-                        if !Task.isCancelled && revision == actionRevision { connectionLost = true }
-                    }
+                let waiting = isInteractivePTY && !hasOutput && ContinuousClock.now < startup
+                if scenePhase == .background && snapshot != nil && !waiting { return }
+                do {
+                    let snap = try await Task.detached(priority: .utility) {
+                        try client.externalTerminalSnapshot(conversationID: cid)
+                    }.value
+                    guard !Task.isCancelled, revision == actionRevision else { return }
+                    applyTerminalSnapshot(snap)
+                } catch {
+                    guard !Task.isCancelled, revision == actionRevision else { return }
+                    connectionLost = true
                 }
-                let interval = connectionLost ? 5_000 : isInteractivePTY ? 450 : snapshot?.running == true ? 1_000 : 2_500
+                let interval = connectionLost ? 5_000 : waiting ? 120 : isInteractivePTY ? 450 : snapshot?.running == true ? 1_000 : 2_500
                 try? await Task.sleep(for: .milliseconds(interval))
             }
         }
@@ -1029,7 +1042,7 @@ struct MacExternalTerminalPanel: View {
     }
 }
 
-/// Phase 2: One-Task-Per-Worktree Fanout creation & side-by-side branch comparison sheet.
+/// Create isolated local branches and open their conversations from the review inspector.
 struct MacWorktreeFanoutSheet: View {
     let parentConversationID: String?
     let repoRoot: String
@@ -1037,256 +1050,59 @@ struct MacWorktreeFanoutSheet: View {
     let onClose: () -> Void
 
     var port: MacApplicationPort = .shared
-    @State private var prompt = ""
-    @State private var selectedBackends: Set<String> = ["nola", "codex"]
+    var onCreated: () -> Void = {}
+
+    private enum Page { case new, comparisons }
+    private static let targetLimit = 6
+    @State private var catalog = MacExecutionBackendCatalogStore.shared
+    @State private var page: Page = .new
+    @State private var name = ""
+    @State private var selectedBackends: Set<String> = ["nola"]
     @State private var fanouts: [MacWorktreeFanoutGroup] = []
     @State private var isWorking = false
     @State private var isRefreshing = false
     @State private var errorMessage: String?
     @State private var pendingCleanup: (fanoutID: String, keepID: String?, label: String)?
 
-    private let availableTargets: [(id: String, title: String, symbol: String)] = [
-        ("nola", "Nola", "sparkles"),
-        ("codex", "Codex", "terminal"),
-        ("claude_code", "Claude Code", "chevron.left.forwardslash.chevron.right"),
-        ("antigravity", "Antigravity", "wand.and.stars"),
-        ("opencode", "OpenCode", "curlybraces"),
-    ]
+    private var availableTargets: [MacRemoteExecutionBackend] {
+        catalog.backends.filter(\.isAvailable)
+    }
+
+    private var selectedTargets: [MacRemoteExecutionBackend] {
+        availableTargets.filter { selectedBackends.contains($0.id) }
+    }
+
+    private var isBusy: Bool { isWorking || isRefreshing }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // Sheet Header
-            HStack(spacing: 12) {
-                MacIconTile(symbol: "arrow.triangle.branch", tint: MacDesignColor.brand)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(String(localized: "Worktree Fanout"))
-                        .font(.system(size: 16, weight: .semibold))
-                    Text(verbatim: (repoRoot as NSString).abbreviatingWithTildeInPath)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Spacer()
-                Button {
-                    Task { await reloadFanouts() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12, weight: .medium))
-                        .rotationEffect(.degrees(isRefreshing ? 360 : 0))
-                        .animation(isRefreshing ? .linear(duration: 0.7).repeatForever(autoreverses: false) : .default, value: isRefreshing)
-                }
-                .buttonStyle(MacInlineIconButtonStyle(size: 28))
-                .help(String(localized: "Refresh diff stats"))
-
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .buttonStyle(MacInlineIconButtonStyle(size: 28))
-                .help(String(localized: "Close"))
+            header
+            MacSegmentedTabBar(options: [.new, .comparisons], selection: $page) {
+                $0 == .new ? String(localized: "worktree.new") : String(localized: "worktree.history")
             }
-
-            // Target Picker & Task Prompt Card
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text(String(localized: "Select isolated worktree targets"))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(String(localized: "\(selectedBackends.count) selected"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(MacDesignColor.brand)
-                }
-
-                HStack(spacing: 8) {
-                    ForEach(availableTargets, id: \.id) { item in
-                        let active = selectedBackends.contains(item.id)
-                        Button {
-                            withAnimation(.easeOut(duration: 0.14)) {
-                                if active { selectedBackends.remove(item.id) } else { selectedBackends.insert(item.id) }
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: active ? "checkmark.circle.fill" : item.symbol)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                Text(item.title)
-                                    .font(.system(size: 12, weight: active ? .semibold : .medium))
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(
-                                active ? MacDesignColor.brand.opacity(0.14) : MacDesignColor.subtleFill,
-                                in: Capsule()
-                            )
-                            .overlay {
-                                Capsule()
-                                    .strokeBorder(active ? MacDesignColor.brand.opacity(0.5) : MacDesignColor.glassRim, lineWidth: 1)
-                            }
-                            .foregroundStyle(active ? MacDesignColor.brand : Color.primary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                MacInspectorDocumentEditor(
-                    text: $prompt,
-                    placeholder: String(localized: "Describe the task or goal to fan out across isolated worktrees…"),
-                    minHeight: 68,
-                    fontSize: 12.5
-                )
-
-                HStack {
-                    Text(String(localized: "Each target gets its own Git branch and sibling worktree under .nola/worktrees/"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button {
-                        createFanout()
-                    } label: {
-                        if isWorking {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Label(String(localized: "Create Isolated Worktrees"), systemImage: "arrow.triangle.branch")
-                        }
-                    }
-                    .buttonStyle(.nolaProminent)
-                    .disabled(isWorking || selectedBackends.isEmpty)
-                }
-            }
-            .padding(14)
-            .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
-            }
-
+            .disabled(isWorking)
             if let errorMessage {
                 MacInlineNotice(message: errorMessage, kind: .failure, dismiss: { self.errorMessage = nil })
             }
-
-            // Active & Historical Fanout Groups
-            ScrollView {
-                if fanouts.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "arrow.triangle.branch")
-                            .font(.system(size: 24, weight: .light))
-                            .foregroundStyle(.tertiary)
-                        Text(String(localized: "No active worktree fanouts yet"))
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        Text(String(localized: "Pick 2 or more engines above to compare implementations side by side in isolated branches."))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.tertiary)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 360)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 36)
-                } else {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(fanouts) { group in
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 8) {
-                                    Text(group.prompt.isEmpty ? group.fanoutID : group.prompt)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .lineLimit(1)
-                                    Text(verbatim: String(group.baseOID.prefix(7)))
-                                        .font(.system(size: 10.5, design: .monospaced))
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(MacDesignColor.subtleFill, in: Capsule())
-                                    Spacer()
-                                    if group.members.contains(where: { !$0.cleanedUp }) {
-                                        Button(String(localized: "Clean All")) {
-                                            pendingCleanup = (group.fanoutID, nil, String(localized: "all worktrees in this group"))
-                                        }
-                                        .buttonStyle(MacActionButtonStyle())
-                                        .controlSize(.mini)
-                                    }
-                                }
-
-                                ForEach(group.members) { member in
-                                    HStack(alignment: .center, spacing: 10) {
-                                        if member.running {
-                                            ProgressView().controlSize(.mini).frame(width: 12, height: 12)
-                                        } else {
-                                            Circle()
-                                                .fill(member.cleanedUp ? Color.secondary.opacity(0.35) : MacDesignColor.brand)
-                                                .frame(width: 8, height: 8)
-                                        }
-
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            HStack(spacing: 6) {
-                                                Text(verbatim: member.label)
-                                                    .font(.system(size: 12, weight: .semibold))
-                                                Text(verbatim: member.branch)
-                                                    .font(.system(size: 10.5, design: .monospaced))
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(1)
-                                                    .truncationMode(.middle)
-                                            }
-                                            HStack(spacing: 8) {
-                                                Text(String(localized: "\(member.filesChanged) files"))
-                                                    .foregroundStyle(.secondary)
-                                                Text(verbatim: "+\(member.insertions)")
-                                                    .foregroundStyle(member.insertions > 0 ? Color.green : Color.secondary)
-                                                Text(verbatim: "-\(member.deletions)")
-                                                    .foregroundStyle(member.deletions > 0 ? MacDesignColor.danger : Color.secondary)
-                                                if member.cleanedUp {
-                                                    Text(String(localized: "Cleaned"))
-                                                        .foregroundStyle(.tertiary)
-                                                }
-                                            }
-                                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-
-                                            if !member.latestReplyPreview.isEmpty {
-                                                Text(member.latestReplyPreview)
-                                                    .font(.system(size: 11))
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(1)
-                                                    .truncationMode(.tail)
-                                            }
-                                        }
-
-                                        Spacer(minLength: 8)
-
-                                        if !member.cleanedUp {
-                                            Button(String(localized: "Open")) {
-                                                onOpenConversation(member.conversationID)
-                                                onClose()
-                                            }
-                                            .buttonStyle(.nolaProminent)
-                                            .controlSize(.mini)
-
-                                            Button(String(localized: "Keep Winner")) {
-                                                pendingCleanup = (group.fanoutID, member.conversationID, member.label)
-                                            }
-                                            .buttonStyle(MacActionButtonStyle())
-                                            .controlSize(.mini)
-                                        }
-                                    }
-                                    .padding(10)
-                                    .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    .opacity(member.cleanedUp ? 0.6 : 1)
-                                }
-                            }
-                            .padding(12)
-                            .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
-                            }
-                        }
-                    }
-                }
+            switch page {
+            case .new:
+                ScrollView { composer }
+                creationFooter
+            case .comparisons:
+                comparisons
             }
         }
         .padding(18)
-        .frame(width: 620, height: 540)
+        .frame(width: 620, height: 490)
         .background(MacDesignColor.canvas)
-        .task { await reloadFanouts() }
+        .interactiveDismissDisabled(isWorking)
+        .task { await catalog.refresh() }
+        .task(id: page) {
+            if page == .comparisons { await reloadFanouts() }
+        }
+        .onChange(of: availableTargets.map(\.id)) { _, ids in
+            selectedBackends.formIntersection(ids)
+        }
         .confirmationDialog(
             String(localized: "Remove unchosen worktrees?"),
             isPresented: Binding(get: { pendingCleanup != nil }, set: { if !$0 { pendingCleanup = nil } }),
@@ -1301,19 +1117,289 @@ struct MacWorktreeFanoutSheet: View {
             Button(String(localized: "Cancel"), role: .cancel) { pendingCleanup = nil }
         } message: {
             if let pending = pendingCleanup {
-                Text(pending.keepID == nil
+                let details = pending.keepID == nil
                     ? String(localized: "This deletes all sibling worktrees and temporary fanout branches in this group.")
-                    : String(localized: "Keep “\(pending.label)” and remove all other sibling worktrees and branches in this group?"))
+                    : String(localized: "Keep “\(pending.label)” and remove all other sibling worktrees and branches in this group?")
+                Text(verbatim: details + "\n\n" + String(localized: "worktree.loss"))
             }
         }
     }
 
+    private var header: some View {
+        HStack(spacing: 12) {
+            MacIconTile(symbol: "arrow.triangle.branch", tint: MacDesignColor.brand)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(String(localized: "Worktree Fanout"))
+                    .font(.system(size: 16, weight: .semibold))
+                Text(verbatim: (repoRoot as NSString).abbreviatingWithTildeInPath)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(repoRoot)
+            }
+            Spacer()
+            Button {
+                if page == .new {
+                    Task { await catalog.refresh(forceRefresh: true) }
+                } else {
+                    Task { await reloadFanouts() }
+                }
+            } label: {
+                if page == .new ? catalog.isLoading : isRefreshing {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                }
+            }
+            .buttonStyle(MacInlineIconButtonStyle(size: 28))
+            .disabled(isBusy || (page == .new && catalog.isLoading))
+            .help(String(localized: "Refresh"))
+            .accessibilityLabel(String(localized: "Refresh"))
+
+            Button(action: onClose) { Image(systemName: "xmark") }
+                .buttonStyle(MacInlineIconButtonStyle(size: 28))
+                .disabled(isWorking)
+                .help(String(localized: "Close"))
+                .accessibilityLabel(String(localized: "Close"))
+        }
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(String(localized: "worktree.guide"))
+                .font(.body)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text(String(localized: "Select isolated worktree targets"))
+                    .font(.headline)
+                Spacer()
+                Text(String(localized: "\(selectedTargets.count) selected") + " · " +
+                     String.localizedStringWithFormat(String(localized: "worktree.maximum"), Int64(Self.targetLimit)))
+                    .monospacedDigit()
+                    .foregroundStyle(MacDesignColor.brand)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 8)], spacing: 8) {
+                ForEach(availableTargets) { item in
+                    targetButton(item)
+                }
+            }
+            if let failure = catalog.lastError {
+                MacInlineNotice(message: failure, kind: .failure, actionTitle: String(localized: "Refresh"), action: {
+                    Task { await catalog.refresh(forceRefresh: true) }
+                })
+            } else if availableTargets.count == 1 {
+                Text(catalog.isLoading ? String(localized: "worktree.checking") : String(localized: "worktree.more"))
+                    .font(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 10) {
+                Text(String(localized: "worktree.name")).font(.subheadline.weight(.medium))
+                TextField(String(), text: $name)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.large)
+                    .accessibilityLabel(String(localized: "worktree.name"))
+            }
+        }
+        .disabled(isWorking)
+        .padding(16)
+        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(MacDesignColor.glassRim) }
+    }
+
+    private func targetButton(_ item: MacRemoteExecutionBackend) -> some View {
+        let active = selectedBackends.contains(item.id)
+        let atLimit = !active && selectedTargets.count >= Self.targetLimit
+        return Button {
+            withAnimation(.easeOut(duration: 0.14)) {
+                if active {
+                    selectedBackends.remove(item.id)
+                } else if selectedTargets.count < Self.targetLimit {
+                    selectedBackends.insert(item.id)
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: active ? "checkmark.square.fill" : "square")
+                    .foregroundStyle(active ? MacDesignColor.brand : Color.secondary)
+                Text(verbatim: item.displayName)
+                    .font(.body.weight(active ? .semibold : .regular))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(Color.primary)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+            .background(active ? MacDesignColor.brand.opacity(0.10) : MacDesignColor.subtleFill,
+                        in: RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(active ? MacDesignColor.brand.opacity(0.50) : MacDesignColor.glassRim)
+            }
+            .contentShape(Rectangle())
+            .opacity(atLimit ? 0.5 : 1)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("worktree.engine." + item.id)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .disabled(atLimit)
+    }
+
+    private var creationFooter: some View {
+        HStack(spacing: 14) {
+            Text(String(localized: "worktree.start"))
+                .font(.body)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if isWorking { ProgressView().controlSize(.small) }
+            Button(action: createFanout) {
+                Label(String(localized: "worktree.create"), systemImage: "arrow.triangle.branch")
+            }
+            .fixedSize()
+            .buttonStyle(.nolaProminent)
+            .disabled(isBusy || selectedTargets.isEmpty)
+            .accessibilityIdentifier("worktree.create")
+        }
+    }
+
+    @ViewBuilder
+    private var comparisons: some View {
+        if fanouts.isEmpty {
+            VStack(spacing: 14) {
+                if isRefreshing {
+                    ProgressView().controlSize(.small)
+                } else if errorMessage == nil {
+                    Text(String(localized: "No active worktree fanouts yet")).font(.headline)
+                    Button(String(localized: "worktree.new")) { page = .new }
+                        .buttonStyle(.nolaProminent)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if fanouts.contains(where: { group in group.members.contains { !$0.cleanedUp } }) {
+                        Text(String(localized: "worktree.open")).font(.body)
+                    }
+                    ForEach(fanouts) { group in
+                        comparisonCard(group)
+                    }
+                }
+                .padding(.bottom, 4)
+            }
+        }
+    }
+
+    private func comparisonCard(_ group: MacWorktreeFanoutGroup) -> some View {
+        let active = group.members.filter { !$0.cleanedUp }
+        let title = group.prompt.isEmpty ? group.members.map(\.label).joined(separator: " · ") : group.prompt
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(verbatim: title)
+                    .font(.headline)
+                    .lineLimit(2)
+                    .help(title)
+                Text(verbatim: String(group.baseOID.prefix(7)))
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(MacDesignColor.subtleFill, in: Capsule())
+                Spacer()
+                if !active.isEmpty {
+                    Menu {
+                        if active.count > 1 {
+                            ForEach(active) { member in
+                                Button(role: .destructive) {
+                                    pendingCleanup = (group.id, member.conversationID, member.label)
+                                } label: {
+                                    Text(verbatim: String(localized: "Keep Winner") + " · " + member.label)
+                                }
+                            }
+                            Divider()
+                        }
+                        Button(String(localized: "Clean All"), role: .destructive) {
+                            pendingCleanup = (group.id, nil, title)
+                        }
+                    } label: {
+                        Label(String(localized: "More"), systemImage: "ellipsis.circle")
+                            .labelStyle(.iconOnly)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .disabled(isBusy || active.contains(where: \.running))
+                }
+            }
+            ForEach(group.members) { member in
+                memberRow(member)
+            }
+        }
+        .padding(14)
+        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(MacDesignColor.glassRim) }
+    }
+
+    private func memberRow(_ member: MacWorktreeFanoutMember) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    if member.running { ProgressView().controlSize(.mini) }
+                    Text(verbatim: member.label).font(.body.weight(.semibold))
+                    Text(verbatim: member.branch)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(member.worktreePath)
+                }
+                if !member.cleanedUp {
+                    HStack(spacing: 8) {
+                        Text(String(localized: "\(member.filesChanged) files"))
+                        Text(verbatim: "+\(member.insertions)")
+                            .foregroundStyle(member.insertions > 0 ? MacDesignColor.success : Color.secondary)
+                        Text(verbatim: "−\(member.deletions)")
+                            .foregroundStyle(member.deletions > 0 ? MacDesignColor.danger : Color.secondary)
+                        if member.dirtyFiles > 0 {
+                            Label(String(localized: "worktree.dirty"), systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .font(.subheadline)
+                    .monospacedDigit()
+                }
+                if !member.latestReplyPreview.isEmpty {
+                    Text(verbatim: member.latestReplyPreview)
+                        .font(.subheadline)
+                        .lineLimit(2)
+                }
+            }
+            Spacer(minLength: 0)
+            if member.cleanedUp {
+                Text(String(localized: "Cleaned")).foregroundStyle(.secondary)
+            } else {
+                Button(String(localized: "Open Conversation")) {
+                    onOpenConversation(member.conversationID)
+                    onClose()
+                }
+                .buttonStyle(.nolaProminent)
+                .fixedSize()
+                .disabled(isWorking)
+                .accessibilityIdentifier("worktree.open." + member.executionBackend)
+            }
+        }
+        .padding(12)
+        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8))
+    }
+
     private func reloadFanouts() async {
+        guard !isBusy else { return }
         isRefreshing = true
+        errorMessage = nil
         defer { isRefreshing = false }
         let pid = parentConversationID
+        let client = port
         do {
-            let client = port
             let list = try await Task.detached(priority: .utility) {
                 try client.worktreeFanoutList(parentConversationID: pid)
             }.value
@@ -1324,53 +1410,48 @@ struct MacWorktreeFanoutSheet: View {
     }
 
     private func createFanout() {
-        let targets = availableTargets
-            .filter { selectedBackends.contains($0.id) }
-            .map { MacWorktreeFanoutTargetSpec(label: $0.title, execution_backend: $0.id, model_id: nil, expert_id: nil) }
-        guard !targets.isEmpty else { return }
-        isWorking = true
-        errorMessage = nil
+        let targets = selectedTargets.map {
+            MacWorktreeFanoutTargetSpec(label: $0.displayName, execution_backend: $0.id, model_id: nil, expert_id: nil)
+        }
+        guard !isBusy, (1...Self.targetLimit).contains(targets.count) else { return }
+        let client = port
         let pid = parentConversationID
         let root = repoRoot
-        let text = prompt
+        let text = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        isWorking = true
+        errorMessage = nil
         Task {
+            defer { isWorking = false }
             do {
-                _ = try await Task.detached(priority: .userInitiated) {
-                    try port.worktreeFanoutCreate(
-                        parentConversationID: pid,
-                        repoRoot: root,
-                        prompt: text,
-                        targets: targets
-                    )
+                let group = try await Task.detached(priority: .userInitiated) {
+                    try client.worktreeFanoutCreate(parentConversationID: pid, repoRoot: root, prompt: text, targets: targets)
                 }.value
-                await reloadFanouts()
-                await MainActor.run {
-                    prompt = ""
-                    isWorking = false
-                }
+                fanouts.insert(group, at: 0)
+                name = ""
+                page = .comparisons
+                onCreated()
             } catch {
-                await MainActor.run {
-                    errorMessage = error.localizedDescription
-                    isWorking = false
-                }
+                errorMessage = error.localizedDescription
             }
         }
     }
 
     private func cleanupFanout(_ fanoutID: String, keep: String?) {
+        guard !isBusy else { return }
+        let client = port
         isWorking = true
+        errorMessage = nil
         Task {
+            defer { isWorking = false }
             do {
-                _ = try await Task.detached(priority: .userInitiated) {
-                    try port.worktreeFanoutCleanup(fanoutID: fanoutID, keepConversationID: keep)
+                let updated = try await Task.detached(priority: .userInitiated) {
+                    try client.worktreeFanoutCleanup(fanoutID: fanoutID, keepConversationID: keep)
                 }.value
-                await reloadFanouts()
-                await MainActor.run { isWorking = false }
-            } catch {
-                await MainActor.run {
-                    errorMessage = error.localizedDescription
-                    isWorking = false
+                if let index = fanouts.firstIndex(where: { $0.id == updated.id }) {
+                    fanouts[index] = updated
                 }
+            } catch {
+                errorMessage = error.localizedDescription
             }
         }
     }

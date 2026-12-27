@@ -30,14 +30,18 @@ nonisolated public struct HostAgentToolEvent: Identifiable, Codable, Equatable, 
     public let screenshotURL, finalURL, downloadURL: URL?
     public let pageTitle, downloadFilename, screenshotWarning: String?
     public let sensitive: Bool
+    // Only the typed ToolFinished path can identify text as a Core summary.
+    // Legacy metadata can contain arbitrary command output in the same field.
+    let textIsCoreSummary: Bool
 
     public init(id: String, name: String, argsPreview: String = "", status: Status, display: String = "", text: String = "",
                 screenshotURL: URL? = nil, finalURL: URL? = nil, pageTitle: String? = nil, downloadURL: URL? = nil,
-                downloadFilename: String? = nil, screenshotWarning: String? = nil, sensitive: Bool = false) {
+                downloadFilename: String? = nil, screenshotWarning: String? = nil, sensitive: Bool = false, textIsCoreSummary: Bool = false) {
         self.id = id; self.name = name; self.argsPreview = argsPreview; self.status = status
         self.display = display; self.text = text; self.screenshotURL = screenshotURL; self.finalURL = finalURL
         self.pageTitle = pageTitle; self.downloadURL = downloadURL; self.downloadFilename = downloadFilename
         self.screenshotWarning = screenshotWarning; self.sensitive = sensitive
+        self.textIsCoreSummary = textIsCoreSummary
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -55,6 +59,7 @@ nonisolated public struct HostAgentToolEvent: Identifiable, Codable, Equatable, 
         pageTitle = try c.decodeIfPresent(String.self, forKey: .pageTitle); downloadURL = try c.decodeIfPresent(URL.self, forKey: .downloadURL)
         downloadFilename = try c.decodeIfPresent(String.self, forKey: .downloadFilename); screenshotWarning = try c.decodeIfPresent(String.self, forKey: .screenshotWarning)
         sensitive = try c.decodeIfPresent(Bool.self, forKey: .sensitive) ?? false
+        textIsCoreSummary = false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -77,14 +82,23 @@ nonisolated public struct HostAgentToolEvent: Identifiable, Codable, Equatable, 
         sensitive || Self.containsSensitiveData(in: [argsPreview, display, text, screenshotURL?.absoluteString, finalURL?.absoluteString, downloadURL?.absoluteString, pageTitle, downloadFilename, screenshotWarning].compactMap { $0 }.joined(separator: "\n"))
     }
 
-    public nonisolated static func containsSensitiveData(in text: String) -> Bool {
-        [
+    // A single expanded tool can redraw for every stream delta. Compile the
+    // existing checks once, and fail closed if a pattern cannot be compiled.
+    private static let sensitivePatterns = [
             #"(?i)client[_\s-]?secret"#, #"(?i)api[_\s-]?key"#, #"(?i)access[_\s-]?token"#, #"(?i)refresh[_\s-]?token"#,
             #"(?i)id[_\s-]?token"#, #"(?i)"?(?:token|secret|cookie|session(?:[_\s-]?id)?|auth)"?\s*[:=]"#,
             #"(?i)authorization"#, #"(?i)password"#, #"(?i)private[_\s-]?key"#, #"(?i)credential"#,
             #"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"#, #"sk-[A-Za-z0-9_-]{16,}"#, #"GOCSPX-[A-Za-z0-9_-]+"#,
             #"gh[pousr]_[A-Za-z0-9_]{20,}"#, #"github_pat_[A-Za-z0-9_]{20,}"#, #"-----BEGIN [A-Z ]*PRIVATE KEY-----"#,
-        ].contains { text.range(of: $0, options: .regularExpression) != nil }
+    ].map { try? NSRegularExpression(pattern: $0) }
+
+    public nonisolated static func containsSensitiveData(in text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        let range = NSRange(text.startIndex..., in: text)
+        return sensitivePatterns.contains { pattern in
+            guard let pattern else { return true }
+            return pattern.firstMatch(in: text, range: range) != nil
+        }
     }
 
     public nonisolated static func redactSensitiveContent(_ text: String) -> String {
@@ -199,13 +213,14 @@ public enum WebAgentStreamEvent {
     case v2TextDelta(String)
     case v2StreamReset
     case v2ReasoningDelta(String)
-    case v2ToolStarted(callID: String, name: String)
-    case v2ToolFinished(callID: String, name: String, isError: Bool, summary: String)
+    case v2ToolStarted(callID: String, name: String, arguments: String? = nil)
+    case v2ToolFinished(callID: String, name: String, isError: Bool, summary: String, cancelled: Bool = false)
     case v2Compacted(summary: String)
     case v2UiSurface(AgentCoreJSONValue)
     case v2PermissionRequested(requestID: String, tool: String, reason: String, allowSessionGrant: Bool, preview: String, target: String, suggestedPrefix: String? = nil)
     case v2UserQuestion(requestID: String, question: String, options: [String])
-    case v2TurnCompleted(sessionID: String, finalText: String)
+    case v2UserQuestionResolved(requestID: String)
+    case v2TurnCompleted(sessionID: String, finalText: String, cancelled: Bool = false, incomplete: Bool = false)
     case error(String)
 }
 
@@ -556,15 +571,18 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         public struct HostModelProfile: Decodable, Equatable, Identifiable {
             public let id, displayName, modelName: String
             public let provider: String?
+            public let source: String?
             public let enabled: Bool
-            private enum CodingKeys: String, CodingKey { case id, profile_id, display_name, displayName, model_name, modelName, modelId, provider, enabled }
+            private enum CodingKeys: String, CodingKey { case id, profile_id, display_name, displayName, model_name, modelName, modelId, provider, source, enabled }
             public init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 let resolvedModel = decodeFirstNonBlankString(c, .model_name, .modelName, .modelId)
                 let resolvedID = decodeFirstNonBlankString(c, .id, .profile_id) ?? resolvedModel ?? UUID().uuidString
                 let resolvedDisplay = decodeFirstNonBlankString(c, .display_name, .displayName) ?? resolvedModel ?? resolvedID
                 id = resolvedID; modelName = resolvedModel ?? resolvedDisplay; displayName = resolvedDisplay
-                provider = decodeFirstNonBlankString(c, .provider); enabled = decodeBoolish(c, .enabled) ?? true
+                provider = decodeFirstNonBlankString(c, .provider)
+                source = decodeFirstNonBlankString(c, .source)
+                enabled = decodeBoolish(c, .enabled) ?? true
             }
         }
 
@@ -738,9 +756,8 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             let (stream, response) = try await AppleHTTPBodyStream.open(request, session: endpoint().session)
             defer { stream.cancel() }
             if !(200...299).contains(response.statusCode) {
-                if response.statusCode == 409 { throw IOSRunObservationTransportError.http(409) }
                 let body = try await stream.prefix(upTo: Self.errorResponseByteLimit)
-                try Self.validateHTTP(response: response, data: body)
+                try validateStreamResponse(response, body: body)
             }
             try await AppleSSEFrameParser.consumeFrames(stream: stream) { raw in
                 if let event = try Self.parseSSEPayload(raw, token: config.token) { continuation.yield(event) }
@@ -2016,19 +2033,29 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
 
     private static let errorResponseByteLimit = 64 * 1024
 
+    private func validateStreamResponse(_ response: HTTPURLResponse, body: Data) throws {
+        if response.statusCode == 409 {
+            if let detail = try? AppleRemoteHostHTTP.decodeMobileResponseObject(body, token: config.token),
+               detail["code"] as? String == IOSStaleQueuedMessage.code {
+                throw IOSStaleQueuedMessage()
+            }
+            throw IOSRunObservationTransportError.http(409)
+        }
+        try Self.validateHTTP(response: response, data: body)
+    }
+
     private func consumeEvents<Bytes: AsyncSequence>(
         bytes: Bytes, response: URLResponse,
         continuation: AsyncThrowingStream<WebAgentStreamEvent, Error>.Continuation
     ) async throws where Bytes.Element == UInt8, Bytes.AsyncIterator: SendableMetatype {
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            if http.statusCode == 409 { throw IOSRunObservationTransportError.http(409) }
             var body = Data()
             var iterator = bytes.makeAsyncIterator()
             while let byte = try await IOSHTTPByteIterator.next(&iterator) {
                 body.append(byte)
                 if body.count >= Self.errorResponseByteLimit { break }
             }
-            try Self.validateHTTP(response: http, data: body)
+            try validateStreamResponse(http, body: body)
         }
         try await AppleSSEFrameParser.consumeFrames(bytes: bytes) { raw in
             if raw == "[DONE]" { return true }
@@ -2099,25 +2126,37 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         try frontier.validate(host: host, client: config.clientId, conversation: sessionID,
             observedParent: original["expected_parent_message_id"] as? String)
         // Only fresh requests enter this path. Bound/unknown submissions replay
-        // their exact durable payload and never resolve a new default model.
-        let frozenModel: AppleRemoteHostModelCatalog.DefaultIntent?
+        // their exact durable payload and honor any explicit conversation model override.
+        let frozenSelection: AppleRemoteHostModelCatalog.EffectiveSelection?
         if (original["execution_backend"] as? String ?? "nola") == "nola" {
             guard original["model_intent"] == nil else {
                 throw IOSApplicationRuntimeError.rejected("Model intent is already frozen")
             }
-            frozenModel = try AppleRemoteHostModelCatalog.freezeDefault(
-                settings: await hostModelSettings(modelsOnly: true), expectedHostID: host)
-        } else { frozenModel = nil }
+            let requestedModelID = (original["selectedModelId"] as? String)
+                ?? (original["modelId"] as? String)
+                ?? frontier.selected_model_id
+            frozenSelection = try AppleRemoteHostModelCatalog.freezeEffective(
+                selectedModelID: requestedModelID,
+                settings: await hostModelSettings(modelsOnly: true),
+                expectedHostID: host
+            )
+        } else { frozenSelection = nil }
         struct Query: Encodable { let expected_host_id: String; let client_id: String; let session_id: String }
         let plan: IOSRemoteHostToolPlan = try await pairedReadRequest(
             Query(expected_host_id: host, client_id: config.clientId, session_id: sessionID), path: "agent/tool-plan/prepare")
         var payload = original
         payload["expected_configuration_revision"] = frontier.configuration_revision.map { $0 as Any } ?? NSNull()
         payload["expected_parent_message_id"] = frontier.parent_message_id.map { $0 as Any } ?? NSNull()
-        if let frozenModel {
-            try AppleRemoteHostModelCatalog.validateUnchanged(frozenModel, settings: await hostModelSettings(modelsOnly: true))
-            // Prompt voice is independent of the model's reasoning tier.
-            payload["model_intent"] = try frozenModel.payload(tier: "balanced")
+        if let frozenSelection {
+            switch frozenSelection {
+            case .intent(let frozenModel):
+                try AppleRemoteHostModelCatalog.validateUnchanged(frozenModel, settings: await hostModelSettings(modelsOnly: true))
+                // Prompt voice is independent of the model's reasoning tier.
+                payload["model_intent"] = try frozenModel.payload(tier: "balanced")
+            case .localModelID(let localID):
+                payload["selectedModelSource"] = "local"
+                payload["modelId"] = localID
+            }
         }
         payload["tool_plan_ref"] = try plan.validatedReference(hostID: host, clientID: config.clientId, sessionID: sessionID)
         return payload
@@ -2256,14 +2295,17 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             case .textDelta(let delta): return .v2TextDelta(delta)
             case .streamReset: return .v2StreamReset
             case .reasoningDelta(let delta): return .v2ReasoningDelta(delta)
-            case .toolStarted(let callID, let name): return .v2ToolStarted(callID: callID, name: name)
-            case .toolFinished(let callID, let name, let isError, let summary): return .v2ToolFinished(callID: callID, name: name, isError: isError, summary: summary)
+            case .toolStarted(let callID, let name, let arguments): return .v2ToolStarted(callID: callID, name: name, arguments: arguments)
+            case .toolFinished(let callID, let name, let isError, let summary, let cancelled):
+                return .v2ToolFinished(callID: callID, name: name, isError: isError, summary: summary, cancelled: cancelled)
             case .compacted(let summary): return .v2Compacted(summary: summary)
             case .uiSurface(let snap): if let snap, let val = coreJSONValue(from: snap) { return .v2UiSurface(val) }
             case .permissionRequested(let requestID, let tool, let reason, let allowSessionGrant, _, let preview, let target, let suggestedPrefix):
                 return .v2PermissionRequested(requestID: requestID, tool: tool, reason: reason, allowSessionGrant: allowSessionGrant, preview: preview, target: target, suggestedPrefix: suggestedPrefix)
             case .userQuestion(let requestID, let question, let options): return .v2UserQuestion(requestID: requestID, question: question, options: options)
-            case .turnCompleted(let sessionID, let finalText): return .v2TurnCompleted(sessionID: sessionID, finalText: finalText)
+            case .userQuestionResolved(let requestID): return .v2UserQuestionResolved(requestID: requestID)
+            case .turnCompleted(let sessionID, let finalText, let cancelled, let incomplete):
+                return .v2TurnCompleted(sessionID: sessionID, finalText: finalText, cancelled: cancelled, incomplete: incomplete)
             case .expertReply: if type == "expert_reply" { return nil }
             }
         }
@@ -2273,7 +2315,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 return .error("Agent Host protocol violation: malformed Core task projection")
             }
             return .coreTaskUpdated(envelope)
-        case "core_skill_runtime_updated", "core_capabilities_activated", "status_notice", "permission_resolved", "user_question_resolved", "expert_reply":
+        case "core_skill_runtime_updated", "core_capabilities_activated", "status_notice", "permission_resolved", "expert_reply":
             return nil
         case "core_permission_projection_updated":
             guard let p = object["permission_projection"], JSONSerialization.isValidJSONObject(p),

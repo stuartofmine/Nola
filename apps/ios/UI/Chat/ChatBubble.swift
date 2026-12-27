@@ -64,6 +64,7 @@ struct ChatBubble: View {
     @AppStorage(AppleFontScalePreference.storageKey) private var fontScaleRaw = AppleFontScalePreference.standard.rawValue
     @EnvironmentObject private var container: ServiceContainer
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
     @Environment(\.iosExpertReplyAvailableWidth) private var expertReplyAvailableWidth
     @Environment(\.iosCompactExpertReply) private var compactExpertReply
     @Environment(\.iosSourceAllowsMessageEditing) private var sourceAllowsEditing
@@ -75,6 +76,7 @@ struct ChatBubble: View {
     let isStreaming: Bool
     let isRetrieving: Bool
     let pendingHostPermissionRequest: HostAgentPermissionRequest?
+    var hasPendingUserQuestion = false
     let onHostPermissionDecision: (String, HostAgentPermissionDecision) -> Void
     var assistantBubbleFill: Color? = nil
     var ownerIsRunning: Bool = false
@@ -96,7 +98,7 @@ struct ChatBubble: View {
     @State private var previewAttachment: ChatAttachmentPreviewItem?
     @State private var historicalDetail: IOSHistoricalPartRequest?
     @State private var liveSourceReferences: [ChatSourceReference] = []
-    @State private var processReading: [IOSMessagePartReadingKey: Bool] = [:]
+    @State private var expandedProcessOwner: IOSMessagePartReadingKey?
     @State private var toolReading: [IOSMessagePartReadingKey: Bool] = [:]
     @State private var toolTechnicalReading: [IOSMessagePartReadingKey: Bool] = [:]
     @State private var selectedToolReader: IOSMessageToolReaderSelection?
@@ -478,18 +480,25 @@ struct ChatBubble: View {
         )
     }
 
-    private func processExpansion(_ parts: [IOSConversationProjectionV1.Part], live: Bool) -> Binding<Bool> {
-        let keys = parts.map { readingKey($0.partID) }
-        return Binding(get: {
-            ChatExecutionProcessPolicy.segmentExpanded(choices: keys.compactMap { processReading[$0] }, liveReasoning: !ChatExecutionProcessPolicy.liveReasoning(parts, live: live).isEmpty)
-        }, set: { value in for key in keys { processReading[key] = value } })
+    // A provisional stream can acquire a journal cursor when it is sealed.
+    // Keep disclosure on the stable local row. Full-text readers separately
+    // require the canonical source epoch and exact part above.
+    private func disclosureKey(_ callID: String = "") -> IOSMessagePartReadingKey {
+        .init(source: container.applicationRuntime.databaseURL.path,
+              conversation: readOnlyHistoryOwner ?? conversationID?.uuidString ?? "",
+              message: message.id.uuidString, part: callID)
     }
 
-    private func toolExpansion(_ partID: String, technical: Bool) -> Binding<Bool> {
-        let key = readingKey(partID)
+    private var processExpansion: Binding<Bool> {
+        let owner = disclosureKey()
+        return Binding(get: { expandedProcessOwner == owner }, set: { expandedProcessOwner = $0 ? owner : nil })
+    }
+
+    private func toolExpansion(_ callID: String, technical: Bool) -> Binding<Bool> {
+        let key = disclosureKey(callID)
         return Binding(get: { technical ? toolTechnicalReading[key] ?? false : toolReading[key] ?? false }, set: { value in
             if technical { toolTechnicalReading[key] = value } else { toolReading[key] = value }
-            if value { processReading[key] = true }
+            if value { processExpansion.wrappedValue = true }
         })
     }
 
@@ -508,7 +517,7 @@ struct ChatBubble: View {
         let key = readingKey(partID), owner = readingKey(""), activation = toolReaderActivation
         return Binding(get: { selectedToolReader?.key == key ? selectedToolReader?.snapshot : nil }, set: { value in
             guard toolReaderOwner == owner, toolReaderActivation == activation, toolReaderPartIDs.contains(partID) else { return }
-            if let value { selectedToolReader = IOSMessageToolReaderSelection(key: key, snapshot: value); processReading[key] = true }
+            if let value { selectedToolReader = IOSMessageToolReaderSelection(key: key, snapshot: value); expandedProcessOwner = disclosureKey() }
             else if selectedToolReader?.key == key { selectedToolReader = nil }
         })
     }
@@ -657,13 +666,19 @@ struct ChatBubble: View {
         case .taskControl(let value):
             if taskProjection(value.taskID) != nil { taskPresentation(value.taskID) }
             else { Label(String(localized: "chat.task.details_unavailable"), systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.secondary) }
-        case .task(_, _, _, let title, let state, let progress, let step, let result, _):
-            let stallKind = ChatTaskStallPresentation.kind(forStep: step)
+        case .task(_, _, let taskID, let title, let state, let progress, let step, let result, _):
+            let task = message.taskProjection?.tasks[taskID]
+            let waiting = !ChatExecutionProcessPolicy.isTerminal(state) && task?.waitingForCoordinator == true
+            let stallKind = waiting ? nil : ChatTaskStallPresentation.kind(forStep: step)
             VStack(alignment: .leading, spacing: 4) {
-                Label(ChatExecutionProcessPolicy.displayTitle(title, fallbackKey: "chat.part.task"), systemImage: stallKind?.iconName ?? "checklist")
+                Label(task?.verificationTitle(locale: locale) ?? ChatExecutionProcessPolicy.displayTitle(title, fallbackKey: "chat.part.task"), systemImage: stallKind?.iconName ?? "checklist")
                     .foregroundStyle(stallKind?.tint ?? .primary)
-                Text(ChatExecutionProcessPolicy.activityTitle(state)).font(.caption).foregroundStyle(.secondary)
-                if !ChatExecutionProcessPolicy.isTerminal(state) {
+                if waiting {
+                    IOSCoordinatorWaitStatus()
+                } else {
+                    Text(ChatExecutionProcessPolicy.activityTitle(state)).font(.caption).foregroundStyle(.secondary)
+                }
+                if !waiting, !ChatExecutionProcessPolicy.isTerminal(state) {
                     if let stallKind {
                         Label(stallKind.displayMessage(statusMessage: nil), systemImage: stallKind.iconName).font(.caption).foregroundStyle(stallKind.tint)
                     } else if let step, !step.isEmpty { Text(step).font(.caption) }
@@ -726,6 +741,22 @@ struct ChatBubble: View {
         return nil
     }
 
+    private func activityRow(
+        _ parts: [IOSConversationProjectionV1.Part], live: Bool, hasStartedText: Bool, thinking: String
+    ) -> some View {
+        ChatCanonicalExecutionProcess(
+            parts: parts, events: message.hostToolEvents, activities: message.traceActivities,
+            isLive: live || (isLatestAssistant && ownerIsRunning), hasStartedText: hasStartedText,
+            currentToolCallID: message.metadata[ChatConversationSurfaceMeta.currentToolCallIDKey],
+            additionalReasoning: thinking, hasPendingUserQuestion: hasPendingUserQuestion,
+            hasPendingPermission: pendingHostPermissionRequest != nil,
+            expanded: processExpansion,
+            toolExpanded: { toolExpansion($0, technical: false) },
+            technicalExpanded: { toolExpansion($0, technical: true) },
+            reader: toolReader
+        )
+    }
+
     private var assistantMessage: some View {
         let runtime = ChatAssistantRuntimeState(message: message, isActive: isStreaming, isRetrieving: isRetrieving)
         let hasCanonicalText = message.canonicalParts.contains { if case .text = $0 { true } else { false } }
@@ -733,8 +764,24 @@ struct ChatBubble: View {
             guard case .text(let text) = part else { return false }
             return text.isDisclosed && !text.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         } : runtime.hasContent
-        let showsTopWaiting = runtime.showsWaiting || (isLatestAssistant && runtime.showsPhase)
-        let thinkingText = message.thinking.trimmingCharacters(in: .whitespacesAndNewlines)
+        let showsTopWaiting = !hasPendingUserQuestion && pendingHostPermissionRequest == nil
+            && (runtime.showsWaiting || (isLatestAssistant && runtime.showsPhase))
+        let hasCanonicalReasoning = message.canonicalParts.contains {
+            if case .reasoning(let reasoning) = $0 { return !(reasoning.summary ?? "").isEmpty }
+            return false
+        }
+        let extraReasoning = hasCanonicalReasoning ? "" : message.thinking.trimmingCharacters(in: .whitespacesAndNewlines)
+        let segments = ChatExecutionProcessPolicy.segments(message.canonicalParts.filter {
+            switch $0 {
+            case .source, .citation: false
+            case .reasoning(let reasoning): !(reasoning.summary ?? "").isEmpty
+            case .text(let text): text.isDisclosed && !text.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            default: true
+            }
+        }, hasToolEvents: runtime.hasTools)
+        let hasProcess = segments.contains { $0.kind == .process }
+        let showStreamingIndicator = isStreaming && !showsTopWaiting && !hasPendingUserQuestion
+            && pendingHostPermissionRequest == nil && !runtime.hasActiveTool && (!hasProcess || hasStartedText || runtime.hasTools)
 
         return HStack(alignment: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: 5) {
@@ -744,13 +791,7 @@ struct ChatBubble: View {
                 }
                 if showsTopWaiting {
                     let phase = ChatTracePhasePresentation(phase: message.tracePhase)
-                    let activeToolTitle: String? = message.canonicalParts.reversed().compactMap { part -> String? in
-                        guard case .tool(let tool) = part,
-                              [.running, .waitingForPermission, .waitingForInput, .pending].contains(tool.state) else { return nil }
-                        let label = tool.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return label.isEmpty ? tool.capabilityID : label
-                    }.first
-                    let liveLabel = activeToolTitle ?? phase.label
+                    let liveLabel = phase.label
                     if phase.showsDots {
                         HStack(spacing: 6) {
                             Text(liveLabel)
@@ -781,62 +822,19 @@ struct ChatBubble: View {
                         .accessibilityElement(children: .combine).accessibilityIdentifier("chat.assistant.phase")
                     }
                 }
-                if !message.canonicalParts.isEmpty {
-                    let hasCanonicalReasoning = message.canonicalParts.contains { part in
-                        guard case .reasoning(let reasoning) = part, let summary = reasoning.summary else { return false }
-                        return !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    }
-                    if !hasCanonicalReasoning && !thinkingText.isEmpty {
-                        ChatThinkingProcessView(text: thinkingText, isFinished: !runtime.isActive || hasStartedText, isRetrieving: runtime.isRetrieving).padding(.bottom, 4)
-                    }
-                    let segments = ChatExecutionProcessPolicy.segments(message.canonicalParts.filter { part in
-                        switch part {
-                        case .source, .citation: return false
-                        case .text(let text): return text.isDisclosed && !text.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        default: return true
-                        }
-                    })
-                    ForEach(Array(segments.enumerated()), id: \.element.id) { segmentIndex, segment in
-                        if segment.kind == .process {
-                            let segmentHasStartedText: Bool = if hasCanonicalText {
-                                segments.dropFirst(segmentIndex + 1).contains { later in
-                                    later.parts.contains { part in
-                                        if case .text(let text) = part {
-                                            return text.isDisclosed && !text.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                        }
-                                        return false
-                                    }
-                                }
-                            } else {
-                                runtime.hasContent
-                            }
-                            let segmentIsLive = ChatExecutionProcessPolicy.isSegmentLive(segment, in: segments, runActive: runtime.isActive)
-                                || (runtime.isActive && !segmentHasStartedText && segment.parts.allSatisfy { if case .reasoning = $0 { return true }; return false })
-                            ChatCanonicalExecutionProcess(
-                                parts: segment.parts, events: message.hostToolEvents, activities: message.traceActivities,
-                                isLive: segmentIsLive, hasStartedText: segmentHasStartedText,
-                                expanded: processExpansion(segment.parts, live: segmentIsLive),
-                                toolExpanded: { toolExpansion($0, technical: false) },
-                                technicalExpanded: { toolExpansion($0, technical: true) },
-                                reader: toolReader
-                            )
-                        } else {
-                            ForEach(segment.parts, id: \.partID) { canonicalContent($0) }
-                        }
+                if !hasProcess, !extraReasoning.isEmpty || (message.canonicalParts.isEmpty && runtime.isRetrieving) {
+                    ChatThinkingProcessView(text: extraReasoning, isFinished: !runtime.isActive || hasStartedText, isRetrieving: runtime.isRetrieving)
+                        .padding(.bottom, 4)
+                }
+                ForEach(segments) { segment in
+                    if segment.kind == .process {
+                        activityRow(segment.parts, live: runtime.isActive, hasStartedText: hasStartedText, thinking: extraReasoning)
+                    } else {
+                        ForEach(segment.parts, id: \.partID) { canonicalContent($0) }
                     }
                 }
-                if message.canonicalParts.isEmpty && runtime.showsThinking {
-                    ChatThinkingProcessView(text: thinkingText, isFinished: !runtime.isActive || hasStartedText, isRetrieving: runtime.isRetrieving).padding(.bottom, 4)
-                }
-                if message.canonicalParts.isEmpty && runtime.hasTools {
-                    HostToolEventsView(events: message.liveHostToolEvents, activities: message.traceActivities, canonicalTools: message.canonicalTools, pendingPermissionRequest: pendingHostPermissionRequest, onPermissionDecision: onHostPermissionDecision, expandedByDefault: false).padding(.bottom, 4)
-                }
-                if (!message.canonicalParts.isEmpty || !runtime.hasTools), let pendingHostPermissionRequest {
+                if let pendingHostPermissionRequest {
                     HostPermissionDecisionCard(request: pendingHostPermissionRequest, onPermissionDecision: onHostPermissionDecision)
-                }
-                let historicalTools = isStreaming ? message.failedHistoricalToolEvents : message.hostToolEvents
-                if message.canonicalParts.isEmpty && !historicalTools.isEmpty {
-                    HostToolEventsView(events: historicalTools, activities: message.traceActivities, canonicalTools: message.canonicalTools, pendingPermissionRequest: nil, onPermissionDecision: onHostPermissionDecision, expandedByDefault: false).padding(.bottom, 4)
                 }
                 if message.canonicalParts.isEmpty { taskPresentation(nil) }
 
@@ -853,16 +851,16 @@ struct ChatBubble: View {
                 if !answer.isEmpty { answerText(answer, streaming: isStreaming) }
 
                 VStack(alignment: .leading, spacing: 5) {
-                    if isStreaming && !showsTopWaiting {
-                        ChatStreamingActivityIndicator().frame(height: 44).padding(.top, 2).transition(.opacity)
-                    } else if !isStreaming {
+                    if showStreamingIndicator {
+                        ChatStreamingActivityIndicator().frame(height: 32).padding(.top, 2).transition(.opacity)
+                    } else if !isStreaming && !hasPendingUserQuestion {
                         if !copyableText.isEmpty || (onRetry != nil && !ownerIsRunning) {
                             assistantActionRow.transition(.opacity.combined(with: .offset(y: 4)))
                         }
                         answerContextFooter
                     }
                 }
-                .animation(.easeOut(duration: 0.24), value: isStreaming)
+                .animation(.easeOut(duration: 0.18), value: isStreaming)
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4).padding(.vertical, 8)
         }
@@ -1040,9 +1038,7 @@ struct ChatBubble: View {
         if !content.isEmpty { return content }
         let thinking = message.thinking.trimmingCharacters(in: .whitespacesAndNewlines)
         if !thinking.isEmpty { return thinking }
-        return message.hostToolEvents
-            .map { [$0.name, $0.display, $0.text].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n") }
-            .filter { !$0.isEmpty }.joined(separator: "\n\n")
+        return message.toolActivityText
     }
 }
 

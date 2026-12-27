@@ -111,7 +111,7 @@ nonisolated enum MacCoreToolPolicy {
         "agent_config_context", "agent_context", "agent_plan_file", "agent_task_status",
         "append_file", "apply_patch", "bash", "bash_background_status",
         "bash_background_stop", "bash_background_wait", "bash_command_review", "call_graph",
-        "change_review", "changed_symbols", "ci_context", "code_diagnostics", "code_navigation", "conversation_recall",
+        "change_review", "changed_symbols", "ci_context", "code_diagnostics", "code_navigation", "conversation_history", "conversation_recall",
         "code_search", "coding_conventions", "command_context", "context_pack",
         "delete_file", "diff_review", "document_search", "edit_file", "edit_file_lines",
         "environment_probe", "failure_context", "failure_triage", "file_dependencies", "file_outline", "file_tree",

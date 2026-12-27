@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Local MCP stdio server (`nola mcp-serve`) exposing Nola's product-level tools
-//! (automations, long-term memory, data sources, goals, messaging, skills) to
-//! external CLI execution backends (Claude Code, Codex, OpenCode, Antigravity)
-//! under Nola's unified workspace & permission boundaries.
+//! Local MCP stdio server (`nola mcp-serve`) exposing Nola's product-level tools,
+//! user-configured third-party/plugin MCP servers, browser bridge, multi-node
+//! orchestration, image generation, and macOS Calendar/Reminders/Notes tools to
+//! external CLI execution backends under Nola's unified workspace & permission boundaries.
 
 use std::io::{self, BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use nola_modules::ModulesSuite;
@@ -15,13 +16,103 @@ use serde_json::{json, Value};
 const SERVER_NAME: &str = "nola";
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 
+fn sanitize_mcp_schema(val: &mut Value) {
+    match val {
+        Value::Object(map) => {
+            map.retain(|k, _| !k.starts_with("x-nola-"));
+            for v in map.values_mut() {
+                sanitize_mcp_schema(v);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr.iter_mut() {
+                sanitize_mcp_schema(v);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn resolve_native_browser_host_fallback(suite: &ModulesSuite) -> Option<(String, Option<String>)> {
+    let config_path = std::env::var("NOLA_NATIVE_BROWSER_CONFIG")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("NOLA_HOME")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(|h| PathBuf::from(h).join("native_browser_host.json"))
+        })
+        .or_else(|| {
+            suite
+                .user_home
+                .as_ref()
+                .map(|h| h.join(".nola").join("native_browser_host.json"))
+        })
+        .or_else(|| {
+            nola_tools::RuntimeManager::real_user_home()
+                .map(|h| h.join(".nola").join("native_browser_host.json"))
+        });
+
+    let file_json = config_path
+        .as_deref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+
+    let file_url = file_json
+        .as_ref()
+        .and_then(|v| v.get("server_url").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let file_token = file_json
+        .as_ref()
+        .and_then(|v| v.get("token").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let store_token = suite
+        .store
+        .get_kv("native_browser_token")
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string));
+
+    let token = file_token.or(store_token);
+    if file_url.is_none() && token.is_none() {
+        return None;
+    }
+    let server_url = file_url.unwrap_or_else(|| "http://127.0.0.1:5001".to_string());
+    Some((server_url, token))
+}
+
+fn build_mcp_call_content(res: &nola_types::ToolExecutionResult) -> Vec<Value> {
+    let mut content = vec![json!({
+        "type": "text",
+        "text": res.payload.to_model_string(),
+    })];
+    for att in &res.media {
+        if !att.bytes_base64.trim().is_empty() && att.mime_type.starts_with("image/") {
+            content.push(json!({
+                "type": "image",
+                "data": att.bytes_base64,
+                "mimeType": att.mime_type,
+            }));
+        }
+    }
+    content
+}
+
 /// Run the stdio MCP JSON-RPC 2.0 server until stdin reaches EOF.
 pub(super) fn handle_mcp_serve_cmd(
     suite: &Arc<ModulesSuite>,
     workspace: &Path,
 ) -> Result<u8, String> {
-    let mut registry = ToolRegistry::default();
-    suite.register_tools(&mut registry);
+    crate::execution_backends::ensure_external_expert_runner_registered();
+    crate::execution_backends::hydrate_external_provider_env_policies(&suite.store);
 
     let cfg = crate::config::load_active_config(&suite.store);
     let turn_policy = crate::turn_context::resolve_turn_policy(&suite.store, &cfg, None, None, None);
@@ -34,11 +125,49 @@ pub(super) fn handle_mcp_serve_cmd(
         false,
     );
 
+    let mut registry = ToolRegistry::default();
+    // 1. Nola product modules & user-defined Custom Tools
+    suite.register_tools(&mut registry);
+    // 2. Nola browser bridge, web fetch/search, and desktop automation
+    registry.register(Arc::new(nola_tools::browser::BrowserTool));
+    registry.register(Arc::new(nola_tools::web::WebFetchTool));
+    registry.register(Arc::new(nola_tools::web_search::WebSearchTool));
+    registry.register(Arc::new(nola_tools::computer::ComputerTool));
+    // 3. Multi-node orchestration, execution target discovery & image generation
+    crate::orchestrator::tools::register_orchestration_tools(&mut registry, suite.store.clone());
+    // This bridge has no authenticated source conversation to check grants against.
+    registry.unregister("conversation_history");
+    registry.register(Arc::new(crate::image_gen_tool::ImageGenerationTool::new(
+        Arc::new(suite.store.clone()),
+    )));
+    // 4. Native macOS Calendar, Reminders & Apple Notes tools
+    crate::macos_productivity::register_macos_productivity_tools(&mut registry);
+    // 5. User-configured third-party & plugin MCP servers (bounded 3s concurrent discovery, self-loop guarded)
+    let _mcp_manager_guard = if turn_policy.network_allowed {
+        let vault = crate::config::open_vault_for_store(&suite.store).ok();
+        let mgr = Arc::new(nola_mcp::McpManager::new(vault));
+        let startup_cancel = AtomicBool::new(false);
+        let _ = crate::tool_catalog::register_mcp(
+            suite,
+            &mut registry,
+            &mgr,
+            Some(&startup_cancel),
+            "external_mcp_bridge",
+            false,
+        );
+        Some(mgr)
+    } else {
+        None
+    };
+
     let mut ctx = ToolContext::new(workspace);
     ctx.session_id = "external_mcp_bridge".to_string();
     ctx.network_allowed = turn_policy.network_allowed;
     ctx.interactive_user_input = false;
     ctx.permission_profile = turn_policy.effective_permission_profile;
+    if let Some((url, tok)) = resolve_native_browser_host_fallback(suite) {
+        ctx.browser.set_remote_native_browser_fallback(url, tok);
+    }
 
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -105,10 +234,12 @@ pub(super) fn handle_mcp_serve_cmd(
                     .all_specs()
                     .into_iter()
                     .map(|spec| {
+                        let mut input_schema = spec.schema.parameters;
+                        sanitize_mcp_schema(&mut input_schema);
                         json!({
                             "name": spec.schema.name,
                             "description": spec.schema.description,
-                            "inputSchema": spec.schema.parameters,
+                            "inputSchema": input_schema,
                         })
                     })
                     .collect();
@@ -134,12 +265,11 @@ pub(super) fn handle_mcp_serve_cmd(
                         match decision.action {
                             nola_types::PermissionAction::Allow => {
                                 let res = handler.execute(&ctx, arguments);
-                                let text = res.payload.to_model_string();
                                 json!({
                                     "jsonrpc": "2.0",
                                     "id": id,
                                     "result": {
-                                        "content": [{ "type": "text", "text": text }],
+                                        "content": build_mcp_call_content(&res),
                                         "isError": res.is_error
                                     }
                                 })
@@ -168,12 +298,11 @@ pub(super) fn handle_mcp_serve_cmd(
                                     })
                                 } else {
                                     let res = handler.execute(&ctx, arguments);
-                                    let text = res.payload.to_model_string();
                                     json!({
                                         "jsonrpc": "2.0",
                                         "id": id,
                                         "result": {
-                                            "content": [{ "type": "text", "text": text }],
+                                            "content": build_mcp_call_content(&res),
                                             "isError": res.is_error
                                         }
                                     })

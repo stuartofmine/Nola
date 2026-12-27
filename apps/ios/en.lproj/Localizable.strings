@@ -371,6 +371,8 @@
 "common.preview" = "Preview";
 "common.edit" = "Edit";
 "common.copy" = "Copy";
+"common.copied" = "Copied";
+"model.picker.search" = "Search models";
 "common.delete" = "Delete";
 "common.save" = "Save";
 
@@ -395,8 +397,8 @@
 "chat.error.failed_to_create_conversation_format" = "Failed to create conversation: %1$@";
 "chat.error.failed_to_append_message_format" = "Failed to append message: %1$@";
 "chat.empty.subtitle" = "Ask a question or tell me what to remember";
-"chat.empty.mode.host" = "Connected to your Mac for project tools and longer-running work.";
-"chat.empty.mode.hybrid" = "Your Mac can coordinate work and request approved actions on this device.";
+"chat.empty.mode.host" = "Your computer is connected. You can use project tools and run longer tasks.";
+"chat.empty.mode.hybrid" = "Your computer coordinates tasks and asks permission to act on this device.";
 "chat.attachments.partial_failure" = "%d selected files couldn't be imported. Other files are ready.";
 "chat.input.placeholder" = "Type a message…";
 "chat.send" = "Send";
@@ -449,7 +451,7 @@
 "chat.retrieval_in_progress" = "Retrieving web results…";
 "chat.thinking.short" = "Thinking process";
 "chat.thinking.process" = "Thinking process";
-"model.no_available.title" = "No models available";
+"model.no_available.title" = "Choose how to chat";
 
 /* Missing keys (added by audit) */
 "home.dashboard.partial_sources_failed.title" = "Some sources failed";
@@ -807,7 +809,7 @@
 "chat.more_settings.model_output.footer" = "Advanced defaults are saved for the selected model and apply to every conversation using it.";
 "chat.more_settings.auto_compact_trigger" = "Auto-compact trigger";
 "chat.more_settings.execution.header" = "Execution, host, and context window";
-"chat.more_settings.execution.footer" = "When connected to a Web host, iOS is only the input and confirmation surface. The Agent can use authorized file, grep, bash, real Chrome, and desktop computer-use tools on the host. Screenshots, mouse, keyboard, clipboard, login, OAuth, credential changes, authorization changes, or deletions require confirmation.";
+"chat.more_settings.execution.footer" = "Nola follows the permissions set on the device running the task.";
 "chat.host_tool.computer_screenshot_hint" = "This is a screenshot of the host desktop, not the current iPhone screen.";
 "chat.more_settings.skills.host_managed" = "Provided by the host; manage it in the Skill Library on your Mac.";
 
@@ -875,7 +877,7 @@
 "chat.answer.memory_updates" = "%d memory updates";
 "chat.history.delete.title" = "Delete this conversation?";
 "chat.history.empty.action" = "New conversation";
-"chat.history.empty.message" = "Use the new conversation button above to begin.";
+"chat.history.empty.message" = "Ask your first question. You can come back here to continue anytime.";
 "chat.history.empty.title" = "No conversations yet";
 "chat.history.short" = "History";
 "chat.markdown.code" = "Code";
@@ -1024,7 +1026,7 @@
 "main.tab.data" = "Data";
 "model.center.cloud_models" = "Cloud models";
 "model.center.local_models" = "Local models";
-"model.center.host_models" = "Hosts";
+"model.center.host_models" = "Computer";
 "model.center.downloaded" = "Downloaded";
 "model.center.parameters" = "Parameters";
 "model.center.use" = "Use";
@@ -1089,17 +1091,17 @@
 "chat.more_settings.native_browser.not_configured" = "Native browser token not configured";
 "chat.more_settings.native_browser.connected" = "Connected";
 "chat.more_settings.native_browser.disconnected" = "No Chrome bridge connected";
-"chat.more_settings.hybrid_device_tools" = "Allow host to request device tools";
-"chat.more_settings.hybrid_device_tools.hint" = "Each request still requires approval. Device results may return to this host session only.";
+"chat.more_settings.hybrid_device_tools" = "Let the computer request access to this device’s features";
+"chat.more_settings.hybrid_device_tools.hint" = "Pairing grants no automatic access. You approve each request. Results go only to this conversation.";
 "chat.hybrid.files" = "Selected files";
 "chat.hybrid.clipboard" = "Clipboard";
 "chat.hybrid.location" = "Approximate location";
 "chat.hybrid.calendar" = "Calendar";
 "chat.hybrid.capabilities.hint" = "Only selected capabilities are shown to the host model. Every action still requires confirmation.";
-"chat.host_pairing.identity" = "Paired host";
-"chat.host_pairing.forget" = "Forget host pairing";
-"chat.host_pairing.forget.confirm.title" = "Forget this host pairing?";
-"chat.host_pairing.forget.confirm.message" = "Nola will clear the trusted host identity. Conversations remain on this device.";
+"chat.host_pairing.identity" = "Paired computer";
+"chat.host_pairing.forget" = "Forget this computer";
+"chat.host_pairing.forget.confirm.title" = "Forget this computer?";
+"chat.host_pairing.forget.confirm.message" = "This device will remove the pairing and access token but keep your conversations. You’ll need to pair again to reconnect.";
 "chat.host_pairing.forget.confirm.action" = "Forget pairing";
 "chat.permission.action.read_file" = "Choose and Read File";
 "chat.permission.action.write_file" = "Choose and Write File";
@@ -1111,20 +1113,35 @@
 "chat.permission.hybrid.request_reason" = "The paired host is requesting a device capability. The result will return only to this host session.";
 "chat.permission.hybrid.run_format" = "Run %@ on this device";
 "model.center.configure_host" = "Configure host";
-"model.web_host.title" = "Host Connection";
-"model.web_host.url" = "Host URL";
+"model.web_host.scan.direction" = "Send instructions to a computer";
+"model.web_host.scan.role" = "Send messages here and Nola runs tasks on the computer. Pairing doesn’t give the computer control of this device.";
+"model.web_host.scan" = "Scan QR Code";
+"model.web_host.photo" = "Choose Photo";
+"model.web_host.scan.guide" = "Point the camera at the mobile pairing code in Nola on your computer. You’ll confirm before connecting.";
+"model.web_host.scan.reading" = "Reading QR code…";
+"model.web_host.scan.invalid" = "No mobile pairing code found. Use a single QR code from “Phone or tablet” in Nola on your computer.";
+"model.web_host.scan.worker" = "This invitation is for a worker computer. In Nola, choose Phone or tablet and generate a new code.";
+"model.web_host.scan.expired" = "This invitation expired. Generate a new QR code or link in Nola on the computer.";
+"model.web_host.scan.denied" = "Camera access is off. Allow it in Settings, choose a photo of the code, or paste a pairing link.";
+"model.web_host.scan.unavailable" = "The camera scanner is unavailable. Choose a photo of the QR code or paste the pairing link.";
+"model.web_host.scan.invitation_id" = "Invitation ID";
+"model.web_host.scan.choose_another" = "Use Another Code";
+"model.web_host.scan.trust" = "Compare this ID with the one shown on the computer. Connect only if they match and you trust that computer.";
+"model.web_host.scan.failed" = "Couldn’t connect. Check both devices are online. If the invitation expired or was revoked, open Connections in Nola on the computer, allow other devices to control it and generate a new mobile code to scan.";
+"model.web_host.title" = "Connect to Nola on a computer";
+"model.web_host.url" = "Pairing link or computer address";
 "model.web_host.token" = "Access token";
 "model.web_host.connection" = "Connection";
-"model.web_host.connection.footer" = "Nola verifies the host before storing the token in this device's Keychain.";
-"model.web_host.connect" = "Connect";
+"model.web_host.connection.footer" = "Nola verifies the computer before saving the token in this device’s Keychain.";
+"model.web_host.connect" = "Verify and connect";
 "model.web_host.cancel_verification" = "Cancel verification";
 "model.web_host.error.forget" = "Couldn’t remove the saved pairing from this device. Unlock the device and try again.";
-"model.web_host.error.rollback" = "The token could not be saved and the new host identity could not be removed. Forget this pairing and try again.";
+"model.web_host.error.rollback" = "Couldn’t save the token or remove the newly saved computer identity. Forget this computer and try again.";
 "model.web_host.recheck" = "Verify again";
-"model.web_host.connect.accessibility_hint" = "Validates this host and pairs its identity before saving.";
-"model.web_host.invalid_url" = "Enter a valid HTTP or HTTPS Host URL.";
-"model.web_host.missing_token" = "Enter the access token for this host.";
-"model.web_host.public_http_forbidden" = "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network.";
+"model.web_host.connect.accessibility_hint" = "Verifies the computer before saving the connection.";
+"model.web_host.invalid_url" = "Paste a pairing link or enter the computer’s address starting with HTTP or HTTPS.";
+"model.web_host.missing_token" = "For a manual connection, enter the access token shown on your computer.";
+"model.web_host.public_http_forbidden" = "Public addresses require HTTPS. HTTP works only on this device or a private network.";
 "chat.host_pairing.transport" = "Transport security";
 "chat.host_pairing.transport.system_https" = "System HTTPS";
 "chat.host_pairing.transport.encrypted_lan" = "Encrypted LAN bridge";
@@ -1636,19 +1653,19 @@
 "chat.task.guidance.placeholder" = "Guide this task";
 
 "chat.task.guidance.send" = "Send guidance";
-"model.web_host.setup" = "Before connecting";
-"model.web_host.setup.start" = "On the Mac, open Nola Settings > Connections and enable “Share this Mac as a Nola Server”.";
-"model.web_host.setup.copy" = "Choose Copy Connection Setup on the Mac, then paste it on this device. Use a trusted private network or HTTPS.";
-"model.web_host.checking" = "Checking host";
-"model.web_host.checking.detail" = "Verifying the token, permission protocol, and host identity before saving.";
-"model.web_host.error.protocol" = "This host uses an unsupported permission protocol. Update Nola on the host and try again.";
-"model.web_host.error.identity_changed" = "This address now identifies a different host. Forget the previous pairing before reconnecting.";
+"model.web_host.setup" = "Enter address and token";
+"model.web_host.setup.start" = "On the computer, open Connections in Nola. Allow other devices to control this computer and generate a phone QR code.";
+"model.web_host.setup.copy" = "Generate a code and link for a phone or tablet. Scan the code or paste the link here, then confirm. Keep both private.";
+"model.web_host.checking" = "Verifying computer…";
+"model.web_host.checking.detail" = "Nola saves the pairing only after checking the computer’s identity and permissions.";
+"model.web_host.error.protocol" = "The permission protocol on this computer is incompatible. Update Nola on the computer and try again.";
+"model.web_host.error.identity_changed" = "This address now points to a different computer. Check its identity before forgetting the old pairing and reconnecting.";
 "model.web_host.error.secure_storage" = "The access token could not be stored securely on this device.";
-"model.web_host.error.pairing" = "The verified host identity could not be saved. Try again.";
-"model.web_host.error.timeout" = "The host did not respond in time. Check that device connections are enabled in Nola on your Mac.";
-"model.web_host.error.unreachable" = "The host could not be reached. Check its address, network, and running status.";
-"model.web_host.error.unauthorized" = "The access token was rejected. Copy the current token from the host and try again.";
-"model.web_host.error.generic" = "The host could not be verified. Check the connection details and try again.";
+"model.web_host.error.pairing" = "Couldn’t save this computer’s identity. Try again.";
+"model.web_host.error.timeout" = "The computer didn’t respond in time. On the computer, open Nola and check the sharing settings under Connections.";
+"model.web_host.error.unreachable" = "Can’t reach the computer. Check the address and network, and make sure Nola is running on the computer.";
+"model.web_host.error.unauthorized" = "The access token was rejected. Copy the current token from Nola on the computer and try again.";
+"model.web_host.error.generic" = "Couldn’t verify this computer. Check the connection details and try again.";
 
 "model.host.messaging.title" = "Messaging channels";
 "model.host.messaging.summary" = "%1$lld connected of %2$lld · background worker %3$@";
@@ -1701,7 +1718,7 @@
 
 "chat.model.host_unconfigured" = "Host not connected";
 
-"chat.empty.mode.host_unconfigured" = "The host is not connected. Pair it to use project tools and longer-running work.";
+"chat.empty.mode.host_unconfigured" = "Connect to Nola on your computer to use its models, tools and projects.";
 
 "chat.empty.configure_host" = "Configure host";
 
@@ -1711,9 +1728,9 @@
 
 "chat.model.host_unavailable" = "Host unavailable";
 
-"chat.empty.mode.host_checking" = "Connecting to the host and loading available capabilities…";
+"chat.empty.mode.host_checking" = "Connecting to your computer and checking available tools…";
 
-"chat.empty.mode.host_unavailable" = "The host is temporarily unavailable. Check Nola on your Mac and your network.";
+"chat.empty.mode.host_unavailable" = "Can’t reach your computer. Check your network and make sure Nola is running with sharing turned on.";
 
 "chat.empty.retry_host" = "Retry connection";
 
@@ -1822,6 +1839,7 @@
 "chat.permission_state.checking" = "Checking task permissions…";
 "chat.permission_state.active" = "Active for the running task";
 "chat.permission_state.failed" = "Save not confirmed. Your selection is retained for retry.";
+"chat.permission_state.unavailable" = "Couldn’t verify permissions for this conversation. Check the permission settings and try again.";
 "room.model" = "Model";
 "room.older_messages" = "Earlier messages";
 "room.latest" = "Latest messages";
@@ -2094,7 +2112,7 @@
 
 "model.setup.service" = "Service address";
 
-"model.setup.missing" = "Configure a service, a local model, or a host to start chatting.";
+"model.setup.missing" = "Your draft will stay here. Once you’re set up, come back and tap Send.";
 
 "model.setup.discover" = "Discover models";
 
@@ -2180,8 +2198,8 @@
 "settings.navigation.appearance.detail" = "Theme and system motion";
 "settings.navigation.notifications" = "Notifications";
 "settings.navigation.notifications.detail" = "Reminders and items needing a response";
-"settings.navigation.providers" = "Providers";
-"settings.navigation.providers.detail" = "Local, API and host model connections";
+"settings.navigation.providers" = "Models & Connections";
+"settings.navigation.providers.detail" = "Add a model or connect to Nola on a computer";
 "settings.navigation.agent" = "Agent & connections";
 "settings.navigation.agent.detail" = "Manage Skills and MCP";
 "settings.navigation.memory" = "Data & memory";
@@ -2230,7 +2248,7 @@
 "mcp.permission.server_and_model" = "HTTP server and selected model";
 
 "execution.scope.local" = "Tools run locally, using this device’s available tools and files.";
-"execution.scope.host" = "Tools and files belong to the selected Host; connecting does not grant local permissions.";
+"execution.scope.host" = "Send instructions here. Nola runs the task on the computer using its files and tools.";
 "execution.scope.child" = "Child tasks have separate context and stay within their delegated permissions.";
 "execution.scope.noApprovalBridge" = "No Nola approval bridge; native permissions may deny operations requiring confirmation.";
 
@@ -2277,10 +2295,10 @@
 "settings.navigation.general" = "General";
 "settings.navigation.general.detail" = "Appearance, notifications and updates";
 
-"model.web_host.invalid_setup" = "Copy Connection Setup from Nola on the host, then paste it here.";
+"model.web_host.invalid_setup" = "Copy a pairing link or connection setup from Nola on your computer, then paste it here.";
 
-"model.web_host.paste_setup" = "Paste Connection Setup";
-"model.web_host.setup_payload" = "Connection setup";
+"model.web_host.paste_setup" = "Paste link or setup";
+"model.web_host.setup_payload" = "Pairing link or setup";
 
 // Generated UI recovery and presentation
 "a2ui.revalidate" = "Validate again";
@@ -2317,7 +2335,7 @@
 "model.setup.discard_title" = "Discard unsaved changes?";
 "model.setup.discard" = "Discard changes";
 "model.setup.keep_editing" = "Keep editing";
-"model.web_host.saved_token_hint" = "Leave blank to use this host’s saved token.";
+"model.web_host.saved_token_hint" = "Leave blank to use the saved token for this computer.";
 
 "chat.context.import.invalid_text" = "Choose a nonempty UTF-8 text file with at most %d characters (192 KB).";
 
@@ -2382,14 +2400,14 @@
 "a2ui.form.updated" = "Form updated. Confirm again before submitting.";
 "a2ui.queue.not_executed" = "The form action was not executed because the original request was rejected or cancelled.";
 "a2ui.queue.cancel_rejected" = "Remove unexecuted form action";
-"chat.host.reconnect_bound" = "Reconnect to the Host bound to this conversation.";
+"chat.host.reconnect_bound" = "To continue this conversation, reconnect to the original computer in computer settings.";
 "chat.host.source_unavailable" = "Unable to verify the source Host for this conversation.";
 
 "composer.command.goal" = "Goal";
 "chat.composer.attach_photos" = "Photos";
 "model.center.start_blocked_hint" = "Stop the running local model before starting this one.";
-"model.web_host.forget_pairing" = "Forget previous pairing";
-"model.web_host.forget_pairing.footer" = "Clears the remembered identity and saved token for this host address so you can pair again.";
+"model.web_host.forget_pairing" = "Forget this computer";
+"model.web_host.forget_pairing.footer" = "Remove the saved pairing and token for this computer. You’ll need to pair again to reconnect.";
 "chat.context.mcp.empty" = "No MCP servers are configured yet.";
 "chat.context.mcp.local.footer" = "Configure and manage local MCP servers in Library > Capabilities.";
 
@@ -2431,7 +2449,7 @@
 "model.download.source.modelscope" = "ModelScope (recommended in China)";
 "model.execution.output_completion" = "Completion limit (newer models)";
 "model.execution.output_standard" = "Standard limit";
-"model.setup.preset.custom" = "Custom";
+"model.setup.preset.custom" = "Enter manually";
 "model.setup.presets" = "Provider presets";
 "onboarding.capability.cloud.detail" = "Connect OpenAI, Anthropic, DeepSeek, OpenRouter, or your own endpoint.";
 "onboarding.capability.cloud.title" = "Cloud API providers";
@@ -2562,6 +2580,9 @@
 "chat.v2.question.placeholder" = "Type your answer...";
 "chat.v2.question.submit" = "Submit";
 "chat.v2.question.skip" = "Skip";
+"chat.v2.question.unavailable" = "The question has changed or the connection is unavailable. Reopen the conversation to check.";
+"chat.v2.question.sending" = "Sending…";
+"chat.v2.question.option_hint" = "Sends this option immediately.";
 
 "chat.attachment.operation.created" = "Created";
 "chat.attachment.operation.updated" = "Updated";
@@ -2612,6 +2633,8 @@
 "inspector.main_session.ready" = "Coordinator ready · Can delegate directly to configured experts";
 "inspector.subagent.default_title" = "Subagent Task";
 "inspector.subagent.delegated_from_main" = "@%@ · Delegated from main session";
+"model.host.transport.relay" = "Encrypted relay";
+"model.host.transport.lan" = "Local network";
 "model.host.transport.direct" = "Direct";
 "model.host.transport.tailcat" = "Tailcat";
 
@@ -2659,14 +2682,14 @@
 "model.host.roster.name_placeholder" = "Host name";
 "model.host.roster.remove" = "Remove";
 "model.host.roster.remove_title" = "Remove Host?";
-"model.host.roster.missing_credentials" = "Saved credentials for this host were not found. Re-enter its access token to reconnect.";
+"model.host.roster.missing_credentials" = "Saved connection information is missing. Scan a new code or enter the computer’s address and token.";
 "model.host.workspace.title" = "Workspace Directory";
 "model.host.workspace.sandbox" = "Sandbox";
-"model.host.models.empty" = "No models configured on this Host yet.";
+"model.host.models.empty" = "Add or enable a model on the computer.";
 "model.host.models.default_badge" = "Default";
 "chat.host_workspace.default_label" = "Workspace";
 "chat.host_workspace.reset_default" = "Reset to default";
-"chat.host_workspace.models_section" = "Host Models";
+"chat.host_workspace.models_section" = "Models on the computer";
 "chat.host_workspace.recent_section" = "Recent Directories";
 "chat.host_workspace.browse_section" = "Shareable Directories";
 "chat.host_workspace.up" = "Up";
@@ -2674,16 +2697,16 @@
 "chat.host_workspace.select" = "Use";
 "chat.host_workspace.loading" = "Loading directories…";
 "chat.host_workspace.empty_dirs" = "No shareable directories available. Configure shared root directories on your Host.";
-"model.host.manager.title" = "Hosts";
-"model.host.add_host" = "Add Host";
-"model.host.lan.discover" = "Discover LAN Hosts";
-"model.host.lan.scanning" = "Scanning LAN Hosts…";
-"model.host.lan.searching_hint" = "Looking for Nola Hosts on your local network…";
-"model.host.lan.none_found" = "No Nola Hosts found on this network.";
+"model.host.manager.title" = "My computers";
+"model.host.add_host" = "Add a computer";
+"model.host.lan.discover" = "Find computers on this network";
+"model.host.lan.scanning" = "Looking for computers…";
+"model.host.lan.searching_hint" = "Looking for computers with sharing turned on in Nola…";
+"model.host.lan.none_found" = "No computers found. Check that both devices are on the same network or paste a pairing link below.";
 "model.host.lan.select" = "Use";
-"model.host.lan.section_title" = "Discovered on LAN";
+"model.host.lan.section_title" = "Computers on this network";
 "model.host.roster.current_section" = "Current Connection";
-"model.host.roster.previous_section" = "Connected Hosts";
+"model.host.roster.previous_section" = "Other paired computers";
 "model.host.roster.reconnect" = "Reconnect";
 "model.host.status.online" = "Online";
 "model.host.status.offline" = "Offline";
@@ -2850,6 +2873,9 @@
 "chat.execution.stage.exploring.active" = "Exploring codebase…";
 "chat.execution.stage.editing.active" = "Editing files…";
 "chat.execution.stage.command.active" = "Running commands to verify…";
+"chat.execution.stage.building.active" = "Building project…";
+"chat.execution.stage.testing.active" = "Running tests…";
+"chat.execution.stage.inspecting_device.active" = "Inspecting device UI…";
 "chat.execution.stage.web.active" = "Searching the web…";
 "chat.execution.stage.memory.active" = "Checking memory…";
 "chat.execution.stage.delegating.active" = "Coordinating sub-tasks…";
@@ -2857,6 +2883,9 @@
 "chat.execution.stage.exploring.group" = "Exploring";
 "chat.execution.stage.editing.group" = "Editing";
 "chat.execution.stage.command.group" = "Commands";
+"chat.execution.stage.building.group" = "Build";
+"chat.execution.stage.testing.group" = "Tests";
+"chat.execution.stage.inspecting_device.group" = "Device inspection";
 "chat.execution.stage.web.group" = "Web lookup";
 "chat.execution.stage.memory.group" = "Memory";
 "chat.execution.stage.delegating.group" = "Delegation";
@@ -3158,15 +3187,15 @@
 "settings.about.created_by" = "Created by Gao.";
 
 
-"model.subagent_routing.title" = "Subagent & Tiered Routing";
-"model.subagent_routing.subtitle" = "Route subagents and fast/strong tiers to dedicated models. Leave on Auto to inherit the active conversation model.";
-"model.subagent_routing.default_subagent" = "Default Subagent Model";
-"model.subagent_routing.fast_model" = "Fast Model";
-"model.subagent_routing.strong_model" = "Strong Model";
-"model.subagent_routing.default_subagent_hint" = "Used by ad-hoc subagents when no explicit model or tier is specified.";
-"model.subagent_routing.fast_model_hint" = "Used for lightweight, fast-tier subagent tasks.";
-"model.subagent_routing.strong_model_hint" = "Used for complex, strong-tier reasoning and verification tasks.";
-"model.subagent_routing.auto_inherit" = "Auto (Inherit current conversation model)";
+"model.subagent_routing.title" = "Subagent models";
+"model.subagent_routing.subtitle" = "Subagents use the current chat model by default. Change only the options that need a different model.";
+"model.subagent_routing.default_subagent" = "Default model";
+"model.subagent_routing.fast_model" = "Fast model";
+"model.subagent_routing.strong_model" = "Advanced model";
+"model.subagent_routing.default_subagent_hint" = "Used when a temporary subagent has no model or tier specified.";
+"model.subagent_routing.fast_model_hint" = "For lighter tasks such as searching or reading files.";
+"model.subagent_routing.strong_model_hint" = "For planning, complex reasoning and code review.";
+"model.subagent_routing.auto_inherit" = "Use chat model";
 "model.subagent_routing.custom_value_format" = "%@ (Custom)";
 "model.subagent_routing.configured_count_format" = "%d configured";
 "model.subagent_routing.load_failed" = "Could not load subagent routing settings.";
@@ -3241,7 +3270,7 @@
 "hub.action.deny" = "Deny";
 "hub.action.open" = "Open";
 
-"model.setup.step_provider" = "Provider";
+"model.setup.step_provider" = "Choose a provider";
 "model.setup.step_credentials" = "Access";
 "model.setup.endpoint_title" = "Endpoint and API key";
 "model.setup.step_model" = "Model";
@@ -3313,3 +3342,30 @@
 
 "settings.preference.read_failed" = "Could not load the latest settings. Try again.";
 "settings.preference.save_failed" = "Changes were not saved. Check the current settings and try again.";
+"model.web_host.relay_detected" = "Mobile code found. Not connected yet.";
+
+"model.host.active_badge" = "Default";
+"model.host.use_default" = "Use";
+"chat.host_sheet.models_preview_footer" = "Open a conversation to switch execution engine and model per chat.";
+"chat.setup.title" = "How would you like to chat?";
+"chat.setup.add" = "Add a model";
+"chat.setup.addBody" = "Use an online service or run a model on this device.";
+"chat.setup.host" = "Connect to Nola on your computer";
+"chat.setup.hostBody" = "Use its models, tools and projects.";
+"chat.setup.pickBody" = "Choose one of your models before sending a message.";
+"chat.setup.readFailed" = "Couldn’t load your models. Try again.";
+"model.web_host.setup.lan" = "On a trusted local network, you can also find the computer and enter its access token, or paste the connection setup.";
+"model.web_host.clear_link" = "Cancel Pairing";
+"model.setup.presets_unavailable" = "The provider list is unavailable. You can enter the address manually.";
+"model.setup.key_needed" = "Enter your provider’s API key to see available models.";
+"activity.guide.automations" = "View automations";
+"activity.guide.detail" = "Once a task starts, you can track progress, respond to requests and see results here.";
+"activity.guide.running" = "No tasks running right now";
+"activity.guide.background" = "No background or scheduled runs yet";
+"activity.guide.noMatches" = "No matching activity";
+"activity.automationReadOnly" = "Automation run · Read only";
+"activity.automationNoMessages" = "No messages for this run yet";
+"activity.automationUnavailable" = "Couldn’t load messages for this run";
+"activity.automationTabFallback" = "Automation Session";
+"scheduled.timeline.firstSource" = "Add the data source you want to check regularly. After saving it, choose when to run.";
+"scheduled.timeline.noUpcomingRun" = "Open an automation to check that it’s enabled and has a schedule.";

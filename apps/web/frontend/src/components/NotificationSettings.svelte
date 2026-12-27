@@ -240,7 +240,7 @@
         </div>
     {/if}
 
-    <details><summary>{t($locale, 'settings.notifications.details')}</summary><p class="muted">{t($locale, 'settings.notifications.scope')}</p></details>
+    <details><summary class="disclosure-toggle">{t($locale, 'settings.notifications.details')}</summary><p class="muted">{t($locale, 'settings.notifications.scope')}</p></details>
 </section>
 <style>
     section{display:grid;gap:14px}h2,h3,p{margin:0}h3{font-size:.9375rem}label:not(.num-field){display:flex;flex-direction:row-reverse;justify-content:space-between;gap:12px;align-items:center;min-height:38px;cursor:pointer}input[type="checkbox"]{width:auto;flex-shrink:0}.actions{display:flex;flex-wrap:wrap;gap:8px}

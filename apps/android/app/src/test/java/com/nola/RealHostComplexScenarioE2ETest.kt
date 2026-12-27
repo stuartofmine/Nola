@@ -1,11 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.nola
 
+import com.nola.core.AndroidAgentPermissionMode
 import com.nola.core.NolaJson
+import com.nola.ui.components.BuiltinToolNames
+import com.nola.ui.screen.chat.commandPreview
+import java.util.Locale
 import com.nola.data.local.AndroidJournalPresentation
 import com.nola.data.local.ConversationControlPatch
 import com.nola.data.local.ConversationRuntimeSnapshotDecoder
 import com.nola.data.remote.api.WebHostApiService
+import com.nola.data.remote.api.HandoffLease
+import com.nola.llm.provider.WebAgentProvider
+import com.nola.data.remote.api.WebHostStatusException
+import com.nola.data.remote.api.FrozenRemoteSubmission
+import com.nola.data.remote.api.RemoteSubmissionPhase
+import com.nola.data.remote.api.buildWebHostAgentRequestBody
+import com.nola.data.remote.api.decodeRemoteSubmissionReceipt
+import com.nola.data.remote.api.preparePairedSubmission
 import com.nola.data.remote.dto.VerifyDecision
 import com.nola.data.remote.dto.VerifyDestination
 import com.nola.data.remote.dto.WorkerTask
@@ -20,6 +32,7 @@ import com.nola.data.remote.sse.SseClient
 import com.nola.data.remote.sse.SseStatusException
 import com.nola.data.remote.sse.SseEvent
 import com.nola.data.remote.sse.decodeSsePayload
+import com.nola.domain.model.ChatRole
 import com.nola.domain.projection.ConversationProjectionV1
 import com.nola.domain.projection.ConversationProjectionV1Decoder
 import io.ktor.client.HttpClient
@@ -64,6 +77,139 @@ import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
+private fun liveHttpClient(): HttpClient = HttpClient(CIO) {
+    install(HttpTimeout) {
+        requestTimeoutMillis = 60_000
+        connectTimeoutMillis = 15_000
+        socketTimeoutMillis = 60_000
+    }
+}
+
+private suspend fun WebHostApiService.prepareQueuedTurn(
+    host: String, token: String, hostId: String, conversation: String, itemId: String, text: String,
+    agentMode: Boolean, handoff: Boolean = false,
+): FrozenRemoteSubmission {
+    val request = buildWebHostAgentRequestBody(
+        messages = listOf(buildJsonObject { put("role", "user"); put("content", text) }),
+        conversationId = conversation, allowLocalDevTools = false, maxIterations = 0, timezone = "UTC",
+        language = "zh-Hans", agentMode = agentMode, responseStyle = "casual", customSystemPrompt = "",
+        nativeAppHostId = "", expectedHostId = hostId, clientId = "android-e2e",
+        submissionId = UUID.randomUUID().toString(), queuedMessageId = itemId,
+    )
+    return preparePairedSubmission(MobileCrypto.payloadJsonObject(request), handoff = handoff) {
+        remoteSubmission(host, token, it)
+    }
+}
+
+private suspend fun verifyRealHandoff(
+    whileHeld: suspend (WebHostApiService, String, WebAgentProvider.Config) -> Unit,
+) = kotlinx.coroutines.coroutineScope {
+    val host = requireNotNull(System.getenv("NOLA_REAL_E2E_HOST_URL"))
+    require(host.matches(Regex("""http://127\.0\.0\.1:[0-9]{1,5}""")))
+    val token = requireNotNull(System.getenv("NOLA_REAL_E2E_TOKEN"))
+    val client = liveHttpClient()
+    try {
+        val api = WebHostApiService(client, SseClient(client), WebHostHttpClientFactory(client))
+        val health = NolaJson.Default.parseToJsonElement(java.net.URL("$host/api/health").readText()).jsonObject
+        val hostId = health.getValue("host").jsonObject.getValue("id").jsonPrimitive.content
+        val owner = api.v2CreateConversation(host, token, "Android queue", permission = AndroidAgentPermissionMode.Cautious)
+        assertEquals(AndroidAgentPermissionMode.Cautious, api.conversationPermissionMode(host, token, owner, ""))
+        val config = WebAgentProvider.Config(host, token, expectedHostId = hostId, clientId = "android-e2e")
+        val peer = WebHostApiService(client, SseClient(client), WebHostHttpClientFactory(client))
+        assertFalse(api.handoffStatus(config, owner).active)
+        assertFalse(api.computerConversations(config).single { it.id == owner }.locked)
+        val lease = HandoffLease(config, owner, System::nanoTime)
+        assertTrue(api.changeHandoff(lease, "acquire").owned)
+        try {
+            assertTrue(api.handoffStatus(config, owner).owned)
+            assertTrue(peer.computerConversations(config).single { it.id == owner }.locked)
+            assertFalse(peer.handoffStatus(config, owner).owned)
+            assertTrue(api.changeHandoff(lease, "renew").owned)
+            try {
+                peer.mutateQueue(host, token, owner, WebHostApiService.QueueAction.Enqueue, "blocked", "")
+                error("A second client changed a locked conversation")
+            } catch (expected: WebHostStatusException) {
+                assertEquals(409, expected.statusCode)
+                assertEquals("conversation_locked", expected.errorCode)
+            }
+            val heartbeat = launch {
+                while (true) {
+                    kotlinx.coroutines.delay(20_000)
+                    check(api.changeHandoff(lease, "renew").owned)
+                }
+            }
+            try {
+                whileHeld(api, owner, config)
+            } finally {
+                heartbeat.cancel()
+                heartbeat.join()
+            }
+        } finally {
+            assertFalse(api.changeHandoff(lease, "release").active)
+        }
+        assertFalse(peer.handoffStatus(config, owner).active)
+        assertFalse(lease.valid())
+    } finally {
+        client.close()
+    }
+}
+
+/** Opt-in only, driven by --android-openai-queue. Never run against a user's paired host. */
+class RealOpenAiQueueE2ETest {
+    @Test
+    fun queuedReplyStreamsOnceAndPersists() = runBlocking {
+        val model = System.getenv("NOLA_REAL_E2E_OPENAI_QUEUE")
+        assumeTrue(model == "gpt-4.1-mini")
+        check(System.getenv("OPENAI_API_KEY") == null && System.getenv("NOLA_E2E_OPENAI_KEY") == null)
+        verifyRealHandoff { api, owner, config -> verifyReply(api, owner, config, requireNotNull(model)) }
+    }
+
+    private suspend fun verifyReply(api: WebHostApiService, owner: String, config: WebAgentProvider.Config, model: String) {
+        val host = config.hostBaseUrl
+        val token = config.token
+        val hostId = config.expectedHostId
+        val marker = "NOLA-" + UUID.randomUUID().toString().take(8)
+        val prompt = "只回复这一串字符，不调用工具。$marker"
+        val item = requireNotNull(api.mutateQueue(host, token, owner, WebHostApiService.QueueAction.Enqueue, prompt, "").item)
+        val turn = api.prepareQueuedTurn(host, token, hostId, owner, item.id, prompt, agentMode = false, handoff = true)
+        suspend fun history() = requireNotNull(api.v2ChatHistory(host, token, owner, owner, hostId, "", false))
+        assertTrue(history().messages.none { it.role == ChatRole.user })
+        assertEquals(item.id, api.getConversationRuntimeSnapshot(host, token, owner).queuedMessages.single().id)
+        val streamed = StringBuilder()
+        var completed = false
+        kotlinx.coroutines.withTimeout(90_000) {
+            api.streamBoundAgentRequest(host, token, turn).collect { event ->
+                when (event) {
+                    is SseEvent.V2TextDelta -> streamed.append(event.delta)
+                    SseEvent.V2StreamReset -> streamed.clear()
+                    is SseEvent.V2TurnCompleted -> {
+                        check(!completed && !event.cancelled && event.status == "completed")
+                        completed = true
+                    }
+                    is SseEvent.V2PermissionRequested, is SseEvent.V2Tool, is SseEvent.DeviceToolRequest,
+                    is SseEvent.V2UserQuestion -> error("Unexpected interaction in a text-only turn")
+                    is SseEvent.Error -> error("OpenAI queue turn failed")
+                    else -> Unit
+                }
+            }
+        }
+        check(completed && streamed.contains(marker))
+        val receipt = api.remoteSubmission(host, token, turn.reconciliationRequest())
+        assertEquals(RemoteSubmissionPhase.Admitted, decodeRemoteSubmissionReceipt(
+            receipt.getValue("result").jsonObject, turn.identity, turn.requestDigest,
+        ).phase)
+        assertTrue(api.getConversationRuntimeSnapshot(host, token, owner).queuedMessages.isEmpty())
+        val messages = history().messages
+        assertEquals(prompt, messages.single { it.role == ChatRole.user }.text)
+        val reply = messages.single { it.role == ChatRole.assistant }
+        check(reply.text.contains(marker))
+        assertEquals(model, reply.replyAttribution?.modelId)
+        val page = api.transcriptPage(config, owner, 0, null, "zh-Hans")
+        assertTrue(page.text.contains(prompt) && page.text.contains(reply.text.trim()))
+        assertNull(page.next)
+    }
+}
+
 /**
  * Zero-mock real-scenario Android E2E test against a LIVE `nola web` Host + REAL complex binary
  * files (12-sheet Chinese/English XLSX, 6-slide PPTX, oversized ZIP-bomb XLSX, real strict
@@ -76,11 +222,29 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class RealHostComplexScenarioE2ETest {
 
-    private fun liveHttpClient(): HttpClient = HttpClient(CIO) {
-        install(HttpTimeout) {
-            requestTimeoutMillis = 60_000
-            connectTimeoutMillis = 15_000
-            socketTimeoutMillis = 60_000
+    @Test
+    fun liveHostHandoffScopeAndRelease() = runBlocking {
+        assumeTrue(!System.getenv("NOLA_REAL_E2E_HOST_URL").isNullOrBlank())
+        verifyRealHandoff { api, owner, config ->
+            val page = api.transcriptPage(config, owner, 0, null, "zh-Hans")
+            check(page.text.contains(owner) && page.next == null)
+            val control = api.executeSlashCommand(config.hostBaseUrl, config.token, owner, "/allow cautious", "zh-Hans", "")
+            assertTrue(control.ok)
+            assertEquals(AndroidAgentPermissionMode.Cautious, api.conversationPermissionMode(config.hostBaseUrl, config.token, owner, ""))
+            val queue = api.mutateQueue(config.hostBaseUrl, config.token, owner,
+                WebHostApiService.QueueAction.Enqueue, "handoff", "")
+            val item = requireNotNull(queue.item)
+            val snapshot = api.getConversationRuntimeSnapshot(config.hostBaseUrl, config.token, owner)
+            assertEquals(item.id, snapshot.queuedMessages.single().id)
+            assertTrue(snapshot.handoff?.owned == true)
+            val bound = api.prepareQueuedTurn(config.hostBaseUrl, config.token, config.expectedHostId,
+                owner, item.id, item.content, agentMode = false, handoff = true)
+            assertFalse("execution_backend" in bound.wireRequest())
+            val cancelled = api.remoteSubmission(config.hostBaseUrl, config.token, bound.reconciliationRequest(cancel = true))
+            assertEquals(RemoteSubmissionPhase.Cancelled, decodeRemoteSubmissionReceipt(
+                cancelled.getValue("result").jsonObject, bound.identity, bound.requestDigest,
+            ).phase)
+            api.mutateQueue(config.hostBaseUrl, config.token, owner, WebHostApiService.QueueAction.Remove, item.id, "")
         }
     }
 
@@ -265,8 +429,10 @@ class RealHostComplexScenarioE2ETest {
             assertTrue("Oversized XLSX must be rejected", parse(oversizedXlsx) == null)
 
             // Create a real remote conversation on the live Host (with real mobile Bearer + AES-GCM!)
-            val remoteConvId = api.v2CreateConversation(hostUrl, token = mobileToken, title = "Android Real E2E")
+            val remoteConvId = api.v2CreateConversation(hostUrl, token = mobileToken, title = "Android Real E2E",
+                permission = AndroidAgentPermissionMode.Cautious)
             assertTrue("Host must issue a remote conversation id", remoteConvId.isNotEmpty())
+            assertEquals(AndroidAgentPermissionMode.Cautious, api.conversationPermissionMode(hostUrl, mobileToken, remoteConvId, ""))
             val health = kotlinx.serialization.json.Json.parseToJsonElement(
                 java.net.URL("$hostUrl/api/health").readText()
             ).jsonObject
@@ -307,7 +473,8 @@ class RealHostComplexScenarioE2ETest {
             val instruction = "保留段落\n    和缩进"
             val guide = api.executeSlashCommand(hostUrl, mobileToken, remoteConvId, "/guide " + instruction, "zh-Hans", "")
             assertEquals(instruction, guide.prompt)
-            val priority = api.mutateQueue(hostUrl, mobileToken, remoteConvId, WebHostApiService.QueueAction.EnqueueNow, instruction, "")
+            val priority = api.mutateQueue(hostUrl, mobileToken, remoteConvId,
+                WebHostApiService.QueueAction.EnqueueNow, instruction, "", expectedRunId = "")
             assertEquals("steer", priority.queuedMessages.single().mode)
             assertTrue(api.mutateQueue(hostUrl, mobileToken, remoteConvId,
                 WebHostApiService.QueueAction.Remove, requireNotNull(priority.item).id, "").removed)
@@ -316,11 +483,48 @@ class RealHostComplexScenarioE2ETest {
             val item = requireNotNull(queued.item)
             val reloaded = api.getConversationRuntimeSnapshot(hostUrl, mobileToken, remoteConvId)
             assertEquals(item.id, reloaded.queuedMessages.single().id)
-            val steered = api.mutateQueue(hostUrl, mobileToken, remoteConvId, WebHostApiService.QueueAction.Steer, item.id, "")
+            suspend fun requireStaleTarget(action: WebHostApiService.QueueAction, value: String, run: String) {
+                try {
+                    api.mutateQueue(hostUrl, mobileToken, remoteConvId, action, value, "", expectedRunId = run)
+                    error("Another turn was allowed to interrupt the current one")
+                } catch (stale: WebHostStatusException) {
+                    assertEquals(409, stale.statusCode)
+                    assertEquals("queued_message_stale", stale.errorCode)
+                }
+            }
+            requireStaleTarget(WebHostApiService.QueueAction.Steer, item.id, UUID.randomUUID().toString())
+            assertEquals("queue", api.getConversationRuntimeSnapshot(hostUrl, mobileToken, remoteConvId).queuedMessages.single().mode)
+            val steered = api.mutateQueue(hostUrl, mobileToken, remoteConvId,
+                WebHostApiService.QueueAction.Steer, item.id, "", expectedRunId = "")
             assertEquals("steer", steered.queuedMessages.single().mode)
+            // Replacing the head on another client after prepare must reject even
+            // an identical prompt. The replacement must still be in the queue.
+            val frozen = api.prepareQueuedTurn(hostUrl, mobileToken, hostId, remoteConvId, item.id,
+                item.content, agentMode = true)
+            assertEquals(JsonPrimitive(item.id), frozen.wireRequest()["queued_message_id"])
+            assertEquals(JsonPrimitive(item.content), frozen.wireRequest()["content"])
             val removed = api.mutateQueue(hostUrl, mobileToken, remoteConvId, WebHostApiService.QueueAction.Remove, item.id, "")
             assertTrue(removed.removed)
             assertTrue(removed.queuedMessages.isEmpty())
+            val replacement = requireNotNull(api.mutateQueue(hostUrl, mobileToken, remoteConvId,
+                WebHostApiService.QueueAction.Enqueue, item.content, "").item)
+            assertTrue(replacement.id != item.id)
+            try {
+                api.streamBoundAgentRequest(hostUrl, mobileToken, frozen).toList()
+                error("A deleted queue item was admitted")
+            } catch (conflict: SseStatusException) {
+                assertEquals(409, conflict.statusCode)
+            }
+            val cancelled = api.remoteSubmission(hostUrl, mobileToken, frozen.reconciliationRequest(cancel = true))
+            assertEquals(RemoteSubmissionPhase.Cancelled, decodeRemoteSubmissionReceipt(
+                cancelled.getValue("result").jsonObject, frozen.identity, frozen.requestDigest,
+            ).phase)
+            val afterConflict = api.getConversationRuntimeSnapshot(hostUrl, mobileToken, remoteConvId)
+            assertEquals(replacement.id, afterConflict.queuedMessages.single().id)
+            val retained = requireNotNull(api.v2ChatHistory(hostUrl, mobileToken, remoteConvId, remoteConvId, hostId, "", false))
+            assertTrue(retained.messages.none { it.role == ChatRole.user && it.text == item.content })
+            assertTrue(api.mutateQueue(hostUrl, mobileToken, remoteConvId,
+                WebHostApiService.QueueAction.Remove, replacement.id, "").removed)
 
             // Turn 1: Real extracted XLSX content + real AES-GCM encrypted SSE streaming via production `v2StreamMessage`
             val turn1Events = api.v2StreamMessage(
@@ -348,11 +552,12 @@ class RealHostComplexScenarioE2ETest {
                     hostBaseUrl = hostUrl,
                     token = mobileToken,
                     conversationId = remoteConvId,
+                    // Ordinary sends must inherit the conversation policy saved on the real Host.
                     content = "[E2E_TOOL_APPROVAL] 请覆盖 e2e_target.txt",
-                    permissionProfile = "cautious",
                 ).collect { ev ->
                     when (ev) {
                         is SseEvent.V2PermissionRequested -> {
+                            requireStaleTarget(WebHostApiService.QueueAction.EnqueueNow, instruction, "")
                             sawPermissionRequest.set(true)
                             api.v2RespondPermission(
                                 hostBaseUrl = hostUrl,
@@ -364,6 +569,7 @@ class RealHostComplexScenarioE2ETest {
                             )
                         }
                         is SseEvent.PermissionRequest -> {
+                            requireStaleTarget(WebHostApiService.QueueAction.EnqueueNow, instruction, "")
                             sawPermissionRequest.set(true)
                             api.v2RespondPermission(
                                 hostBaseUrl = hostUrl,
@@ -374,7 +580,18 @@ class RealHostComplexScenarioE2ETest {
                                 scope = "once"
                             )
                         }
-                        is SseEvent.V2ToolFinished -> sawToolFinished.set(true)
+                        is SseEvent.V2ToolStarted -> {
+                            val command = requireNotNull(ev.arguments).jsonObject.getValue("command").jsonPrimitive.content
+                            assertEquals("printf …", command.commandPreview(ev.name))
+                        }
+                        is SseEvent.V2ToolFinished -> {
+                            assertEquals("bash", ev.name)
+                            assertFalse(ev.isError)
+                            val label = BuiltinToolNames.summary(ev.name, ev.summary, Locale.SIMPLIFIED_CHINESE)
+                            assertTrue(label, label.matches(Regex("""退出码 0 · [0-9]+ 毫秒""")))
+                            assertEquals(ev.summary, BuiltinToolNames.summary("BASH", ev.summary, Locale.SIMPLIFIED_CHINESE))
+                            sawToolFinished.set(true)
+                        }
                         is SseEvent.V2TextDelta -> turn2Text.append(ev.delta)
                         is SseEvent.Error -> turn2Errors.add(ev.message)
                         else -> Unit
@@ -392,6 +609,33 @@ class RealHostComplexScenarioE2ETest {
             if (workspaceDirPath.isNotEmpty()) {
                 val targetFile = File(workspaceDirPath, "e2e_target.txt")
                 assertEquals("APPROVED_BY_MOBILE_E2E", targetFile.readText().trim())
+            }
+
+            // Resolve an actual interactive Core call over the encrypted mobile route.
+            if (System.getenv("NOLA_LIVE_MODEL_URL").isNullOrBlank()) {
+                val replies = StringBuilder()
+                var answered = false
+                kotlinx.coroutines.withTimeout(45_000) {
+                    api.v2StreamMessage(hostUrl, mobileToken, remoteConvId, "[E2E_ANDROID_QUESTION]").collect { event ->
+                        when (event) {
+                            is SseEvent.V2UserQuestion -> {
+                                assertEquals("Select a report", event.question)
+                                api.v2RespondUserInput(hostUrl, mobileToken, remoteConvId, event.requestId, event.options.first())
+                            }
+                            is SseEvent.V2ToolFinished -> {
+                                assertEquals("request_user_input", event.name)
+                                assertFalse(event.isError)
+                                assertEquals("已收到你的回答", BuiltinToolNames.summary(event.name, event.summary, Locale.SIMPLIFIED_CHINESE))
+                                answered = true
+                            }
+                            is SseEvent.V2TextDelta -> replies.append(event.delta)
+                            is SseEvent.Error -> error(event.message)
+                            else -> Unit
+                        }
+                    }
+                }
+                assertTrue(answered)
+                assertTrue(replies.contains("SOURCE_answered"))
             }
 
             // Turn 3: Toggle plan_mode on live Host & verify runtime-snapshot reflects it
@@ -695,6 +939,8 @@ class RealHostComplexScenarioE2ETest {
 
             val api1 = WebHostApiService(client1, SseClient(client1), WebHostHttpClientFactory(client1))
             createdConvId = api1.v2CreateConversation(hostUrl, token = mobileToken, title = "Android Reconnect E2E")
+            val inherited = api1.getConversationRuntimeSnapshot(hostUrl, mobileToken, createdConvId).control.permissionProfile
+            assertEquals(inherited, api1.conversationPermissionMode(hostUrl, mobileToken, createdConvId, "").wireValue)
             assertTrue("Session 1 must create conversation", createdConvId.isNotEmpty())
         } finally {
             client1.close()

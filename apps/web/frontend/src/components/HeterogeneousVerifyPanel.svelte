@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onMount, tick } from 'svelte';
+    import { onMount, tick, untrack } from 'svelte';
     import { workspacePageLocation } from '../lib/workspacePageLocation';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
@@ -8,8 +8,9 @@
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { locale, t } from '../lib/i18n';
     import { pollWhileVisible, type VisiblePoll } from '../lib/visiblePoll';
-    import { verifyNodes, refreshVerifyNodes, watchVerifyNodes, verifyOsName as osDisplay,
-        verifiedInvite, validPairing, type WorkerInviteResponse, type WorkerPairing as Pairing, type VerifyNode } from '../lib/verifyNodes';
+    import { verifyNodes, refreshVerifyNodes, watchVerifyNodes, verifyOsName as osDisplay, verifyCapabilityName,
+        type WorkerPairing as Pairing, type VerifyNode } from '../lib/verifyNodes';
+    import { createComputerInvite, issueLanCode, readPairings, relayInvitePhase, relaySnapshot, supportsWorkerModel, type RelayStatus } from '../lib/connectionPairing';
     import { pushToast } from '../lib/toast';
 
 
@@ -33,6 +34,7 @@
         target_os: string;
         target_cap: string;
         status: string;
+        waiting_for_coordinator?: boolean;
         goal?: string;
         touch_paths?: string[];
         command?: string;
@@ -76,9 +78,11 @@
     let {
         conversationId = '',
         repoRoot = '',
+        initialShowPair = false,
     }: {
         conversationId?: string;
         repoRoot?: string;
+        initialShowPair?: boolean;
     } = $props();
 
     const location = workspacePageLocation();
@@ -91,14 +95,40 @@
     let runsUnavailable = $state(false);
     let runsLoaded = $state(false);
     let runPoll: VisiblePoll | undefined;
-    let selectedRunId = $state('');
+    const linkedRun = untrack(() => location.read().searchParams.get('run') ?? '');
+    let selectedRunId = $state(linkedRun);
+    let runTabs = $state<HTMLDivElement>();
+    $effect(() => {
+        const tabs = runTabs;
+        if (!tabs || !selectedRunId || !location.active()) return;
+        // Only scroll the horizontal selector. Polling must never pull the workbench
+        // away from the user's current reading position.
+        const reveal = () => {
+            const tab = tabs.querySelector<HTMLElement>('.run-tab.active');
+            if (!tab) return;
+            const bounds = tabs.getBoundingClientRect(), item = tab.getBoundingClientRect();
+            if (item.left < bounds.left) tabs.scrollLeft += item.left - bounds.left;
+            else if (item.right > bounds.right) tabs.scrollLeft += item.right - bounds.right;
+        };
+        reveal();
+        const resize = new ResizeObserver(reveal);
+        resize.observe(tabs);
+        return () => resize.disconnect();
+    });
 
     // Pairing drawer state
     let showPair = $state(false);
+    let pairMode = $state<'lan' | 'relay'>('lan');
+    let relayPair = $state<{
+        scope: string; id: string; room: string; relays: string[]; command: string;
+        phase: ReturnType<typeof relayInvitePhase> | 'bound' | 'ended';
+    } | null>(null);
+    let relayCopied = $state(false);
     let pairNodeId = $state('');
     let pairOs = $state<'windows' | 'linux' | 'macos'>('macos');
     let pairCap = $state('default');
     let modelSource = $state<'host' | 'worker' | 'delegated'>('host');
+    const unsupportedModel = $derived(!supportsWorkerModel(pairMode, modelSource));
     let minting = $state(false);
     let pairingsLoaded = $state(false);
     let pairings = $state<Pairing[]>([]);
@@ -138,10 +168,7 @@
     let copiedAddress = $state(false);
 
     function capabilityName(cap: string) {
-        if (cap === 'default') return t($locale, 'verifyRuntime.defaultCap');
-        if (cap === 'gui') return t($locale, 'verifyRuntime.guiCap');
-        if (cap === 'headless') return t($locale, 'verifyRuntime.headlessCap');
-        return cap;
+        return verifyCapabilityName(cap, $locale);
     }
 
     // Launch run state
@@ -164,9 +191,69 @@
     let lightboxTitle = $state('');
 
 
+    async function mintRelayWorker() {
+        if (pairMode !== 'relay' || unsupportedModel || !nodeName || nameInUse || minting || !showPair || !location.active()) return;
+        minting = true;
+        errorBanner = '';
+        relayCopied = false;
+        try {
+            const requestedScope = scope;
+            const status = relaySnapshot(await api<RelayStatus>('/api/relay/status', { cache: 'no-store' }));
+            if (disposed || !location.active() || !showPair || requestedScope !== scope || nameInUse) return;
+            if (status.paired_devices.some(d => d.bound && d.worker_node_id === nodeName)) {
+                errorBanner = t($locale, 'verifyRuntime.nameInUse');
+                return;
+            }
+            const invite = await createComputerInvite(api, status.room_id, {
+                network: 'relay', os: pairOs, name: nodeName, cap: pairCap, source: modelSource,
+            });
+            if (disposed || !showPair) return;
+            if (!pairNodeId.trim()) { pairedName = invite.target.name; pairNodeId = pairedName; }
+            relayPair = { scope: requestedScope, command: invite.command, id: invite.id, room: status.room_id,
+                relays: status.relays, phase: 'starting' };
+        } catch {
+            errorBanner = t($locale, 'settings.relay.actionFailed');
+        } finally {
+            minting = false;
+        }
+    }
+
+    $effect(() => {
+        const invite = relayPair;
+        if (!invite?.command || !showPair || pairMode !== 'relay' || scope !== invite.scope || !location.active()) return;
+        invite.phase = 'starting';
+        const poll = pollWhileVisible({
+            read: signal => api<RelayStatus>('/api/relay/status', { cache: 'no-store', signal }).then(relaySnapshot),
+            update(status) {
+                const row = status.room_id === invite.room && status.paired_devices.find(device =>
+                    device.role === 'worker' && device.device_id === invite.id && device.exp_sec * 1000 > Date.now());
+                if (!row || row.bound || invite.relays.length !== status.relays.length ||
+                    invite.relays.some((url, index) => url !== status.relays[index])) {
+                    invite.command = '';
+                    invite.phase = row && row.bound ? 'bound' : 'ended';
+                    if (row && row.bound) void refreshVerifyNodes(true);
+                    return;
+                }
+                invite.phase = relayInvitePhase(status, row);
+            },
+            failed() { invite.phase = 'offline'; },
+            interval: () => 3500,
+        });
+        return () => poll.stop();
+    });
+
+    async function copyRelayCmd(cmd: string) {
+        if (await copyTextToClipboard(cmd)) {
+            relayCopied = true;
+            setTimeout(() => { relayCopied = false; }, 2000);
+        } else {
+            errorBanner = t($locale, 'diagnostics.copyFailed');
+        }
+    }
+
     const selectedEntry = $derived.by(() => {
         if (!runs.length) return null;
-        return runs.find(r => r.run.run_id === selectedRunId) ?? runs[0];
+        return runs.find(r => r.run.run_id === selectedRunId) ?? null;
     });
 
     function supports(node: VerifyNode, model: boolean) {
@@ -329,7 +416,8 @@
         }
     }
 
-    function jobStatusLabel(status: string): string {
+    function jobStatusLabel({ status, waiting_for_coordinator }: VerifyJob): string {
+        if (status === 'running' && waiting_for_coordinator === true) return t($locale, 'verifyRuntime.waitingForCoordinator');
         const key = `chatInspector.orchestrationStatus.${status}`;
         const translated = t($locale, key);
         return translated === key ? status : translated;
@@ -399,15 +487,13 @@
         pairingsLoaded = false;
         pairingsUnavailable = false;
         pairPoll = pollWhileVisible({
-            read: signal => api<{ok: boolean; pairings: Pairing[]}>('/api/verify/tokens', { signal, cache: 'no-store' }),
-            update(data) {
-                if (data.ok !== true || !Array.isArray(data.pairings) || !data.pairings.every(validPairing)
-                    || new Set(data.pairings.map(row => row.token_id)).size !== data.pairings.length) throw new Error();
+            read: signal => readPairings(api, signal),
+            update(rows) {
                 pairingsLoaded = true;
                 pairingsUnavailable = false;
-                if (confirming && data.pairings.find(row => row.token_id === confirming)?.bound
+                if (confirming && rows.find(row => row.token_id === confirming)?.bound
                     !== pairings.find(row => row.token_id === confirming)?.bound) confirming = '';
-                pairings = data.pairings;
+                pairings = rows;
                 if (paired && !pairings.some(p => p.token_id === paired?.id && !p.bound)) {
                     forgetInvite(pairings.some(p => p.token_id === paired?.id && p.bound) ? 'bound' : 'ended');
                     void refreshVerifyNodes(true);
@@ -428,6 +514,7 @@
         if (!showPair) {
             pairRevision++;
             forgetInvite('closed');
+            relayPair = null;
             if (pairedName === pairNodeId) pairNodeId = '';
         }
     }
@@ -459,35 +546,24 @@
     }
 
     async function mintWorkerToken() {
-        if (!nodeName || nameInUse || minting || !showPair || !pairingsLoaded || pairingsUnavailable || !location.active()) return;
+        if (pairMode !== 'lan' || !nodeName || nameInUse || minting || !showPair || !pairingsLoaded || pairingsUnavailable || !location.active()) return;
         pairPoll?.cancel();
         minting = true;
         errorBanner = '';
         try {
             if (!pairNodeId.trim()) { pairedName = nodeName; pairNodeId = nodeName; }
             const requestedScope = scope;
-            const deadline = Date.now() + 300_000;
             const revision = ++pairRevision;
-            const res = await api<WorkerInviteResponse>('/api/verify/tokens', {
-                method: 'POST',
-                body: JSON.stringify({
-                    pairing_method: 'code_v1',
-                    runner_protocol: modelSource === 'delegated' ? 3 : 2,
-                    model_source: modelSource,
-                    node_id: nodeName,
-                    os: pairOs,
-                    allowed_caps: [pairCap.trim() || 'default'],
-                }),
+            const {entry, address: host, pin, deadline, code} = await issueLanCode(api, {
+                node_id: nodeName, os: pairOs, model_source: modelSource, allowed_caps: [pairCap.trim() || 'default'],
             });
             if (!showPair || revision !== pairRevision || requestedScope !== scope) return;
-            const {entry, address: host, pin} = verifiedInvite(res, nodeName, pairOs, modelSource, pairCap.trim() || 'default');
-            if (deadline <= Date.now()) throw new Error('pairing_unavailable');
             pairings = [entry, ...pairings.filter(row => row.token_id !== paired?.id && row.token_id !== entry.token_id)];
             remaining = Math.ceil((deadline - Date.now()) / 1000);
-            paired = {id: res.record.token_id, host, scope: requestedScope, pin, deadline};
+            paired = {id: entry.token_id, host, scope: requestedScope, pin, deadline};
             codeEnded = false;
             justPaired = '';
-            pairCode = res.code;
+            pairCode = code;
             confirming = '';
             copiedCmd = false;
             copiedAddress = false;
@@ -612,8 +688,8 @@
 
     function runName(entry: VerifyRunEntry) {
         const job = entry.jobs.find(job => job.epoch === entry.run.epoch);
-        return job?.command || job?.goal || folderOf(entry.run)?.split(/[/\\]/).filter(Boolean).at(-1)
-            || entry.run.run_id.slice(0, 11);
+        const folder = folderOf(entry.run)?.split(/[/\\]/).filter(Boolean).at(-1);
+        return [folder, job?.command || job?.goal].filter(Boolean).join(' · ') || entry.run.run_id.slice(0, 11);
     }
 
     async function runAction(action: 'APPROVE' | 'REQUEST_CHANGES' | 'CANCEL') {
@@ -722,7 +798,7 @@
     }
 
     onMount(() => {
-        if (!conversationId) togglePairing();
+        if ((!conversationId || initialShowPair) && !showPair) togglePairing();
         return () => {
             disposed = true;
             clearTimeout(copyTimer);
@@ -750,15 +826,21 @@
                             || !Array.isArray(jobs) || jobs.some(job => job.run_id !== run.run_id)
                             || new Set(jobs.map(job => job.job_id)).size !== jobs.length
                             || !Array.isArray(approvals) || approvals.some(row => row.run_id !== run.run_id))) throw new Error();
+                    const focusLinkedRun = !runsLoaded && !!linkedRun;
                     runsLoaded = true;
                     runsUnavailable = false;
                     const key = JSON.stringify(result.runs);
                     if (key === last) return;
                     last = key;
                     runs = result.runs;
-                    if (!runs.some(entry => entry.run.run_id === selectedRunId)) {
+                    if ((!linkedRun || selectedRunId !== linkedRun) && !runs.some(entry => entry.run.run_id === selectedRunId)) {
                         selectedRunId = runs[0]?.run.run_id ?? '';
                     }
+                    if (focusLinkedRun) void tick().then(() => {
+                        if (disposed || !location.active() || conversationId !== owner) return;
+                        resultsHeader?.focus({ preventScroll: true });
+                        resultsHeader?.scrollIntoView({ block: 'start' });
+                    });
                 },
                 failed() { runsUnavailable = true; },
                 interval: () => runs.some(({run}) => ['VERIFYING', 'FIXING'].includes(run.phase))
@@ -813,7 +895,8 @@
                     </span>
                 {/if}
             </div>
-            <p class="verify-subtitle">{t($locale, conversationId ? 'verifyRuntime.subtitle' : 'verifyRuntime.setupIntro')}</p>
+            <p class="verify-subtitle">{t($locale, showPair && pairMode === 'relay'
+                ? 'settings.connections.share.worker.requireCLI' : conversationId ? 'verifyRuntime.subtitle' : 'verifyRuntime.setupIntro')}</p>
         </div>
         <div class="verify-header-actions">
             {#if conversationId}
@@ -845,6 +928,19 @@
             {/if}
             <div class="pair-form">
                 <strong class="pair-step"><span>1</span>{t($locale, 'verifyRuntime.prepareHere')}</strong>
+                <fieldset class="os-picker pair-mode-picker" disabled={minting}>
+                    <legend>{t($locale, 'settings.relay.connectionMode')}</legend>
+                    <div class="os-options">
+                        <label class:chosen={pairMode === 'lan'}>
+                            <input type="radio" value="lan" bind:group={pairMode} />
+                            {t($locale, 'settings.relay.modeLan')}
+                        </label>
+                        <label class:chosen={pairMode === 'relay'}>
+                            <input type="radio" value="relay" bind:group={pairMode} />
+                            {t($locale, 'settings.relay.modeRelay')}
+                        </label>
+                    </div>
+                </fieldset>
                 <fieldset class="os-picker" disabled={minting}>
                     <legend>{t($locale, 'verifyRuntime.pairDeviceOS')}</legend>
                     <div class="os-options">
@@ -860,18 +956,23 @@
                 </fieldset>
                 <label class="pair-field">
                     <span>{t($locale, 'verifyRuntime.modelSource')}</span>
-                    <select class="model-source" disabled={minting} bind:value={modelSource}>
+                    <select class="model-source" disabled={minting} aria-invalid={unsupportedModel} bind:value={modelSource}>
                         <option value="host">{t($locale, 'verifyRuntime.hostModel')}</option>
                         <option value="worker">{t($locale, 'verifyRuntime.workerModel')}</option>
-                        <option value="delegated">{t($locale, 'verifyRuntime.delegatedModel')}</option>
+                        <option value="delegated" disabled={!supportsWorkerModel(pairMode, 'delegated')}>
+                            {pairMode === 'relay' ? t($locale, 'verifyRuntime.lanModelOnly', {model: t($locale, 'verifyRuntime.delegatedModel')})
+                                : t($locale, 'verifyRuntime.delegatedModel')}
+                        </option>
                     </select>
                 </label>
-                <p class="pair-note source-guidance" class:sensitive={modelSource === 'delegated'}>
-                    {t($locale, 'verifyRuntime.' + modelSource + 'Note')}
+                <p class="pair-guidance source-guidance" class:sensitive={modelSource === 'delegated'} role="status">
+                    {t($locale, unsupportedModel ? 'verifyRuntime.relayModelChoice'
+                        : modelSource === 'worker' && pairOs === 'windows' ? 'verifyRuntime.workerNoteWindows'
+                        : 'verifyRuntime.' + modelSource + 'Note')}
                 </p>
                 {#if pairOs === 'windows'}<p class="pair-note">{t($locale, 'verifyRuntime.sandboxNote')}</p>{/if}
                 <details class="pair-options">
-                    <summary>{t($locale, 'verifyRuntime.deviceOptions')} · {nodeName} · {capabilityName(pairCap)}</summary>
+                    <summary class="disclosure-toggle">{t($locale, 'verifyRuntime.deviceOptions')} · {nodeName} · {capabilityName(pairCap)}</summary>
                     <div class="option-fields">
                         <label class="pair-field">
                             <span>{t($locale, 'verifyRuntime.nodeIdLabel')}</span>
@@ -890,15 +991,74 @@
                 {#if nameInUse}
                     <div class="verify-alert" role="status">{t($locale, 'verifyRuntime.nameInUse')}</div>
                 {/if}
-                <button type="button" class="v-btn v-btn-primary" disabled={minting || !pairingsLoaded || pairingsUnavailable || nameInUse || !hostInfo}
-                    onclick={() => void mintWorkerToken()}>
-                    {t($locale, minting ? 'remote.loading' : paired ? 'verifyRuntime.newPairCode' : 'verifyRuntime.mintToken')}
-                </button>
+                {#if pairMode === 'relay'}
+                    <button type="button" class="v-btn v-btn-primary" disabled={minting || nameInUse || unsupportedModel}
+                        onclick={() => void mintRelayWorker()}>
+                        {t($locale, minting ? 'remote.loading' : relayPair ? 'settings.relay.reissueWorker' : 'settings.relay.pairWorker')}
+                    </button>
+                {:else}
+                    <button type="button" class="v-btn v-btn-primary" disabled={minting || !pairingsLoaded || pairingsUnavailable || nameInUse || !hostInfo}
+                        onclick={() => void mintWorkerToken()}>
+                        {t($locale, minting ? 'remote.loading' : paired ? 'verifyRuntime.newPairCode' : 'verifyRuntime.mintToken')}
+                    </button>
+                {/if}
             </div>
-            <div class="pair-destination" class:invited={!!pairCommand}>
+            {#if !unsupportedModel}
+            <div class="pair-destination" class:invited={pairMode === 'relay' ? !!(relayPair && relayPair.scope === scope) : !!pairCommand}>
                 <strong class="pair-step">
                     <span>2</span>{t($locale, 'verifyRuntime.finishThere', {os: osDisplay(pairOs)})}
                 </strong>
+                {#if pairMode === 'relay'}
+                    {@const relayMatches = relayPair && relayPair.scope === scope}
+                    {@const prepStep2Key = modelSource === 'worker'
+                        ? (pairOs === 'windows' ? 'settings.relay.workerPrep2WorkerWin' : 'settings.relay.workerPrep2WorkerUnix')
+                        : 'settings.relay.workerPrep2Host'}
+                    {#if relayMatches && relayPair && relayPair.phase !== 'ready'}
+                        <div class="relay-waiting-box" role="status" data-testid="relay-worker-status">
+                            {#if relayPair.phase === 'starting'}
+                                {t($locale, 'settings.connections.share.mobile.relayStarting')}
+                            {:else if relayPair.phase === 'bound'}
+                                {t($locale, 'verifyRuntime.pairComplete', {name: nodeName})}
+                            {:else if relayPair.phase === 'ended'}
+                                {t($locale, 'settings.connections.share.expired')}
+                            {:else}
+                                {t($locale, 'settings.connections.share.relay')} · {t($locale, 'settings.relay.offline')}
+                            {/if}
+                        </div>
+                    {:else if relayMatches && relayPair}
+                        {@const cmd = relayPair.command}
+                        <div class="relay-cmd-card">
+                            <div class="relay-cmd-header">
+                                <strong>{pairOs === 'windows' ? t($locale, 'settings.relay.shellPowerShell') : t($locale, 'settings.relay.shellTerminal', { os: osDisplay(pairOs) })}</strong>
+                                <button type="button" class="v-btn v-btn-primary v-btn-sm" onclick={() => void copyRelayCmd(cmd)}>
+                                    {relayCopied ? t($locale, 'settings.relay.copied') : t($locale, 'settings.relay.copyCmd')}
+                                </button>
+                            </div>
+                            <details class="pair-options">
+                                <summary class="disclosure-toggle">{t($locale, 'settings.connections.share.worker.showCommand')}</summary>
+                                <div class="pair-output"><code>{cmd}</code></div>
+                            </details>
+                        </div>
+                        <div class="relay-steps">
+                            <p>{pairOs === 'windows' ? t($locale, 'settings.relay.workerRunStep1Win') : t($locale, 'settings.relay.workerRunStep1Unix', { os: osDisplay(pairOs) })}</p>
+                            <p>{t($locale, 'settings.relay.workerRunStep2')}</p>
+                            <p>{t($locale, 'settings.relay.workerRunStep3')}</p>
+                            {#if modelSource === 'worker'}
+                                <p>{t($locale, prepStep2Key)}</p>
+                            {/if}
+                        </div>
+                    {:else}
+                        <div class="relay-waiting-box" role="status">
+                            <p class="relay-waiting-title">
+                                {relayPair ? t($locale, 'settings.relay.optionsChanged') : t($locale, 'settings.relay.workerWaitingTitle')}
+                            </p>
+                            <div class="relay-steps">
+                                <p>{t($locale, 'settings.relay.workerPrep1', { os: osDisplay(pairOs) })}</p>
+                                <p>{t($locale, prepStep2Key)}</p>
+                            </div>
+                        </div>
+                    {/if}
+                {:else}
                 <p class="pair-road">{t($locale, pairOs === 'linux' ? 'verifyRuntime.pairGuideLinux'
                     : pairOs === 'windows' ? 'verifyRuntime.pairGuideWindows' : 'verifyRuntime.pairGuideMac')}</p>
                 {#if pairCommand && paired}
@@ -925,7 +1085,7 @@
                     </div>
                     {#if pairOs !== 'linux'}<p class="pair-note">{t($locale, 'verifyRuntime.pairCompare')}</p>{/if}
                     <details class="pair-options cli-guide" open={pairOs === 'linux'}>
-                        <summary>CLI</summary>
+                        <summary class="disclosure-toggle">CLI</summary>
                         <div class="pair-output">
                             <code>{pairCommand}</code>
                             <button type="button" class="v-btn v-btn-ghost" onclick={() => void copyPairInfo()}>
@@ -951,7 +1111,9 @@
                         <span class="pair-note">{t($locale, 'verifyRuntime.tokenScopeNote')}</span>
                     {/if}
                 {/if}
+                {/if}
             </div>
+            {/if}
             {#if pairings.length > 0}
                 <strong class="pair-list-title">{t($locale, 'verifyRuntime.pairAccess')} · {pairings.length}</strong>
             {/if}
@@ -1075,13 +1237,20 @@
         <div class="verify-empty" role="status">{t($locale, 'remote.loading')}</div>
     {:else if runs.length === 0 && !runsUnavailable}
         <div class="verify-empty">{t($locale, 'verifyRuntime.noRuns')}</div>
+    {:else if linkedRun && !selectedEntry && runs.length}
+        <div class="verify-empty" role="status">
+            {t($locale, 'verifyRuntime.missingRun')}
+            <button type="button" class="v-btn v-btn-ghost" onclick={() => (selectedRunId = runs[0].run.run_id)}>
+                {t($locale, 'verifyRuntime.history')}
+            </button>
+        </div>
     {:else if selectedEntry}
         {@const activeRun = selectedEntry.run}
         {@const approvedRecord = selectedEntry.approvals.find(a => a.action === 'APPROVE' && a.verified_ref
             && a.epoch === activeRun.epoch && a.expected_oid === activeRun.snapshot_oid)}
         {@const jobs = selectedEntry.jobs.filter(j => j.epoch === activeRun.epoch)}
         {#if runs.length > 1}
-        <div class="runs-tabs" role="group" aria-label={t($locale, 'verifyRuntime.history')}>
+        <div class="runs-tabs" bind:this={runTabs} role="group" aria-label={t($locale, 'verifyRuntime.history')}>
             {#each runs as entry (entry.run.run_id)}
                 <button
                     type="button"
@@ -1124,6 +1293,8 @@
 
             {#if activeRun.phase === 'FAILED' || activeRun.phase === 'CODING'}
                 <div class="launch-note">{t($locale, 'verifyRuntime.snapshotRetry')}</div>
+            {:else if jobs.some(job => job.status === 'running' && job.waiting_for_coordinator)}
+                <div class="launch-note coordinator-hint" role="status">{t($locale, 'verifyRuntime.coordinatorHint')}</div>
             {/if}
 
             <!-- Per-Node Job Grid -->
@@ -1132,7 +1303,7 @@
                     <article class="job-card">
                         <div class="job-head">
                             <div class="job-title">
-                                <span class="job-os os-{job.target_os.toLowerCase()}">{osDisplay(job.target_os)}</span>
+                                <span class="job-os os-{job.target_os.toLowerCase()}">{osDisplay(job.target_os, $locale)}</span>
                                 <span class="job-cap">{capabilityName(job.target_cap)}</span>
                                 {#if job.claimed_by_node_id}
                                     <strong>{job.claimed_by_node_id}</strong>
@@ -1148,7 +1319,7 @@
                                 {#if job.exit_code !== null && job.exit_code !== undefined}
                                     <span class="meta-chip">{t($locale, 'verifyRuntime.exitCode', { code: job.exit_code })}</span>
                                 {/if}
-                                <span class="phase-pill {jobTone(job.status)}">{jobStatusLabel(job.status)}</span>
+                                <span class="phase-pill {jobTone(job.status)}">{jobStatusLabel(job)}</span>
                             </div>
                         </div>
 
@@ -1160,7 +1331,7 @@
                                     onclick={() => void reuseJob(job)}>{t($locale, 'verifyRuntime.usePrevious')}</button>
                             </div>
                         {/if}
-                        {#if job.summary}
+                        {#if job.summary && !(job.status === 'running' && job.summary === job.status)}
                             <p class="job-summary">{job.summary}</p>
                         {/if}
 
@@ -1318,7 +1489,7 @@
     .verify-title-row { display: flex; align-items: center; gap: 8px; }
     .verify-title-row h3 {
         margin: 0;
-        font-size: 15px;
+        font-size: 1.125rem;
         font-weight: 600;
         letter-spacing: -0.01em;
         color: var(--content);
@@ -1327,84 +1498,100 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 26px;
-        height: 26px;
+        width: 28px;
+        height: 28px;
         border-radius: 8px;
-        background: rgba(37, 99, 235, 0.12);
-        color: #2563eb;
+        background: var(--group-bg);
+        color: var(--content);
     }
-    .verify-subtitle { margin: 0; font-size: 12.5px; color: var(--muted); }
+    .verify-subtitle { margin: 0; font-size: var(--text-body, 0.9375rem); color: var(--muted); line-height: 1.55; }
     .verify-header-actions { display: flex; align-items: center; gap: 8px; }
 
     .verify-alert {
-        padding: 10px 12px;
+        padding: 12px 14px;
         border-radius: var(--radius-control, 10px);
-        font-size: 12.5px;
+        font-size: var(--text-body, 0.9375rem);
         background: var(--danger-bg, rgba(239, 68, 68, 0.1));
         border: 1px solid var(--danger-border, rgba(239, 68, 68, 0.28));
         color: var(--danger, #b91c1c);
     }
 
-    .nodes-launch-bar {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        padding: 12px 14px;
-        border-radius: var(--radius-control, 12px);
-        background: var(--glass-track-bg);
-        border: 1px solid var(--glass-track-border);
-        box-shadow: var(--glass-inset-highlight);
-    }
     .pair-step, .pair-next { display: flex; align-items: center; gap: 9px; }
     .pair-next { flex-wrap: wrap; justify-content: space-between; }
     .pair-next a { text-decoration: none; }
-    .pair-options { font-size: 12px; color: var(--muted); }
-    .pair-options summary { overflow-wrap: anywhere; cursor: pointer; padding: 6px 0; }
-    .pair-options[open] summary { margin-bottom: 6px; }
-    .pair-field { min-width: 0; flex: 1 0 165px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
-    .pair-field input, .pair-field select, .command-input, .feedback-input {
-        height: 36px;
-        padding: 0 11px;
-        border-radius: 9px;
+    .pair-options { font-size: var(--text-body, 0.9375rem); color: var(--content); }
+    .pair-options summary {
+        display: flex; align-items: center; justify-content: space-between; width: 100%;
+        box-sizing: border-box; overflow-wrap: anywhere; cursor: pointer; user-select: none;
+        padding: 10px 14px; border-radius: 10px;
         border: 1px solid var(--hairline);
-        background: var(--surface);
+        background: color-mix(in srgb, var(--content) 3%, transparent);
+        font-weight: 550;
+    }
+    .pair-options summary:hover { background: color-mix(in srgb, var(--content) 6%, transparent); }
+    .pair-options[open] summary { margin-bottom: 10px; }
+    .pair-guidance {
+        margin: 0; font-size: var(--text-body, 0.9375rem); line-height: 1.6; color: var(--content);
+        padding: 11px 14px; border-radius: 10px;
+        background: color-mix(in srgb, var(--content) 4%, transparent);
+        overflow-wrap: anywhere;
+    }
+    .pair-guidance.sensitive {
+        color: color-mix(in srgb, var(--warning) 70%, var(--content));
+        background: color-mix(in srgb, var(--warning) 9%, transparent);
+    }
+    .pair-mode-picker .os-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .relay-cmd-card { display: grid; gap: 10px; }
+    .relay-cmd-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--text-body, 0.9375rem); color: var(--content); }
+    .relay-steps { display: grid; gap: 8px; font-size: var(--text-body, 0.9375rem); line-height: 1.6; color: var(--content); }
+    .relay-steps p { margin: 0; overflow-wrap: anywhere; }
+    .relay-waiting-box { display: grid; gap: 10px; }
+    .relay-waiting-title { margin: 0; font-size: var(--text-prose, 0.96875rem); font-weight: 600; color: var(--content); }
+    .pair-field { min-width: 0; flex: 1 0 165px; display: flex; flex-direction: column; gap: 6px; font-size: 0.90625rem; font-weight: 550; color: var(--content); }
+    .pair-field input, .pair-field select, .command-input, .feedback-input {
+        height: 40px;
+        padding: 0 12px;
+        border-radius: var(--field-radius);
+        border: 1px solid var(--input-border);
+        background: var(--input-bg);
         color: var(--content);
-        font-size: 13px;
+        font-size: var(--text-body, 0.9375rem);
     }
     .pair-field input::placeholder,
     .command-input::placeholder,
     .feedback-input::placeholder {
         color: var(--muted);
     }
-    .pair-access { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; }
+    .pair-access { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 0.90625rem; }
     .pair-access span:first-child { flex: 1; min-width: 120px; overflow-wrap: anywhere; }
     .pair-output {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 10px;
-        padding: 8px 10px;
-        border-radius: 9px;
+        padding: 12px 14px;
+        border-radius: 10px;
         background: var(--surface);
         border: 1px solid var(--hairline);
     }
     .pair-output code {
         font-family: var(--font-code, ui-monospace, SFMono-Regular, Menlo, monospace);
-        font-size: 12px;
+        font-size: 0.875rem;
+        line-height: 1.55;
         color: var(--content);
         overflow-x: auto;
-        white-space: nowrap;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
     }
-    .pair-note { margin: 0; font-size: 12px; line-height: 1.55; color: var(--muted); overflow-wrap: anywhere; }
+    .pair-note { margin: 0; font-size: 0.875rem; line-height: 1.55; color: var(--muted); overflow-wrap: anywhere; }
 
     .nodes-launch-bar {
         display: flex;
         flex-direction: column;
         gap: 10px;
         padding: 12px 14px;
-        border-radius: var(--radius-control, 11px);
-        background: var(--surface-subtle);
-        border: 1px solid var(--hairline);
+        border-radius: var(--panel-radius);
+        background: var(--group-bg);
     }
     .nodes-strip { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
     .empty-inline { font-size: 12.5px; color: var(--muted); }
@@ -1417,18 +1604,16 @@
         padding: 5px 11px;
         border-radius: 999px;
         border: 1px solid var(--glass-rim);
-        background: color-mix(in srgb, var(--glass-bg) 76%, transparent);
-        backdrop-filter: blur(14px) saturate(160%);
-        -webkit-backdrop-filter: blur(14px) saturate(160%);
-        box-shadow: var(--glass-inset-highlight);
+        background: var(--control-bg);
+        box-shadow: none;
         color: var(--content);
         font-size: 12px;
         cursor: pointer;
         transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
     }
     .node-chip.selected {
-        border-color: #3b82f6;
-        background: var(--accent-subtle, rgba(59, 130, 246, 0.12));
+        border-color: color-mix(in srgb, var(--content) 52%, transparent);
+        background: var(--row-selected);
     }
     .node-os-icon { display: inline-flex; align-items: center; color: var(--content); opacity: 0.85; }
     .host-state-pill {
@@ -1444,12 +1629,12 @@
         color: var(--muted);
     }
     .host-state-pill.invoked {
-        border-color: rgba(245, 158, 11, 0.45);
-        background: rgba(245, 158, 11, 0.14);
-        color: #b45309;
+        border-color: color-mix(in srgb, var(--warning) 32%, transparent);
+        background: color-mix(in srgb, var(--warning) 10%, transparent);
+        color: var(--warning);
     }
     .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
-    .dot.dot-online { background: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22); }
+    .dot.dot-online { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 14%, transparent); }
     .node-os { font-weight: 600; color: var(--content); }
     .node-cap {
         padding: 1px 6px;
@@ -1488,11 +1673,12 @@
         white-space: nowrap;
     }
     .run-tab.active {
-        border-color: #3b82f6;
-        background: var(--accent-subtle, rgba(59, 130, 246, 0.12));
+        border-color: color-mix(in srgb, var(--content) 52%, transparent);
+        background: var(--row-selected);
     }
     .run-title { min-width: 0; max-width: min(28vw, 220px); overflow: hidden; text-overflow: ellipsis; }
-    .run-tab { flex: 0 0 auto; }
+    .run-tab { flex: 0 0 auto; max-width: 100%; }
+    .run-tab .phase-pill { max-width: 70%; white-space: normal; overflow-wrap: anywhere; }
     .task-directory {
         display: flex;
         align-items: baseline;
@@ -1516,10 +1702,8 @@
         flex-direction: column;
         gap: 12px;
         padding: 14px;
-        border-radius: var(--radius-panel, 14px);
-        border: 1px solid var(--glass-track-border);
-        background: var(--glass-track-bg);
-        box-shadow: var(--glass-inset-highlight);
+        border-radius: var(--panel-radius);
+        background: var(--group-bg);
     }
     .run-meta-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
     .run-meta-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1532,12 +1716,11 @@
         font-size: 11.5px;
         font-weight: 600;
     }
-    .tone-success { background: rgba(16, 185, 129, 0.15); color: #047857; }
-    .tone-warning { background: rgba(245, 158, 11, 0.16); color: #b45309; }
-    .tone-accent { background: rgba(37, 99, 235, 0.14); color: #1d4ed8; }
-    .tone-danger { background: rgba(239, 68, 68, 0.14); color: #b91c1c; }
-    .tone-neutral { background: rgba(100, 116, 139, 0.14); color: #475569; }
-
+    .tone-success { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); }
+    .tone-warning { background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--warning); }
+    .tone-accent { background: color-mix(in srgb, var(--info) 10%, transparent); color: color-mix(in srgb, var(--info) 75%, var(--content)); }
+    .tone-danger { background: var(--danger-bg); color: var(--danger-button-text); }
+    .tone-neutral { background: var(--row-selected); color: var(--content); }
     .meta-chip {
         padding: 2px 8px;
         border-radius: 6px;
@@ -1560,14 +1743,11 @@
         padding: 13px 14px;
         border-radius: var(--radius-control, 12px);
         border: 1px solid var(--glass-rim);
-        background: color-mix(in srgb, var(--glass-bg) 78%, transparent);
-        backdrop-filter: blur(16px) saturate(165%);
-        -webkit-backdrop-filter: blur(16px) saturate(165%);
-        box-shadow: var(--glass-inset-highlight), var(--surface-shadow);
+        background: var(--input-bg);
         min-width: 0;
     }
     .job-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-    .job-title { display: flex; align-items: center; gap: 6px; }
+    .job-title, .job-status-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
     .job-os { font-size: 13.5px; font-weight: 600; color: var(--content); }
     .job-cap, .job-mode {
         font-size: 11px;
@@ -1577,7 +1757,6 @@
         border: 1px solid var(--hairline);
         color: var(--muted);
     }
-    .job-status-group { display: flex; align-items: center; gap: 6px; }
     .job-summary {
         margin: 0;
         font-size: 12.5px;
@@ -1635,9 +1814,9 @@
         border-radius: 10px;
         font-size: 13px;
         font-weight: 500;
-        background: rgba(16, 185, 129, 0.12);
-        border: 1px solid rgba(16, 185, 129, 0.3);
-        color: #047857;
+        background: color-mix(in srgb, var(--success) 9%, transparent);
+        border: 1px solid color-mix(in srgb, var(--success) 25%, transparent);
+        color: color-mix(in srgb, var(--success) 78%, var(--content));
     }
     .verified-check { font-weight: 700; }
 
@@ -1653,11 +1832,11 @@
     .approval-buttons { display: flex; align-items: center; gap: 8px; }
 
     .v-btn {
-        height: 36px;
-        padding: 0 14px;
+        height: 38px;
+        padding: 0 16px;
         border-radius: 9px;
-        font-size: 12.5px;
-        font-weight: 500;
+        font-size: 0.90625rem;
+        font-weight: 550;
         cursor: pointer;
         border: 1px solid transparent;
         -webkit-tap-highlight-color: transparent;
@@ -1665,34 +1844,23 @@
     }
     .v-btn:active:not(:disabled) { transform: scale(0.975); }
     .v-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-    .v-btn-sm { height: 29px; padding: 0 10px; font-size: 11.5px; }
+    .v-btn-sm { height: 32px; padding: 0 12px; font-size: 0.84375rem; }
     .v-btn-primary {
-        background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
-        color: #ffffff;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 4px 12px -4px rgba(37, 99, 235, 0.45);
+        background: var(--btn-primary-fill);
+        color: var(--btn-primary-fg);
+        border-color: var(--btn-primary-border);
     }
-    .v-btn-approve {
-        background: linear-gradient(180deg, #10b981 0%, #059669 100%);
-        color: #ffffff;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 4px 12px -4px rgba(5, 150, 105, 0.45);
+    .v-btn-primary:not(:disabled):hover {
+        background: var(--primary-hover-bg);
+        color: var(--btn-primary-fg);
+        border-color: var(--btn-primary-hover-border);
     }
-    .v-btn-ghost {
-        background: color-mix(in srgb, var(--glass-bg) 76%, transparent);
-        backdrop-filter: blur(12px) saturate(150%);
-        -webkit-backdrop-filter: blur(12px) saturate(150%);
-        border-color: var(--glass-rim);
-        box-shadow: var(--glass-inset-highlight);
-        color: var(--content);
-    }
-    .v-btn-ghost:hover:not(:disabled) {
-        background: var(--surface-subtle);
-        border-color: var(--outline, var(--hairline));
-    }
-    .v-btn-danger-ghost {
-        background: transparent;
-        border-color: rgba(239, 68, 68, 0.35);
-        color: #dc2626;
-    }
+    .v-btn-approve { background: var(--success); color: var(--canvas); }
+    .v-btn-approve:not(:disabled):hover { background: color-mix(in srgb, var(--success) 88%, var(--content)); color: var(--canvas); }
+    .v-btn-ghost { background: var(--control-bg); border-color: var(--control-border); color: var(--content); }
+    .v-btn-ghost:hover:not(:disabled) { background: var(--control-hover-bg); border-color: var(--control-hover-border); }
+    .v-btn-danger-ghost { background: transparent; border-color: var(--danger-border); color: var(--danger-button-text); }
+    .v-btn-danger-ghost:hover:not(:disabled) { background: var(--danger-bg); color: var(--danger-button-text); }
 
     @media (max-width: 760px) {
         .verify-workbench { gap: 12px; }
@@ -1728,7 +1896,7 @@
         .launch-row .v-btn { height: 44px; border-radius: 11px; font-size: 14px; font-weight: 600; }
 
         .runs-tabs { scrollbar-width: none; -webkit-overflow-scrolling: touch; }
-        .run-tab { height: 36px; padding: 0 12px; border-radius: 10px; }
+        .run-tab { min-height: 44px; padding: 0 12px; border-radius: 10px; }
 
         .run-detail-card { padding: 12px; border-radius: 14px; }
         .jobs-grid { grid-template-columns: 1fr; gap: 10px; }
@@ -1768,135 +1936,14 @@
     .lightbox-bar { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600; }
     .lightbox-inner img { max-width: 100%; max-height: 76vh; object-fit: contain; border-radius: 8px; }
 
-    :global(:root[data-appearance='dark']) .verify-icon { background: rgba(56, 189, 248, 0.18); color: #38bdf8; }
-    :global(:root[data-appearance='dark']) .pair-card,
-    :global(:root[data-appearance='dark']) .nodes-launch-bar,
-    :global(:root[data-appearance='dark']) .run-detail-card {
-        background: rgba(17, 24, 39, 0.68);
-        border-color: rgba(129, 140, 248, 0.2);
-    }
-    :global(:root[data-appearance='dark']) .job-card {
-        background: rgba(22, 31, 50, 0.72);
-        border-color: rgba(148, 179, 255, 0.18);
-    }
-    :global(:root[data-appearance='dark']) .node-chip {
-        background: rgba(24, 34, 56, 0.72);
-        border-color: rgba(148, 179, 255, 0.22);
-    }
-    :global(:root[data-appearance='dark']) .node-chip.selected {
-        background: rgba(37, 99, 235, 0.22);
-        border-color: rgba(96, 165, 250, 0.6);
-    }
-    :global(:root[data-appearance='dark']) .node-os-icon.os-windows,
-    :global(:root[data-appearance='dark']) .job-os.os-windows { color: #38bdf8; }
-    :global(:root[data-appearance='dark']) .node-os-icon.os-linux,
-    :global(:root[data-appearance='dark']) .job-os.os-linux { color: #34d399; }
-    :global(:root[data-appearance='dark']) .node-os-icon.os-macos,
-    :global(:root[data-appearance='dark']) .job-os.os-macos { color: #a5b4fc; }
-    :global(:root[data-appearance='dark']) .node-cap,
-    :global(:root[data-appearance='dark']) .job-cap {
-        background: rgba(56, 189, 248, 0.14);
-        border-color: rgba(56, 189, 248, 0.28);
-        color: #7dd3fc;
-    }
-    :global(:root[data-appearance='dark']) .job-mode {
-        background: rgba(99, 102, 241, 0.16);
-        border-color: rgba(129, 140, 248, 0.3);
-        color: #c7d2fe;
-    }
-    :global(:root[data-appearance='dark']) .job-mode.mode-fixer {
-        background: rgba(168, 85, 247, 0.2);
-        border-color: rgba(192, 132, 252, 0.35);
-        color: #e9d5ff;
-    }
-    :global(:root[data-appearance='dark']) .meta-chip {
-        background: rgba(99, 102, 241, 0.14);
-        border-color: rgba(129, 140, 248, 0.26);
-        color: #c7d2fe;
-    }
-    :global(:root[data-appearance='dark']) .run-tab {
-        background: rgba(24, 34, 56, 0.65);
-        border-color: rgba(148, 179, 255, 0.2);
-    }
-    :global(:root[data-appearance='dark']) .run-tab.active {
-        background: rgba(37, 99, 235, 0.24);
-        border-color: rgba(96, 165, 250, 0.6);
-    }
-    :global(:root[data-appearance='dark']) .v-btn-ghost {
-        background: rgba(99, 102, 241, 0.14);
-        border-color: rgba(129, 140, 248, 0.28);
-        color: #e0e7ff;
-    }
-    :global(:root[data-appearance='dark']) .v-btn-ghost:hover:not(:disabled) {
-        background: rgba(99, 102, 241, 0.24);
-        border-color: rgba(165, 180, 252, 0.45);
-    }
-    :global(:root[data-appearance='dark']) .pair-field input,
-    :global(:root[data-appearance='dark']) .pair-field select,
-    :global(:root[data-appearance='dark']) .command-input,
-    :global(:root[data-appearance='dark']) .feedback-input {
-        background: rgba(15, 23, 42, 0.72);
-        border-color: rgba(148, 179, 255, 0.24);
-        color: #f1f5f9;
-    }
-    :global(:root[data-appearance='dark']) .host-state-pill {
-        background: rgba(16, 185, 129, 0.14);
-        border-color: rgba(52, 211, 153, 0.34);
-        color: #6ee7b7;
-    }
-    :global(:root[data-appearance='dark']) .host-state-pill.invoked { background: rgba(245, 158, 11, 0.22); color: #fcd34d; border-color: rgba(251, 191, 36, 0.5); }
-    :global(:root[data-appearance='dark']) .tone-success { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
-    :global(:root[data-appearance='dark']) .tone-warning { background: rgba(245, 158, 11, 0.24); color: #fcd34d; }
-    :global(:root[data-appearance='dark']) .tone-accent { background: rgba(59, 130, 246, 0.26); color: #93c5fd; }
-    :global(:root[data-appearance='dark']) .tone-danger { background: rgba(239, 68, 68, 0.24); color: #fca5a5; }
-    :global(:root[data-appearance='dark']) .tone-neutral { background: rgba(129, 140, 248, 0.2); color: #c7d2fe; }
-    :global(:root[data-appearance='dark']) .verified-banner { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.38); }
-    :global(:root[data-appearance='dark']) .v-btn-danger-ghost { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border-color: rgba(248, 113, 113, 0.45); }
-
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .verify-icon { background: rgba(56, 189, 248, 0.18); color: #38bdf8; }
-        :global(:root:not([data-appearance='light'])) .pair-card,
-        :global(:root:not([data-appearance='light'])) .nodes-launch-bar,
-        :global(:root:not([data-appearance='light'])) .run-detail-card { background: rgba(17, 24, 39, 0.68); border-color: rgba(129, 140, 248, 0.2); }
-        :global(:root:not([data-appearance='light'])) .job-card { background: rgba(22, 31, 50, 0.72); border-color: rgba(148, 179, 255, 0.18); }
-        :global(:root:not([data-appearance='light'])) .node-chip { background: rgba(24, 34, 56, 0.72); border-color: rgba(148, 179, 255, 0.22); }
-        :global(:root:not([data-appearance='light'])) .node-chip.selected { background: rgba(37, 99, 235, 0.22); border-color: rgba(96, 165, 250, 0.6); }
-        :global(:root:not([data-appearance='light'])) .node-os-icon.os-windows,
-        :global(:root:not([data-appearance='light'])) .job-os.os-windows { color: #38bdf8; }
-        :global(:root:not([data-appearance='light'])) .node-os-icon.os-linux,
-        :global(:root:not([data-appearance='light'])) .job-os.os-linux { color: #34d399; }
-        :global(:root:not([data-appearance='light'])) .node-os-icon.os-macos,
-        :global(:root:not([data-appearance='light'])) .job-os.os-macos { color: #a5b4fc; }
-        :global(:root:not([data-appearance='light'])) .node-cap,
-        :global(:root:not([data-appearance='light'])) .job-cap { background: rgba(56, 189, 248, 0.14); border-color: rgba(56, 189, 248, 0.28); color: #7dd3fc; }
-        :global(:root:not([data-appearance='light'])) .job-mode { background: rgba(99, 102, 241, 0.16); border-color: rgba(129, 140, 248, 0.3); color: #c7d2fe; }
-        :global(:root:not([data-appearance='light'])) .meta-chip { background: rgba(99, 102, 241, 0.14); border-color: rgba(129, 140, 248, 0.26); color: #c7d2fe; }
-        :global(:root:not([data-appearance='light'])) .run-tab { background: rgba(24, 34, 56, 0.65); border-color: rgba(148, 179, 255, 0.2); }
-        :global(:root:not([data-appearance='light'])) .run-tab.active { background: rgba(37, 99, 235, 0.24); border-color: rgba(96, 165, 250, 0.6); }
-        :global(:root:not([data-appearance='light'])) .v-btn-ghost { background: rgba(99, 102, 241, 0.14); border-color: rgba(129, 140, 248, 0.28); color: #e0e7ff; }
-        :global(:root:not([data-appearance='light'])) .pair-field input,
-        :global(:root:not([data-appearance='light'])) .pair-field select,
-        :global(:root:not([data-appearance='light'])) .command-input,
-        :global(:root:not([data-appearance='light'])) .feedback-input { background: rgba(15, 23, 42, 0.72); border-color: rgba(148, 179, 255, 0.24); color: #f1f5f9; }
-        :global(:root:not([data-appearance='light'])) .host-state-pill { background: rgba(16, 185, 129, 0.14); border-color: rgba(52, 211, 153, 0.34); color: #6ee7b7; }
-        :global(:root:not([data-appearance='light'])) .host-state-pill.invoked { background: rgba(245, 158, 11, 0.22); color: #fcd34d; border-color: rgba(251, 191, 36, 0.5); }
-        :global(:root:not([data-appearance='light'])) .tone-success { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
-        :global(:root:not([data-appearance='light'])) .tone-warning { background: rgba(245, 158, 11, 0.24); color: #fcd34d; }
-        :global(:root:not([data-appearance='light'])) .tone-accent { background: rgba(59, 130, 246, 0.26); color: #93c5fd; }
-        :global(:root:not([data-appearance='light'])) .tone-danger { background: rgba(239, 68, 68, 0.24); color: #fca5a5; }
-        :global(:root:not([data-appearance='light'])) .tone-neutral { background: rgba(129, 140, 248, 0.2); color: #c7d2fe; }
-        :global(:root:not([data-appearance='light'])) .verified-banner { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.38); }
-        :global(:root:not([data-appearance='light'])) .v-btn-danger-ghost { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border-color: rgba(248, 113, 113, 0.45); }
-    }
     .pair-card {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         align-items: stretch;
         gap: 14px 24px;
         padding: 18px;
-        border-radius: var(--radius-panel);
-        background: var(--surface);
-        border: 1px solid var(--glass-rim);
+        border-radius: var(--panel-radius);
+        background: var(--group-bg);
     }
     .pair-card > * { min-width: 0; grid-column: 1 / -1; }
     .pair-card > .pair-form, .pair-card > .pair-destination {
@@ -1906,6 +1953,7 @@
         align-items: stretch;
         gap: 12px;
     }
+    .pair-card:not(:has(.pair-destination)) > .pair-form { grid-column: 1 / -1; }
     .pair-form > button { margin-top: auto; align-self: flex-start; }
     .pair-destination {
         padding-inline-start: 24px;
@@ -1913,87 +1961,95 @@
     }
     .pair-destination .pair-road {
         margin: 0;
-        font-size: 13px;
-        line-height: 1.55;
+        font-size: var(--text-body, 0.9375rem);
+        line-height: 1.6;
         overflow-wrap: anywhere;
     }
-    .os-picker { border: 0; min-inline-size: 0; padding: 0; margin: 0; }
-    .os-picker legend { padding: 0 0 6px; font-size: 12px; color: var(--muted); }
+    .os-picker { container-type: inline-size; border: 0; min-inline-size: 0; padding: 0; margin: 0; }
+    .os-picker legend { padding: 0 0 8px; font-size: 0.90625rem; font-weight: 600; color: var(--content); }
     .os-options {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
         padding: 3px;
         gap: 3px;
-        border-radius: 12px;
-        background: var(--surface-subtle);
+        border-radius: var(--field-radius);
+        background: var(--glass-track-bg);
     }
     .os-options label {
         position: relative;
+        text-align: center;
+        overflow-wrap: anywhere;
+        hyphens: auto;
         display: flex;
         gap: 6px;
         align-items: center;
         justify-content: center;
         flex-wrap: wrap;
-        padding: 5px;
-        min-height: 32px;
-        border-radius: 9px;
+        padding: 6px 8px;
+        min-height: max(36px, var(--control-hit-size));
+        border-radius: 8px;
         font-weight: 550;
         color: var(--muted);
-        font-size: 12.5px;
+        font-size: 0.90625rem;
         cursor: pointer;
         box-sizing: border-box;
         border: 1px solid transparent;
     }
-    .os-options label.chosen { background: var(--surface); color: var(--content); border-color: var(--glass-rim); box-shadow: var(--surface-shadow); }
+    @container (max-width: 18rem) {
+        .pair-mode-picker .os-options { grid-template-columns: minmax(0, 1fr); }
+        .os-options label { flex-direction: column; flex-wrap: nowrap; }
+    }
+    .os-options label.chosen { background: var(--glass-pill-bg); color: var(--content); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); }
     .os-options label:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
     .os-options input { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; opacity: 0; margin: 0; }
     .option-fields { display: flex; flex-wrap: wrap; gap: 10px; }
     .pair-form .pair-field { flex-basis: auto; flex-grow: 0; }
     .pair-field select, .pair-field input { width: 100%; min-width: 0; box-sizing: border-box; }
     .pair-field select { padding-inline-end: 8px; cursor: pointer; }
-    .pair-form .source-guidance { margin: -6px 0 0; }
+    .pair-form .source-guidance { margin: -4px 0 0; }
     .pair-form .sensitive { padding-inline-start: 10px; border-inline-start: 3px solid var(--warning); color: var(--content); }
-    .pair-step { color: var(--content); font-size: 14px; line-height: 1.35; }
+    .pair-step { color: var(--content); font-size: 1rem; font-weight: 600; line-height: 1.4; }
     .pair-step span {
         flex: none;
         display: grid;
         place-items: center;
-        width: 23px;
-        height: 23px;
-        font-size: 12px;
+        width: 26px;
+        height: 26px;
+        font-size: 0.84375rem;
+        font-weight: 700;
         border-radius: 50%;
         background: var(--accent-subtle);
         color: var(--content);
     }
     .pair-destination:not(.invited) .pair-step span { background: var(--surface-subtle); color: var(--muted); }
-    .pair-list-title { font-size: 13px; padding-top: 12px; border-top: 1px solid var(--hairline); }
-    .pair-name code { font-size: 11px; color: var(--muted); }
+    .pair-list-title { font-size: 0.96875rem; padding-top: 14px; border-top: 1px solid var(--hairline); }
+    .pair-name code { font-size: 0.8125rem; color: var(--muted); }
     .invite-next, .worker-invite {
         display: flex;
         flex-direction: column;
         align-items: stretch;
         border-radius: var(--radius-control);
         background: var(--surface-subtle);
-        padding: 14px;
-        gap: 10px;
-        font-size: 13px;
+        padding: 16px;
+        gap: 12px;
+        font-size: var(--text-body, 0.9375rem);
     }
     .invite-next {
         justify-content: center;
-        min-height: 76px;
+        min-height: 84px;
         border: 1px dashed var(--dashed-border);
         color: var(--muted);
-        line-height: 1.55;
+        line-height: 1.6;
         overflow-wrap: anywhere;
     }
     .invite-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
-    .worker-code { font: 650 21px var(--font-code, monospace); letter-spacing: .12em; user-select: all; }
-    .pair-address { user-select: all; font-size: 13px; overflow-wrap: anywhere; }
-    .code-clock { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+    .worker-code { font: 650 24px var(--font-code, monospace); letter-spacing: .12em; user-select: all; }
+    .pair-address { user-select: all; font-size: 0.90625rem; overflow-wrap: anywhere; }
+    .code-clock { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 0.875rem; }
     .invite-line button, .code-clock { margin-inline-start: auto; }
-    .worker-pin { display: grid; gap: 4px; border-top: 1px solid var(--hairline); padding-top: 8px; }
-    .worker-pin code { font-size: 12px; font-variant-ligatures: none; overflow-wrap: anywhere; user-select: all; line-height: 1.45; }
-    .verify-workbench .v-btn { min-height: 36px; height: auto; line-height: 1.35; padding-block: 6px; white-space: normal; }
+    .worker-pin { display: grid; gap: 4px; border-top: 1px solid var(--hairline); padding-top: 10px; }
+    .worker-pin code { font-size: 0.84375rem; font-variant-ligatures: none; overflow-wrap: anywhere; user-select: all; line-height: 1.5; }
+    .verify-workbench .v-btn { min-height: max(36px, var(--control-hit-size)); height: auto; line-height: 1.35; padding-block: 6px; white-space: normal; }
     .verify-title-group { flex: 1 1 290px; min-width: 0; }
     .verify-title-row { flex-wrap: wrap; }
     .verify-header-actions { flex-wrap: wrap; }
@@ -2008,11 +2064,9 @@
         .os-options label { min-height: 44px; font-size: 12px; gap: 3px; padding-inline: 2px; }
         .verify-workbench .v-btn { min-height: 44px; }
     }
-    @media (prefers-reduced-motion: no-preference) {
-        .os-options label { transition: background 140ms ease, box-shadow 140ms ease; }
-        .worker-invite, .invite-next { animation: invite-reveal 150ms ease-out; }
-        @keyframes invite-reveal { from { opacity: .6; transform: translateY(3px); } }
-    }
+    .os-options label { transition: background 140ms ease, box-shadow 140ms ease; }
+    .worker-invite, .invite-next { animation: invite-reveal 150ms ease-out; }
+    @keyframes invite-reveal { from { opacity: .6; transform: translateY(3px); } }
     .step-line, .task-types { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .step-line, .nodes-strip { padding-bottom: 12px; border-bottom: 1px solid var(--glass-rim); }
     .nodes-launch-bar strong { font-size: 13px; }
@@ -2022,7 +2076,7 @@
     .nodes-launch-bar .command-input { width: 100%; box-sizing: border-box; min-height: 38px; }
     .task-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
     .task-field { min-width: 0; display: grid; gap: 6px; }
-    .task-field > span, .launch-note, .reuse-row { font-size: 12.5px; color: var(--muted); }
+    .task-field > span, .launch-note, .reuse-row { font-size: .875rem; color: var(--content); }
     .task-field > span { display: flex; align-items: end; justify-content: space-between; gap: 8px; }
     .task-field small { font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 12px; }
     .task-fields .command-input { height: auto; width: 100%; line-height: 1.5; }

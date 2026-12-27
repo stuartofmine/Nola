@@ -122,6 +122,7 @@ struct ApplePermissionTargetPreviewBox: View {
         let border = isHighRisk ? danger.opacity(0.24) : MacDesignColor.borderSubtle
         let copyBg = MacDesignColor.panel.opacity(0.85)
         let maxHeight: CGFloat = 132
+        let copySize: CGFloat = 28
         #else
         let danger = DesignTokens.dangerColor
         let success = DesignTokens.successColor
@@ -129,21 +130,22 @@ struct ApplePermissionTargetPreviewBox: View {
         let fill = DesignTokens.rowFillColor
         let border = isHighRisk ? danger.opacity(0.26) : DesignTokens.borderColor
         let copyBg = DesignTokens.surfaceColor.opacity(0.9)
-        let maxHeight: CGFloat = 112
+        let maxHeight: CGFloat = 128
+        let copySize: CGFloat = 44
         #endif
 
         let previewRow = HStack(alignment: .top, spacing: 6) {
             Text(prefix)
                 .font(.caption.monospaced().weight(.medium))
                 .foregroundStyle(isHighRisk ? danger : secondary)
-            Text(value)
-                .font(.caption.monospaced())
+            Text(verbatim: value)
+                .font(.subheadline.monospaced())
                 .foregroundStyle(.primary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.trailing, 28)
+        .padding(.trailing, copySize + 4)
 
         return ZStack(alignment: .topTrailing) {
             ViewThatFits(in: .vertical) {
@@ -169,8 +171,10 @@ struct ApplePermissionTargetPreviewBox: View {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(copied ? success : secondary)
-                    .frame(width: 24, height: 24)
+                    .frame(width: 26, height: 26)
                     .background(copyBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .frame(width: copySize, height: copySize)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             #if os(macOS)

@@ -692,7 +692,8 @@ final class MacCanonicalConversationRepository {
         runID: String,
         sourceHostID: String,
         clientID: String,
-        queuedUserCommandID: String? = nil
+        queuedUserCommandID: String? = nil,
+        queuedMessageID: String? = nil
     ) throws {
         let canonicalUserMessageID = queuedUserCommandID.map { "ui:\($0):user" } ?? userMessage.id.uuidString
         if let command = queuedUserCommandID {
@@ -730,7 +731,8 @@ final class MacCanonicalConversationRepository {
                 assistantMessageID: canonicalAssistantMessageID,
                 assistantPartID: assistantPartID,
                 contextCheckpointID: nil,
-                createdAtMs: Self.milliseconds(userMessage.createdAt)
+                createdAtMs: Self.milliseconds(userMessage.createdAt),
+                queuedMessageID: queuedMessageID
             )
         )
     }
@@ -911,9 +913,8 @@ final class MacCanonicalConversationRepository {
             guard let stored = try backgroundStore.loadConversationMetadata(conversationID) else {
                 throw MacApplicationPortError.rejected("Conversation is unavailable for permission editing.")
             }
-            let fields = try Self.modelConfigurationFields(stored)
-            if let raw = fields["permissionModeRawValue"], !(raw is String) { throw MacApplicationPortError.invalidResponse }
-            return PermissionConfigurationReceipt(mode: try MacPermissionMode.configured(fields["permissionModeRawValue"] as? String),
+            let control = try backgroundStore.conversationRuntimeSnapshot(conversationID: conversationID).control
+            return PermissionConfigurationReceipt(mode: try MacPermissionMode.configured(control.permissionProfile),
                 revision: try Self.requireConfigurationRevision(stored))
         }, completion: completion)
     }
@@ -1035,16 +1036,47 @@ final class MacCanonicalConversationRepository {
     func restoreCanonicalBackupSnapshotAsync(_ conversations: [MacBackupConversation]) async throws {
         try await readAsync(priority: .utility) { try MacArchiveRestoreWriter.restore(conversations, port: $0) }
     }
-    func createEmptyConversation(localModel: MacLocalModelProfile? = nil) throws -> MacConversation {
+    private func emptyConversation(localModel: MacLocalModelProfile?, templateID: UUID?) -> MacConversation {
         let option = localModel.map { MacChatModelOption(source: .local, modelID: $0.id, displayName: $0.displayName) }
-        var conversation = MacConversation(title: String(localized: "New Conversation"), preview: "", updatedAt: .now,
-            isPinned: false, promptTemplateID: try MacPromptLibrary.defaultTemplateID(using: store), promptTemplateSelectionIsExplicit: true,
+        return MacConversation(title: String(localized: "New Conversation"), preview: "", updatedAt: .now,
+            isPinned: false, promptTemplateID: templateID, promptTemplateSelectionIsExplicit: true,
             modelSelectionID: option?.id, executionHostRawValue: option == nil ? nil : MacExecutionHost.local.rawValue,
             executionBackendRawValue: option == nil ? nil : "nola")
-        guard let revision = try ensureConversation(conversation) else { throw MacApplicationPortError.invalidResponse }
-        conversation.configurationRevision = revision; conversation.isPersisted = true
+    }
+
+    nonisolated private static func createNew(
+        _ input: MacCanonicalCreateConversationInput, using store: MacApplicationPort
+    ) throws -> Int64 {
+        // Fresh IDs need only the atomic Core create. No existence probe,
+        // transcript import, or retry under a second ID on failure.
+        let result = try store.createConversation(input)
+        guard result.created, let revision = result.initialConfigurationRevision else {
+            throw MacApplicationPortError.invalidResponse
+        }
+        return revision
+    }
+
+    func createEmptyConversation(localModel: MacLocalModelProfile? = nil) throws -> MacConversation {
+        var conversation = try emptyConversation(localModel: localModel, templateID: MacPromptLibrary.defaultTemplateID(using: store))
+        let input = try creationInput(for: MacStoredConversation(conversation: conversation, messages: []))
+        conversation.configurationRevision = try Self.createNew(input, using: store)
+        conversation.isPersisted = true
         return conversation
     }
+
+    func createEmptyConversationAsync(localModel: MacLocalModelProfile? = nil) async throws -> MacConversation {
+        let template = try await MacPromptLibrary.defaultTemplateIDAsync(using: store)
+        var conversation = emptyConversation(localModel: localModel, templateID: template)
+        let input = try creationInput(for: MacStoredConversation(conversation: conversation, messages: []))
+        let port = store
+        // Once submitted, always observe the result even if navigation changes.
+        conversation.configurationRevision = try await Task.detached(priority: .userInitiated) {
+            try Self.createNew(input, using: port)
+        }.value
+        conversation.isPersisted = true
+        return conversation
+    }
+
     @discardableResult func ensureConversation(_ conversation: MacConversation) throws -> Int64? {
         guard try store.loadConversation(conversation.id) == nil else { return conversation.configurationRevision }
         return try createSnapshot(MacStoredConversation(conversation: conversation, messages: []))
@@ -1432,7 +1464,7 @@ final class MacCanonicalConversationRepository {
                     // They do not create empty rows in the transcript.
                     return false
                 case let .tool(value):
-                    return !isProtocolPlumbingTool(value.capabilityID)
+                    return !MacToolTraceDisplayPolicy.isProtocolPlumbingTool(value.capabilityID)
                 default:
                     return true
                 }
@@ -1577,7 +1609,7 @@ final class MacCanonicalConversationRepository {
                     presentation.traceItems[index].state = state
                 }
             case let .tool(value):
-                guard !isProtocolPlumbingTool(value.capabilityID) else { continue }
+                guard !MacToolTraceDisplayPolicy.isProtocolPlumbingTool(value.capabilityID) else { continue }
                 let output = value.output?.displayString ?? value.outputPreview
                 let isSkipped = value.state == .failed && output?.contains("tool_execution_skipped") == true
                 presentation.upsertCanonicalTool(
@@ -1646,7 +1678,7 @@ final class MacCanonicalConversationRepository {
               let capabilityID = historicalString("capability_id", in: p), !capabilityID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let stateValue = historicalString("state", in: p), let state = MacCanonicalConversationProjectionV1.ActivityState(rawValue: stateValue),
               historicalString(p.schema == "agent_part" ? "call_id" : "tool_call_id", in: p) != nil,
-              let input = historicalValue("input", in: p), !isProtocolPlumbingTool(capabilityID) else { return nil }
+              let input = historicalValue("input", in: p), !MacToolTraceDisplayPolicy.isProtocolPlumbingTool(capabilityID) else { return nil }
         let output = historicalValue(p.schema == "agent_part" ? "output_preview" : "output", in: p)?.displayString
         let resolvedState = state == .failed && output?.contains("tool_execution_skipped") == true ? MacAssistantTrace.State.completed : traceState(state)
         return HistoricalTool(capabilityID: capabilityID, state: resolvedState, input: input.displayString, output: output,
@@ -1662,11 +1694,6 @@ final class MacCanonicalConversationRepository {
     nonisolated private static func historicalFilePaths(_ name: String, in p: MacCanonicalConversationProjectionV1.HistoricalProjection) -> [String] {
         guard case let .array(resources)? = historicalValue(name, in: p) else { return [] }
         return resources.compactMap { if case let .object(fields) = $0, case let .string(uri)? = fields["uri"] { return filePath(fromResourceURI: uri) }; return nil }
-    }
-    nonisolated private static func isProtocolPlumbingTool(_ capabilityID: String) -> Bool {
-        if let meta = appleCoreToolPresentationMeta(capabilityID) { return meta.isPlumbing }
-        let n = capabilityID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return n == "tool_search" || n == "tool_output" || n.hasPrefix("tool_output_")
     }
     nonisolated private static func filePath(fromResourceURI uri: String) -> String? {
         guard let url = URL(string: uri), url.isFileURL else { return nil }; return url.standardizedFileURL.path

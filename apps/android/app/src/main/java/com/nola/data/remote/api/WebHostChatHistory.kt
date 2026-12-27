@@ -16,7 +16,29 @@ data class WebHostChatHistory(
     val pending: List<SseEvent>,
     val surfaces: List<JsonObject>,
     val planMode: Boolean? = null,
+    val runId: String? = null,
+    val liveText: String? = null,
+    val liveReasoning: String? = null,
+    val liveTools: List<HostAgentToolEvent>? = null,
+    val executionBackend: String? = null,
 )
+
+private fun decodeHostTools(calls: JsonArray): List<HostAgentToolEvent> =
+    calls.mapNotNull { item ->
+        val tool = item as? JsonObject ?: return@mapNotNull null
+        val id = (tool["callId"] ?: tool["call_id"] ?: tool["id"])?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+        val ok = tool["ok"]?.jsonPrimitive?.booleanOrNull
+        HostAgentToolEvent(id = id, toolName = (tool["name"] ?: tool["tool"])?.jsonPrimitive?.contentOrNull.orEmpty(),
+            argsPreview = tool["arguments"]?.takeUnless { it is JsonNull }?.toString().orEmpty(),
+            error = ok == false || tool["is_error"] == JsonPrimitive(true),
+            status = when {
+                tool["cancelled"] == JsonPrimitive(true) -> "cancelled"
+                ok == true -> "done"
+                ok == false -> "error"
+                else -> tool["status"]?.jsonPrimitive?.contentOrNull ?: "unknown"
+            },
+            resultSummary = tool["summary"]?.jsonPrimitive?.contentOrNull)
+    }.distinctBy { it.id }
 
 internal fun decodeWebHostChatHistory(
     localId: String, remoteId: String, hostId: String, progress: JsonObject, envelope: JsonObject,
@@ -30,19 +52,7 @@ internal fun decodeWebHostChatHistory(
         val rawRole = (row["role"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
         val role = ChatRole.entries.firstOrNull { it.name.equals(rawRole, ignoreCase = true) }
             ?: return@mapNotNull null
-        val tools = (row["toolCalls"] as? JsonArray).orEmpty().mapNotNull { item ->
-            val tool = item as? JsonObject ?: return@mapNotNull null
-            val id = (tool["callId"] ?: tool["call_id"] ?: tool["id"])?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val ok = tool["ok"]?.jsonPrimitive?.booleanOrNull
-            HostAgentToolEvent(id = id, toolName = (tool["name"] ?: tool["tool"])?.jsonPrimitive?.contentOrNull.orEmpty(),
-                error = ok == false,
-                status = when (ok) {
-                    true -> "done"
-                    false -> "error"
-                    null -> tool["status"]?.jsonPrimitive?.contentOrNull ?: "unknown"
-                },
-                resultSummary = tool["summary"]?.jsonPrimitive?.contentOrNull)
-        }
+        val tools = (row["toolCalls"] as? JsonArray)?.let(::decodeHostTools).orEmpty()
         val meta = buildMap {
             put("nola.v2Seq", row.getValue("seq").jsonPrimitive.long.toString())
             putAll(encodeAgentTraceProjectionForMeta(row["reasoning"]?.jsonPrimitive?.contentOrNull.orEmpty(), null))
@@ -85,6 +95,10 @@ internal fun decodeWebHostChatHistory(
         pending,
         deduplicateWebHostUiSurfaces(rawSurfaces),
         planMode,
+        (progress["run_id"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank),
+        (progress["text"] as? JsonPrimitive)?.contentOrNull,
+        (progress["reasoning"] as? JsonPrimitive)?.contentOrNull,
+        (progress["toolCalls"] as? JsonArray)?.let(::decodeHostTools),
     )
 }
 

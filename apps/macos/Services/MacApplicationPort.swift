@@ -817,6 +817,7 @@ nonisolated struct MacPrepareRemoteSubmissionInput: Encodable, Sendable {
     let conversationID, conversationTitle, submissionID, sourceHostID, clientID: String
     let userMessageID, userPartID, userText: String; let userContentJSON: String?
     let assistantMessageID, assistantPartID: String; let contextCheckpointID: String?; let createdAtMs: Int64
+    var queuedMessageID: String? = nil
 }
 
 nonisolated struct MacExactRunInvocation: Decodable, Sendable {
@@ -2011,14 +2012,24 @@ nonisolated final class MacApplicationPort:
         _ = try executeBool(rpc("plugin_storage_delete", ["plugin_id": pluginID, "key": key]))
     }
 
-    func enqueueConversationMessage(conversationID: String, content: String, mode: String = "queue") throws -> AppleConversationQueueResponse {
-        try executeRPC("conversation_queue_enqueue", ["conversation_id": conversationID, "content": content, "mode": mode])
+    func enqueueConversationMessage(conversationID: String, content: String, mode: String = "queue", expectedRunID: String? = nil) throws -> AppleConversationQueueResponse {
+        try executeRPC("conversation_queue_enqueue", ["conversation_id": conversationID, "content": content, "mode": mode, "expected_run_id": expectedRunID])
     }
-    func steerQueuedMessageNow(conversationID: String, itemID: String) throws -> AppleConversationQueueResponse {
-        try executeRPC("conversation_queue_steer_now", ["conversation_id": conversationID, "item_id": itemID])
+    func steerQueuedMessageNow(conversationID: String, itemID: String, expectedRunID: String? = nil) throws -> AppleConversationQueueResponse {
+        try executeRPC("conversation_queue_steer_now", ["conversation_id": conversationID, "item_id": itemID, "expected_run_id": expectedRunID])
     }
     func removeQueuedMessage(conversationID: String, itemID: String) throws -> AppleConversationQueueResponse {
         try executeRPC("conversation_queue_remove", ["conversation_id": conversationID, "item_id": itemID])
+    }
+    enum QueueAdmission: String, Sendable { case reserve, commit, release }
+
+    /// The standalone runner and the queue-owning daemon have different runtimes.
+    func queueAdmission(_ action: QueueAdmission, conversationID: String, itemID: String,
+                        submissionID: String, content: String = "") throws -> AppleConversationQueueResponse {
+        try executeRPC("conversation_queue_admission", [
+            "action": action.rawValue, "conversation_id": conversationID,
+            "queued_message_id": itemID, "submission_id": submissionID, "content": content
+        ])
     }
     func popNextQueuedMessage(conversationID: String) throws -> AppleConversationQueueResponse {
         try executeRPC("conversation_queue_pop", ["conversation_id": conversationID])

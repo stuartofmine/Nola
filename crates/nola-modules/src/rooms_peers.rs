@@ -416,6 +416,58 @@ fn update_room_participant(
     let mut states = load_participant_states(store, room_id);
     states.insert(eid.to_string(), state.to_string());
     save_participant_states(store, room_id, &states)?;
+    // Keep canonical `room_participants:{room_id}` KV roster synchronized with `room_manage` mutations.
+    let roster_key = format!("room_participants:{}", room.id);
+    let rev_key = format!("room_revision:{}", room.id);
+    let mut roster: Vec<Value> = store
+        .get_kv(&roster_key)
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    roster.retain(|entry| entry.is_object());
+    if state == "active" {
+        if !roster.iter().any(|p| p["agent_id"] == eid && p["active"] == true) {
+            if let Ok(Some(ex)) = store.get_module_record::<Value>(KIND_EXPERT, eid) {
+                let rev = ex.get("revision").and_then(Value::as_i64).unwrap_or(1);
+                let name = ex.get("name").and_then(Value::as_str).unwrap_or("Expert");
+                let desc = ex.get("description").and_then(Value::as_str).unwrap_or("");
+                let (pid, cid) = (new_id(), new_id());
+                let ts = room.updated_at_ms;
+                let _ = store.upsert_session(&nola_types::Session {
+                    id: cid.clone(),
+                    title: name.to_string(),
+                    workspace_root: room.workspace_root.clone(),
+                    model_connection: None,
+                    model_id: None,
+                    created_at_ms: ts,
+                    updated_at_ms: ts,
+                });
+                let _ = store.set_kv(
+                    &format!("conv_settings:{cid}"),
+                    &json!(json!({"agentRoomOwner": {"room_id": room.id, "participant_id": pid, "agent_id": eid}}).to_string()),
+                );
+                roster.insert(0, json!({
+                    "id": pid,
+                    "agent_id": eid,
+                    "agent_revision": rev,
+                    "display_name": name,
+                    "description": desc,
+                    "context_conversation_id": cid,
+                    "active": true
+                }));
+            }
+        }
+    } else {
+        for p in roster.iter_mut().filter(|p| p["agent_id"] == eid) {
+            p["active"] = json!(false);
+        }
+        room.participant_expert_ids.retain(|x| x != eid);
+        let _ = store.put_module_record(KIND_ROOM, &room.id, &room);
+    }
+    let _ = store.set_kv(&roster_key, &Value::Array(roster));
+    let next_rev = store.get_kv(&rev_key).ok().flatten().and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+    let _ = store.set_kv(&rev_key, &json!(next_rev));
     let _ = store.append_event(
         &room.session_id,
         event_name,
@@ -453,10 +505,22 @@ pub fn deactivate_participant(
 
 /// Return active experts participating in `room` (excluding any deactivated participants).
 pub fn list_active_room_experts(store: &Store, room: &AgentRoom) -> Vec<ExpertPeer> {
+    let roster_entries: Option<Vec<Value>> = store
+        .get_kv(&format!("room_participants:{}", room.id))
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value::<Vec<Value>>(v).ok())
+        .filter(|rows| rows.iter().any(Value::is_object));
     let states = load_participant_states(store, &room.id);
     let all_experts: Vec<ExpertPeer> = store
         .list_module_records(KIND_EXPERT)
         .unwrap_or_default();
+    if let Some(entries) = roster_entries {
+        return all_experts
+            .into_iter()
+            .filter(|e| entries.iter().any(|p| p["agent_id"] == e.id && p["active"] == true))
+            .collect();
+    }
     all_experts
         .into_iter()
         .filter(|e| room.participant_expert_ids.contains(&e.id))
@@ -653,10 +717,11 @@ fn execute_single_expert_turn(
         auto_recall_memory: true,
         inbox: None,
     };
-    let backend_str = if cfg.route.connection_id == "codex" {
-        "codex"
+    let backend_str = if nola_types::is_supported_external_agent(Some(&cfg.route.connection_id)) {
+        nola_types::canonical_execution_backend_id(&cfg.route.connection_id)
+            .unwrap_or(cfg.route.connection_id.as_str())
     } else if let Some(b) = expert.execution_backend.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        b
+        nola_types::canonical_execution_backend_id(b).unwrap_or(b)
     } else {
         "nola"
     };

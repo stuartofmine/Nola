@@ -38,20 +38,32 @@ python3 - xcodebuild test \
   -only-testing:NolaMacTests/MacAllPagesFullFeatureWorkflowTests \
   -only-testing:NolaMacTests/MacRealWorkflowExpertsRecoveryLifecycleE2ETests/testStreamingTranscriptScroll \
   CODE_SIGNING_ALLOWED=NO <<'PY'
+from contextlib import ExitStack
 import os
+from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, "scripts")
+from real_relay_hybrid_e2e import RELAY_NODE_BIN, RelayNodeProcess
 from run_mobile_real_scenario_e2e import StrictVisionToolModelServer
 
-server = StrictVisionToolModelServer(0)
-server.start()
-try:
+with ExitStack() as cleanup:
+    server = StrictVisionToolModelServer(0)
+    server.start()
+    cleanup.callback(server.stop)
     os.environ["TEST_RUNNER_NOLA_SCROLL_PORT"] = str(server.httpd.server_address[1])
+    if RELAY_NODE_BIN.is_file():
+        root = Path(cleanup.enter_context(TemporaryDirectory(prefix="nola-mac-relay-")))
+        relay = RelayNodeProcess("mac", root / "blobs", "https://app.nola.top")
+        cleanup.callback(relay.stop)
+        relay.start()
+        os.environ["TEST_RUNNER_NOLA_MAC_E2E_RELAY_PORT"] = str(relay.port)
+        print("  Testing Mac QR codes with a live, isolated relay.", flush=True)
+    else:
+        print("  Offline Mac pairing only. Build transport/relay first to verify live QR codes.", flush=True)
     subprocess.run(sys.argv[1:], check=True)
-finally:
-    server.stop()
 PY
 if command -v ffmpeg >/dev/null 2>&1 && ls "$EVIDENCE_DIR/macos/"*.png >/dev/null 2>&1; then
   ffmpeg -y -framerate 1 -pattern_type glob -i "$EVIDENCE_DIR/macos/*.png" \

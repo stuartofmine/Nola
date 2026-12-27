@@ -667,7 +667,7 @@
 {#snippet setupGuideCard(kind: string)}
     {#if setupGuideSteps(kind).length > 0}
         <details class="im-guide-card" open={wizardMode}>
-            <summary class="im-card-title">{t($locale, 'messaging.guide.title')}</summary>
+            <summary class="disclosure-toggle im-card-title">{t($locale, 'messaging.guide.title')}</summary>
             <ol class="im-guide-steps">
                 {#each setupGuideSteps(kind) as stepKey, index (stepKey)}
                     <li class="im-guide-step">
@@ -805,7 +805,7 @@
                         <label>{t($locale, 'messaging.turn_timeout_seconds')}<input name="turn_timeout_seconds" bind:value={draft.turn_timeout_seconds} inputmode="numeric" /></label>
                     </div>
                     <details class="im-service-options" bind:open={serviceOpen}>
-                        <summary>{t($locale, 'messaging.serviceOptions')}</summary>
+                        <summary class="disclosure-toggle">{t($locale, 'messaging.serviceOptions')}</summary>
                         <label>{t($locale, 'messaging.backend_url')}<input name="backend_url" bind:value={draft.backend_url} placeholder="https://api.example.com" autocomplete="off" spellcheck="false" /></label>
                         <label>{t($locale, 'messaging.token')}<input type="password" bind:value={token} disabled={clearToken} autocomplete="new-password" spellcheck="false" /></label>
                         {#if settings.has_access_token}
@@ -1418,8 +1418,8 @@
     .im-eyebrow { font-size: 13px; font-weight: 600; letter-spacing: 0.02em; color: var(--muted); }
     .im-quick-block, .im-channel-list { display: grid; gap: 12px; }
     .im-quick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-    .im-quick-card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 12px; overflow-wrap: anywhere; border-radius: var(--radius-panel, 16px); border: 1px solid var(--border); background: var(--control-bg); color: var(--content); text-align: start; transition: border-color var(--motion-fast, 100ms), background var(--motion-fast, 100ms), transform var(--motion-fast, 100ms); }
-    .im-quick-card:hover:not(:disabled) { border-color: var(--control-hover-border); background: var(--hover); transform: translateY(-1px); }
+    .im-quick-card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 12px; overflow-wrap: anywhere; border-radius: var(--panel-radius); border: 1px solid var(--row-divider); background: var(--group-bg); color: var(--content); text-align: start; box-shadow: none; transition: border-color var(--motion-fast, 100ms), background-color var(--motion-fast, 100ms); }
+    .im-quick-card:hover:not(:disabled) { border-color: var(--control-hover-border); background: var(--row-selected); }
     .im-quick-card strong { font-size: 15px; font-weight: 600; }
     .im-quick-card small { grid-column: 1 / -1; font-size: 13px; color: var(--muted); }
     .im-quick-plus { font-size: 1.2rem; color: var(--muted); font-weight: 500; }
@@ -1469,12 +1469,12 @@
     .im-subtab-bar { display: inline-flex; align-items: center; gap: 4px; padding: 4px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--glass-track-bg, rgba(128, 128, 128, 0.08)); width: fit-content; max-width: 100%; }
     .im-subtab-bar button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 6px 16px; border-radius: 999px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 14px; font-weight: 500; box-shadow: none; }
     .im-subtab-bar button:not(.active):hover:not(:disabled) { color: var(--content); background: var(--surface-subtle); }
-    .im-subtab-bar button.active { background: var(--glass-pill-bg, var(--surface)); border-color: var(--hairline); color: var(--content); font-weight: 600; }
+    .im-subtab-bar button.active { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
     .im-subtab-count { font-size: 12px; padding: 1px 7px; border-radius: 999px; background: var(--accent-subtle); color: var(--accent); }
     form, fieldset { display: grid; gap: 16px; }
     fieldset { border: 0; min-width: 0; padding: 0; margin: 0; }
     .im-group-card, .im-guide-card { display: grid; padding: 16px 18px; border-radius: var(--radius-panel, 16px); }
-    .im-group-card { gap: 14px; background: var(--surface-subtle); border: 1px solid var(--hairline); }
+    .im-group-card { gap: 14px; background: var(--group-bg); border: 0; }
     .im-guide-card { gap: 12px; background: var(--surface); border: 1px solid var(--border); }
     .im-card-title { font-size: 15px; font-weight: 600; }
     .im-wizard-body .im-guide-card summary { cursor: pointer; }

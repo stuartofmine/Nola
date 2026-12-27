@@ -361,7 +361,12 @@ private struct MacExternalAgentCardView: View {
         case "claude_code": dark ? Color(red: 0.910, green: 0.545, blue: 0.408) : Color(red: 0.79, green: 0.39, blue: 0.26)
         case "antigravity": dark ? Color(red: 0.506, green: 0.549, blue: 0.973) : Color(red: 0.31, green: 0.27, blue: 0.90)
         case "opencode": dark ? Color(red: 0.647, green: 0.706, blue: 0.988) : Color(red: 0.39, green: 0.40, blue: 0.95)
-        case "dsh": dark ? Color(red: 0.376, green: 0.647, blue: 0.980) : Color(red: 0.145, green: 0.388, blue: 0.922)
+        case "dsh": dark ? Color(red: 0.486, green: 0.580, blue: 1.000) : Color(red: 0.302, green: 0.420, blue: 0.996)
+        case "cursor_agent": dark ? Color(red: 0.220, green: 0.741, blue: 0.973) : Color(red: 0.008, green: 0.518, blue: 0.780)
+        case "kimi_code": dark ? Color(red: 0.133, green: 0.827, blue: 0.933) : Color(red: 0.031, green: 0.569, blue: 0.698)
+        case "qwen_code": dark ? Color(red: 0.753, green: 0.518, blue: 0.988) : Color(red: 0.486, green: 0.227, blue: 0.929)
+        case "copilot_cli": dark ? Color(red: 0.376, green: 0.647, blue: 0.980) : Color(red: 0.145, green: 0.388, blue: 0.922)
+        case "goose": dark ? Color(red: 0.984, green: 0.749, blue: 0.141) : Color(red: 0.851, green: 0.467, blue: 0.024)
         default: .teal
         }
     }

@@ -13,6 +13,18 @@ pub(super) const BUSY: [&str; 9] = [
     "Дождитесь окончания ответа перед выполнением команды.",
 ];
 
+pub(super) const USAGE_BTW: [&str; 9] = [
+    "/btw <question>",
+    "/btw <问题>",
+    "/btw <問題>",
+    "/btw <質問>",
+    "/btw <질문>",
+    "/btw <Frage>",
+    "/btw <pregunta>",
+    "/btw <question>",
+    "/btw <вопрос>",
+];
+
 pub(super) const USAGE: [&str; 9] = [
     "Usage",
     "用法",

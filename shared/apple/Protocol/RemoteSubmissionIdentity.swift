@@ -238,6 +238,7 @@ nonisolated struct AppleSubmissionFrontier: Decodable, Sendable {
     let conversation_id: String
     let configuration_revision: Int64?
     let parent_message_id: String?
+    let selected_model_id: String?
 
     func validate(host: String, client: String, conversation: String, observedParent: String?) throws {
         guard protocol_version == 1, source_host_id == host, client_id == client,

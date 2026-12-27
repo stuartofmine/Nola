@@ -5,7 +5,7 @@
     <string name="chat_permission_state_pending">已儲存，等待目前任務生效</string>
     <string name="chat_permission_state_checking">正在確認任務權限…</string>
     <string name="chat_permission_state_active">目前任務已生效</string>
-    <string name="chat_permission_state_failed">尚未確認儲存；已保留你的選擇以供重試。</string>
+    <string name="chat_permission_state_failed">權限尚未確認。請重試或重新選擇後再傳送。</string>
     <string name="chat_context_estimated_request">預估下次請求</string>
     <string name="chat_context_measured_request">請求實測上下文</string>
     <string name="chat_cache_conversation_rate">對話累計快取命中率</string>

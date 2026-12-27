@@ -158,8 +158,24 @@ nonisolated struct IOSHostBotBinding: Sendable {
 
 nonisolated protocol ConfiguredConversationCreationStore: AnyObject, Sendable {
     func attachHostBot(_ binding: IOSHostBotBinding, model: ModelInfo, parameters: ModelParameters, recovering: Bool) throws
-    func createConfiguredConversation(title: String?, language: String?, model: ModelInfo, parameters: ModelParameters) throws -> Conversation
+    func createConversation(title: String?, language: String?, permission: IOSPermissionMode?) throws -> Conversation
+    func createConfiguredConversation(title: String?, language: String?, model: ModelInfo, parameters: ModelParameters, permission: IOSPermissionMode?) throws -> Conversation
     func selectConversationModel(conversationID: UUID, model: ModelInfo, initialParameters: ModelParameters) throws
+}
+
+nonisolated struct IOSConversationPermissionError: LocalizedError {
+    var errorDescription: String? { String(localized: "chat.permission_state.unavailable") }
+}
+
+extension IOSApplicationRuntime {
+    func effectivePermissions(for owner: String) throws -> IOSPermissionMode {
+        guard let control: AppleConversationControlState = try? executeQuery(
+            AppleDynamicRPCCommand(type: "conversation_control_get", ["conversation_id": owner])
+        ), let mode = IOSPermissionMode(rawValue: control.permissionProfile) else {
+            throw IOSConversationPermissionError()
+        }
+        return mode
+    }
 }
 
 nonisolated final class LocalConversationStore: ConversationPermissionStore, ConversationStore, ConversationProjectionStore, ConfiguredConversationCreationStore,
@@ -183,10 +199,15 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
     func allowedSystemSources(for owner: UUID) throws -> Set<String> { try IOSConversationAccess.systemSources(owner.uuidString, runtime: applicationRuntime).allowed }
 
     public func createConversation(title: String?, language: String?) throws -> Conversation {
+        try createConversation(title: title, language: language, permission: .workspaceAuto)
+    }
+
+    func createConversation(title: String?, language: String?, permission: IOSPermissionMode?) throws -> Conversation {
         try queue.sync {
             let now = Date()
-            let conversation = Conversation(title: title, createdAt: now, lastActiveAt: now, language: language, persistenceEnabled: true)
-            return try create(conversation, settings: settingsJSON(conversation))
+            let conversation = Conversation(title: title, createdAt: now, lastActiveAt: now, language: language,
+                                            persistenceEnabled: true, permissionMode: permission ?? .workspaceAuto)
+            return try create(conversation, settings: settingsJSON(conversation, initialPermission: permission), permission: permission)
         }
     }
 
@@ -197,8 +218,10 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
         }
     }
 
-    func createConfiguredConversation(title: String?, language: String?, model: ModelInfo, parameters: ModelParameters) throws -> Conversation {
-        try createConfiguredConversation(title: title, language: language, model: model, parameters: parameters, hostBot: nil)
+    func createConfiguredConversation(title: String?, language: String?, model: ModelInfo, parameters: ModelParameters,
+                                      permission: IOSPermissionMode?) throws -> Conversation {
+        try createConfiguredConversation(title: title, language: language, model: model, parameters: parameters,
+                                        permission: permission, hostBot: nil)
     }
 
     func attachHostBot(_ binding: IOSHostBotBinding, model: ModelInfo, parameters: ModelParameters, recovering: Bool = false) throws {
@@ -219,19 +242,21 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
             return true
         }) { return }
         _ = try createConfiguredConversation(title: binding.identity.name, language: nil, model: model,
-                                             parameters: parameters, hostBot: binding)
+                                             parameters: parameters, permission: binding.permission, hostBot: binding)
     }
 
     private func createConfiguredConversation(title: String?, language: String?, model: ModelInfo,
-                                              parameters: ModelParameters, hostBot: IOSHostBotBinding?) throws -> Conversation {
+                                              parameters: ModelParameters, permission: IOSPermissionMode?,
+                                              hostBot: IOSHostBotBinding?) throws -> Conversation {
         try queue.sync {
             let now = Date()
             var conversation = Conversation(id: hostBot?.conversationID ?? UUID(), title: title, createdAt: now,
                                             lastActiveAt: now, language: language, persistenceEnabled: true,
-                                            permissionMode: hostBot?.permission ?? .workspaceAuto)
+                                            permissionMode: permission ?? .workspaceAuto)
             conversation.selectedModelInfo = model.redactedForPersistence
             let key = IOSConversationGenerationOverride.modelKey(for: model)
-            var fields = try IOSConversationSettingsObject.decode(ConversationParameterSnapshot.updating(settingsJSON(conversation), modelKey: key, parameters: parameters))
+            let initial = try settingsJSON(conversation, initialPermission: permission)
+            var fields = try IOSConversationSettingsObject.decode(ConversationParameterSnapshot.updating(initial, modelKey: key, parameters: parameters))
             if let hostBot {
                 fields["botId"] = hostBot.identity.id
                 fields["botName"] = hostBot.identity.name
@@ -243,15 +268,19 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
             if model.isWebBackend { fields["executionHostBinding"] = try hostBinding(model) }
             else { try validateModel(model); fields["modelSelectionID"] = key }
             let json = String(decoding: try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]), as: UTF8.self)
-            return try create(conversation, settings: json)
+            return try create(conversation, settings: json, permission: permission)
         }
     }
 
-    private func create(_ conversation: Conversation, settings: String) throws -> Conversation {
+    private func create(_ conversation: Conversation, settings: String, permission: IOSPermissionMode?) throws -> Conversation {
         let id = conversation.id.uuidString
         try applicationRuntime.createConversation(id: id, title: conversation.title ?? "", settingsJSON: settings, createdAtMs: conversation.createdAt.millisecondsSince1970, updatedAtMs: conversation.lastActiveAt.millisecondsSince1970)
         guard let created = try applicationRuntime.loadConversationHeader(id: id) else { throw IOSApplicationRuntimeError.rejected("Created conversation is unavailable") }
-        return try domainConversation(created)
+        let committed = try domainConversation(created)
+        guard committed.id == conversation.id, permission == nil || committed.permissionMode == permission else {
+            throw IOSConversationPermissionError()
+        }
+        return committed
     }
 
     func loadConversationProjection(conversationId: UUID) throws -> IOSConversationProjectionV1 {
@@ -528,7 +557,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
         try patchConfiguration(stored: stored, patchJSON: String(decoding: JSONSerialization.data(withJSONObject: changed, options: [.sortedKeys]), as: UTF8.self))
     }
 
-    private func settingsJSON(_ conversation: Conversation, existingJSON: String? = nil) throws -> String {
+    private func settingsJSON(_ conversation: Conversation, existingJSON: String? = nil, initialPermission: IOSPermissionMode? = nil) throws -> String {
         var settings = conversation
         if !settings.dataSourceOverrides.isEmpty {
             let canonicalIDs = Set(try applicationRuntime.listDataSources().map(\.id))
@@ -544,23 +573,33 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
         }
         merged["promptResponseStyle"] = settings.promptResponseStyle.map { $0.rawValue as Any } ?? NSNull()
         merged.removeValue(forKey: "permissionMode")
-        merged["permissionModeRawValue"] = settings.permissionMode.rawValue
+        // Only a deliberate draft choice seeds a new conversation. Metadata
+        // edits preserve an inherited profile and never write a UI fallback.
+        if let initialPermission { merged["permissionModeRawValue"] = initialPermission.rawValue }
         merged.removeValue(forKey: "knowledgePoints"); merged.removeValue(forKey: "wiki")
         merged["knowledge"] = ["keyPointsMarkdown": settings.knowledgePoints, "wikiMarkdown": settings.wiki, "updatedAt": NSNull()]
         return String(decoding: try JSONSerialization.data(withJSONObject: merged, options: [.sortedKeys]), as: UTF8.self)
     }
 
+    private func permissionMode(for owner: String, fields: [String: Any]) throws -> IOSPermissionMode {
+        // Match Core's stored_permission precedence for conversation settings.
+        // A missing profile inherits Core's default. A malformed value must block dispatch.
+        for key in ["permissionModeRawValue", "permissionProfile", "permission_profile"] {
+            guard let value = fields[key], !(value is NSNull) else { continue }
+            guard let raw = value as? String else { throw IOSConversationPermissionError() }
+            if raw.isEmpty { continue }
+            guard let mode = IOSPermissionMode(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                throw IOSConversationPermissionError()
+            }
+            return mode
+        }
+        return try applicationRuntime.effectivePermissions(for: owner)
+    }
+
     private func domainConversation(_ stored: IOSCanonicalConversation) throws -> Conversation {
         let fields = try IOSConversationSettingsObject.decode(stored.settingsJSON)
         var conversation = Conversation(id: UUID(uuidString: stored.id) ?? UUID(), title: stored.title, createdAt: Date(millisecondsSince1970: stored.createdAtMs), lastActiveAt: Date(millisecondsSince1970: stored.updatedAtMs))
-        if let value = fields["permissionModeRawValue"], !(value is NSNull) {
-            if let raw = value as? String, !raw.isEmpty {
-                guard let mode = IOSPermissionMode(rawValue: raw) else {
-                    throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Permission mode must be workspace_auto, cautious, or allow_all."))
-                }
-                conversation.permissionMode = mode
-            }
-        }
+        conversation.permissionMode = try permissionMode(for: stored.id, fields: fields)
         if let owner = fields["agentRoomOwner"], !(owner is NSNull) { conversation.agentRoomOwner = try ConversationAgentRoomOwner.read(owner) }
         conversation.sessionMemory = fields["sessionMemory"] as? String ?? ""
         if let date = fields["lastCompactedAt"] as? String { conversation.lastCompactedAt = AppleJSONCodec.parseISO8601Date(date) }
@@ -615,7 +654,11 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
                 )
             }
         } else if let binding = fields["executionHostBinding"] as? [String: Any], let baseURL = binding["baseURL"] as? String {
-            conversation.selectedModelInfo = ModelInfo(id: "web-backend:local-host", name: "Web Host", source: "web", isLocal: false, baseURL: baseURL, tlsCertificateSHA256: binding["tlsCertificateSHA256"] as? String)
+            let hostDisplay = IOSPairedHostRoster.profile(forBaseURL: baseURL)?.computerName
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackName = NSLocalizedString("chat.model.web_backend", value: "Remote Host", comment: "Web host model name")
+            let name = (hostDisplay?.isEmpty == false ? hostDisplay! : fallbackName)
+            conversation.selectedModelInfo = ModelInfo(id: "web-backend:local-host", name: name, source: "web", isLocal: false, baseURL: baseURL, tlsCertificateSHA256: binding["tlsCertificateSHA256"] as? String)
         }
         conversation.promptResponseStyle = (fields["promptResponseStyle"] as? String).flatMap(PromptResponseStyle.init(rawValue:))
         let overrides: [String: IOSCanonicalDataSourceOverride]
@@ -700,6 +743,20 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 }
 
 nonisolated enum IOSConversationSettingsObject {
+    // A new, unbound draft can select permissions before there is a Host
+    // session. Core mirrors a later permission PATCH into both spellings.
+    // Never replay that mirror, a Bot policy or an inherited default.
+    static func initialHostPermission(_ tail: IOSCanonicalConversation, confirmed: Conversation) throws -> IOSPermissionMode? {
+        guard tail.messages.isEmpty, confirmed.botIdentity == nil else { return nil }
+        let settings = try decode(tail.settingsJSON)
+        guard settings["permissionProfile"] == nil, settings["permission_profile"] == nil,
+              let raw = settings["permissionModeRawValue"] as? String, !raw.isEmpty else { return nil }
+        guard IOSPermissionMode(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines)) == confirmed.permissionMode else {
+            throw IOSConversationPermissionError()
+        }
+        return confirmed.permissionMode
+    }
+
     static func decode(_ json: String?) throws -> [String: Any] {
         guard let json else { return [:] }
         guard let object = try JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed]) as? [String: Any] else {

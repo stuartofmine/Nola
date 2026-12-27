@@ -10,7 +10,7 @@
 //!   `Running -> Completed | Failed` tool transitions, canonical `meta` encoding).
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 
 use nola_types::{now_ms, CanonicalError, PermissionProfile, ReplyAttribution, TokenUsage};
@@ -672,6 +672,9 @@ pub struct ToolCallRecord {
     pub name: String,
     pub arguments: Value,
     pub status: ToolCallStatus,
+    /// Additive v2 detail: cancelled calls still use the legacy failed status.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
     pub is_error: bool,
     pub summary: String,
     pub started_at_ms: i64,
@@ -694,6 +697,7 @@ impl ToolCallRecord {
             name: name.to_string(),
             arguments,
             status,
+            cancelled: false,
             is_error,
             summary,
             started_at_ms: now,
@@ -717,6 +721,7 @@ impl ToolCallRecord {
         if let Some(ms) = self.finished_at_ms { record["finished_at_ms"] = json!(ms); }
         if let Some(ref s) = self.stage { record["stage"] = json!(s); }
         if let Some(ref t) = self.title { record["title"] = json!(t); }
+        if self.cancelled { record["cancelled"] = json!(true); }
         if self.status != ToolCallStatus::Running {
             record["ok"] = json!(self.status == ToolCallStatus::Completed && !self.is_error);
         }
@@ -774,6 +779,7 @@ impl LiveTurnSnapshot {
     }
 
     fn record_stage(&mut self, stage: TurnActivityStage, now: i64, increment: bool) {
+        if self.stage != stage { self.stage_detail = None; }
         self.stage = stage;
         if let Some(last) = self.stage_timeline.last_mut().filter(|l| l.stage == stage) {
             if increment { last.count = last.count.saturating_add(1); }
@@ -785,11 +791,24 @@ impl LiveTurnSnapshot {
         });
     }
 
-    fn finalize_running_tools(&mut self, failed: bool, default_summary: Option<&str>, now: i64) {
+    /// A parallel sibling can have the same stage but a different command.
+    /// Re-select the title and stage together, including on a stream retry.
+    fn resume_after_tool(&mut self, now: i64) {
+        let (stage, detail) = self.tool_calls.iter().rev()
+            .find(|tool| tool.status == ToolCallStatus::Running)
+            .map(|tool| (TurnActivityStage::from_tool_call(&tool.name, &tool.arguments), tool.title.clone()))
+            .unwrap_or((TurnActivityStage::Thinking, None));
+        self.record_stage(stage, now, false);
+        self.stage_detail = detail;
+    }
+
+    fn finalize_running_tools(&mut self, cancelled: bool, default_summary: Option<&str>, now: i64) {
         for tc in &mut self.tool_calls {
             if tc.status == ToolCallStatus::Running {
-                tc.status = if failed { ToolCallStatus::Failed } else { ToolCallStatus::Completed };
-                tc.is_error = failed;
+                // A missing finish cannot attest that execution succeeded.
+                tc.status = ToolCallStatus::Failed;
+                tc.cancelled = cancelled;
+                tc.is_error = true;
                 if let Some(summary) = default_summary.filter(|_| tc.summary.is_empty()) {
                     tc.summary = summary.into();
                 }
@@ -822,57 +841,15 @@ fn strip_url_scheme(url: &str) -> &str {
     url.trim_start_matches("https://").trim_start_matches("http://")
 }
 
-fn summarize_shell_command(raw: &str) -> String {
-    let best_segment = raw
-        .split([';', '\n'])
-        .map(str::trim)
-        .find(|s| {
-            if s.is_empty()
-                || ["#", "set ", "export ", "cd ", "for "].iter().any(|p| s.starts_with(p))
-                || s.contains("(){")
-            {
-                return false;
-            }
-            !s.split_once('=').is_some_and(|(lhs, _)| {
-                !lhs.is_empty()
-                    && !lhs.contains(' ')
-                    && lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            })
-        })
-        .unwrap_or_else(|| raw.trim());
-    let mut cleaned = best_segment;
-    while let Some((left, rest)) = cleaned.split_once("&&") {
-        let left = left.trim();
-        if ["cd ", "set ", "export "].iter().any(|p| left.starts_with(p)) {
-            cleaned = rest.trim();
-        } else {
-            break;
-        }
-    }
-    let tokens: Vec<&str> = cleaned.split_whitespace().collect();
-    if let Some(first) = tokens.first() {
-        let bin = std::path::Path::new(first).file_name().and_then(|s| s.to_str()).unwrap_or(first);
-        let first_arg = || tokens.iter().skip(1).find(|t| !t.starts_with('-')).copied();
-        match bin {
-            "gradlew" => return first_arg().map(|t| format!("Gradle {}", clip_text(t, 36))).unwrap_or_else(|| "Gradle build".into()),
-            "xcodebuild" => return first_arg().map(|a| format!("Xcode {}", clip_text(a, 32))).unwrap_or_else(|| "Xcode build".into()),
-            "cargo" => return format!("Cargo {}", clip_text(tokens.get(1).copied().unwrap_or("build"), 32)),
-            "git" => return format!("Git {}", clip_text(tokens.get(1).copied().unwrap_or("status"), 32)),
-            "adb" => {
-                let rest = tokens.iter().skip(1)
-                    .skip_while(|t| **t == "-s" || t.starts_with("emulator-"))
-                    .take(3).copied().collect::<Vec<_>>().join(" ");
-                return if rest.is_empty() { "ADB command".into() } else { format!("ADB {}", clip_text(&rest, 36)) };
-            }
-            _ => {}
-        }
-    }
-    format!("Run {}", clip_text(cleaned, 48))
-}
-
 /// Produce a concise, concrete human-readable action title for a tool invocation
 /// strictly from its structured tool name and arguments (never raw user prompts).
 pub fn format_tool_activity_title(name: &str, args: &Value) -> String {
+    // Run before the description fallback. Both fields can quote arguments.
+    if matches!(name, "bash" | "shell" | "run_command" | "execute_command" | "pty_exec") {
+        return nola_types::presentation::command_program_preview(args)
+            .map(|program| format!("Run {program}"))
+            .unwrap_or_else(|| "Run command".into());
+    }
     let arg = |k: &str| args.get(k).and_then(Value::as_str);
     let arg_any = |keys: &[&str]| keys.iter().find_map(|k| arg(k));
     if let Some(desc) = arg("description").map(str::trim).filter(|s| !s.is_empty() && s.chars().count() <= 80) {
@@ -892,7 +869,6 @@ pub fn format_tool_activity_title(name: &str, args: &Value) -> String {
         "edit_file" | "multi_edit_file" => file_op("Edit", "Edit file"),
         "delete_file" => file_op("Delete", "Delete file"),
         "list_dir" => file_op("List", "List workspace"),
-        "bash" | "shell" | "run_command" => arg("command").map(summarize_shell_command).unwrap_or_else(|| "Run command".into()),
         "bash_control" => match arg("action").unwrap_or("status") {
             "wait_any" => "Wait background jobs",
             "wait" => "Wait background job",
@@ -1033,6 +1009,11 @@ pub struct BackgroundTaskSummary {
     pub title: String,
     pub role: String,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_check_number: Option<u8>,
+    /// The remote agent is waiting for its coordinator, not a UI prompt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting_for_coordinator: bool,
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
@@ -1079,6 +1060,9 @@ pub struct ConversationSnapshot {
     pub active_run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_turn: Option<LiveTurnSnapshot>,
+    /// Public lease projection read from the same store as the control state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<Value>,
     pub pending_interactions: Vec<PendingInteractionView>,
     #[serde(default)]
     pub control: ConversationControlState,
@@ -1091,6 +1075,20 @@ pub struct ConversationSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error_detail: Option<CanonicalError>,
     pub updated_at_ms: i64,
+}
+
+/// Classify a successful engine return after the host has compiled visible UI.
+/// Tool calls and reasoning alone do not constitute a completed answer.
+pub fn turn_completion_status(
+    cancelled: bool, stop_reason: Option<&str>, text: &str, has_non_text_output: bool,
+) -> &'static str {
+    if cancelled {
+        "cancelled"
+    } else if stop_reason.is_some() || (text.trim().is_empty() && !has_non_text_output) {
+        "incomplete"
+    } else {
+        "completed"
+    }
 }
 
 /// Deterministic artifact produced when a turn completes, fails, or is cancelled.
@@ -1134,6 +1132,10 @@ pub(crate) struct TurnGuidance {
 }
 
 impl TurnGuidance {
+    pub(crate) fn has_pending(&self) -> bool {
+        self.pending.lock().is_ok_and(|q| q.as_ref().is_some_and(|items| !items.is_empty()))
+    }
+
     pub(crate) fn before_step(&self, last_step: bool) -> Vec<String> {
         let Ok(mut slot) = self.pending.lock() else { return Vec::new() };
         if last_step { slot.take().unwrap_or_default() }
@@ -1152,6 +1154,9 @@ impl TurnGuidance {
 #[derive(Debug, PartialEq, Eq)]
 pub enum GuidanceAdmission { Accepted, Unavailable, Full }
 
+mod message_queue;
+pub use message_queue::MessageQueue;
+
 struct ConversationEntry {
     guidance: std::sync::Weak<TurnGuidance>,
     revision: u64,
@@ -1163,7 +1168,9 @@ struct ConversationEntry {
     committed_text_len: usize,
     committed_reasoning_len: usize,
     control: ConversationControlState,
-    queued_messages: VecDeque<QueuedMessageItem>,
+    // Standalone engine users keep an in-process queue. Nola hosts use the
+    // same MessageQueue in a Store transaction scoped to their database.
+    queue: MessageQueue,
     last_error: Option<String>,
     last_error_detail: Option<CanonicalError>,
     updated_at_ms: i64,
@@ -1176,7 +1183,7 @@ impl ConversationEntry {
             guidance: std::sync::Weak::new(),
             active_run_id: None, cancel_flag: None, turn_slot_owner: None, live_turn: None,
             committed_text_len: 0, committed_reasoning_len: 0,
-            control: ConversationControlState::default(), queued_messages: VecDeque::new(),
+            control: ConversationControlState::default(), queue: MessageQueue::default(),
             last_error: None, last_error_detail: None, updated_at_ms: now_ms(),
         }
     }
@@ -1191,7 +1198,21 @@ impl ConversationEntry {
     }
 
     fn queued_vec(&self) -> Vec<QueuedMessageItem> {
-        self.queued_messages.iter().cloned().collect()
+        self.queue.messages()
+    }
+
+    /// Empty means "send now only while idle". A delayed click must never
+    /// cancel a different turn that started after the client rendered it.
+    fn matches_queue_target(&self, expected_run_id: Option<&str>) -> bool {
+        match expected_run_id {
+            None => true, // Existing v2 clients do not send this precondition.
+            Some("") => !self.is_active(),
+            Some(run) => self.active_run_id.as_deref() == Some(run),
+        }
+    }
+
+    fn owns_slot(&self, cancel: &Arc<AtomicBool>) -> bool {
+        self.turn_slot_owner.as_ref().is_some_and(|token| Arc::ptr_eq(token, cancel))
     }
 
     /// Set the exact owner's token while the conversation lock is held.
@@ -1283,13 +1304,13 @@ impl ConversationRuntime {
         &self,
         conversation_id: &str,
         default: R,
-        f: impl FnOnce(&mut VecDeque<QueuedMessageItem>) -> (R, bool),
+        f: impl FnOnce(&mut ConversationEntry) -> (R, bool),
     ) -> (R, Vec<QueuedMessageItem>) {
         let mut map = self.lock_convs();
         let Some(entry) = map.get_mut(conversation_id) else {
             return (default, Vec::new());
         };
-        let (res, changed) = f(&mut entry.queued_messages);
+        let (res, changed) = f(entry);
         if changed { entry.touch(); }
         (res, entry.queued_vec())
     }
@@ -1325,15 +1346,18 @@ impl ConversationRuntime {
         let aborted_run_id = {
             let mut map = self.lock_convs();
             let Some(entry) = map.get_mut(conversation_id) else { return; };
-            let owns_slot = entry.turn_slot_owner.as_ref().is_some_and(|f| Arc::ptr_eq(f, cancel_flag));
+            let owns_slot = entry.owns_slot(cancel_flag);
             let owns_cancel = entry.cancel_flag.as_ref().is_some_and(|f| Arc::ptr_eq(f, cancel_flag));
             if !owns_slot && !owns_cancel { return; }
-            if owns_slot { entry.turn_slot_owner = None; }
+            if owns_slot {
+                entry.queue.settle_turn(false);
+                entry.turn_slot_owner = None;
+            }
             if owns_cancel || (owns_slot && entry.cancel_flag.is_none()) {
                 if owns_cancel { entry.cancel_flag = None; }
                 let run_id = entry.active_run_id.take();
                 if let Some(mut turn) = entry.live_turn.take() {
-                    turn.finalize_running_tools(true, Some("interrupted by turn abort"), now_ms());
+                    turn.finalize_running_tools(false, Some("interrupted by turn abort"), now_ms());
                     entry.phase = ConversationPhase::Failed;
                     entry.touch();
                     Some(turn.run_id)
@@ -1482,9 +1506,7 @@ impl ConversationRuntime {
                 if let Some(ref mut turn) = entry.live_turn {
                     turn.text.truncate(entry.committed_text_len.min(turn.text.len()));
                     turn.reasoning.truncate(entry.committed_reasoning_len.min(turn.reasoning.len()));
-                    if !turn.tool_calls.iter().any(|t| t.status == ToolCallStatus::Running) {
-                        turn.record_stage(TurnActivityStage::Thinking, now, false);
-                    }
+                    turn.resume_after_tool(now);
                 }
             }
             AgentEvent::TextDelta { delta } => {
@@ -1535,27 +1557,25 @@ impl ConversationRuntime {
                     entry.committed_reasoning_len = turn.reasoning.len();
                 }
             }
-            AgentEvent::ToolFinished { call_id, name, is_error, summary, .. } => {
+            AgentEvent::ToolFinished { call_id, name, is_error, summary, cancelled, .. } => {
                 if let Some(ref mut turn) = entry.live_turn {
                     let status = if *is_error { ToolCallStatus::Failed } else { ToolCallStatus::Completed };
                     if let Some(existing) = turn.tool_calls.iter_mut().find(|t| t.call_id == *call_id) {
                         if existing.status != ToolCallStatus::Running { return entry.revision; }
                         existing.status = status;
+                        existing.cancelled = *cancelled;
                         existing.is_error = *is_error;
                         existing.summary = summary.clone();
                         existing.finished_at_ms = Some(now);
                     } else {
-                        let (rec, _) = ToolCallRecord::from_event(
+                        let (mut rec, _) = ToolCallRecord::from_event(
                             call_id, name, Value::Null, status, *is_error, summary.clone(), now, true,
                         );
+                        rec.cancelled = *cancelled;
                         turn.tool_calls.push(rec);
                         turn.step_count = turn.step_count.saturating_add(1);
                     }
-                    let next_stage = turn.tool_calls.iter().rev()
-                        .find(|t| t.status == ToolCallStatus::Running)
-                        .map(|r| TurnActivityStage::from_tool_call(&r.name, &r.arguments))
-                        .unwrap_or(TurnActivityStage::Thinking);
-                    turn.record_stage(next_stage, now, false);
+                    turn.resume_after_tool(now);
                     entry.committed_text_len = turn.text.len();
                     entry.committed_reasoning_len = turn.reasoning.len();
                 }
@@ -1619,14 +1639,20 @@ impl ConversationRuntime {
         usage: Option<TokenUsage>, cancelled: bool, error: Option<CanonicalError>,
     ) -> Option<CompletedTurnArtifact> {
         let now = now_ms();
-        let is_err = error.is_some();
-        let error_message = error.as_ref().map(|e| e.user_message.clone());
         let artifact = {
             let mut map = self.lock_convs();
             let entry = map.get_mut(conversation_id)?;
             let mut turn = entry.live_turn.take()?;
+            // A stop can be accepted after the provider returns. Decide once,
+            // under the same lock as cancel_if_owned, before clearing ownership.
+            let cancelled = cancelled
+                || entry.cancel_flag.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
+                || error.as_ref().is_some_and(|e| e.category == nola_types::ErrorCategory::Cancelled);
+            let error = error.filter(|_| !cancelled);
+            let is_err = error.is_some();
+            let error_message = error.as_ref().map(|e| e.user_message.clone());
             turn.finalize_running_tools(
-                is_err || cancelled, is_err.then_some("interrupted by turn error"), now,
+                cancelled, is_err.then_some("interrupted by turn error"), now,
             );
             let text = final_text.filter(|s| !s.is_empty()).map(ToString::to_string).unwrap_or(turn.text);
             entry.phase = if is_err { ConversationPhase::Failed } else { ConversationPhase::Idle };
@@ -1701,35 +1727,57 @@ impl ConversationRuntime {
         self.snapshot_inner(conversation_id, Some(control))
     }
 
+    /// Compare ID and original text while holding the same lock as remove,
+    /// pop and steer. The turn guard releases the claim on any pre-commit exit.
+    pub fn reserve_queued_turn(
+        &self, conversation_id: &str, cancel: &Arc<AtomicBool>, item_id: &str, content: &str,
+    ) -> bool {
+        self.lock_convs().get_mut(conversation_id).is_some_and(|entry| {
+            entry.owns_slot(cancel) && !cancel.load(Ordering::Acquire)
+                && entry.queue.reserve_turn(item_id, content)
+        })
+    }
+
+    pub fn commit_queued_turn(&self, conversation_id: &str, cancel: &Arc<AtomicBool>) {
+        if let Some(entry) = self.lock_convs().get_mut(conversation_id) {
+            if entry.owns_slot(cancel) && entry.queue.settle_turn(true) {
+                entry.touch();
+            }
+        }
+    }
+
+    /// Separate-process runners must reserve before dispatch and settle on
+    /// acceptance or rejection. An abandoned reservation never deletes a draft.
+    pub fn queue_runner_admission(
+        &self, conversation_id: &str, item_id: &str, submission_id: &str, action: &str, content: &str,
+    ) -> Result<Vec<QueuedMessageItem>, &'static str> {
+        let mut map = self.lock_convs();
+        let entry = map.get_mut(conversation_id).ok_or("queued_message_stale")?;
+        if action == "reserve" && entry.is_active() { return Err("queued_message_stale"); }
+        entry.queue.runner_admission(item_id, submission_id, action, content)?;
+        if action == "commit" { entry.touch(); }
+        Ok(entry.queued_vec())
+    }
+
     /// Enqueue a user message while a conversation is active (`"steer"` or `"queue"`).
     pub fn enqueue_message(
         &self, conversation_id: &str, content: String, mode: &str,
     ) -> Result<(QueuedMessageItem, Vec<QueuedMessageItem>, bool), &'static str> {
-        const MAX_QUEUED_MESSAGES: usize = 20;
-        let trimmed = content.trim();
-        if trimmed.is_empty() { return Err("empty_message"); }
-        let normalized_mode = if mode.eq_ignore_ascii_case("steer") { "steer" } else { "queue" };
-        static NEXT_QUEUE_ID: AtomicU64 = AtomicU64::new(1);
-        let now = now_ms();
-        let seq = NEXT_QUEUE_ID.fetch_add(1, Ordering::Relaxed);
-        let item = QueuedMessageItem {
-            id: format!("q-{now}-{seq}"),
-            content: trimmed.to_string(),
-            mode: normalized_mode.to_string(),
-            created_at_ms: now,
-        };
-        let (list, cancelled, run) = {
+        self.enqueue_message_for_run(conversation_id, content, mode, None)
+    }
+
+    pub fn enqueue_message_for_run(
+        &self, conversation_id: &str, content: String, mode: &str, expected_run_id: Option<&str>,
+    ) -> Result<(QueuedMessageItem, Vec<QueuedMessageItem>, bool), &'static str> {
+        let steer = mode.eq_ignore_ascii_case("steer");
+        let (item, list, cancelled, run) = {
             let mut map = self.lock_convs();
             let entry = Self::entry_mut(&mut map, conversation_id);
-            if entry.queued_messages.len() >= MAX_QUEUED_MESSAGES { return Err("queue_full"); }
-            if normalized_mode == "steer" {
-                entry.queued_messages.push_front(item.clone());
-            } else {
-                entry.queued_messages.push_back(item.clone());
-            }
+            if steer && !entry.matches_queue_target(expected_run_id) { return Err("queued_message_stale"); }
+            let item = entry.queue.enqueue(&content, steer)?;
             entry.touch();
-            let cancelled = normalized_mode == "steer" && entry.mark_cancel();
-            (entry.queued_vec(), cancelled, entry.active_run_id.clone())
+            let cancelled = steer && entry.mark_cancel();
+            (item, entry.queued_vec(), cancelled, entry.active_run_id.clone())
         };
         if let Some(id) = run.filter(|_| cancelled) {
             self.interactions.cancel_conversation_for_run(conversation_id, Some(&id), false);
@@ -1741,13 +1789,18 @@ impl ConversationRuntime {
     pub fn steer_queued_message_now(
         &self, conversation_id: &str, item_id: &str,
     ) -> Option<(QueuedMessageItem, Vec<QueuedMessageItem>, bool)> {
+        self.steer_queued_message_for_run(conversation_id, item_id, None).ok()
+    }
+
+    pub fn steer_queued_message_for_run(
+        &self, conversation_id: &str, item_id: &str, expected_run_id: Option<&str>,
+    ) -> Result<(QueuedMessageItem, Vec<QueuedMessageItem>, bool), &'static str> {
         let (promoted, list, cancelled, run) = {
             let mut map = self.lock_convs();
-            let entry = map.get_mut(conversation_id)?;
-            let pos = entry.queued_messages.iter().position(|it| it.id == item_id)?;
-            let mut item = entry.queued_messages.remove(pos)?;
-            item.mode = "steer".to_string();
-            entry.queued_messages.push_front(item.clone());
+            let missing = if expected_run_id.is_some() { "queued_message_stale" } else { "not_found" };
+            let entry = map.get_mut(conversation_id).ok_or(missing)?;
+            if !entry.matches_queue_target(expected_run_id) { return Err("queued_message_stale"); }
+            let item = entry.queue.steer(item_id, missing)?;
             entry.touch();
             let cancelled = entry.mark_cancel();
             (item, entry.queued_vec(), cancelled, entry.active_run_id.clone())
@@ -1755,14 +1808,12 @@ impl ConversationRuntime {
         if let Some(id) = run.filter(|_| cancelled) {
             self.interactions.cancel_conversation_for_run(conversation_id, Some(&id), false);
         }
-        Some((promoted, list, cancelled))
+        Ok((promoted, list, cancelled))
     }
 
     pub fn remove_queued_message(&self, conversation_id: &str, item_id: &str) -> (bool, Vec<QueuedMessageItem>) {
-        self.mutate_queue(conversation_id, false, |q| {
-            let before = q.len();
-            q.retain(|it| it.id != item_id);
-            let removed = q.len() != before;
+        self.mutate_queue(conversation_id, false, |entry| {
+            let removed = entry.queue.remove(item_id);
             (removed, removed)
         })
     }
@@ -1770,11 +1821,26 @@ impl ConversationRuntime {
     pub fn pop_next_queued_message(
         &self, conversation_id: &str,
     ) -> (Option<QueuedMessageItem>, Vec<QueuedMessageItem>) {
-        self.mutate_queue(conversation_id, None, |q| {
-            let next = q.pop_front();
+        self.mutate_queue(conversation_id, None, |entry| {
+            let next = entry.queue.pop();
             let changed = next.is_some();
             (next, changed)
         })
+    }
+
+    /// Capture the exact run before a durable queue write. A delayed steer
+    /// must never cancel a successor that started during the commit.
+    pub fn queue_target(&self, id: &str, expected: Option<&str>) -> Result<Option<String>, &'static str> {
+        let map = self.lock_convs();
+        match map.get(id) {
+            Some(entry) if entry.matches_queue_target(expected) => Ok(entry.active_run_id.clone()),
+            None if expected.is_none_or(str::is_empty) => Ok(None),
+            _ => Err("queued_message_stale"),
+        }
+    }
+
+    pub fn note_queue_change(&self, id: &str) {
+        Self::entry_mut(&mut self.lock_convs(), id).touch();
     }
 
     pub fn queued_messages(&self, conversation_id: &str) -> Vec<QueuedMessageItem> {
@@ -1826,6 +1892,7 @@ impl ConversationRuntime {
             phase,
             active_run_id: entry.and_then(|e| e.active_run_id.clone()),
             live_turn,
+            handoff: None,
             pending_interactions: pending,
             control: override_control.unwrap_or_else(|| entry.map(|e| e.control.clone()).unwrap_or_default()),
             queued_messages: entry.map(ConversationEntry::queued_vec).unwrap_or_default(),

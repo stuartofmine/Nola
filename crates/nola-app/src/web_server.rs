@@ -70,7 +70,7 @@ use crate::web_api::{
 mod activity;
 pub(crate) use activity::parse_message_boundary;
 mod attachments;
-mod auth;
+pub(crate) mod auth;
 mod chat_sse;
 pub(super) use crate::model_control::chatgpt_plan;
 mod gateway;
@@ -103,11 +103,21 @@ fn dispatch_daemon_http(store: &Store, suite: &ModulesSuite, command: &str, args
     }
 }
 
+/// Preserve the v2 relay "error" text for older clients. Modern clients use
+/// the same stable code as the daemon and native command handlers.
+fn reply_relay_error(req: Request, code: &str, message: String, token: Option<&str>) {
+    let payload = json!({"ok": false, "code": code, "error": message, "message": message});
+    let _ = respond_api_json(req, code_http_status(code), &payload, token);
+}
+
 fn code_http_status(code: &str) -> u16 {
     match code {
         "storage_error" | "internal_error" => 500,
         "not_found" | "conversation_not_found" => 404,
-        "revision_conflict" | "conflict" | "conversation_exists" => 409,
+        "revision_conflict" | "conflict" | "conversation_exists" | "queued_message_stale"
+        | "conversation_busy" | "conversation_locked" | "handoff_expired" | "side_question_busy" | "stale_run" => 409,
+        "side_question_unavailable" => 422,
+        "side_question_failed" => 502,
         _ => 400,
     }
 }
@@ -283,7 +293,7 @@ fn classify_request_pool(method: &Method, url: &str, accept_header: Option<&str>
     let normalized = raw_path.strip_prefix("/api/mobile/").map(|rest| format!("/api/{rest}"));
     let path = normalized.as_deref().unwrap_or(raw_path);
     if path == "/api/health" || path == "/api/chat/slash-commands" || path == "/api/chat/slash-commands/execute" || path.ends_with("/cancel")
-    || (path.starts_with("/api/chat/conversations/") && (path.ends_with("/runtime-state") || path.ends_with("/runtime-snapshot")
+    || (path.starts_with("/api/chat/conversations/") && (path.ends_with("/runtime-state") || path.ends_with("/runtime-snapshot") || path.ends_with("/handoff")
     || path.contains("/approvals/") || path.contains("/questions/"))) { return RequestPool::Control; }
     let accepts_sse = accept_header.is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
     if accepts_sse || (*method == Method::Get && (path == "/api/native-browser/host/poll" || (path.starts_with("/api/chat/conversations/")
@@ -874,7 +884,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
 
     // --- RFC-001 Heterogeneous Verification Control Plane (/api/verify/*) ---
     if is_verify_control_route {
-        workers::handle_verify_control_route(req, &state.worker_tls, &state.relay_bridge, &store, &suite.workspace_root, &method, path, &body, crypto_tok);
+        workers::handle_verify_control_route(req, &state, &method, path, &body, crypto_tok);
         return;
     }
 
@@ -928,6 +938,81 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         crate::runtime_state::resolve_canonical_session_id(&store, &raw)
     };
 
+    // The holder token is transport metadata. Do not merge it into prompts,
+    // canonical request digests, saved commands or projection payloads.
+    let handoff_key = header_value(&req, "x-nola-handoff-key");
+    let _handoff_scope = crate::continuity::request_scope(handoff_key);
+    let accepts_sse = header_value(&req, "accept").is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
+    if handoff_key.is_some()
+        && (body.str_non_empty(&["expected_host_id"]).is_some_and(|v| v != host_id)
+            || parse_query_str(query, "expected_host_id").is_some_and(|v| v != *host_id)) {
+        return reply_err(req, 409, "host_identity_mismatch", crypto_tok);
+    }
+    if matches!(path, "/api/chat/agent/v2/goal" | "/api/chat/agent/v2/device-tool")
+        && matches!(method, Method::Post | Method::Put) {
+        let id = if path.ends_with("/goal") {
+            body.str_or(&["conversation_id", "conversationId"], "default")
+        } else {
+            body.str_or(&["conversation_id", "conversationId", "session_id"], "default")
+        };
+        if let Err((code, msg)) = crate::continuity::authorize(&store, id) {
+            return reply_err_msg(req, code_http_status(code), code, msg, crypto_tok);
+        }
+    }
+    if let Some(rest) = path.strip_prefix("/api/chat/conversations/") {
+        let (encoded, suffix) = rest.split_once('/').unwrap_or((rest, ""));
+        let id = percent_decode_path(encoded);
+        if matches!(suffix, "handoff" | "transcript" | "side-question") {
+            if body.str_non_empty(&["expected_host_id"]).is_some_and(|v| v != host_id)
+                || parse_query_str(query, "expected_host_id").is_some_and(|v| v != *host_id) {
+                return reply_err(req, 409, "host_identity_mismatch", crypto_tok);
+            }
+            if body.str_non_empty(&["expected_source_store_epoch"]).is_some_and(|v| v != ensure_source_store_epoch(&store)) {
+                return reply_err(req, 409, "source_store_epoch_mismatch", crypto_tok);
+            }
+            if encoded.is_empty() { return reply_err(req, 400, "invalid_argument", crypto_tok); }
+            let reference = |request, kind, args: Value| {
+                match dispatch_daemon_err_msg(&store, &suite, kind, &args) {
+                    Ok(mut value) => {
+                        value["source_host_id"] = json!(host_id);
+                        reply_ok(request, &value, crypto_tok)
+                    }
+                    Err((_, code, msg)) => reply_err_msg(request, code_http_status(code), code, msg, crypto_tok),
+                }
+            };
+            return match (&method, suffix) {
+                (Method::Get, "handoff") => reference(req, "conversation_handoff_status", json!({"conversation_id":id})),
+                (Method::Post, "handoff") => reference(req, "conversation_handoff", json!({"conversation_id":id,"action":body["action"]})),
+                (Method::Post, "side-question") => reference(req, "conversation_side_question",
+                    json!({"conversation_id":id,"question":body["question"],"locale":body["locale"]})),
+                (Method::Get, "transcript") => {
+                    let mut args = json!({"conversation_id":id,"locale":parse_query_str(query, "locale")});
+                    for key in ["offset","limit","revision"] {
+                        if let Some(field) = parse_query_str(query, key) {
+                            let Ok(number) = field.parse::<u64>() else { return reply_err(req, 400, "invalid_argument", crypto_tok) };
+                            args[key] = json!(number);
+                        }
+                    }
+                    reference(req, "conversation_transcript", args)
+                }
+                _ => reply_err(req, 405, "method_not_allowed", crypto_tok)
+            };
+        }
+        let read_post = method == Method::Post && match suffix {
+            "messages" => is_messages_read_post_with_accept(&body, accepts_sse) && !is_task_guidance_post(&body, accepts_sse)
+                && !is_assistant_journal_operation(&body),
+            "events" | "tasks" | "ui-surface-preview" | "ui-surface-revision" | "ui-surface-changes" => true,
+            "configuration" => body.str_any(&["operation"]) == Some("read") && has_expected_host_id(&body),
+            "" => is_read_only_post(&body) && body.get("identity").is_none(),
+            _ => false
+        };
+        if (!matches!(method, Method::Get | Method::Head | Method::Options) && !read_post) || suffix == "export" {
+            if let Err((code, msg)) = crate::continuity::authorize(&store, &id) {
+                return reply_err_msg(req, code_http_status(code), code, msg, crypto_tok);
+            }
+        }
+    }
+
     if method == Method::Get && path.starts_with("/api/chat/conversations/")
         && (path.ends_with("/tasks") || path.ends_with("/tasks/events"))
     {
@@ -978,7 +1063,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     val["via_relay"] = json!(is_relay_ingress);
                     reply_ok(req, &val, crypto_tok);
                 }
-                Err((code, msg)) => reply_err(req, code_http_status(code), &msg, crypto_tok),
+                Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
             }
         }
         (Method::Post, "/api/relay/config") => {
@@ -991,7 +1076,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         val["relay_health"] = json!(state.relay_bridge.live_health_json());
                         reply_ok(req, &val, crypto_tok);
                     }
-                    Err((code, msg)) => reply_err(req, code_http_status(code), &msg, crypto_tok),
+                    Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
                 }
             }
         }
@@ -1000,8 +1085,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 reply_err(req, 403, "relay_admin_local_only", crypto_tok);
             } else {
                 match crate::relay::cmd_relay_pair_create(&store, &body) {
-                    Ok(val) => reply_ok(req, &val, crypto_tok),
-                    Err((code, msg)) => reply_err(req, code_http_status(code), &msg, crypto_tok),
+                    Ok(val) => {
+                        let _ = state.relay_bridge.reconcile();
+                        reply_ok(req, &val, crypto_tok);
+                    }
+                    Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
                 }
             }
         }
@@ -1015,7 +1103,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         state.relay_bridge.invalidate_device(Some(&device_id));
                         reply_ok(req, &val, crypto_tok);
                     }
-                    Err((code, msg)) => reply_err(req, code_http_status(code), &msg, crypto_tok),
+                    Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
                 }
             }
         }
@@ -1029,7 +1117,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         let _ = state.relay_bridge.reconcile();
                         reply_ok(req, &val, crypto_tok);
                     }
-                    Err((code, msg)) => reply_err(req, code_http_status(code), &msg, crypto_tok),
+                    Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
                 }
             }
         }
@@ -1429,16 +1517,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let limit = body.u64_any(&["limit"]).unwrap_or(200).clamp(1, 500) as usize;
                 return match store.list_root_sessions(limit) {
                     Ok(list) => {
-                        let conversations: Vec<Value> = crate::web_api::sessions_to_conversation_json(&store, &list);
+                        let mut conversations = crate::web_api::sessions_to_conversation_json(&store, &list);
+                        crate::continuity::annotate_directory(&store, &mut conversations);
                         reply_ok(req, &wrap_paired_result(&store, host_id, &body, json!({"conversations": conversations, "sessions": list})), crypto_tok);
                     }
                     Err(e) => reply(req, 500, &json!({"error": e.to_string()})),
                 };
             }
-            let perm_opt = body.str_any(&["permissionProfile", "permission_profile"]);
-            if let Some(Err(err)) = perm_opt.map(PermissionProfile::parse_strict) {
-                return reply_err_msg(req, 400, "invalid_permission_profile", err, crypto_tok);
-            }
+            let perm_opt = match crate::runtime_state::request_permission_profile(&body) {
+                Ok(profile) => profile,
+                Err(err) => return reply_err_msg(req, 400, "invalid_permission_profile", err, crypto_tok),
+            };
             let resolved_workspace = if let Some(raw_ws) = body.str_non_empty(&["workspace_root"]) {
                 match crate::web_api::validate_host_workspace_directory(&store, &suite, raw_ws) {
                     Ok(path) => path.display().to_string(),
@@ -1462,7 +1551,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             match store.with_write_tx(|tx| {
                 if perm_opt.is_some() || reasoning_opt.is_some() || backend.is_some() {
                     let mut meta = json!({"isPinned": false, "revision": 1, "configurationRevision": 1});
-                    if let Some(perm) = perm_opt { meta["permissionProfile"] = json!(perm.trim()); }
+                    if let Some(perm) = perm_opt { meta["permissionProfile"] = json!(perm.as_str()); }
                     if let Some(effort) = reasoning_opt { meta["reasoningEffort"] = json!(effort); }
                     if let Some(id) = backend { meta["executionBackend"] = json!(id); }
                     tx.set_kv(&session_meta_key(&id), &meta)?;
@@ -1549,6 +1638,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Err(e) => return reply(req, 500, &json!({"error": e.to_string()})),
             };
             let title = sess.title;
+            if parse_query_str(query, "format").is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "txt" | "text")) {
+                let mut bytes = Vec::new();
+                let lang = crate::continuity::locale(parse_query_str(query, "locale").as_deref());
+                if let Err((code, message)) = crate::continuity::export_text(&store, &id, lang, &mut bytes) {
+                    return reply_err_msg(req, code_http_status(code), code, message, crypto_tok);
+                }
+                let filename = format!("nola-{}.txt",id.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(96).collect::<String>());
+                return reply(req, 200, &json!({"filename":filename,"mimeType":"text/plain; charset=utf-8","content":String::from_utf8_lossy(&bytes)}));
+            }
             let (messages, _) = reconstruct_v2_messages(&store, &id);
             let sanitized: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
             let safe_id = if sanitized.is_empty() { "conversation" } else { sanitized.as_str() };
@@ -1699,9 +1797,16 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     }
                     _ => (Value::Null, Value::Null),
                 };
+                let selected_model_val = store.get_kv(&session_meta_key(&id)).ok().flatten()
+                    .and_then(|m| m.str_non_empty(&["selectedModelId"]).map(ToString::to_string))
+                    .or_else(|| store.get_session(&id).ok().flatten().and_then(|s| s.model_id))
+                    .filter(|s| !s.trim().is_empty())
+                    .map(Value::String)
+                    .unwrap_or(Value::Null);
                 let frontier = json!({
                     "protocol_version": 1, "source_host_id": host_id, "client_id": client_id,
-                    "conversation_id": id, "configuration_revision": cfg_rev_val, "parent_message_id": parent_msg_val
+                    "conversation_id": id, "configuration_revision": cfg_rev_val, "parent_message_id": parent_msg_val,
+                    "selected_model_id": selected_model_val
                 });
                 return reply_ok(req, &wrap_paired_result(&store, host_id, &body, frontier), crypto_tok);
             }
@@ -1777,6 +1882,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let payload = if raw_path.starts_with("/api/mobile/") || has_expected_host_id(&body) { wrap_paired_envelope(&store, host_id, inner) } else { inner };
                 return reply_ok(req, &payload, crypto_tok);
             }
+            if body.str_non_empty(&["expected_host_id","hostId"]).is_some_and(|v| v != host_id) {
+                return reply_err(req, 409, "host_identity_mismatch", crypto_tok);
+            }
+            if let Some(expected) = body.get("expected_run_id").filter(|v| !v.is_null() && body.get("identity").is_none()
+                && body.str_non_empty(&["task_id", "taskId"]).is_none()) {
+                let Some(run) = expected.as_str().filter(|s| !s.is_empty()) else {
+                    return reply_err(req, 400, "invalid_argument", crypto_tok);
+                };
+                if !conversation_runtime.request_cancel_run(&id, run) {
+                    return reply_err(req, 409, "stale_run", crypto_tok);
+                }
+                return reply(req, 200, &json!({"ok": true, "cancelled": true}));
+            }
             if is_paired_task_cancellation_body(&body) {
                 return reply_pair(req, handle_paired_task_cancellation(&store, &suite, conversation_runtime, Some(subagent_manager), host_id, &id, None, &body));
             }
@@ -1800,6 +1918,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             core_command(req, "execution_backends_usage", json!({
                 "backend_id": parse_query_str(query, "backend_id"), "refresh": query_flag(query, "refresh"),
             }));
+        }
+        (Method::Get, p) if p.starts_with("/api/execution-backends/") && p.ends_with("/profile") => {
+            let backend_id = strip_id(p, "/api/execution-backends/", "/profile");
+            core_err_msg(req, "execution_backend_profile_get", json!({"backend_id": backend_id}));
+        }
+        (Method::Put | Method::Patch, p) if p.starts_with("/api/execution-backends/") && p.ends_with("/profile") => {
+            let backend_id = strip_id(p, "/api/execution-backends/", "/profile");
+            let mut payload = if body.is_object() { body } else { json!({}) };
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("backend_id".into(), json!(backend_id));
+            }
+            core_err_msg(req, "execution_backend_profile_set", payload);
         }
         (Method::Get, "/api/runtime/environments") => {
             core_command(req, "runtime_environments_list", json!({}));
@@ -2029,6 +2159,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if !merged.is_object() { merged = json!({"conversation_id": conv_path_id(p, "/queue")}); }
             core_err_msg(req, "conversation_queue_enqueue", merged);
         }
+        (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/queue/admission") => {
+            let merged = with_body_field(&body, "conversation_id", json!(conv_path_id(p, "/queue/admission")));
+            core_err_msg(req, "conversation_queue_admission", merged);
+        }
         (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/queue/pop") => {
             core_err_msg(req, "conversation_queue_pop", json!({"conversation_id": conv_path_id(p, "/queue/pop")}));
         }
@@ -2036,7 +2170,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let rest = p.trim_start_matches("/api/chat/conversations/");
             if let Some((conv_id, tail)) = rest.split_once("/queue/") {
                 let item_id = tail.trim_end_matches("/steer");
-                core_err_msg(req, "conversation_queue_steer_now", json!({"conversation_id": conv_id, "item_id": item_id}));
+                core_err_msg(req, "conversation_queue_steer_now", json!({
+                    "conversation_id": conv_id, "item_id": item_id, "expected_run_id": body["expected_run_id"],
+                }));
             } else { return reply_err(req, 400, "invalid_queue_path", crypto_tok); }
         }
         (Method::Delete, p) if p.starts_with("/api/chat/conversations/") && p.contains("/queue/") => {
@@ -2336,12 +2472,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             {
                 let todos = checklist.raw;
                 let event_count = store.count_events(&conv_id).unwrap_or(0);
-                let (needs_resp, pending_perm, pending_q) = pending_prompts(&pending_interactions, &conv_id);
                 let snap = conversation_runtime.snapshot(&conv_id);
+                let (needs_resp, pending_perm, pending_q) = pending_prompts(&snap.pending_interactions);
                 let mut payload = json!({
                     "ok": true, "conversationId": conv_id, "source_host_id": host_id,
                     "active": conversation_runtime.is_conversation_active(&conv_id),
                     "needsResponse": needs_resp, "pendingPermission": pending_perm, "pendingQuestion": pending_q,
+                    "pending_interactions": snap.pending_interactions,
                     "todos": todos, "plan": load_session_plan(&store, &conv_id), "planMode": is_plan_mode(&store, &conv_id), "goal": goal,
                     "goal_projection": goal_projection, "usage": session_usage_json(&store, &conv_id), "eventCount": event_count
                 });
@@ -2376,12 +2513,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let events = match store.events_after(&conv_id, 0, 500) { Ok(EventPage::Events(ev)) => ev, _ => Vec::new() };
                 let latest_seq = events.last().map(|e| e.seq).unwrap_or(0);
                 let recent: Vec<Value> = events.iter().rev().take(50).rev().filter_map(|e| serde_json::to_value(e).ok()).collect();
-                let (needs_resp, pending_perm, pending_q) = pending_prompts(&pending_interactions, &conv_id);
                 let snap = conversation_runtime.snapshot(&conv_id);
+                let (needs_resp, pending_perm, pending_q) = pending_prompts(&snap.pending_interactions);
                 let mut payload = json!({
                     "ok": true, "conversationId": conv_id, "source_host_id": host_id, "source_store_epoch": ensure_source_store_epoch(&store),
                     "active": conversation_runtime.is_conversation_active(&conv_id),
                     "needsResponse": needs_resp, "pendingPermission": pending_perm, "pendingQuestion": pending_q,
+                    "pending_interactions": snap.pending_interactions,
                     "latestSeq": latest_seq, "eventCount": events.len(),
                     "todos": load_session_todos(&store, &conv_id), "plan": load_session_plan(&store, &conv_id),
                     "planMode": is_plan_mode(&store, &conv_id),
@@ -2566,7 +2704,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/messages") => {
             let conv_id = conv_path_id(p, "/messages");
-            let accepts_sse = header_value(&req, "accept").is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
             let is_mobile = raw_path.starts_with("/api/mobile/");
             if is_assistant_journal_operation(&body) {
                 return match handle_assistant_journal_http(&store, &suite, host_id, &body, is_mobile) {
@@ -2909,12 +3046,51 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             };
             reply(req, status, &probe_res);
         }
+        (Method::Post, "/api/model-endpoints/discover") => {
+            let base_url = body.str_non_empty(&["base_url", "baseURL", "endpoint"]).unwrap_or("");
+            let wire_protocol = body.str_non_empty(&["wire_protocol", "wireProtocol", "protocol"]).unwrap_or("chat_completions");
+            let mut api_key = body.str_non_empty(&["api_key", "apiKey"]).unwrap_or("").to_string();
+            let mut headers = std::collections::BTreeMap::new();
+            if let Some(ep_id) = body.str_non_empty(&["endpoint_id", "endpointId", "connection_id"]) {
+                let cfg = load_active_config(&store);
+                if let Some(conn) = cfg.llm.connections.iter().find(|c| c.id == ep_id) {
+                    if api_key.is_empty()
+                        && url::Url::parse(&conn.endpoint).ok().map(|u| u.origin())
+                            == url::Url::parse(base_url).ok().map(|u| u.origin())
+                    {
+                        api_key = crate::config::resolve_connection_api_key(conn).unwrap_or_default();
+                    }
+                    headers = conn.headers.clone();
+                }
+            }
+            if let Some(hobj) = body.get("headers").and_then(Value::as_object) {
+                for (k, v) in hobj {
+                    if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        let key = k.trim();
+                        if !key.is_empty() { headers.insert(key.to_string(), s.to_string()); }
+                    }
+                }
+            }
+            match crate::model_catalog::discover_provider_models_catalog_with_headers(base_url, wire_protocol, &api_key, &headers) {
+                Ok(rows) => reply(req, 200, &json!({
+                    "models": rows.iter().map(|row| &row["model_id"]).collect::<Vec<_>>(),
+                    "catalog": rows,
+                })),
+                Err(err) => {
+                    let status = if err.contains("empty") || err.contains("invalid") { 400 } else { 502 };
+                    reply(req, status, &json!({"ok": false, "error": "model_discovery_failed", "message": err}));
+                }
+            }
+        }
         (Method::Post, p) if p.starts_with("/api/model-endpoints/") && p.ends_with("/discover") => {
             let ep_id = strip_id(p, "/api/model-endpoints/", "/discover");
             let cfg = load_active_config(&store);
             if let Some(conn) = cfg.llm.connections.iter().find(|c| c.id == ep_id) {
                 match crate::model_control::discovery::discover(conn, false) {
-                    Ok((_, rows)) => reply(req, 200, &json!({"models": rows.iter().map(|row| &row["model_id"]).collect::<Vec<_>>()})),
+                    Ok((_, rows)) => reply(req, 200, &json!({
+                        "models": rows.iter().map(|row| &row["model_id"]).collect::<Vec<_>>(),
+                        "catalog": rows,
+                    })),
                     Err(err) => {
                         let status = if err.contains("empty") || err.contains("invalid") { 400 } else { 502 };
                         reply(req, status, &json!({"ok": false, "error": "model_discovery_failed", "message": err}));
@@ -2971,7 +3147,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if expected_host.as_deref().is_some_and(|exp| exp != host_id.as_str()) {
                 return reply(req, 403, &json!({"error": "host_identity_mismatch", "source_host_id": host_id}));
             }
+            let view = parse_query_str(query, "view");
             if method == Method::Get {
+                if view.as_deref() == Some("capabilities") {
+                    return reply(req, 200, &crate::web_api::agent_capability_settings_snapshot(&store, &suite));
+                }
+                if view.as_deref() == Some("models") {
+                    return reply(req, 200, &crate::web_api::agent_model_settings_snapshot(&store, &suite));
+                }
                 let force_refresh = parse_query_str(query, "refresh").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
                 if force_refresh {
                     return reply(req, 200, &build_agent_settings_snapshot(&store, &suite));
@@ -3074,7 +3257,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             for id in removed_servers { mcp_manager.disconnect(&id); }
             for id in changed_servers { mcp_manager.evict(&id); }
             crate::web_api::invalidate_read_caches(store.instance_id());
-            reply(req, 200, &build_agent_settings_snapshot(&store, &suite));
+            let snapshot = if view.as_deref() == Some("capabilities") {
+                crate::web_api::agent_capability_settings_snapshot(&store, &suite)
+            } else {
+                build_agent_settings_snapshot(&store, &suite)
+            };
+            reply(req, 200, &snapshot);
         }
         (Method::Get, "/api/security/policy") => core_err_msg(req, "security_policy_get", json!({})),
         (Method::Patch | Method::Post, "/api/security/policy") => core_err_msg(req, "security_policy_patch", body),
@@ -3464,7 +3652,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let (now_ts, now_dt) = (now_ms(), Utc::now());
             let now_iso = now_dt.to_rfc3339();
             let cfg = load_active_config(&store);
-            let turn_policy = crate::turn_context::resolve_turn_policy(&store, &cfg, Some(&conv_id), None, Some(spec_perm));
+            let turn_policy = match crate::turn_context::resolve_session_turn_policy(
+                &store, &cfg, &conv_id, None, None, Some(spec_perm),
+            ) {
+                Ok(policy) => policy,
+                Err(error) => return reply(req, 500, &json!({"error": "storage_error", "message": error.to_string()})),
+            };
             let network_allowed = turn_policy.network_allowed && active_caps.iter().any(|c| c == "network");
             if format == "script" && !turn_policy.security_policy.tool_policy.domain_policies.script_allowed(turn_policy.enable_local_dev_tools, &active_caps) {
                 return reply(req, 403, &json!({"error": "approval_required"}));

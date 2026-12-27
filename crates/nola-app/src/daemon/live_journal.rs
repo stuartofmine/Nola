@@ -25,6 +25,67 @@ pub(crate) struct LiveJournalFinishParts {
     pub(crate) committed_frame: Option<Value>,
 }
 
+/// Keep arguments only until the result is published. The start and result
+/// replace the same journal part and retain its ordering and start time.
+struct LiveTool {
+    ordinal: u64,
+    name: String,
+    arguments: Value,
+    title: String,
+    started_at_ms: i64,
+}
+
+impl LiveTool {
+    fn new(ordinal: u64, name: &str, arguments: Value) -> Self {
+        Self {
+            ordinal,
+            title: format_tool_display_title(name, &arguments),
+            name: name.to_owned(),
+            arguments,
+            started_at_ms: nola_types::now_ms(),
+        }
+    }
+
+    fn publish(
+        &self, store: &Store, run: &mut Value, id: &str, state: &str,
+        mut resources: Vec<Value>, artifacts: Vec<Value>, result: Option<(&str, bool)>,
+    ) -> Value {
+        let meta = nola_types::tool_presentation_meta(&self.name);
+        if state == "running" {
+            resources = extract_initial_tool_resources(&self.name, &self.arguments);
+        }
+        let mut data = json!({
+            "tool_call_id": id,
+            "capability_id": self.name,
+            "state": state,
+            "started_at_ms": self.started_at_ms.to_string(),
+            "execution_source": {"kind": "model"},
+            "title": {"kind": "inline", "value": self.title},
+            "origin": {"kind": "builtin"},
+            "artifacts": "tool_artifacts",
+            "affected_resources": {"kind": "inline", "value": resources},
+            "display_category": {"kind": "inline", "value": meta.display_category},
+            "is_plumbing": {"kind": "inline", "value": meta.is_plumbing},
+            "execution_stage": {"kind": "inline", "value": nola_types::classify_tool_execution_stage(&self.name, &self.arguments)}
+        });
+        if state != "running" {
+            data["finished_at_ms"] = json!(nola_types::now_ms().max(self.started_at_ms).to_string());
+        }
+        let mut bodies = vec![("tool_input", json!({"protocol_version": 1, "value": self.arguments}).to_string())];
+        if let Some((summary, is_error)) = result {
+            if !summary.is_empty() {
+                data["summary"] = json!({"kind": "inline", "value": summary});
+            }
+            bodies.push(("tool_output", json!({
+                "protocol_version": 1, "value": {"summary": summary, "is_error": is_error}
+            }).to_string()));
+            bodies.push(("tool_output_text", summary.to_owned()));
+        }
+        bodies.push(("tool_artifacts", json!({"protocol_version": 1, "artifacts": artifacts}).to_string()));
+        publish_journal_part(store, run, &format!("tool:{id}"), self.ordinal, "tool", data, &bodies)
+    }
+}
+
 /// Authoritative incremental journal publisher for a single assistant turn.
 pub(crate) struct LiveJournalPublisher {
     pub(crate) run_state: Value,
@@ -44,7 +105,8 @@ pub(crate) struct LiveJournalPublisher {
     last_reasoning_publish: Instant,
     text_throttle: Duration,
     reasoning_throttle: Duration,
-    tool_part_meta: HashMap<String, (u64, String, Value, String)>,
+    open_tools: HashMap<String, LiveTool>,
+    finished_tools: HashSet<String>,
     ui_surface_ordinals: HashMap<String, u64>,
     bash_ws_snapshots: HashMap<String, HashMap<PathBuf, (u64, SystemTime)>>,
     generated_deliverables: Vec<(PathBuf, String)>,
@@ -77,7 +139,8 @@ impl LiveJournalPublisher {
             last_reasoning_publish: past,
             text_throttle: Duration::from_millis(80),
             reasoning_throttle: Duration::from_millis(120),
-            tool_part_meta: HashMap::new(),
+            open_tools: HashMap::new(),
+            finished_tools: HashSet::new(),
             ui_surface_ordinals: HashMap::new(),
             bash_ws_snapshots: HashMap::new(),
             generated_deliverables: Vec::new(),
@@ -271,6 +334,9 @@ impl LiveJournalPublisher {
                 arguments,
                 ..
             } => {
+                if self.open_tools.contains_key(call_id) || self.finished_tools.contains(call_id) {
+                    return frames;
+                }
                 self.attempt_parts.clear();
                 if let Some((t_pid, t_ord, t_text)) = self.active_text_part.take() {
                     let cursor = publish_journal_part(
@@ -308,65 +374,23 @@ impl LiveJournalPublisher {
                             .insert(call_id.clone(), snapshot_workspace_files(ws));
                     }
                 }
-                let ord = self.alloc_ordinal();
-                let display_title = format_tool_display_title(name, arguments);
-                let initial_resources = extract_initial_tool_resources(name, arguments);
-                self.tool_part_meta.insert(
-                    call_id.clone(),
-                    (ord, name.clone(), arguments.clone(), display_title.clone()),
-                );
-                let input_body = json!({"protocol_version": 1, "value": arguments}).to_string();
-                let artifacts_body = json!({"protocol_version": 1, "artifacts": []}).to_string();
-                let tool_meta = nola_types::tool_presentation_meta(name);
-                let execution_stage = nola_types::classify_tool_execution_stage(name, arguments);
-                let cursor = publish_journal_part(
-                    store,
-                    &mut self.run_state,
-                    &format!("tool:{call_id}"),
-                    ord,
-                    "tool",
-                    json!({
-                        "tool_call_id": call_id,
-                        "capability_id": name,
-                        "state": "running",
-                        "execution_source": {"kind": "model"},
-                        "title": {"kind": "inline", "value": display_title},
-                        "origin": {"kind": "builtin"},
-                        "artifacts": "tool_artifacts",
-                        "affected_resources": {"kind": "inline", "value": initial_resources},
-                        "display_category": {"kind": "inline", "value": tool_meta.display_category},
-                        "is_plumbing": {"kind": "inline", "value": tool_meta.is_plumbing},
-                        "execution_stage": {"kind": "inline", "value": execution_stage}
-                    }),
-                    &[
-                        ("tool_input", input_body),
-                        ("tool_artifacts", artifacts_body),
-                    ],
-                );
+                let tool = LiveTool::new(self.alloc_ordinal(), name, arguments.clone());
+                let cursor = tool.publish(store, &mut self.run_state, call_id, "running", vec![], vec![], None);
+                self.open_tools.insert(call_id.clone(), tool);
                 frames.push(self.committed_frame(cursor));
             }
             AgentEvent::ToolFinished {
                 call_id,
                 name,
                 is_error,
+                cancelled,
                 summary,
                 effects,
                 ..
             } => {
-                let (ord, stored_name, stored_args, display_title) = self
-                    .tool_part_meta
-                    .get(call_id)
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        let o = self.alloc_ordinal();
-                        (o, name.clone(), json!({}), name.clone())
-                    });
-                let input_body = json!({"protocol_version": 1, "value": stored_args}).to_string();
-                let output_body = json!({
-                    "protocol_version": 1,
-                    "value": {"summary": summary, "is_error": is_error}
-                })
-                .to_string();
+                if !self.finished_tools.insert(call_id.clone()) { return frames; }
+                let tool = self.open_tools.remove(call_id)
+                    .unwrap_or_else(|| LiveTool::new(self.alloc_ordinal(), name, json!({})));
                 let mut affected_resources: Vec<Value> = Vec::new();
                 let mut artifacts_vec: Vec<Value> = Vec::new();
                 let mut seen_paths: HashSet<PathBuf> = HashSet::new();
@@ -397,7 +421,7 @@ impl LiveJournalPublisher {
                             "mime_type": mime,
                             "operation": op
                         }));
-                        let is_explicit_generated_image = stored_name == "generate_image"
+                        let is_explicit_generated_image = tool.name == "generate_image"
                             && eff.uri.starts_with("file://")
                             && mime.starts_with("image/");
                         if (self.workspace.is_some() && is_deliverable_artifact_path(&p))
@@ -442,43 +466,10 @@ impl LiveJournalPublisher {
                         }
                     }
                 }
-                let artifacts_body =
-                    json!({"protocol_version": 1, "artifacts": artifacts_vec}).to_string();
-                let mut tool_data = json!({
-                    "tool_call_id": call_id,
-                    "capability_id": stored_name,
-                    "state": if *is_error { "failed" } else { "completed" },
-                    "execution_source": {"kind": "model"},
-                    "title": {"kind": "inline", "value": display_title},
-                    "origin": {"kind": "builtin"},
-                    "artifacts": "tool_artifacts",
-                    "affected_resources": {"kind": "inline", "value": affected_resources}
-                });
-                let tool_meta = nola_types::tool_presentation_meta(&stored_name);
-                tool_data["display_category"] =
-                    json!({"kind": "inline", "value": tool_meta.display_category});
-                tool_data["is_plumbing"] =
-                    json!({"kind": "inline", "value": tool_meta.is_plumbing});
-                tool_data["execution_stage"] = json!({
-                    "kind": "inline",
-                    "value": nola_types::classify_tool_execution_stage(&stored_name, &stored_args)
-                });
-                if !summary.is_empty() {
-                    tool_data["summary"] = json!({"kind": "inline", "value": summary});
-                }
-                let cursor = publish_journal_part(
-                    store,
-                    &mut self.run_state,
-                    &format!("tool:{call_id}"),
-                    ord,
-                    "tool",
-                    tool_data,
-                    &[
-                        ("tool_input", input_body),
-                        ("tool_output", output_body),
-                        ("tool_output_text", summary.clone()),
-                        ("tool_artifacts", artifacts_body),
-                    ],
+                let state = if *cancelled { "cancelled" } else if *is_error { "failed" } else { "completed" };
+                let cursor = tool.publish(
+                    store, &mut self.run_state, call_id, state,
+                    affected_resources, artifacts_vec, Some((summary, *is_error)),
                 );
                 frames.push(self.committed_frame(cursor));
             }
@@ -679,6 +670,16 @@ impl LiveJournalPublisher {
             _ => "completed",
         };
         let mut latest_cursor: Option<Value> = None;
+
+        // A cancellation or transport failure can precede ToolFinished. Do
+        // not seal a permanent spinner or invent an output for the command.
+        let mut remaining: Vec<_> = self.open_tools.drain().collect();
+        remaining.sort_unstable_by_key(|(_, tool)| tool.ordinal);
+        for (id, tool) in remaining {
+            let state = if status == "cancelled" { "cancelled" } else { "failed" };
+            latest_cursor = Some(tool.publish(store, &mut self.run_state, &id, state, vec![], vec![], None));
+            self.finished_tools.insert(id);
+        }
 
         if let Some((r_pid, r_ord, r_text)) = self.active_reasoning_part.take() {
             let final_r = if self.reasoning_seq == 1 && final_reasoning.len() > r_text.len() {

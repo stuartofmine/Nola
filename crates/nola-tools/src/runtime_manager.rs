@@ -201,18 +201,43 @@ impl RuntimeManager {
             PathBuf::from("/opt/homebrew/bin"),
             PathBuf::from("/opt/homebrew/sbin"),
             PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/Applications/Antigravity.app/Contents/Resources/app/bin"),
         ];
+        #[cfg(windows)]
+        {
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                extra_dirs.push(PathBuf::from(&appdata).join("npm"));
+            }
+            if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
+                let la = PathBuf::from(&local_appdata);
+                extra_dirs.push(la.join("pnpm"));
+                extra_dirs.push(la.join("Microsoft/WinGet/Links"));
+            }
+            extra_dirs.push(PathBuf::from(r"C:\Program Files\nodejs"));
+            extra_dirs.push(PathBuf::from(r"C:\Program Files\Git\cmd"));
+        }
         if let Some(home) = real_home {
             extra_dirs.extend([
+                home.join("bin"),
                 home.join(".local/bin"),
                 home.join(".cargo/bin"),
                 home.join(".bun/bin"),
                 home.join(".volta/bin"),
+                home.join(".asdf/shims"),
+                home.join(".mise/shims"),
+                home.join(".fnm/aliases/default/bin"),
                 home.join(".npm-global/bin"),
                 home.join("Library/pnpm"),
                 home.join(".local/share/pnpm"),
                 home.join(".opencode/bin"),
+                home.join(".claude/local"),
+                home.join(".gemini/antigravity-cli/bin"),
                 home.join(".antigravity/antigravity/bin"),
+                home.join(".cursor/bin"),
+                home.join(".kimi/bin"),
+                home.join(".copilot/bin"),
+                home.join(".goose/bin"),
+                home.join("scoop/shims"),
             ]);
             if let Ok(entries) = fs::read_dir(home.join(".nvm/versions/node")) {
                 let mut nvm_bins: Vec<PathBuf> = entries

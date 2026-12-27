@@ -20,7 +20,7 @@ sealed interface DeviceAgentCoordinatorEvent {
     data class Admitted(val conversationId: String, val submissionId: String) : DeviceAgentCoordinatorEvent
     data class JournalPublications(val cursors: List<JsonObject>) : DeviceAgentCoordinatorEvent
     data class PermissionRequested(val request: AndroidAgentPermissionRequest) : DeviceAgentCoordinatorEvent
-    data class Completed(val seal: AndroidCanonicalRunTerminalSeal) : DeviceAgentCoordinatorEvent
+    data class Completed(val seal: AndroidCanonicalRunTerminalSeal, val status: String? = null) : DeviceAgentCoordinatorEvent
 }
 
 internal fun normalizedPermissionInstruction(instruction: String): String {
@@ -77,6 +77,7 @@ data class AndroidCanonicalTurnDescriptor(
     val queuedUserAdmission: AndroidQueuedUserAdmission? = null,
     val editedResendOperationId: String? = null,
     val mainExpertSelection: JsonObject? = null,
+    val queuedMessageId: String? = null,
 )
 
 /** A bounded canonical history window provides the complete typed journal owner. */

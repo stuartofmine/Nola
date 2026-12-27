@@ -26,11 +26,9 @@ export function startupPageHtml(strings: DesktopStrings, mode: "starting" | "fai
         h1{margin:0;font-size:21px;font-weight:600;letter-spacing:-.02em;text-wrap:balance;overflow-wrap:anywhere}p{margin:8px auto 0;max-width:38ch;color:var(--muted);font-size:14px;line-height:1.65;text-wrap:pretty;text-autospace:normal}
         .pulse{display:flex;justify-content:center;gap:4px;margin:24px auto 0;color:var(--muted)}
         .pulse i{width:4px;height:4px;border-radius:50%;background:currentColor}
-        @media(prefers-reduced-motion:no-preference){
-            .pulse i{animation:waiting 1.26s ease-in-out infinite}
-            .pulse i:nth-child(2){animation-delay:.16s}
-            .pulse i:nth-child(3){animation-delay:.32s}
-        }
+        .pulse i{animation:waiting 1.26s ease-in-out infinite}
+        .pulse i:nth-child(2){animation-delay:.16s}
+        .pulse i:nth-child(3){animation-delay:.32s}
         @keyframes waiting{0%,60%,100%{opacity:.5}30%{opacity:1;transform:translateY(-2px)}}
         .detail{max-height:min(28vh,220px);overflow:auto;margin-top:20px;padding:12px;border-radius:8px;background:var(--panel);color:var(--muted);font:12px/1.6 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;text-align:start;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
         .detail::-webkit-scrollbar{width:6px;height:6px}.detail::-webkit-scrollbar-track{background:transparent}.detail::-webkit-scrollbar-thumb{background:var(--border);border-radius:999px}.detail::-webkit-scrollbar-thumb:hover{background:var(--outline)}
@@ -41,7 +39,6 @@ export function startupPageHtml(strings: DesktopStrings, mode: "starting" | "fai
         :root[data-appearance="light"]{color-scheme:light}
         #nola-action-status{overflow-wrap:anywhere}#nola-action-status:empty{margin:0}
         @media(max-width:500px){.card{padding:24px}}
-        @media(prefers-reduced-motion:reduce){button{transition:none}}
         @media(forced-colors:active){.pulse i{background:CanvasText}button:focus-visible{outline-color:Highlight}.card,button{border:1px solid ButtonText}}
     </style></head><body><main class="${failed ? "card" : "starting"}"${failed ? "" : ' role="status"'}><div class="mark" aria-hidden="true">n</div><h1>${title}</h1><p>${body}</p>${content}</main></body></html>`;
 }

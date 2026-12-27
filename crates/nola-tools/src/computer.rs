@@ -617,6 +617,12 @@ pub(crate) fn merge_computer_params(args: &Value) -> Value {
 pub struct ComputerTool;
 
 mod guidance;
+#[cfg(target_os = "macos")]
+mod codex;
+#[cfg(target_os = "macos")]
+pub use codex::{try_codex, DesktopApproval};
+#[cfg(target_os = "macos")]
+pub(crate) use codex::CodexSession;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
@@ -639,7 +645,7 @@ impl ToolHandler for ComputerTool {
                 #[cfg(windows)]
                 description: "Control native Windows desktop apps via Win32 and UI Automation (ONLY for native desktop apps — NEVER use computer for web pages or Chrome/browsers; use the browser tool instead and guide the user to connect the Nola Native Browser Bridge Chrome extension or managed debugging browser if unavailable). Start with status and observe. Coordinates are physical pixels. Use coordinate_space origin and scale to map screenshot pixels. Use element_id from a fresh snapshot. Specify a unique window title or process name for window actions. open_item accepts HTTP(S) URLs only. quit_app requests closure of one uniquely matched window. Use maximize/restore for window size. If post_action_screenshot is false, observe again without repeating input.".into(),
                 #[cfg(not(windows))]
-                description: "Control native desktop apps via OS automation (ONLY for native desktop apps such as Finder, TextEdit, or System Settings — NEVER use computer for web pages or Chrome/browsers; use the browser tool instead and guide the user to connect the Nola Native Browser Bridge Chrome extension or managed debugging browser if unavailable). Persistent warm worker with auto-scaled logical screenshots (coordinate_space metadata), regional zoom, accessibility tree, OCR text search, and optional post-action screenshot. Prefer accessibility/text targeting (click_element, click_text, type_element, select_menu) over raw coordinates when available; use zoom on dense areas before clicking tiny icons.".into(),
+                description: "Control native desktop apps via OS automation (ONLY for native desktop apps such as Finder, TextEdit, or System Settings — NEVER use computer for web pages or Chrome/browsers; use the browser tool instead and guide the user to connect the Nola Native Browser Bridge Chrome extension or managed debugging browser if unavailable). For native apps on macOS, use list_apps then pass app (a running bundle ID) with observe, accessibility_snapshot, screenshot_window, read_text, type_text, press_key or hotkey. Prefer click_element or set_element_value with the complete element_id from the latest snapshot. Codex Computer Use is preferred where supported. Its app images are window-relative, never screen coordinates. Never retry a denied or uncertain action on a different backend. Persistent warm worker with auto-scaled logical screenshots (coordinate_space metadata), regional zoom, accessibility tree, OCR text search, and optional post-action screenshot. Prefer accessibility/text targeting (click_element, click_text, type_element, select_menu) over raw coordinates when available; use zoom on dense areas before clicking tiny icons.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -773,6 +779,12 @@ impl ToolHandler for ComputerTool {
                 );
             }
             return guided_error(guide.unsupported, None);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(result) = try_codex(ctx, &args, || {
+            ctx.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
+        }) {
+            return result;
         }
         let helper = match materialize_private_helper() {
             Ok(p) => p,

@@ -31,6 +31,8 @@ REQUIRED_COLOR_ROLES = (
     "info",
 )
 
+CHAT_COLOR_ROLES = ("userBubble", "userBubbleBorder", "userBubbleInk")
+
 FORBIDDEN_COLD_SURFACES = {
     "#080808",
     "#0f1115",
@@ -162,7 +164,7 @@ def check_tokens_schema_and_contrast(tokens: dict, errors: list[str]) -> int:
         if not isinstance(palette, dict):
             errors.append(f"tokens.json: missing color.{appearance} palette")
             continue
-        for role in REQUIRED_COLOR_ROLES:
+        for role in REQUIRED_COLOR_ROLES + CHAT_COLOR_ROLES:
             raw = palette.get(role)
             if not isinstance(raw, str) or not HEX_RE.match(raw):
                 errors.append(f"tokens.json: color.{appearance}.{role} must be #RRGGBB, got {raw!r}")
@@ -174,7 +176,7 @@ def check_tokens_schema_and_contrast(tokens: dict, errors: list[str]) -> int:
                     f"tokens.json: color.dark.{role} uses forbidden cold surface value {raw}"
                 )
 
-        if any(role not in palette or not HEX_RE.match(str(palette[role])) for role in REQUIRED_COLOR_ROLES):
+        if any(role not in palette or not HEX_RE.match(str(palette[role])) for role in REQUIRED_COLOR_ROLES + CHAT_COLOR_ROLES):
             continue
 
         for text_role in ("ink", "inkSecondary", "inkMuted", "accent", "success", "warning", "danger", "info"):
@@ -187,12 +189,13 @@ def check_tokens_schema_and_contrast(tokens: dict, errors: list[str]) -> int:
                         f"{bg_role} ({palette[bg_role]}) contrast {ratio:.2f} < 4.5:1"
                     )
 
-        button_ratio = contrast_ratio(palette["onAccent"], palette["accent"])
-        checks += 1
-        if button_ratio < 4.5:
-            errors.append(
-                f"tokens.json ({appearance}): onAccent/accent contrast {button_ratio:.2f} < 4.5:1"
-            )
+        for fg_role, bg_role in (("onAccent", "accent"), ("userBubbleInk", "userBubble")):
+            ratio = contrast_ratio(palette[fg_role], palette[bg_role])
+            checks += 1
+            if ratio < 4.5:
+                errors.append(
+                    f"tokens.json ({appearance}): {fg_role}/{bg_role} contrast {ratio:.2f} < 4.5:1"
+                )
 
         for fg_role, bg_role in (
             ("outline", "canvas"),
@@ -297,6 +300,9 @@ def check_web_theme_css(root: Path, light: dict[str, str], dark: dict[str, str],
             "canvas": light["canvas"],
             "surface": light["surface"],
             "rail": light["surfaceSubtle"],
+            "user-bubble": light["userBubble"],
+            "user-bubble-border": light["userBubbleBorder"],
+            "user-bubble-ink": light["userBubbleInk"],
             "panel": light["surfaceSubtle"],
             "content": light["ink"],
             "muted": light["inkSecondary"],
@@ -321,6 +327,9 @@ def check_web_theme_css(root: Path, light: dict[str, str], dark: dict[str, str],
         "canvas": dark["canvas"],
         "surface": dark["surface"],
         "rail": dark["surface"],
+        "user-bubble": dark["userBubble"],
+        "user-bubble-border": dark["userBubbleBorder"],
+        "user-bubble-ink": dark["userBubbleInk"],
         "panel": dark["surfaceSubtle"],
         "content": dark["ink"],
         "muted": dark["inkSecondary"],
@@ -616,7 +625,7 @@ def check_apple_fallbacks(root: Path, light: dict[str, str], dark: dict[str, str
             assert_mapping(
                 f"apps/macos/UI/MacPageChrome.swift (Palette.{enum_name})",
                 actual_mac,
-                {role: expected_palette[role] for role in REQUIRED_COLOR_ROLES},
+                {role: expected_palette[role] for role in REQUIRED_COLOR_ROLES + CHAT_COLOR_ROLES},
                 errors,
             )
 

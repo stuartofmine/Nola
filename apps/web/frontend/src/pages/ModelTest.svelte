@@ -267,26 +267,43 @@
     .model-test-page > .notice { max-width: 1120px; margin: 0 auto 16px; padding: 12px 16px; }
     .compact-panes { display: none; max-width: 1120px; margin: 0 auto 12px; padding-inline: 16px; }
     .model-test-grid { display: grid; align-items: start; grid-template-columns: minmax(280px, 360px) minmax(0, 1fr); gap: 16px; max-width: 1120px; margin-inline: auto; padding: 0 32px 32px; }
-    .card { min-width: 0; padding: 20px; } .setup { display: flex; flex-direction: column; gap: 12px; }
-    .model-select { display: flex; flex-direction: column; gap: 8px; } .model-select select { width: 100%; }
+    .card {
+        min-width: 0; padding: 18px; background: var(--group-bg);
+        border: 0; border-radius: var(--panel-radius); box-shadow: none;
+    }
+    .setup { display: flex; flex-direction: column; gap: 12px; }
+    .setup label { font-size: var(--text-panel); font-weight: 550; }
+    .model-select { display: flex; flex-direction: column; gap: 8px; }
+    .model-select select, .setup textarea {
+        width: 100%; border-radius: var(--field-radius); min-height: 38px; text-overflow: ellipsis;
+    }
+    .model-name, .output > p.muted { margin: 0; color: var(--content); font-size: var(--text-panel); line-height: 1.5; }
+    .output > p.muted { padding: 20px 12px; text-align: center; }
     .local-status-row { display: flex; align-items: center; gap: 8px; }
     .local-status-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 550; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); color: var(--muted); }
     .local-status-badge[data-running] { color: var(--content); border-color: color-mix(in srgb, var(--success, #22c55e) 40%, var(--border)); background: color-mix(in srgb, var(--success, #22c55e) 12%, transparent); }
     .local-status-badge .status-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--muted); opacity: 0.65; }
     .local-status-badge[data-running] .status-dot { background: var(--success, #22c55e); opacity: 1; }
-    .stopped-hint { margin: 0; font-size: 12px; line-height: 1.45; padding: 8px 10px; border-radius: 8px; background: var(--panel); border: 1px solid var(--border); color: var(--muted); }
+    .stopped-hint {
+        margin: 0; font-size: var(--text-panel); line-height: 1.5; padding: 10px 12px;
+        border-radius: var(--field-radius); background: var(--row-selected); color: var(--content);
+    }
     .setup-run-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .inline-run-btn { min-height: 38px; padding-inline: 18px; } .shortcut-hint { margin: 0; font-size: 12px; }
+    .metrics { padding-top: 12px; border-top: 1px solid var(--row-divider); }
     .metrics p { display: flex; justify-content: space-between; gap: 8px; margin: 6px 0; font-size: 13px; }
     .metrics strong { font-variant-numeric: tabular-nums; }
     .metrics .sub-metric { font-size: 12px; color: var(--muted); } .metrics progress { width: 100%; height: 6px; }
     .output { display: flex; flex-direction: column; gap: 12px; align-items: stretch; } .output .rendered-output { min-width: 0; overflow-wrap: anywhere; }
-    .output-header { display: flex; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--hairline); align-items: center; justify-content: space-between; gap: 8px; }
+    .output-header { display: flex; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--row-divider); align-items: center; justify-content: space-between; gap: 8px; }
     .output-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .output-icon-btn { display: inline-grid; place-items: center; width: 32px; min-width: 32px; min-height: 32px; padding: 0; border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
     .output-icon-btn:hover:not(:disabled), .output-icon-btn:focus-visible:not(:disabled) { color: var(--content); background: var(--composer-pill-hover-bg); }
     .output-icon-btn.copied { color: var(--success); }
-    @media (pointer: coarse) { .output-icon-btn { width: 44px; min-width: 44px; min-height: 44px; } }
+    @media (pointer: coarse), (max-width: 760px) {
+        .output-icon-btn { width: 44px; min-width: 44px; min-height: 44px; }
+        .model-select select, .inline-run-btn { min-height: 44px; }
+    }
     @container model-test (max-width: 820px) {
         .compact-panes { display: flex; gap: 4px; padding-inline: 4px; }
         .setup textarea { height: clamp(104px, 15dvh, 150px); min-height: 96px; resize: vertical; }

@@ -211,6 +211,7 @@ internal class ConversationComposerDrafts(
     fun ownerKey(id: String?): String = id?.let { "conversation:$it" } ?: key(null)
     private fun storageOwner(owner: String): String = if (owner.startsWith("conversation:"))
         conversationOwners[owner.removePrefix("conversation:")] ?: owner else owner
+    fun editRevision(id: String?): Long = editRevisions[storageOwner(ownerKey(id))] ?: 0
     fun captureRead(id: String?, generation: Long) = ReadOwner(key(id), generation)
     fun ownsRead(read: ReadOwner, id: String?, generation: Long): Boolean =
         read.key == key(id) && read.selectionGeneration == generation

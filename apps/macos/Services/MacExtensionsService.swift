@@ -83,11 +83,13 @@ nonisolated struct MacExtensionItem: Identifiable, Hashable, Sendable {
 
     let id: String; let kind: Kind; let source: Source; let title: String
     let detail: String; let path: String?; let isEnabled: Bool; let mcpSummary: MacMCPCapabilitySummary?
+    let mcpRevision: Int64?
 
     init(
         id: String, kind: Kind, source: Source, title: String, detail: String,
-        path: String?, isEnabled: Bool, mcpSummary: MacMCPCapabilitySummary? = nil
+        path: String?, isEnabled: Bool, mcpSummary: MacMCPCapabilitySummary? = nil, mcpRevision: Int64? = nil
     ) {
+        self.mcpRevision = mcpRevision
         self.id = id; self.kind = kind; self.source = source; self.title = title
         self.detail = detail; self.path = path; self.isEnabled = isEnabled; self.mcpSummary = mcpSummary
     }
@@ -113,16 +115,17 @@ nonisolated struct MacMCPCapabilitySummary: Hashable, Sendable {
 
 nonisolated struct MacExtensionDocument: Equatable, Sendable {
     enum Format: String, Sendable { case markdown = "Markdown", json = "JSON", text = "Text" }
-    let content: String; let url: URL; let format: Format; let isEditable: Bool; let canonicalSkillRevision: Int64?
+    let content: String; let url: URL; let format: Format; let isEditable: Bool; let canonicalRevision: Int64?
 
-    init(content: String, url: URL, format: Format, isEditable: Bool, canonicalSkillRevision: Int64? = nil) {
-        self.content = content; self.url = url; self.format = format; self.isEditable = isEditable; self.canonicalSkillRevision = canonicalSkillRevision
+    init(content: String, url: URL, format: Format, isEditable: Bool, canonicalRevision: Int64? = nil) {
+        self.content = content; self.url = url; self.format = format; self.isEditable = isEditable; self.canonicalRevision = canonicalRevision
     }
 }
 
 nonisolated enum MacExtensionsServiceError: LocalizedError {
     case contentUnavailable, contentTooLarge, invalidText, readOnly, invalidJSON, emptySkill
     case invalidDraftConfiguration(String)
+    case configurationChanged
 
     var errorDescription: String? {
         switch self {
@@ -133,6 +136,8 @@ nonisolated enum MacExtensionsServiceError: LocalizedError {
         case .invalidJSON: return String(localized: "The MCP configuration is not valid JSON.")
         case .emptySkill: return String(localized: "A Skill cannot be empty.")
         case .invalidDraftConfiguration(let detail): return detail
+        case .configurationChanged:
+            return String(localized: "This server changed elsewhere. Your changes are still here. Reload the latest version before saving.")
         }
     }
 }
@@ -371,6 +376,9 @@ nonisolated struct MacManagedMCPServerDraft: Equatable, Sendable {
 
     private static let managedKeys: Set<String> = ["name", "command", "args", "env", "cwd", "url", "endpoint", "headers", "timeout_ms", "timeoutMs"]
 
+    // Keep the revision the user actually edited. The store compares this
+    // record atomically, even if the canonical entry changes mid-save.
+    let source: MacCanonicalMCPServer?
     var displayName: String = ""
     var transport: Transport = .stdio
     var stdioCommand: String = ""
@@ -386,8 +394,10 @@ nonisolated struct MacManagedMCPServerDraft: Equatable, Sendable {
     init(
         displayName: String = "", transport: Transport = .stdio, stdioCommand: String = "", httpEndpointURL: String = "",
         commandOrURL: String? = nil, argumentsText: String = "", workingDirectory: String = "", environmentText: String = "",
-        headersText: String = "", timeoutMilliseconds: String = "", enabled: Bool = true, preservedExtraJSON: String? = nil
+        headersText: String = "", timeoutMilliseconds: String = "", enabled: Bool = true, preservedExtraJSON: String? = nil,
+        source: MacCanonicalMCPServer? = nil
     ) {
+        self.source = source
         self.displayName = displayName; self.transport = transport
         if let commandOrURL {
             self.stdioCommand = transport == .stdio ? commandOrURL : stdioCommand
@@ -458,14 +468,14 @@ nonisolated struct MacManagedMCPServerDraft: Equatable, Sendable {
                 argumentsText: (object["args"] as? [String])?.joined(separator: "\n") ?? "",
                 workingDirectory: (object["cwd"] as? String) ?? "",
                 environmentText: (object["env"] as? [String: String])?.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "\n") ?? "",
-                timeoutMilliseconds: timeoutText, enabled: server.enabled, preservedExtraJSON: extraJSON
+                timeoutMilliseconds: timeoutText, enabled: server.enabled, preservedExtraJSON: extraJSON, source: server
             )
         }
         if let endpoint = (object["url"] as? String) ?? (object["endpoint"] as? String) {
             return MacManagedMCPServerDraft(
                 displayName: server.displayName, transport: .http, httpEndpointURL: endpoint,
                 headersText: (object["headers"] as? [String: String])?.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: "\n") ?? "",
-                timeoutMilliseconds: timeoutText, enabled: server.enabled, preservedExtraJSON: extraJSON
+                timeoutMilliseconds: timeoutText, enabled: server.enabled, preservedExtraJSON: extraJSON, source: server
             )
         }
         return nil
@@ -561,16 +571,33 @@ actor MacExtensionsService {
 
     @discardableResult
     func updateManagedMCPServer(itemID: String, draft: MacManagedMCPServerDraft, store: MacApplicationPort = .shared) throws -> MacCanonicalMCPServer {
-        guard let existing = try managedMCPServer(forItemID: itemID, store: store) else { throw MacExtensionsServiceError.contentUnavailable }
+        guard let source = draft.source, itemID == "managed-mcp:\(source.id)" else {
+            throw MacExtensionsServiceError.contentUnavailable
+        }
         let validated = try draft.validatedConfigurationJSON()
-        return try store.configureMCPServer(existing, displayName: validated.displayName, enabled: draft.enabled,
-                                            configurationJSON: validated.json, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
+        return try configure(source, name: validated.displayName, enabled: draft.enabled, json: validated.json, store: store)
+    }
+
+    private func configure(_ source: MacCanonicalMCPServer, name: String, enabled: Bool, json: String,
+                           store: MacApplicationPort) throws -> MacCanonicalMCPServer {
+        do {
+            return try store.configureMCPServer(source, displayName: name, enabled: enabled,
+                configurationJSON: json, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
+        } catch {
+            // Check for a real revision change only after a failed write.
+            if let latest = try? store.listMCPServers(),
+               !latest.contains(where: { $0.id == source.id && $0.deletedAtMs == nil && $0.revision == source.revision }) {
+                throw MacExtensionsServiceError.configurationChanged
+            }
+            throw error
+        }
     }
 
     @discardableResult
-    func deleteManagedMCPServer(itemID: String, store: MacApplicationPort = .shared) throws -> Bool {
-        guard let existing = try managedMCPServer(forItemID: itemID, store: store) else { return false }
-        return try store.deleteMCPServer(existing, deletedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
+    func deleteManagedMCPServer(_ item: MacExtensionItem, store: MacApplicationPort = .shared) throws -> Bool {
+        guard let server = try managedMCPServer(forItemID: item.id, store: store) else { return false }
+        guard server.revision == item.mcpRevision else { throw MacExtensionsServiceError.configurationChanged }
+        return try store.deleteMCPServer(server, deletedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
     }
 
     func document(for item: MacExtensionItem, store: MacApplicationPort = .shared) throws -> MacExtensionDocument {
@@ -578,7 +605,7 @@ actor MacExtensionsService {
         try authorizeManagedResource(item, permission: .readContent)
         if let id = item.installedSkillID {
             guard let editor = try store.skillEditor(id), let url = editor.record.gitHubSourceURL else { throw MacExtensionsServiceError.contentUnavailable }
-            return MacExtensionDocument(content: editor.record.instructionsText, url: url, format: .markdown, isEditable: true, canonicalSkillRevision: editor.revision)
+            return MacExtensionDocument(content: editor.record.instructionsText, url: url, format: .markdown, isEditable: true, canonicalRevision: editor.revision)
         }
         if item.source == .builtIn {
             guard let skillID = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id),
@@ -586,13 +613,14 @@ actor MacExtensionsService {
             let url = try MacBuiltInSkillRegistry.materializedInstructionURL(for: skillID, record: editor.record)
             guard editor.record.instructionsText.utf8.count <= maximumDocumentBytes else { throw MacExtensionsServiceError.contentTooLarge }
             return MacExtensionDocument(content: editor.record.instructionsText, url: url, format: .markdown,
-                                        isEditable: item.isLocallyEditable, canonicalSkillRevision: editor.revision)
+                                        isEditable: item.isLocallyEditable, canonicalRevision: editor.revision)
         }
         if item.id.hasPrefix("managed-mcp:") {
             guard let server = try managedMCPServer(forItemID: item.id, store: store) else { throw MacExtensionsServiceError.contentUnavailable }
             let content = prettyPrintedJSON(server.configurationJSON) ?? server.configurationJSON
             guard content.utf8.count <= maximumDocumentBytes else { throw MacExtensionsServiceError.contentTooLarge }
-            return MacExtensionDocument(content: content, url: URL(fileURLWithPath: "/managed-mcp/\(server.id).json"), format: .json, isEditable: true)
+            return MacExtensionDocument(content: content, url: URL(fileURLWithPath: "/managed-mcp/\(server.id).json"),
+                                        format: .json, isEditable: item.isLocallyEditable, canonicalRevision: server.revision)
         }
         guard let path = item.path else { throw MacExtensionsServiceError.contentUnavailable }
         let url = URL(fileURLWithPath: path).standardizedFileURL
@@ -615,14 +643,15 @@ actor MacExtensionsService {
                 throw MacApplicationPortError.rejected(String(localized: "The Skill has changed. Reopen it before saving."))
             }
             let updated = try store.updateInstalledSkillInstructions(content, expected: editor)
-            return MacExtensionDocument(content: updated.record.instructionsText, url: url, format: .markdown, isEditable: true, canonicalSkillRevision: updated.revision)
+            return MacExtensionDocument(content: updated.record.instructionsText, url: url, format: .markdown, isEditable: true, canonicalRevision: updated.revision)
         }
         if item.id.hasPrefix("managed-mcp:") {
             let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], !object.isEmpty else {
                 throw MacExtensionsServiceError.invalidJSON
             }
-            guard let server = try managedMCPServer(forItemID: item.id, store: store) else { throw MacExtensionsServiceError.contentUnavailable }
+            guard let server = try managedMCPServer(forItemID: item.id, store: store),
+                  server.revision == expectedRevision else { throw MacExtensionsServiceError.configurationChanged }
             let displayName: String
             if let rawName = object["name"] {
                 guard let nameString = rawName as? String, !nameString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -646,10 +675,10 @@ actor MacExtensionsService {
             guard hasValidStdio || hasValidHTTP else {
                 throw MacExtensionsServiceError.invalidDraftConfiguration(String(localized: "Endpoint URL must be a valid HTTP or HTTPS URL."))
             }
-            let updated = try store.configureMCPServer(server, displayName: displayName, enabled: server.enabled,
-                                                       configurationJSON: trimmed, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
+            let updated = try configure(server, name: displayName, enabled: server.enabled, json: trimmed, store: store)
             return MacExtensionDocument(content: prettyPrintedJSON(updated.configurationJSON) ?? updated.configurationJSON,
-                                        url: URL(fileURLWithPath: "/managed-mcp/\(updated.id).json"), format: .json, isEditable: true)
+                                        url: URL(fileURLWithPath: "/managed-mcp/\(updated.id).json"), format: .json,
+                                        isEditable: true, canonicalRevision: updated.revision)
         }
         let url: URL
         if item.source == .builtIn, let skillID = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id) {
@@ -669,7 +698,8 @@ actor MacExtensionsService {
     private func managedMCPItems(_ servers: [MacCanonicalMCPServer]) -> [MacExtensionItem] {
         servers.filter { $0.deletedAtMs == nil && !$0.id.contains(":mcp:") }.map { server in
             MacExtensionItem(id: "managed-mcp:\(server.id)", kind: .mcp, source: .global, title: server.displayName,
-                             detail: managedMCPDetail(server), path: nil, isEnabled: server.enabled, mcpSummary: .configured)
+                             detail: managedMCPDetail(server), path: nil, isEnabled: server.enabled,
+                             mcpSummary: .configured, mcpRevision: server.revision)
         }
     }
 

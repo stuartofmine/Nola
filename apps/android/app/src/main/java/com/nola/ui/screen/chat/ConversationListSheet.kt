@@ -72,9 +72,12 @@ internal fun partitionConversations(
 @Composable
 fun ConversationListScreen(
     conversations: List<Conversation>,
+    directoryLoaded: Boolean,
     currentConversationId: String? = null,
     onConversationSelected: (String) -> Unit,
     onNewConversation: () -> Unit,
+    onConnectHost: (() -> Unit)? = null,
+    onHandoff: (() -> Unit)? = null,
     onDeleteConversation: (String) -> Unit,
     search: String,
     onSearchChange: (String) -> Unit,
@@ -92,6 +95,7 @@ fun ConversationListScreen(
     archivedConversationIds: Set<String> = emptySet(),
     onTogglePinConversation: (String) -> Unit = {},
     onToggleArchiveConversation: (String) -> Unit = {},
+    onCancelSelection: (() -> Unit)? = null,
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -176,8 +180,14 @@ fun ConversationListScreen(
                         }
                     }
                 }
-                IconButton(onClick = onNewConversation, modifier = actionTarget.testTag("chat.conversations.new")) {
-                    Icon(painterResource(R.drawable.nola_edit), stringResource(R.string.chat_new_chat))
+                if (onCancelSelection != null) {
+                    TextButton(onClick = onCancelSelection, modifier = Modifier.testTag("chat.conversations.cancelSelection")) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                } else {
+                    IconButton(onClick = onNewConversation, modifier = actionTarget.testTag("chat.conversations.new")) {
+                        Icon(painterResource(R.drawable.nola_edit), stringResource(R.string.chat_new_chat))
+                    }
                 }
             }
         },
@@ -188,6 +198,16 @@ fun ConversationListScreen(
                 onSearch = { focusManager.clearFocus(); keyboard?.hide() }, onClear = { onSearchChange("") },
                 modifier = Modifier.widthIn(max = 720.dp).padding(horizontal = nolaPageGutter()).testTag("chat.conversations.search"),
             )
+            if (onHandoff != null && search.isBlank() && !needsResponseOnly) {
+                Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onHandoff)
+                    .testTag("chat.handoff.choose").heightIn(min = 50.dp).padding(horizontal = nolaPageGutter()),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Filled.Computer, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                    Text(stringResource(R.string.handoff_choose), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface)
+                    Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             if (archiveFailed) {
                 Text(stringResource(R.string.settings_preference_read_failed),
                     Modifier.padding(horizontal = nolaPageGutter(), vertical = 8.dp), color = MaterialTheme.colorScheme.error)
@@ -232,12 +252,38 @@ fun ConversationListScreen(
                 verticalArrangement = Arrangement.spacedBy(0.dp),
                 modifier = Modifier.widthIn(max = 720.dp).fillMaxSize().testTag("chat.conversations.list"),
             ) {
-                if (visible.isEmpty()) item(key = "conversations.empty", contentType = "empty") {
+                if (!directoryLoaded && error == null) item(key = "conversations.loading") {
+                    var showProgress by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) { delay(300); showProgress = true }
+                    if (showProgress) Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    }
+                }
+                if (directoryLoaded && visible.isEmpty() && error == null) item(key = "conversations.empty", contentType = "empty") {
                     val unfiltered = search.isBlank() && !needsResponseOnly
                     NolaEmptyState(
                         icon = if (unfiltered) Icons.AutoMirrored.Filled.Chat else Icons.Filled.Search,
-                        title = stringResource(if (unfiltered) R.string.conversations_empty_message else R.string.conversations_no_results),
-                        action = if (unfiltered) ({ TextButton(onClick = onNewConversation) { Text(stringResource(R.string.chat_new_chat)) } }) else null,
+                        title = stringResource(when {
+                            !unfiltered -> R.string.conversations_no_results
+                            onCancelSelection != null -> R.string.chat_no_saved_conversation
+                            else -> R.string.conversations_empty_message
+                        }),
+                        action = if (unfiltered) ({
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                if (onCancelSelection != null) {
+                                    TextButton(onClick = onCancelSelection) { Text(stringResource(R.string.common_back)) }
+                                } else {
+                                    TextButton(onClick = onNewConversation) { Text(stringResource(R.string.chat_new_chat)) }
+                                }
+                                if (onConnectHost != null) {
+                                    OutlinedButton(onClick = onConnectHost, modifier = Modifier.testTag("chat.empty.connectHost")) {
+                                        Icon(Icons.Filled.QrCodeScanner, null, Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(stringResource(R.string.chat_setup_host))
+                                    }
+                                }
+                            }
+                        }) else null,
                     )
                 }
                 if (partitioned.pinned.isNotEmpty()) {

@@ -51,7 +51,7 @@ nonisolated struct MacGitHubSkillInstallResponse: Decodable, Sendable {
 }
 
 nonisolated enum MacApplicationServiceError: LocalizedError, Sendable {
-    case executableUnavailable, invalidResponse
+    case executableUnavailable, invalidResponse, queuedMessageStale
     case launchFailed(String), incompatibleStore(String), connectionFailed(String), rejected(String)
     case outcomePending(requestID: String)
     case revisionConflict(scope: String, expected: UInt64, actual: UInt64)
@@ -64,6 +64,7 @@ nonisolated enum MacApplicationServiceError: LocalizedError, Sendable {
         case .connectionFailed(let detail): return String(format: String(localized: "The Nola Application Service connection failed: %@"), detail)
         case .invalidResponse: return String(localized: "The Nola Application Service returned an invalid response.")
         case .outcomePending(let requestID): return String(format: String(localized: "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again."), requestID)
+        case .queuedMessageStale: return AppleQueueCopy.stale
         case .rejected(let message): return message
         case .revisionConflict(let scope, let expected, let actual):
             return String(format: String(localized: "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)."), scope, expected, actual)
@@ -279,15 +280,17 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
             throw MacApplicationServiceError.invalidResponse
         }
         let isProjectionQuery = Self.isProjectionQuery(commandType: commandType, arguments: command)
+        let ephemeral = commandType == "conversation_side_question"
         guard queryCancellation == nil || isProjectionQuery else { throw MacApplicationServiceError.invalidResponse }
         let request = makeEnvelope(requestID: requestID, commandType: commandType, arguments: command, expectedRevision: expectedRevision)
         var response: [String: Any]
         var attemptedReceiptRecovery = false
         do {
-            response = try send(request, queryCancellation: queryCancellation)
+            response = try send(request, queryCancellation: queryCancellation,
+                                deadline: ephemeral ? DispatchTime.now().uptimeNanoseconds + 55_000_000_000 : nil)
         } catch {
             try queryCancellation?.checkCancellation()
-            if isProjectionQuery { throw error }
+            if isProjectionQuery || ephemeral { throw error }
             let originalError = error
             try? MacApplicationServiceSupervisor.shared.ensureRunning(databaseURL: databaseURL, socketURL: socketURL, verifyExisting: true)
             let recovered: [String: Any]?
@@ -298,7 +301,7 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         }
         guard matchesEnvelope(response, requestID: requestID) else { throw MacApplicationServiceError.invalidResponse }
         if response["status"] as? String == "accepted" {
-            guard !isProjectionQuery else { throw MacApplicationServiceError.invalidResponse }
+            guard !isProjectionQuery, !ephemeral else { throw MacApplicationServiceError.invalidResponse }
             guard !attemptedReceiptRecovery, let recovered = try recoverReceipt(requestID: requestID) else {
                 throw MacApplicationServiceError.outcomePending(requestID: requestID)
             }
@@ -311,8 +314,9 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
             return try JSONSerialization.data(withJSONObject: response["result"] ?? NSNull(), options: [.fragmentsAllowed])
         case "rejected":
             guard let error = AppleApplicationErrorReceipt.validated(response["error"]) else {
-                throw isProjectionQuery ? MacApplicationServiceError.invalidResponse : MacApplicationServiceError.outcomePending(requestID: requestID)
+                throw (isProjectionQuery || ephemeral) ? MacApplicationServiceError.invalidResponse : MacApplicationServiceError.outcomePending(requestID: requestID)
             }
+            if error.code == "queued_message_stale" { throw MacApplicationServiceError.queuedMessageStale }
             throw MacApplicationServiceError.rejected(error.message)
         case "conflict":
             guard let conflict = response["conflict"] as? [String: Any],

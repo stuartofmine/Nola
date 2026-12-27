@@ -351,35 +351,32 @@
     {/if}
 </section>
 <style>
-    dialog { color:var(--content); background:var(--dialog-bg,var(--surface)); border:1px solid var(--border); border-radius:20px; padding:24px; width:min(32rem,calc(100vw - 2rem)); margin:auto; overflow-wrap:anywhere; }
-    dialog::backdrop { background:rgb(0 0 0 / .38); }
+    dialog { padding: clamp(16px, 4vw, 24px); width: min(32rem, calc(100vw - 2rem)); margin: auto; overflow-wrap: anywhere; }
     dialog small { color:var(--muted); line-height:1.5; }
     dialog input,dialog select,dialog label { min-width:0; }
-    .targets { display:grid; gap:4px; padding:12px 16px; border-radius:12px; background:var(--accent-subtle); }
+    .targets { display: grid; gap: 4px; padding: 12px 16px; border-radius: var(--field-radius); background: var(--glass-track-bg); }
     .targets:empty { display:none; }
     .targets strong:not(:first-child) { margin-top:6px; }
     label.flag { display:flex; align-items:center; justify-content:space-between; }
     label.flag input { width:auto; }
-    @media(max-width:580px){ li:has(.configure){flex-wrap:wrap} }
 
     .library-refresh { margin-inline-start: auto; }
-    header { flex-wrap: wrap; }
     .library { max-width: none; padding: 0; }
     header,.form-actions,li,.add { display:flex;align-items:center;gap:.6rem; }
-    header { justify-content:space-between;gap:1rem;margin-bottom:1.35rem; }
-    h2 { margin:0;font-size:clamp(1.25rem,2vw,1.5rem);line-height:1.25; }
+    header { flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+    h2 { margin: 0; font-size: 17px; line-height: 1.4; }
     .library button,.library input:not([role="switch"]),.library select { min-height:44px; }
-    .plugin-controls { display:flex;align-items:center;gap:.5rem;flex:none; }
+    .plugin-controls { display: flex; align-items: center; gap: 8px; flex: none; max-width: 100%; margin-inline-start: auto; flex-wrap: wrap; justify-content: flex-end; }
     .plugin-toggle { display:inline-flex;align-items:center;min-height:44px;padding:0; }
     .plugin-toggle input { width:auto;margin:0; }
     .add { white-space:nowrap; }
-    .collection { list-style:none;margin:0;padding:0; }
-    li { justify-content:space-between;padding:.7rem .1rem;border-bottom:1px solid var(--border); }
+    .collection { list-style: none; margin: 0; padding: 0 16px; background: var(--surface); border-radius: var(--panel-radius); }
+    li { justify-content: space-between; padding: 14px 0; border-bottom: 1px solid var(--row-divider); }
     li:last-child { border-bottom:0; }
-    .resource { display:grid;align-content:center;min-width:0;overflow-wrap:anywhere; }
+    .resource { display: grid; gap: 2px; align-content: center; min-width: 0; overflow-wrap: anywhere; }
     .resource strong,.page-link,.site-link { font-weight:600;line-height:1.4; }
     .resource a { display:flex;align-items:center;flex-wrap:wrap;gap:.4em;min-height:44px;width:fit-content;color:var(--content);text-decoration:underline;text-decoration-color:var(--border);text-underline-offset:.24em; }
-    .metadata,.site-link small,.empty,.feedback { color:var(--muted); }
+    .metadata,.site-link small,.empty,.feedback { color: var(--muted); }
     small { font-size:.83rem;font-weight:400; }
     .row-actions { position:relative;flex:none; }
     .row-actions summary { display:grid;place-items:center;list-style:none;cursor:pointer;width:44px;height:44px;color:var(--muted);border-radius:999px; }
@@ -392,7 +389,7 @@
     .library :is(a,button,input,select,summary):focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
     form { display:grid;gap:1.25rem;max-width:32rem; }
     label { display:grid;gap:.45rem;font-size:.93rem; }
-    .form-actions { justify-content:flex-end; }
+    .form-actions { justify-content: flex-end; flex-wrap: wrap; }
     .empty,.feedback { margin:.8rem 0; }
     .library .empty { max-width: none; }
     .empty {
@@ -401,10 +398,14 @@
         text-align: center;
         gap: 12px;
         background: var(--surface);
-        box-shadow: var(--surface-shadow);
         padding: 40px 20px;
-        border-radius: 15px;
-        border: 1px solid var(--group-edge);
+        border-radius: var(--panel-radius);
+    }
+    dialog form > small { color: var(--content); font-size: 14px; }
+    @media (max-width: 580px) {
+        .library header button { white-space: normal; }
+        .library .resource { flex: 1 1 160px; }
+        .library li { flex-wrap: wrap; }
     }
     .feedback p { margin:.5rem 0; }
     .feedback [role="alert"] { color: var(--danger); }

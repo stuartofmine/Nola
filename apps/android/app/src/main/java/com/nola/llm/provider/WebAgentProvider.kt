@@ -48,7 +48,7 @@ fun interface WebAgentDeviceToolResolver {
 
 @Singleton
 class WebAgentProvider @Inject constructor(
-    private val webHostApi: WebHostApiService,
+    internal val webHostApi: WebHostApiService,
 ) : LlmClient {
     private val uiJson = NolaJson.WireWithNulls
 
@@ -307,7 +307,7 @@ class WebAgentProvider @Inject constructor(
         )
     }
 
-    suspend fun cancelAdmittedSubmission(identity: RemoteSubmissionIdentity, configuration: Config? = config) = withConfig(configuration) { cfg ->
+    suspend fun cancelAdmittedSubmission(identity: RemoteSubmissionIdentity, configuration: Config? = config): Boolean = withConfig(configuration) { cfg ->
         require(identity.sourceHostId == cfg.expectedHostId && identity.clientId == cfg.clientId)
         webHostApi.cancelAdmittedRemoteSubmission(cfg.hostBaseUrl, cfg.token, identity, cfg.pinnedCertificateSha256)
     }
@@ -339,7 +339,6 @@ class WebAgentProvider @Inject constructor(
 
     fun prepareAgentRequest(
         input: ModelInput, conversationId: String? = null, agentMode: Boolean = true,
-        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.WorkspaceAuto,
         responseStyle: String = "casual", customSystemPrompt: String = "", nativeAppHostId: String = "",
         hybridDeviceToolsEnabled: Boolean = false, hybridDeviceCapabilities: Set<String> = emptySet(),
         executionBackend: String = "nola", externalSessionId: String = "", submissionId: String,
@@ -347,7 +346,7 @@ class WebAgentProvider @Inject constructor(
         expectedConfigurationRevision: Long? = null, expectedParentMessageId: String? = null,
         queuedUserCommandId: String? = null, selectedExperts: JsonArray? = null,
         expertMentions: JsonObject? = null, expertSourceEpoch: String? = null,
-        mainAgentDispatch: Boolean = true, uiAction: JsonObject? = null,
+        mainAgentDispatch: Boolean = true, uiAction: JsonObject? = null, queuedMessageId: String? = null,
     ): JsonObject {
         val cfg = checkNotNull(configuration)
         require(selectedExperts.isNullOrEmpty() || !expertSourceEpoch.isNullOrBlank()) { "Expert directory source is unavailable" }
@@ -356,10 +355,10 @@ class WebAgentProvider @Inject constructor(
         val body = buildWebHostAgentRequestBody(
             messages = input.providerMessages(), conversationId = conversationId, allowLocalDevTools = cfg.allowLocalDevTools,
             maxIterations = cfg.maxIterations, timezone = cfg.timezone, language = cfg.language, agentMode = agentMode,
-            permissionProfile = permissionMode, responseStyle = responseStyle, customSystemPrompt = customSystemPrompt,
+            responseStyle = responseStyle, customSystemPrompt = customSystemPrompt,
             nativeAppHostId = nativeAppHostId.ifBlank { cfg.nativeAppHostId }, expectedHostId = cfg.expectedHostId, clientId = cfg.clientId,
             deviceBridge = deviceBridge, executionBackend = executionBackend, externalSessionId = externalSessionId,
-            submissionId = submissionId, queuedUserCommandId = queuedUserCommandId,
+            submissionId = submissionId, queuedUserCommandId = queuedUserCommandId, queuedMessageId = queuedMessageId,
         )
         val documents = input.attachments.documentAttachments()
         return JsonObject(buildMap {
@@ -434,11 +433,14 @@ class WebAgentProvider @Inject constructor(
 
     suspend fun v2ChatHistory(localId: String, remoteId: String, cfg: Config, checkExists: Boolean) =
         webHostApi.v2ChatHistory(cfg.hostBaseUrl, cfg.token, localId, remoteId, cfg.expectedHostId, cfg.pinnedCertificateSha256, checkExists)
-    suspend fun v2CreateConversation(title: String = "Chat", configuration: Config? = config): String =
-        withConfig(configuration) { webHostApi.v2CreateConversation(it.hostBaseUrl, it.token, title, it.pinnedCertificateSha256) }
-    suspend fun cancelV2Conversation(conversationId: String, configuration: Config? = config) =
+    suspend fun v2CreateConversation(
+        title: String = "Chat", configuration: Config? = config, permission: AndroidAgentPermissionMode? = null,
+    ): String = withConfig(configuration) {
+        webHostApi.v2CreateConversation(it.hostBaseUrl, it.token, title, it.pinnedCertificateSha256, permission)
+    }
+    suspend fun cancelV2Conversation(conversationId: String, configuration: Config? = config): Boolean =
         withConfig(configuration) { webHostApi.v2CancelConversation(it.hostBaseUrl, it.token, conversationId, it.pinnedCertificateSha256) }
-    suspend fun v2CancelConversation(conversationId: String, configuration: Config? = config) = cancelV2Conversation(conversationId, configuration)
+    suspend fun v2CancelConversation(conversationId: String, configuration: Config? = config): Boolean = cancelV2Conversation(conversationId, configuration)
     suspend fun v2DeleteConversation(conversationId: String, configuration: Config? = config) =
         withConfig(configuration) { webHostApi.v2DeleteConversation(it.hostBaseUrl, it.token, conversationId, it.pinnedCertificateSha256) }
     suspend fun v2CompactConversation(conversationId: String, configuration: Config? = config): JsonObject =
@@ -487,9 +489,14 @@ class WebAgentProvider @Inject constructor(
         webHostApi.executeSlashCommand(configuration.hostBaseUrl, configuration.token, conversationId, input, locale,
             configuration.pinnedCertificateSha256)
 
-    suspend fun mutateQueue(conversationId: String, action: com.nola.data.remote.api.WebHostApiService.QueueAction,
-                            value: String, configuration: Config) =
-        webHostApi.mutateQueue(configuration.hostBaseUrl, configuration.token, conversationId, action, value, configuration.pinnedCertificateSha256)
+    suspend fun mutateQueue(
+        conversationId: String, action: com.nola.data.remote.api.WebHostApiService.QueueAction,
+        value: String, configuration: Config, expectedRunId: String? = null,
+    ) = webHostApi.mutateQueue(configuration.hostBaseUrl, configuration.token, conversationId, action,
+        value, configuration.pinnedCertificateSha256, expectedRunId)
+
+    suspend fun conversationPermissionMode(conversationId: String, configuration: Config): AndroidAgentPermissionMode =
+        withConfig(configuration) { webHostApi.conversationPermissionMode(it.hostBaseUrl, it.token, conversationId, it.pinnedCertificateSha256) }
 
     suspend fun getConversationRuntimeSnapshot(conversationId: String, configuration: Config? = config): ConversationRuntimeSnapshot =
         withConfig(configuration) { webHostApi.getConversationRuntimeSnapshot(it.hostBaseUrl, it.token, conversationId, it.pinnedCertificateSha256) }

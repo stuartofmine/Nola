@@ -6,8 +6,9 @@ import AppKit
 import Combine
 import SwiftUI
 
-private func mcText(_ key: String.LocalizationValue) -> String {
-    String(localized: key, table: "ModelCenter")
+// A LocalizationValue parameter also extracts these keys into the default catalog.
+private func mcText(_ key: String) -> String {
+    Bundle.main.localizedString(forKey: key, value: nil, table: "ModelCenter")
 }
 
 @MainActor
@@ -715,7 +716,7 @@ struct MacLocalModelManagerView: View {
             do {
                 let application = preference.store.application
                 _ = try await MacMLXOpenAIService.shared.start(profile, applicationPort: application)
-                let conversation = try MacCanonicalConversationRepository(store: application).createEmptyConversation(localModel: profile)
+                let conversation = try await MacCanonicalConversationRepository(store: application).createEmptyConversationAsync(localModel: profile)
                 if let openConversation { openConversation(conversation.id) } else { openWindow(value: conversation.id) }
             } catch { errorMessage = error.localizedDescription }
         }

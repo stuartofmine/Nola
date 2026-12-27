@@ -32,6 +32,7 @@
 | **回复归属与外部代理用量（浅色）** | [reply-attribution-desktop-prototype.png](shared/figures/reply-attribution-desktop-prototype.png) | [reply-attribution-mobile-prototype.png](shared/figures/reply-attribution-mobile-prototype.png) | [回复归属与外部代理设计](shared/REPLY_ATTRIBUTION_AND_EXTERNAL_AGENTS.md) |
 | **Liquid Glass 深色桌面界面** | [liquid-glass-dark-desktop-prototype.png](shared/figures/liquid-glass-dark-desktop-prototype.png) | — | [视觉系统与组件规范](shared/DESIGN_SYSTEM.md) |
 | **活动中心（Activity Center）** | [activity-desktop-prototype.jpg](shared/figures/activity-desktop-prototype.jpg) | [activity-mobile-prototype.jpg](shared/figures/activity-mobile-prototype.jpg) | [对话与工具交互](shared/CONVERSATION_UI_DESIGN.md) |
+| **[连接方向与扫码确认](shared/HOST_CONNECTION_WORKFLOW.md)** | [电脑发出邀请](shared/figures/connections-directions-web.png) | [iPhone](shared/figures/connections-pair-ios.png) · [Android](shared/figures/connections-pair-android.png) · [浏览器核对邀请](shared/figures/connections-review-mobile.png) · [取消后返回原连接](shared/figures/connections-restore-mobile.png) |
 | **多宿主机与工作区** | [multi-host-desktop-prototype.jpg](shared/figures/multi-host-desktop-prototype.jpg) | [multi-host-mobile-prototype.jpg](shared/figures/multi-host-mobile-prototype.jpg) | [宿主机流程](shared/HOST_CONNECTION_WORKFLOW.md) |
 
 ## 按用途与平台阅读

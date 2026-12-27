@@ -20,6 +20,12 @@ nonisolated struct AppleVerifyHostInfo: Decodable, Equatable, Sendable {
     let active_runs: Int
     let online_nodes: Int
     let total_nodes: Int
+    let busy_nodes: Int?
+    let sharing: Bool?
+    let has_activity: Bool?
+
+    var isSharing: Bool { sharing ?? (online_nodes > 0) }
+    var hasActivity: Bool { has_activity ?? (invoked || (busy_nodes ?? 0) > 0) }
 }
 
 nonisolated struct AppleVerifyNodesPayload: Decodable, Equatable, Sendable {
@@ -58,6 +64,7 @@ nonisolated struct AppleVerifyRunSummary: Decodable, Identifiable, Equatable, Se
         let target_os: String
         let subtask_id: String
         let status: String
+        let waiting_for_coordinator: Bool?
         let command: String?
         let goal: String?
         let mode: String?
@@ -65,7 +72,9 @@ nonisolated struct AppleVerifyRunSummary: Decodable, Identifiable, Equatable, Se
         let claimed_by_node_id: String?
         let summary: String?
         var id: String { job_id }
+        var waitingForCoordinator: Bool { status == "running" && waiting_for_coordinator == true }
         var statusKey: String {
+            if waitingForCoordinator { return "job.waitingForCoordinator" }
             switch status {
             case "running", "completed", "queued": return "job." + status
             case "failed", "cancelled": return "phase." + status.uppercased()
@@ -85,6 +94,8 @@ nonisolated struct AppleVerifyRunSummary: Decodable, Identifiable, Equatable, Se
         let current = currentJobs
         switch run.phase {
         case "CODING" where current.isEmpty: return "notDispatched"
+        case "VERIFYING" where current.contains(where: \.waitingForCoordinator):
+            return "job.waitingForCoordinator"
         case "VERIFYING" where !current.isEmpty && current.allSatisfy({ $0.status == "queued" }):
             return "awaitingClaim"
         case "CODING" where current.allSatisfy({ $0.mode == "agent_loop" && $0.access == "read_only" && $0.status == "completed" }):

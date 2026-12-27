@@ -56,9 +56,9 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
                     let secondary = ["subtitle", "caption"].contains(variant?.lowercased() ?? "")
                     let lineSpacing = textLineSpacing(variant)
                     if presentationOnly {
-                        appleUIMarkdownText(rawText).font(textFont(variant)).fontWeight(fontWeight).lineSpacing(lineSpacing)
-                            .foregroundStyle(secondary ? AnyShapeStyle(.secondary) : AnyShapeStyle(colorScheme == .dark ? Color.white : Color.primary))
-                            .tint(Color("AccentColor"))
+                        // The enclosing button owns contrast for its entire label,
+                        // including a Text node nested inside a Row or Column.
+                        appleUIButtonText(rawText).font(textFont(variant)).fontWeight(fontWeight).lineSpacing(lineSpacing)
                     } else if !isStreamingActive {
                         Text(appleUIMarkdownAttributed(rawText)).font(textFont(variant)).fontWeight(fontWeight).lineSpacing(lineSpacing)
                             .foregroundStyle(secondary ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
@@ -207,7 +207,9 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
                 if presentationOnly { children(node, "trigger", presentationOnly: true) }
                 else {
                     Button { present(id) } label: {
-                        children(node, "trigger", presentationOnly: true).allowsHitTesting(false).frame(minHeight: controlHeight).contentShape(Rectangle())
+                        children(node, "trigger", presentationOnly: true)
+                            .foregroundStyle(colorScheme == .dark ? Color.white : Color.primary)
+                            .allowsHitTesting(false).frame(minHeight: controlHeight).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
             case "Table":
@@ -649,6 +651,14 @@ private enum AppleUIMarkdownCache {
 }
 
 private func appleUIMarkdownAttributed(_ raw: String) -> AttributedString { AppleUIMarkdownCache.attributed(raw) }
+private func appleUIButtonText(_ raw: String) -> Text {
+    var label = appleUIMarkdownAttributed(raw)
+    // Links inside a button cannot be tapped independently. Keep their text
+    // and emphasis without a second action or a tint matching the background.
+    label.link = nil
+    return Text(label)
+}
+
 private func appleUIMarkdownText(_ raw: String) -> Text { raw.isEmpty ? Text(raw) : Text(appleUIMarkdownAttributed(raw)) }
 
 private func appleUISlice(_ value: AttributedString, range: Range<Int>) -> Text {

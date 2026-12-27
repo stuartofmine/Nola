@@ -201,14 +201,18 @@ pub(crate) fn build_responses_body(
     body.insert("input".into(), Value::Array(input));
     body.insert("max_output_tokens".into(), json!(req.max_output_tokens));
     body.insert("stream".into(), Value::Bool(stream));
+    let official_openai = url::Url::parse(&route.endpoint)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("api.openai.com")))
+        .unwrap_or(false);
     if force_store_false {
         body.insert("store".into(), Value::Bool(false));
-        if route.capabilities.reasoning {
-            body.insert(
-                "include".into(),
-                json!(["reasoning.encrypted_content"]),
-            );
-        }
+    }
+    if route.capabilities.reasoning && (force_store_false || !official_openai) {
+        body.insert(
+            "include".into(),
+            json!(["reasoning.encrypted_content"]),
+        );
     }
     if crate::adapter::allows_sampling(route) {
         if let Some(t) = route.temperature {
@@ -239,8 +243,10 @@ pub(crate) fn build_responses_body(
             }
         }
     }
-    if let Some(cache_key) = route.prompt_cache_key.as_deref().filter(|s| !s.is_empty()) {
-        body.insert("prompt_cache_key".into(), Value::String(cache_key.to_string()));
+    if official_openai {
+        if let Some(cache_key) = route.prompt_cache_key.as_deref().filter(|s| !s.is_empty()) {
+            body.insert("prompt_cache_key".into(), Value::String(cache_key.to_string()));
+        }
     }
     if route.capabilities.tool_calls && !req.prefix_stable_tools.is_empty() {
         let tools: Vec<Value> = req
@@ -254,7 +260,7 @@ pub(crate) fn build_responses_body(
                     // Keep optional parameters optional across providers. In particular,
                     // tools with several actions have parameters specific to each action.
                     "strict": false,
-                    "parameters": t.parameters,
+                    "parameters": crate::streaming::sanitize_tool_parameters(&t.parameters),
                 })
             })
             .collect();

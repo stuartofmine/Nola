@@ -4,6 +4,7 @@
 
 | 用途 | 入口 | 内容 |
 | --- | --- | --- |
+| 多语言 README | [English](../README.md) · [简体中文](../README.zh-CN.md) · [繁體中文](i18n/README.zh-TW.md) · [日本語](i18n/README.ja.md) · [한국어](i18n/README.ko.md) · [Deutsch](i18n/README.de.md) · [Español](i18n/README.es.md) · [Français](i18n/README.fr.md) · [Русский](i18n/README.ru.md) | 9 语种项目首页、5 支王牌功能实录视频/GIF、快速上手与 5 端源码编译指南 |
 | 开始使用 | [中文用户指南](guide/README.md) · [English user guide](guide/README.en.md) | 模型设置、手机连接 Host、浏览器与 Mac 电脑操作、审批和故障排查 |
 | 软件架构 | [中文](architecture/README.md) · [English](architecture/README.en.md) | 总体设计、所有权、接口、15 个模块与恢复契约 |
 | 跨平台设计 | [设计目录](design/README.md) | 视觉系统、输入、消息、检查器、权限、宿主机、主题与动效 |

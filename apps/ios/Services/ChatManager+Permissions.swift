@@ -266,10 +266,12 @@ extension ChatManager {
                     provider: provider, identity: identity, saved: saved, mode: mode)
         } else if let provider = (execution.remoteSubmissionProviders[conversationID.uuidString]
             ?? (execution.effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider) {
-            _ = try await provider.patchConversationControlState(
+            let saved = try await provider.patchConversationControlState(
                 conversationID: conversationID.uuidString,
                 patch: AppleConversationControlPatch(permissionProfile: mode.rawValue)
             )
+            guard AppleRemoteHostAPI.sameOwner(saved.conversationID, conversationID.uuidString),
+                  saved.control.permissionProfile == mode.rawValue else { throw IOSConversationPermissionError() }
         }
         guard try readPermissionConfigurationOwner(conversationID: conversationID, execution: execution) == policyOwner else {
             throw IOSApplicationRuntimeError.rejected("The permission Run owner changed before the local mirror save")
@@ -291,10 +293,12 @@ extension ChatManager {
             execution.permissionCommittedModes[conversationID] = committed.permissionMode
             permissionConfigurationRunIDs[conversationID] = policyOwner.runID
         } else {
-            _ = try container.applicationRuntime.patchConversationControlState(
+            let saved = try container.applicationRuntime.patchConversationControlState(
                 conversationID: conversationID.uuidString,
                 patch: AppleConversationControlPatch(permissionProfile: mode.rawValue)
             )
+            guard AppleRemoteHostAPI.sameOwner(saved.conversationID, conversationID.uuidString),
+                  saved.control.permissionProfile == mode.rawValue else { throw IOSConversationPermissionError() }
             permissionCommittedModes[conversationID] = mode
             execution.permissionCommittedModes[conversationID] = mode
             permissionConfigurationRunIDs[conversationID] = policyOwner.runID

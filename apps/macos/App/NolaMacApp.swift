@@ -617,7 +617,13 @@ private struct NolaMacCommands: Commands {
 private enum MacSettingsCategory: String, CaseIterable, Identifiable {
     case general, providers, agent, hooks, permissions, connections, messaging, notifications, data, diagnostics, about
     var id: String { rawValue }
-    var navigationCategory: Self { self == .data ? .permissions : self }
+    var navigationCategory: Self {
+        switch self {
+        case .data: .permissions
+        case .connections: .general
+        default: self
+        }
+    }
     var title: String {
         switch self {
         case .general: macSettingsText("mac.settings.category.general", "General")
@@ -637,7 +643,7 @@ private enum MacSettingsCategory: String, CaseIterable, Identifiable {
         switch self {
         case .general: Image("nola-settings"); case .providers: Image("nola-models"); case .agent: Image("nola-person")
         case .hooks: Image(systemName: "bolt.horizontal"); case .permissions: Image(systemName: "lock.shield"); case .data: Image("nola-folder")
-        case .connections: Image("nola-host"); case .messaging: Image(systemName: "message.badge.waveform")
+        case .connections: Image("nola-host"); case .messaging: Image("nola-chat")
         case .notifications: Image("nola-bell"); case .diagnostics: Image("nola-execution"); case .about: Image(systemName: "info.circle")
         }
     }
@@ -883,7 +889,18 @@ struct MacSettingsView: View {
             Task { await MacConversationPreferences.shared.refresh(includeCompaction: true) }
         }
         .onChange(of: initialCategory, initial: true) { _, category in
-            if let category, let destination = MacSettingsCategory(rawValue: category) { selectedCategory = destination.navigationCategory }
+            if category == "connections" {
+                selectedCategory = .general
+                if !skipsAutomaticHostVerification {
+                    MacMainChatNavigationHandoff.openConnectionsTabInMainWorkspace(
+                        section: .sharing,
+                        openWindow: openWindow,
+                        closeCallerSettingsWindow: true
+                    )
+                }
+            } else if let category, let destination = MacSettingsCategory(rawValue: category) {
+                selectedCategory = destination.navigationCategory
+            }
         }
         .task(id: selectedCategory.rawValue) {
             if selectedCategory == .providers { defaultChatModel.scheduleReload(); await refreshProviderSummary() }
@@ -934,17 +951,6 @@ struct MacSettingsView: View {
 
     private var settingsSidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Image("nola-settings").renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: 15, height: 15)
-                    .foregroundStyle(MacDesignColor.brand)
-                Text(macSettingsText("mac.settings.title", "Settings"))
-                    .font(.system(size: 15, weight: .semibold))
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 16)
-            .padding(.bottom, 16)
-
             GeometryReader { proxy in
                 ScrollViewReader { reader in
                     ScrollView {
@@ -958,6 +964,7 @@ struct MacSettingsView: View {
 
                             settingsSidebarGroup(.system)
                         }
+                        .padding(.top, 6)
                         .frame(minHeight: proxy.size.height, alignment: .topLeading)
                     }
                     .scrollIndicators(.hidden)
@@ -994,10 +1001,18 @@ struct MacSettingsView: View {
             ForEach(group.categories) { category in
                 MacSettingsSidebarRow(
                     category: category,
-                    isSelected: selectedCategory == category
+                    isSelected: category != .connections && selectedCategory == category
                 ) {
-                    withAnimation(MacDesignTokens.Motion.responsive) {
-                        selectedCategory = category
+                    if category == .connections {
+                        MacMainChatNavigationHandoff.openConnectionsTabInMainWorkspace(
+                            section: .sharing,
+                            openWindow: openWindow,
+                            closeCallerSettingsWindow: !skipsAutomaticHostVerification
+                        )
+                    } else {
+                        withAnimation(MacDesignTokens.Motion.responsive) {
+                            selectedCategory = category
+                        }
                     }
                 }
                 .id(category.id)
@@ -1164,6 +1179,13 @@ struct MacSettingsView: View {
                                     .accessibilityIdentifier("mac.server.tailcatActiveBadge")
                             }
                         }
+                        if info.canConnectDirectly {
+                            MacHostAccessTokenRow(info: info,
+                                copied: serverCopyFeedback == macSettingsText("mac.settings.server.token_copied", "Access token copied")) {
+                                guard case .ready(let current) = managedServer.state, current == info else { return }
+                                copyServerValue(info.accessToken, feedback: macSettingsText("mac.settings.server.token_copied", "Access token copied"))
+                            }
+                        }
                         Label(workerLabel("connectClient"), systemImage: "iphone")
                             .font(.callout.weight(.medium)).padding(.top, 7)
                         HStack(spacing: 8) {
@@ -1188,11 +1210,21 @@ struct MacSettingsView: View {
                         Label(workerLabel("shareTasks"), systemImage: "desktopcomputer")
                             .font(.callout.weight(.medium)).padding(.top, 9)
                         HStack(spacing: 12) {
-                            AppleWorkerPairingButton(client: info.localClient).id(info.hostID).buttonStyle(.nolaProminent)
-                            Link(destination: info.origin.appendingPathComponent("workspace-review")
-                                .appending(queryItems: [URLQueryItem(name: "verify", value: "1")])) {
+                            Button {
+                                MacMainChatNavigationHandoff.openConnectionsTabInMainWorkspace(section: .workerPairing, openWindow: openWindow, closeCallerSettingsWindow: !skipsAutomaticHostVerification)
+                            } label: {
+                                Label(workerLabel("deviceSetup"), systemImage: "plus.rectangle.on.rectangle")
+                            }
+                            .buttonStyle(.nolaProminent)
+                            .accessibilityIdentifier("worker.pair.open")
+
+                            Button {
+                                MacMainChatNavigationHandoff.openDeviceTasksTabInMainWorkspace(openWindow: openWindow)
+                            } label: {
                                 Label(workerLabel("manageTasks"), systemImage: "arrow.up.right.square")
                             }
+                            .buttonStyle(MacActionButtonStyle())
+                            .accessibilityIdentifier("worker.verify.openTab")
                         }
                     case .failed(let message):
                         Text(message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -1225,7 +1257,9 @@ struct MacSettingsView: View {
                 Divider()
                 MacServerWorkspaceSettings(info: info).id(info.hostID)
                 Divider()
-                MacServerRelaySettings(info: info).id("relay-\(info.hostID)")
+                MacServerRelaySettingsLauncherCard {
+                    MacMainChatNavigationHandoff.openConnectionsTabInMainWorkspace(section: .sharing, openWindow: openWindow, closeCallerSettingsWindow: !skipsAutomaticHostVerification)
+                }
             }
         }
         .padding(.vertical, 4)
@@ -1259,7 +1293,7 @@ struct MacSettingsView: View {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(macSettingsText("mac.settings.server.tailcat.helper_path", "Helper executable path")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                             HStack(spacing: 8) {
-                                TextField("", text: $managedServerTailcatHelperPath, prompt: Text(macSettingsText("mac.settings.server.tailcat.helper_placeholder", "/path/to/nola-tailcat")))
+                                TextField(macSettingsText("mac.settings.server.tailcat.helper_path", "Helper executable path"), text: $managedServerTailcatHelperPath, prompt: Text(macSettingsText("mac.settings.server.tailcat.helper_placeholder", "/path/to/nola-tailcat")))
                                     .labelsHidden().font(.system(.caption, design: .monospaced)).textFieldStyle(.roundedBorder)
                                     .disabled(!managedServerPermissionModeIsEditable).accessibilityIdentifier("mac.server.tailcat.helperPath")
                                 Button(macSettingsText("mac.settings.server.tailcat.choose", "Choose…")) { chooseTailcatHelperBinary() }
@@ -1270,7 +1304,7 @@ struct MacSettingsView: View {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(macSettingsText("mac.settings.server.tailcat.sha256", "Helper SHA-256")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                             HStack(spacing: 8) {
-                                TextField("", text: $managedServerTailcatHelperSHA256, prompt: Text(macSettingsText("mac.settings.server.tailcat.sha256_placeholder", "64-character lowercase hex digest")))
+                                TextField(macSettingsText("mac.settings.server.tailcat.sha256", "Helper SHA-256"), text: $managedServerTailcatHelperSHA256, prompt: Text(macSettingsText("mac.settings.server.tailcat.sha256_placeholder", "64-character lowercase hex digest")))
                                     .labelsHidden().font(.system(.caption, design: .monospaced)).textFieldStyle(.roundedBorder)
                                     .disabled(!managedServerPermissionModeIsEditable).accessibilityIdentifier("mac.server.tailcat.sha256")
                                 Button(macSettingsText("mac.settings.server.tailcat.compute", "Compute SHA-256")) { computeTailcatHelperSHA256() }
@@ -2050,9 +2084,12 @@ struct MacSettingsView: View {
     }
 
     private func switchToSavedHost(_ host: MacSavedRemoteHost) {
+        guard hostConfigurationStore.selectActiveHost(id: host.id) else {
+            hostConnectionState = .failed(String(localized: "mac.settings.host.invalid"))
+            return
+        }
         isAddingNewHost = false
         newHostDisplayName = ""
-        guard hostConfigurationStore.selectActiveHost(id: host.id) else { return }
         reloadSavedHostRoster()
         remoteModelCatalog = nil
         remoteModelCatalogError = nil
@@ -2075,7 +2112,10 @@ struct MacSettingsView: View {
     private func removeSavedHost(_ host: MacSavedRemoteHost) {
         hostVerificationRevision &+= 1
         let wasActive = host.id == activeSavedHostID
-        _ = hostConfigurationStore.removeHost(id: host.id)
+        guard hostConfigurationStore.removeHost(id: host.id) else {
+            hostConnectionState = .failed(String(localized: "error.storage.save_failed"))
+            return
+        }
         reloadSavedHostRoster()
         if wasActive {
             if activeSavedHostID != nil {
@@ -2521,9 +2561,14 @@ struct MacSettingsView: View {
                     Text(verbatim: "Nola").tag("nola")
                     Text(verbatim: "Codex").tag("codex")
                     Text(verbatim: "Claude Code").tag("claude_code")
-                    Text(verbatim: "Antigravity").tag("antigravity")
+                    Text(verbatim: "Antigravity CLI").tag("antigravity")
                     Text(verbatim: "OpenCode").tag("opencode")
                     Text(verbatim: "DeepSeek Harness").tag("dsh")
+                    Text(verbatim: "Cursor Agent").tag("cursor_agent")
+                    Text(verbatim: "Kimi Code").tag("kimi_code")
+                    Text(verbatim: "Qwen Code").tag("qwen_code")
+                    Text(verbatim: "GitHub Copilot CLI").tag("copilot_cli")
+                    Text(verbatim: "Goose").tag("goose")
                 }
                 Toggle(isOn: persistedBinding($externalAgentMcpBridgeEnabled) { MacAssistantPreferences.setExternalAgentMcpBridgeEnabled($0) }) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -2539,15 +2584,15 @@ struct MacSettingsView: View {
                             "Разрешить внешним агентам инструменты Nola",
                         ]))
                         Text(macL9([
-                            "开启后，Claude Code、Codex、OpenCode 将自动挂载本地 Nola MCP 桥接，可调用自动化定时提醒、长期记忆与数据源。",
-                            "開啟後，Claude Code、Codex、OpenCode 將自動掛載本地 Nola MCP 橋接，可呼叫自動化定時提醒、長期記憶與資料來源。",
-                            "When enabled, Claude Code, Codex, and OpenCode automatically connect to the local Nola MCP bridge for automations, reminders, memory, and data sources.",
-                            "有効にすると、Claude Code・Codex・OpenCode がローカルの Nola MCP ブリッジに自動接続し、自動化・記憶・データソースを利用できます。",
-                            "활성화하면 Claude Code, Codex, OpenCode가 로컬 Nola MCP 브리지에 자동 연결되어 자동화, 장기 기억 및 데이터 소스를 사용할 수 있습니다.",
-                            "Wenn aktiviert, verbinden sich Claude Code, Codex und OpenCode automatisch mit der lokalen Nola-MCP-Brücke für Automationen, Erinnerungen, Speicher und Datenquellen.",
-                            "Al activarse, Claude Code, Codex y OpenCode se conectan automáticamente al puente MCP local de Nola para automatizaciones, recordatorios, memoria y fuentes de datos.",
-                            "Si activé, Claude Code, Codex et OpenCode se connectent automatiquement au pont MCP local de Nola pour les automatisations, rappels, mémoire et sources de données.",
-                            "При включении Claude Code, Codex и OpenCode автоматически подключаются к локальному MCP-мосту Nola для автоматизаций, напоминаний, памяти и источников данных.",
+                            "开启后，所有外部 CLI 代理将自动挂载本地 Nola MCP 桥接，可调用自动化定时提醒、长期记忆、数据源、浏览器、日历/提醒/备忘录及已配置的第三方 MCP 工具。",
+                            "開啟後，所有外部 CLI 代理將自動掛載本地 Nola MCP 橋接，可呼叫自動化定時提醒、長期記憶、資料來源、瀏覽器、行事曆/提醒/備忘錄及已設定的第三方 MCP 工具。",
+                            "When enabled, all external CLI agents automatically connect to the local Nola MCP bridge for automations, memory, data sources, browser, Calendar/Reminders/Notes, and configured third-party MCP tools.",
+                            "有効にすると、すべての外部 CLI エージェントがローカルの Nola MCP ブリッジに自動接続し、自動化・記憶・データソース・ブラウザ・カレンダー/リマインダー/メモやサードパーティ MCP ツールを利用できます。",
+                            "활성화하면 모든 외부 CLI 에이전트가 로컬 Nola MCP 브리지에 자동 연결되어 자동화, 장기 기억, 데이터 소스, 브라우저, 캘린더/미리 알림/메모 및 구성된 서드파티 MCP 도구를 사용할 수 있습니다.",
+                            "Wenn aktiviert, verbinden sich alle externen CLI-Agenten automatisch mit der lokalen Nola-MCP-Brücke für Automationen, Speicher, Datenquellen, Browser, Kalender/Erinnerungen/Notizen und konfigurierte MCP-Tools.",
+                            "Al activarse, todos los agentes CLI externos se conectan automáticamente al puente MCP local de Nola para automatizaciones, memoria, fuentes de datos, navegador, Calendario/Recordatorios/Notas y herramientas MCP configuradas.",
+                            "Si activé, tous les agents CLI externes se connectent automatiquement au pont MCP local de Nola pour les automatisations, la mémoire, les sources de données, le navigateur, Calendrier/Rappels/Notes et les outils MCP configurés.",
+                            "При включении все внешние CLI-агенты автоматически подключаются к локальному MCP-мосту Nola для автоматизаций, памяти, источников данных, браузера, Календаря/Напоминаний/Заметок и сторонних MCP-инструментов.",
                         ])).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }.toggleStyle(.macSwitch).accessibilityIdentifier("settings.agent.external_agent_mcp_bridge_enabled")
@@ -2648,89 +2693,7 @@ struct MacSettingsView: View {
                 }
             }
 
-        case .connections:
-            Section(macSettingsText("mac.settings.server.section", "Share This Mac")) { managedServerControlCard }
-            MacWorkerSettings()
-            Section { savedHostsRosterCard } header: {
-                HStack(spacing: 8) {
-                    Text(String(localized: "Hosts Management"))
-                    Spacer()
-                    Button {
-                        if showsLanDiscovery { lanHostBrowser.stop(); showsLanDiscovery = false }
-                        else { showsLanDiscovery = true; lanHostBrowser.start() }
-                    } label: {
-                        Label(showsLanDiscovery ? String(localized: "Stop Scan") : String(localized: "Scan LAN"), systemImage: showsLanDiscovery ? "stop.circle" : "bonjour")
-                    }.buttonStyle(MacActionButtonStyle()).controlSize(.small).disabled(checkingHost).accessibilityIdentifier("mac.host.scanLan")
-                    if isAddingNewHost {
-                        Button(String(localized: "Cancel")) { cancelAddingNewHost() }.buttonStyle(MacActionButtonStyle()).controlSize(.small).disabled(checkingHost)
-                    } else {
-                        Button { beginAddingNewHost() } label: { Label(String(localized: "Add Host"), systemImage: "plus") }
-                            .buttonStyle(.nolaProminent).controlSize(.small).disabled(checkingHost).accessibilityIdentifier("mac.host.addToRoster")
-                    }
-                }
-            }
-            Section(isAddingNewHost ? String(localized: "Add Nola Server") : macSettingsText("mac.settings.section.connected_host", "Connect to a Nola Server")) {
-                hostConnectionStatusCard
-                Button { importHostConnectionSetupFromPasteboard() } label: {
-                    Label(macSettingsText("mac.settings.host.paste_setup", "Paste Connection Setup"), systemImage: "doc.on.clipboard")
-                }.buttonStyle(MacActionButtonStyle()).disabled(checkingHost).accessibilityIdentifier("mac.host.pasteSetup")
-                if isAddingNewHost {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(String(localized: "Display name (optional)")).font(.callout.weight(.semibold))
-                        TextField(String(localized: "Display name (optional)"), text: $newHostDisplayName, prompt: Text(String(localized: "e.g. Studio Mac")))
-                            .labelsHidden().disabled(checkingHost).textFieldStyle(.roundedBorder).frame(maxWidth: .infinity).controlSize(.large)
-                    }
-                }
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(macSettingsText("mac.settings.host.url", "Nola Server URL")).font(.callout.weight(.semibold))
-                    TextField(macSettingsText("mac.settings.host.url", "Nola Server URL"), text: Binding(get: { hostURL }, set: { value in
-                        guard MacHostURLDraftEdit.apply(newURL: value, hostURL: &hostURL, hostToken: &hostToken, hostExpectedID: &hostExpectedID, importedHostOrigin: &importedHostOrigin) else { return }
-                        markHostConfigurationEdited()
-                    }), prompt: Text("https://studio-mac.local:5001"))
-                        .labelsHidden().accessibilityLabel(macSettingsText("mac.settings.host.url", "Nola Server URL")).accessibilityIdentifier("mac.host.url")
-                        .disabled(checkingHost).textContentType(.URL).textFieldStyle(.roundedBorder).multilineTextAlignment(.leading).frame(maxWidth: .infinity).controlSize(.large)
-                }
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(macSettingsText("mac.settings.host.token", "Access token")).font(.callout.weight(.semibold))
-                    SecureField(macSettingsText("mac.settings.host.token", "Access token"), text: Binding(get: { hostToken }, set: { value in
-                        if value != hostToken { importedHostOrigin = nil; hostExpectedID = "" }
-                        hostToken = value; markHostConfigurationEdited()
-                    }), prompt: Text(hasSavedHostToken && draftMatchesSavedHost ? "••••••••" : macSettingsText("mac.settings.host.token", "Access token")))
-                        .labelsHidden().accessibilityLabel(macSettingsText("mac.settings.host.token", "Access token")).textContentType(.password)
-                        .disabled(checkingHost).textFieldStyle(.roundedBorder).multilineTextAlignment(.leading).frame(maxWidth: .infinity).controlSize(.large)
-                }
-                Label(macSettingsText("mac.settings.host.security", "The access token is stored in Keychain and is sent only to this Nola Server."), systemImage: "lock.shield")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 10) {
-                    if savedHostURL != nil, !isAddingNewHost {
-                        Button(role: .destructive) { showsRemoveHostConfirmation = true } label: {
-                            Label(macSettingsText("mac.settings.host.remove", "Remove Connection"), systemImage: "trash")
-                        }.buttonStyle(MacActionButtonStyle()).disabled(checkingHost).accessibilityIdentifier("mac.host.remove").controlSize(.regular)
-                    }
-                    Spacer(minLength: 12)
-                    if checkingHost {
-                        Button(macSettingsText("mac.settings.host.cancel_verification", "Cancel Verification")) { markHostConfigurationEdited() }
-                            .buttonStyle(MacActionButtonStyle()).accessibilityIdentifier("mac.host.cancelVerification")
-                    }
-                    Button { startHostVerification(saved: false) } label: {
-                        if case .checking = hostConnectionState { Text(macSettingsText("mac.settings.host.status.checking", "Verifying connection…")) }
-                        else { Label(hostPrimaryActionTitle, systemImage: "checkmark.shield") }
-                    }.buttonStyle(.nolaProminent).controlSize(.large).disabled(checkingHost || !canVerifyHostDraft).accessibilityIdentifier("mac.host.verify")
-                }
-                if case .connected(let report) = hostConnectionState { hostModelsCard(report); hostWorkspaceCard(report); messagingChannelStatusCard(report) }
-                DisclosureGroup {
-                    VStack(alignment: .leading, spacing: 9) {
-                        Text(verbatim: "nola server --host 0.0.0.0 --port 5001").font(.system(.callout, design: .monospaced, weight: .medium))
-                            .textSelection(.enabled).padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                            .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field))
-                        Text(macSettingsText("mac.settings.host.guide.copy", "Copy the address and startup access token below. Use a trusted private network or HTTPS.")).fixedSize(horizontal: false, vertical: true)
-                    }.padding(.top, 8)
-                } label: {
-                    Label(macSettingsText("mac.settings.host.guide.start", "On the server device, start Nola Server and keep it running."), systemImage: "terminal")
-                }.disclosureGroupStyle(MacRowDisclosureStyle()).font(.callout).foregroundStyle(.secondary)
-            }
-
-        case .permissions, .data, .about: EmptyView()
+        case .connections, .permissions, .data, .about: EmptyView()
 
         case .hooks:
             Section {
@@ -2792,10 +2755,10 @@ struct MacSettingsView: View {
                     ForEach(MacHooksStore.validEvents, id: \.self) { Text(verbatim: $0).tag($0) }
                 }
                 LabeledContent(macL9(["工具匹配", "工具比對", "Tool matcher", "ツール一致パターン", "도구 매처", "Tool-Muster", "Filtro de herramientas", "Filtre d’outils", "Фильтр инструментов"])) {
-                    TextField("", text: $newHookMatcher, prompt: Text(verbatim: "*  /  bash|write_file")).labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced()).frame(maxWidth: 320)
+                    TextField(String(), text: $newHookMatcher, prompt: Text(verbatim: "*  /  bash|write_file")).labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced()).frame(maxWidth: 320)
                 }
                 LabeledContent(macL9(["执行命令", "執行命令", "Command", "コマンド", "명령어", "Befehl", "Comando", "Commande", "Команда"])) {
-                    TextField("", text: $newHookCommand, prompt: Text(verbatim: "echo ok")).labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced()).frame(maxWidth: 320)
+                    TextField(String(), text: $newHookCommand, prompt: Text(verbatim: "echo ok")).labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced()).frame(maxWidth: 320)
                 }
                 Toggle(macL9(["失败时阻断", "失敗時阻斷", "Block on failure", "失敗時にブロック", "실패 시 차단", "Bei Fehler blockieren", "Bloquear si falla", "Bloquer en cas d’échec", "Блокировать при ошибке"]), isOn: $newHookFailClosed).toggleStyle(.macSwitch)
                 HStack {
@@ -3028,13 +2991,19 @@ private struct MacSettingsSidebarRow: View {
                     .foregroundStyle(isSelected ? MacDesignColor.brand : Color.secondary)
                     .frame(width: 28, height: 28)
                     .background(
-                        Color.primary.opacity(isSelected ? 0.055 : 0.025),
+                        Color.primary.opacity(isSelected ? 0.08 : 0.04),
                         in: Circle()
                     )
                 Text(category.title)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(isSelected ? MacDesignColor.brand : Color("NolaTextPrimary"))
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if category == .connections {
+                    Image(systemName: "arrow.up.forward")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
             }
             .padding(.horizontal, 12)
             .frame(minHeight: 40)
@@ -3257,13 +3226,143 @@ private struct MacMessagingChannelsSheet: View {
     }
 }
 
+extension MacMainChatNavigationHandoff {
+    static func registerMainChatWindow(_ window: NSWindow) {
+        registeredMainChatWindow = window
+    }
+
+    static func findExistingMainChatWindow() -> NSWindow? {
+        if let registered = registeredMainChatWindow,
+           NSApp.windows.contains(where: { $0 === registered }) {
+            return registered
+        }
+        if let tagged = NSApp.windows.first(where: { $0.identifier?.rawValue == "nola.main.chat" }) {
+            registeredMainChatWindow = tagged
+            return tagged
+        }
+        if let fallback = NSApp.windows.first(where: {
+            let id = $0.identifier?.rawValue ?? ""
+            return (id == "chat" || id.hasPrefix("chat-AppWindow-")) && $0.canBecomeMain
+        }) {
+            registeredMainChatWindow = fallback
+            return fallback
+        }
+        return nil
+    }
+
+    static func closeAuxiliarySettingsWindowsIfNeeded(excluding target: NSWindow?) {
+        for win in NSApp.windows where win !== target {
+            let id = (win.identifier?.rawValue ?? "").lowercased()
+            if id.contains("settings") || id.contains("preferences") {
+                win.performClose(nil)
+            }
+        }
+    }
+
+    static func focusOrOpenMainWorkspace(openWindow: OpenWindowAction? = nil, closeSettings: Bool = false) {
+        if let mainChatWindow = findExistingMainChatWindow() {
+            if closeSettings { closeAuxiliarySettingsWindowsIfNeeded(excluding: mainChatWindow) }
+            if mainChatWindow.isMiniaturized { mainChatWindow.deminiaturize(nil) }
+            mainChatWindow.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        } else {
+            if closeSettings { closeAuxiliarySettingsWindowsIfNeeded(excluding: nil) }
+            if let openWindow {
+                openWindow(id: "chat")
+            } else {
+                NolaMacApplicationDelegate.shared?.restoreToForeground(openMainWindowIfNeeded: true)
+            }
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    static func openConnectionsTabInMainWorkspace(
+        section: MacConnectionsSection = .sharing,
+        openWindow: OpenWindowAction? = nil,
+        closeCallerSettingsWindow: Bool = false
+    ) {
+        pendingConnectionsSection = section
+        pendingPeerTab = .connections
+        focusOrOpenMainWorkspace(openWindow: openWindow, closeSettings: closeCallerSettingsWindow)
+        NotificationCenter.default.post(
+            name: .nolaMacOpenWorkspacePeerTab,
+            object: nil,
+            userInfo: ["tab": "connections", "section": section.rawValue]
+        )
+    }
+
+    static func openDeviceTasksTabInMainWorkspace(openWindow: OpenWindowAction? = nil) {
+        pendingPeerTab = .deviceTasks
+        focusOrOpenMainWorkspace(openWindow: openWindow, closeSettings: false)
+        NotificationCenter.default.post(
+            name: .nolaMacOpenWorkspacePeerTab,
+            object: nil,
+            userInfo: ["tab": "deviceTasks"]
+        )
+    }
+
+    static func openAutomationConversationTabInMainWorkspace(
+        conversationID: String,
+        title: String? = nil,
+        openWindow: OpenWindowAction? = nil
+    ) {
+        let resolvedTitle = (title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+        pendingPeerTab = .automationConversation(id: conversationID, title: resolvedTitle ?? "")
+        focusOrOpenMainWorkspace(openWindow: openWindow, closeSettings: false)
+        var info: [String: Any] = ["tab": "automation", "conversation_id": conversationID]
+        if let resolvedTitle { info["title"] = resolvedTitle }
+        NotificationCenter.default.post(name: .nolaMacOpenWorkspacePeerTab, object: nil, userInfo: info)
+    }
+
+    static func openConversationInMainWorkspace(
+        conversationID: String,
+        openWindow: OpenWindowAction? = nil
+    ) {
+        if AppleActivityConversation.isAutomation(conversationID) {
+            openAutomationConversationTabInMainWorkspace(conversationID: conversationID, openWindow: openWindow)
+            return
+        }
+        pendingSessionID = conversationID
+        focusOrOpenMainWorkspace(openWindow: openWindow, closeSettings: false)
+        NotificationCenter.default.post(
+            name: Notification.Name("NolaMacOpenConversationInMainChat"),
+            object: nil,
+            userInfo: ["sessionId": conversationID]
+        )
+    }
+}
+
 @MainActor
 enum MacMainChatNavigationHandoff {
+    private static weak var registeredMainChatWindow: NSWindow?
     static var pendingSessionID: String?
+    static var pendingPeerTab: MacWorkspacePeerTab?
+    static var pendingConnectionsSection: MacConnectionsSection?
 
     static func consumePendingSessionID() -> String? {
         defer { pendingSessionID = nil }
         return pendingSessionID
+    }
+
+    static func consumePendingPeerTab() -> MacWorkspacePeerTab? {
+        defer { pendingPeerTab = nil }
+        return pendingPeerTab
+    }
+
+    static func consumePendingConnectionsSection() -> MacConnectionsSection? {
+        defer { pendingConnectionsSection = nil }
+        return pendingConnectionsSection
+    }
+
+    static func openPeerTabInMainWorkspace(_ tab: MacWorkspacePeerTab, openWindow: OpenWindowAction? = nil) {
+        switch tab {
+        case .connections:
+            openConnectionsTabInMainWorkspace(section: .sharing, openWindow: openWindow, closeCallerSettingsWindow: false)
+        case .deviceTasks:
+            openDeviceTasksTabInMainWorkspace(openWindow: openWindow)
+        case .automationConversation(let cid, let title):
+            openAutomationConversationTabInMainWorkspace(conversationID: cid, title: title, openWindow: openWindow)
+        }
     }
 }
 
@@ -3550,7 +3649,7 @@ private struct MacMessagingChannelsSettingsPage: View {
 
     private var detailTabHeader: some View {
         HStack(spacing: 12) {
-            Picker("", selection: $detailTab) {
+            Picker(String(), selection: $detailTab) {
                 Text(macL9(["配置与配对", "設定與配對", "Config & Pairing", "設定とペアリング", "설정 및 페어링", "Konfiguration & Kopplung", "Configuración y emparejamiento", "Configuration et appairage", "Настройка и сопряжение"])).tag(MacMessagingDetailTab.config)
                 Text(macL9(["会话与历史记录", "對話與歷史紀錄", "Conversations & History", "会話と履歴", "대화 및 기록", "Gespräche & Verlauf", "Conversaciones e historial", "Conversations et historique", "Диалоги и история"])).tag(MacMessagingDetailTab.history)
             }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 320)
@@ -3777,17 +3876,7 @@ private struct MacMessagingChannelsSettingsPage: View {
     }
 
     private func openSessionInMainChat(_ sessionId: String) {
-        MacMainChatNavigationHandoff.pendingSessionID = sessionId
-        if let mainChatWindow = NSApp.windows.first(where: { $0.identifier?.rawValue == "nola.main.chat" }) {
-            if mainChatWindow.isMiniaturized { mainChatWindow.deminiaturize(nil) }
-            mainChatWindow.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            NotificationCenter.default.post(name: Notification.Name("NolaMacOpenConversationInMainChat"), object: nil, userInfo: ["sessionId": sessionId])
-        } else {
-            openWindow(id: "chat")
-            NSApp.activate(ignoringOtherApps: true)
-            NotificationCenter.default.post(name: Notification.Name("NolaMacOpenConversationInMainChat"), object: nil, userInfo: ["sessionId": sessionId])
-        }
+        MacMainChatNavigationHandoff.openConversationInMainWorkspace(conversationID: sessionId, openWindow: openWindow)
     }
 
     private var openInChatLabel: String {

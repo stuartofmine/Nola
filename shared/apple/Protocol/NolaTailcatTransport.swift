@@ -197,7 +197,7 @@ nonisolated enum NolaTailcatTransport {
     }
     static func sessionConfiguration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.default
-        configuration.protocolClasses = [NolaTailcatURLProtocol.self] + (configuration.protocolClasses ?? [])
+        configuration.protocolClasses = [NolaRelayURLProtocol.self, NolaTailcatURLProtocol.self] + (configuration.protocolClasses ?? [])
         return configuration
     }
     static let session = URLSession(configuration: sessionConfiguration())
@@ -648,5 +648,283 @@ internal final class NolaTailcatURLProtocol: URLProtocol, @unchecked Sendable {
             }
             activeClient?.urlProtocol(self, didFailWithError: error)
         } else { activeClient?.urlProtocolDidFinishLoading(self) }
+    }
+}
+
+// MARK: - Native E2EE Relay Client Tunnel (`http://relay-<room_id>.localhost` -> `127.0.0.1:<port>`)
+
+nonisolated struct NolaRelayTunnelEndpoint: Sendable, Equatable {
+    let tunnelID: String
+    let localOrigin: URL
+    let logicalOrigin: URL
+    let localAccessToken: String
+    let roomID: String
+}
+
+nonisolated enum NolaRelayClientTransport {
+    private static let lock = NSLock()
+    private static let keychainService = "com.nola.relay-host-pairing"
+    nonisolated(unsafe) private static var activeEndpoints: [String: NolaRelayTunnelEndpoint] = [:]
+    nonisolated(unsafe) static var tunnelStarter: (@Sendable (String) async throws -> NolaRelayTunnelEndpoint)?
+    nonisolated(unsafe) static var tunnelStopper: (@Sendable (String?) async -> Void)?
+
+    private static func originKey(_ url: URL) -> String? {
+        guard let host = url.host?.lowercased(), host.hasPrefix("relay-"), host.hasSuffix(".localhost") else { return nil }
+        return "http://\(host)"
+    }
+
+    #if os(iOS)
+    // Keep verification on the provisional loopback port. A new invitation for
+    // the same computer must not redirect existing sessions until it succeeds.
+    static func startVerification(pairingURL: String) async throws -> NolaRelayTunnelEndpoint {
+        guard let starter = lock.withLock({ tunnelStarter }) else { throw URLError(.cannotConnectToHost) }
+        return try await starter(pairingURL)
+    }
+
+    static func finishVerification(_ endpoint: NolaRelayTunnelEndpoint, committed: Bool) {
+        guard let key = originKey(endpoint.logicalOrigin) else { return }
+        let unused = lock.withLock { () -> String? in
+            let current = activeEndpoints[key]
+            // Core may reuse an already-running tunnel for the same invitation.
+            guard current?.tunnelID != endpoint.tunnelID else { return nil }
+            guard committed else { return endpoint.tunnelID }
+            activeEndpoints[key] = endpoint
+            return current?.tunnelID
+        }
+        if let unused, let stopper = lock.withLock({ tunnelStopper }) {
+            Task { await stopper(unused) }
+        }
+    }
+
+    static func savePairingURL(_ pairingURL: String, for logicalOrigin: URL) -> Bool {
+        guard let key = originKey(logicalOrigin) else { return false }
+        return KeychainService.save(service: keychainService, account: key, value: Data(pairingURL.utf8))
+    }
+
+    static func clearAllPairings() -> Bool {
+        let cleared = KeychainService.deleteAll(service: keychainService)
+        let stopper = lock.withLock {
+            activeEndpoints.removeAll()
+            return tunnelStopper
+        }
+        if let stopper { Task { await stopper(nil) } }
+        return cleared
+    }
+    #else
+    static func savePairingURL(_ pairingURL: String, for logicalOrigin: URL) {
+        guard let key = originKey(logicalOrigin), let data = pairingURL.data(using: .utf8) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: key,
+        ]
+        SecItemDelete(query as CFDictionary)
+        var attrs = query
+        attrs[kSecValueData as String] = data
+        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(attrs as CFDictionary, nil)
+    }
+    #endif
+
+    static func loadPairingURL(for logicalOrigin: URL) -> String? {
+        guard let key = originKey(logicalOrigin) else { return nil }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: key,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data,
+              let value = String(data: data, encoding: .utf8), !value.isEmpty else { return nil }
+        return value
+    }
+
+    @discardableResult
+    static func deletePairingURL(for logicalOrigin: URL) -> Bool {
+        guard let key = originKey(logicalOrigin) else { return false }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: key,
+        ]
+        let result = SecItemDelete(query as CFDictionary)
+        return result == errSecSuccess || result == errSecItemNotFound
+    }
+
+    static func endpoint(for logicalURL: URL) async throws -> URL {
+        guard let key = originKey(logicalURL) else { throw URLError(.badURL) }
+        let (current, starter) = lock.withLock { (activeEndpoints[key], tunnelStarter) }
+        if let current { return current.localOrigin }
+        guard let starter, let savedPairing = loadPairingURL(for: logicalURL) else {
+            throw URLError(.cannotConnectToHost)
+        }
+        let started = try await starter(savedPairing)
+        // The user can forget or replace the pairing while Core is connecting.
+        // Never let that late result recreate a retired tunnel.
+        let (selected, stopUnused) = lock.withLock { () -> (URL?, Bool) in
+            let existing = activeEndpoints[key]
+            guard originKey(started.logicalOrigin) == key, loadPairingURL(for: logicalURL) == savedPairing else {
+                return (nil, existing?.tunnelID != started.tunnelID)
+            }
+            if let existing {
+                return (existing.localOrigin, existing.tunnelID != started.tunnelID)
+            }
+            activeEndpoints[key] = started
+            return (started.localOrigin, false)
+        }
+        if stopUnused, let stopper = lock.withLock({ tunnelStopper }) {
+            await stopper(started.tunnelID)
+        }
+        guard let selected else { throw URLError(.cancelled) }
+        return selected
+    }
+
+    static func invalidate(logicalOrigin: URL, failedPort: Int) {
+        guard let key = originKey(logicalOrigin) else { return }
+        lock.withLock {
+            guard activeEndpoints[key]?.localOrigin.port == failedPort else { return }
+            activeEndpoints.removeValue(forKey: key)
+        }
+    }
+
+    @discardableResult
+    static func forget(logicalOrigin: URL) -> Bool {
+        guard let key = originKey(logicalOrigin), deletePairingURL(for: logicalOrigin) else { return false }
+        let removed = lock.withLock { activeEndpoints.removeValue(forKey: key) }
+        let stopper = lock.withLock { tunnelStopper }
+        if let removed, let stopper {
+            Task { await stopper(removed.tunnelID) }
+        }
+        return true
+    }
+}
+
+internal final class NolaRelayURLProtocol: URLProtocol, @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var stopped = false
+    private var preparing: Task<Void, Never>?
+    private var loading: URLSessionDataTask?
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        guard let url = request.url else { return false }
+        return AppleHostConnectionSetup.isRelayLogicalOrigin(url)
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let task = Task {
+            do {
+                guard let original = request.url else { throw URLError(.badURL) }
+                let localOrigin = try await NolaRelayClientTransport.endpoint(for: original)
+                var parts = URLComponents(url: original, resolvingAgainstBaseURL: false)!
+                parts.scheme = localOrigin.scheme
+                parts.host = localOrigin.host
+                parts.port = localOrigin.port
+                guard let rewrittenURL = parts.url else { throw URLError(.badURL) }
+                var forwarded = request
+                forwarded.url = rewrittenURL
+                try Task.checkCancellation()
+                let dataTask = NolaRelayForwardingPool.shared.createTask(with: forwarded, for: self)
+                let shouldResume = stateLock.withLock { () -> Bool in
+                    if stopped { return false }
+                    loading = dataTask
+                    return true
+                }
+                if shouldResume { dataTask.resume() } else { NolaRelayForwardingPool.shared.cancel(task: dataTask) }
+            } catch {
+                deliverFailure(error)
+            }
+        }
+        stateLock.withLock { if stopped { task.cancel() } else { preparing = task } }
+    }
+
+    override func stopLoading() {
+        let (prep, load) = stateLock.withLock { () -> (Task<Void, Never>?, URLSessionDataTask?) in
+            stopped = true
+            let p = preparing; preparing = nil
+            let l = loading; loading = nil
+            return (p, l)
+        }
+        prep?.cancel()
+        if let load { NolaRelayForwardingPool.shared.cancel(task: load) }
+    }
+
+    fileprivate func deliverFailure(_ error: Error) {
+        stateLock.withLock { stopped ? nil : client }?.urlProtocol(self, didFailWithError: error)
+    }
+
+    fileprivate func handleResponse(_ response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let activeClient = stateLock.withLock({ stopped ? nil : client }) else { completionHandler(.cancel); return }
+        if let http = response as? HTTPURLResponse, let original = request.url,
+           let remapped = HTTPURLResponse(url: original, statusCode: http.statusCode, httpVersion: nil, headerFields: http.allHeaderFields as? [String: String]) {
+            activeClient.urlProtocol(self, didReceive: remapped, cacheStoragePolicy: .notAllowed)
+        } else {
+            activeClient.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        }
+        completionHandler(.allow)
+    }
+
+    fileprivate func handleData(_ data: Data) {
+        stateLock.withLock { stopped ? nil : client }?.urlProtocol(self, didLoad: data)
+    }
+
+    fileprivate func handleCompletion(error: Error?) {
+        let (activeClient, port) = stateLock.withLock { () -> (URLProtocolClient?, Int?) in
+            defer { loading = nil }
+            return (stopped ? nil : client, loading?.originalRequest?.url?.port)
+        }
+        if let error {
+            if let url = request.url, let port, (error as? URLError)?.code != .cancelled {
+                NolaRelayClientTransport.invalidate(logicalOrigin: url, failedPort: port)
+            }
+            activeClient?.urlProtocol(self, didFailWithError: error)
+        } else {
+            activeClient?.urlProtocolDidFinishLoading(self)
+        }
+    }
+}
+
+private final class NolaRelayForwardingPool: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    static let shared = NolaRelayForwardingPool()
+    private let lock = NSLock()
+    private var handlers: [Int: NolaRelayURLProtocol] = [:]
+    private lazy var session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 120
+        cfg.timeoutIntervalForResource = 0
+        cfg.httpShouldSetCookies = false
+        return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+    }()
+
+    func createTask(with request: URLRequest, for handler: NolaRelayURLProtocol) -> URLSessionDataTask {
+        let task = session.dataTask(with: request)
+        lock.withLock { handlers[task.taskIdentifier] = handler }
+        return task
+    }
+
+    func cancel(task: URLSessionDataTask) {
+        lock.withLock { _ = handlers.removeValue(forKey: task.taskIdentifier) }
+        task.cancel()
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let handler = lock.withLock({ handlers[dataTask.taskIdentifier] }) else { completionHandler(.cancel); return }
+        handler.handleResponse(response, completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.withLock { handlers[dataTask.taskIdentifier] }?.handleData(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.withLock { handlers.removeValue(forKey: task.taskIdentifier) }?.handleCompletion(error: error)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

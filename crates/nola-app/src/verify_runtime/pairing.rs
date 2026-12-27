@@ -119,9 +119,12 @@ pub(crate) fn list(
     let now = now_ms();
     let entries = store.with_read_snapshot(|view| {
         let tokens = view.list_module_records::<VerifyWorkerTokenRecord>(KIND_VERIFY_WORKER_TOKEN)?;
+        // Relay enrollment has its own identity, lifetime and revocation action.
+        // Match by token, never by a user-editable device name.
+        let relay_tokens = crate::relay::worker_token_ids(view)?;
         let mut entries = Vec::new();
         for token in tokens.iter()
-            .filter(|t| !t.revoked && t.secure_source.is_some())
+            .filter(|t| !t.revoked && t.secure_source.is_some() && !relay_tokens.contains(&t.token_id))
             .chain(invite.and_then(pair_code::Invite::pending))
         {
             let bound = view.get_module_record::<Pair>(PAIRS, &token.token_id)?.is_some_and(|p| !p.key.is_empty());
@@ -140,38 +143,45 @@ pub(crate) fn list(
 pub(crate) fn revoke(store: &Store, id: &str) -> Result<Value, (&'static str, String)> {
     let _guard = verify_mutation_guard();
     let revoked = store.with_write_tx(|tx| {
-        let Some(mut token) = tx.get_module_record::<VerifyWorkerTokenRecord>(KIND_VERIFY_WORKER_TOKEN, id)?
-            .filter(|t| t.secure_source.is_some()) else { return Ok(false); };
-        if token.revoked { return Ok(true); }
-        token.revoked = true;
-        tx.put_module_record(KIND_VERIFY_WORKER_TOKEN, id, &token)?;
-        tx.delete_module_record(PAIRS, id)?;
-        // A replacement pairing may already own a node with the same display name.
-        if tx.get_module_record::<RegisteredNode>(KIND_VERIFY_NODE, &token.node_id)?
-            .is_some_and(|entry| entry.belongs_to(&token))
-        {
-            tx.delete_module_record(KIND_VERIFY_NODE, &token.node_id)?;
-        }
-
-        // A revoked runner cannot send a completion or acknowledge cancellation.
-        // Retire its leases without replaying side effects on another worker.
-        let now = now_ms();
-        let mut affected = BTreeSet::new();
-        for mut job in tx.list_module_records_matching::<VerifyJobRecord>(
-            KIND_VERIFY_JOB, "$.status", &["running"],
-        )? {
-            if job.claimed_token_id.as_deref() != Some(id) { continue; }
-            cancel_active_job(&mut job, now);
-            tx.put_module_record(KIND_VERIFY_JOB, &job.job_id, &job)?;
-            affected.insert(job.run_id);
-        }
-        for run_id in affected {
-            if let Some(mut run) = tx.get_module_record::<VerifyRunRecord>(KIND_VERIFY_RUN, &run_id)? {
-                finish_epoch(tx, &mut run, now)?;
-            }
-        }
-        Ok(true)
+        revoke_token(tx, id, false)
     }).map_err(storage_error)?;
     if !revoked { return Err(("not_found", "Unknown worker pairing".into())); }
     Ok(json!({"ok": true}))
+}
+
+/// A relay device may use the host's model and have no secure_source. Only the
+/// relay owner may retire that kind of token. LAN requests still check scope.
+pub(crate) fn revoke_token(tx: &StoreTx<'_>, id: &str, relay: bool) -> Result<bool, StoreError> {
+    let Some(mut token) = tx.get_module_record::<VerifyWorkerTokenRecord>(KIND_VERIFY_WORKER_TOKEN, id)?
+        .filter(|t| relay || t.secure_source.is_some()) else { return Ok(false); };
+    if token.revoked { return Ok(true); }
+    token.revoked = true;
+    tx.put_module_record(KIND_VERIFY_WORKER_TOKEN, id, &token)?;
+    tx.delete_module_record(PAIRS, id)?;
+    // A replacement pairing may already own a node with the same display name.
+    if tx.get_module_record::<RegisteredNode>(KIND_VERIFY_NODE, &token.node_id)?
+        .is_some_and(|entry| entry.belongs_to(&token))
+    {
+        tx.delete_module_record(KIND_VERIFY_NODE, &token.node_id)?;
+    }
+
+    // A revoked runner cannot send a completion or acknowledge cancellation.
+    // Retire its leases without replaying side effects on another worker.
+    let now = now_ms();
+    let mut affected = BTreeSet::new();
+    for mut job in tx.list_module_records_matching::<VerifyJobRecord>(
+        KIND_VERIFY_JOB, "$.status", &["running"],
+    )? {
+        if job.claimed_token_id.as_deref() != Some(id) { continue; }
+        cancel_active_job(&mut job, now);
+        questions::close(tx, &job)?;
+        tx.put_module_record(KIND_VERIFY_JOB, &job.job_id, &job)?;
+        affected.insert(job.run_id);
+    }
+    for run_id in affected {
+        if let Some(mut run) = tx.get_module_record::<VerifyRunRecord>(KIND_VERIFY_RUN, &run_id)? {
+            finish_epoch(tx, &mut run, now)?;
+        }
+    }
+    Ok(true)
 }

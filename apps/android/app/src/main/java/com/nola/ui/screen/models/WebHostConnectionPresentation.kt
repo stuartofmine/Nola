@@ -8,15 +8,74 @@ import com.nola.data.remote.dto.HOST_PERMISSION_PROTOCOL_VERSION
 import com.nola.data.remote.api.normalizeWebHostBaseUrl
 import com.nola.data.remote.api.isAllowedWebHostTransport
 import java.net.URI
+import java.util.Base64
 import kotlinx.serialization.json.*
 
-internal fun isRelayPairingUrl(raw: String): Boolean {
-    val trimmed = raw.trim()
-    val hashIdx = trimmed.indexOf('#')
-    if (hashIdx < 0) return false
-    val frag = trimmed.substring(hashIdx + 1)
-    return frag.contains("v=1") && frag.contains("r=") && frag.contains("ct=") && frag.contains("psk=")
+// Only classify the invitation here. Core verifies the signed ticket, role and expiry
+// when the user explicitly connects. Never navigate to the QR's URL or log its contents.
+internal sealed interface MobileInvitation {
+    class Ready(val link: String, val room: String, val number: String) : MobileInvitation
+
+    enum class Failure(val message: Int) : MobileInvitation {
+        Invalid(R.string.models_host_invite_invalid),
+        Worker(R.string.models_host_invite_worker),
+        Expired(R.string.models_host_invite_expired),
+    }
+
+    companion object {
+        private val roomPattern = Regex("[a-z2-7]{52}")
+        private val mobileDevice = Regex("mob_[a-f0-9]{12}")
+        private val base64Url = Regex("[A-Za-z0-9_-]+")
+        private val keys = setOf("v", "r", "ct", "pk", "psk", "relays", "probe_ms")
+
+        fun read(text: String): MobileInvitation {
+            if (text.length > 32_768) return Failure.Invalid
+            val link = text.trim()
+            if (link.startsWith("nola-worker-relay:", ignoreCase = true)) return Failure.Worker
+            return runCatching {
+                val uri = URI(link)
+                require(!uri.host.isNullOrBlank() && uri.userInfo == null && uri.rawQuery == null)
+                require(uri.scheme.equals("https", true) || (uri.scheme.equals("http", true) &&
+                    uri.host.lowercase() in setOf("localhost", "127.0.0.1", "[::1]")))
+                val parameters = mutableMapOf<String, String>()
+                for (pair in requireNotNull(uri.rawFragment).split('&')) {
+                    val key = pair.substringBefore('=')
+                    val value = pair.substringAfter('=', "")
+                    if (key == "wt") return Failure.Worker
+                    require(key in keys && value.isNotEmpty() && parameters.put(key, value) == null)
+                }
+                val room = parameters.getValue("r")
+                require(parameters["v"] == "1" && roomPattern.matches(room))
+                for (key in listOf("pk", "psk")) {
+                    val value = parameters.getValue(key)
+                    require(value.length == 43 && base64Url.matches(value))
+                }
+                parameters["relays"]?.let { require(base64Url.matches(it)) }
+                parameters["probe_ms"]?.let { require(it.toULongOrNull() != null) }
+                val ticket = parameters.getValue("ct")
+                val payload = ticket.substringBefore('.')
+                val signature = ticket.substringAfter('.', "")
+                require(signature.length == 86 && base64Url.matches(signature) && base64Url.matches(payload))
+                val body = Json.parseToJsonElement(Base64.getUrlDecoder().decode(payload).decodeToString()).jsonObject
+                require(body["v"] == JsonPrimitive(1) && body["room_id"] == JsonPrimitive(room))
+                if (body["role"] == JsonPrimitive("worker")) return Failure.Worker
+                require(body["role"] == JsonPrimitive("mobile"))
+                val device = body.getValue("device_id").jsonPrimitive.content
+                require(mobileDevice.matches(device))
+                if (body.getValue("exp").jsonPrimitive.long <= System.currentTimeMillis() / 1000) return Failure.Expired
+                Ready(link, room, device.takeLast(6).uppercase())
+            }.getOrDefault(Failure.Invalid)
+        }
+    }
 }
+
+internal fun relayLogicalOrigin(roomId: String): String =
+    "http://relay-${roomId.trim().lowercase()}.localhost"
+
+internal fun isRelayLogicalOrigin(raw: String): Boolean = runCatching {
+    val host = URI(normalizeWebHostBaseUrl(raw)).host?.lowercase().orEmpty()
+    host.startsWith("relay-") && host.endsWith(".localhost")
+}.getOrDefault(false)
 
 internal fun sameWebHostOrigin(first: String, second: String): Boolean = runCatching {
     val a = URI(normalizeWebHostBaseUrl(first))

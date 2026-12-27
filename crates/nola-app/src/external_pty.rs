@@ -347,11 +347,63 @@ fn shell_quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', "'\\''"))
 }
 
+fn is_valid_posix_env_key(k: &str) -> bool {
+    let mut chars = k.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn write_ephemeral_pty_env_script(
+    env_map: &BTreeMap<String, String>,
+) -> Result<Option<std::path::PathBuf>, (&'static str, String)> {
+    let entries: Vec<(&String, &String)> = env_map
+        .iter()
+        .filter(|(k, _)| is_valid_posix_env_key(k))
+        .collect();
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let env_path = std::env::temp_dir().join(format!("nola-pty-env-{}.sh", nola_types::new_id()));
+    let quoted_self = shell_quote(&env_path.to_string_lossy());
+    let mut script = format!("rm -f {quoted_self}\n");
+    for (k, v) in entries {
+        script.push_str(&format!("export {k}={}\n", shell_quote(v)));
+    }
+    let write_res = {
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&env_path)
+                .and_then(|mut f| f.write_all(script.as_bytes()))
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&env_path, script)
+        }
+    };
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&env_path);
+        return Err((
+            "pty_error",
+            "failed to stage external runtime environment".to_string(),
+        ));
+    }
+    Ok(Some(env_path))
+}
+
 fn wrap_command_with_runtime_env(
     store: &Store,
     backend: &str,
     cli_command: &str,
-) -> Result<String, (&'static str, String)> {
+) -> Result<(String, Option<std::path::PathBuf>), (&'static str, String)> {
     crate::execution_backends::hydrate_external_provider_env_policies(store);
     let binding = crate::execution_backends::cached_provider_env_binding(backend);
     let spec = match binding.policy {
@@ -377,17 +429,36 @@ fn wrap_command_with_runtime_env(
         .env_remove
         .iter()
         .map(String::as_str)
-        .filter(|k| k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|k| is_valid_posix_env_key(k))
         .collect();
     if !removable.is_empty() {
         prefix_parts.push(format!("unset {}", removable.join(" ")));
     }
     for (k, v) in &prepared.env_set {
-        if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        if is_valid_posix_env_key(k) {
             prefix_parts.push(format!("export {k}={}", shell_quote(v)));
         }
     }
-    Ok(format!("{}; exec {cli_command}", prefix_parts.join("; ")))
+    // Stage profile env vars (including Vault secrets) via an ephemeral 0600 self-unlinking script
+    // so secret values never appear in `ps aux` or `PtySessionInfo.command`.
+    let profile_env = crate::execution_backends::cached_agent_resolved_env(backend);
+    let env_script = write_ephemeral_pty_env_script(&profile_env)?;
+    if let Some(ref script_path) = env_script {
+        prefix_parts.push(format!(". {}", shell_quote(&script_path.to_string_lossy())));
+    }
+    Ok((
+        format!("{}; exec {cli_command}", prefix_parts.join("; ")),
+        env_script,
+    ))
+}
+
+fn dsh_has_tui_profile() -> bool {
+    let dsh_home = crate::execution_backends::cached_agent_resolved_env("dsh")
+        .get("DSH_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("DSH_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from))
+        .or_else(|| nola_tools::RuntimeManager::real_user_home().map(|h| h.join(".dsh")));
+    dsh_home.is_some_and(|home| home.join("profiles").join("tui").is_dir())
 }
 
 fn build_interactive_cli_command(
@@ -419,6 +490,40 @@ fn build_interactive_cli_command(
                 None => format!("{bin}{private}"),
             }
         }
+        "antigravity" | "antigravity_cli" | "antigravity-cli" | "agy" => match sid {
+            Some(s) => format!("{bin} --resume {}", shell_quote(s)),
+            None => bin,
+        },
+        "dsh" | "deepseek_harness" => {
+            if dsh_has_tui_profile() {
+                match sid {
+                    Some(s) => format!("{bin} --profile tui --resume {}", shell_quote(s)),
+                    None => format!("{bin} --profile tui"),
+                }
+            } else {
+                format!("{bin} --profile web --no-open")
+            }
+        }
+        "cursor_agent" | "cursor-agent" | "cursor_cli" | "cursor-cli" | "cursor" => match sid {
+            Some(s) => format!("{bin} --resume {}", shell_quote(s)),
+            None => bin,
+        },
+        "kimi_code" | "kimi-code" | "kimi" | "kimi_cli" | "kimi-cli" => match sid {
+            Some(s) => format!("{bin} --session {}", shell_quote(s)),
+            None => bin,
+        },
+        "qwen_code" | "qwen-code" | "qwen" => match sid {
+            Some(s) => format!("{bin} --resume {}", shell_quote(s)),
+            None => bin,
+        },
+        "copilot_cli" | "copilot-cli" | "github_copilot" | "copilot" => match sid {
+            Some(s) => format!("{bin} --resume {}", shell_quote(s)),
+            None => bin,
+        },
+        "goose" | "goose_cli" | "goose-cli" => match sid {
+            Some(s) => format!("{bin} session --resume --session-id {}", shell_quote(s)),
+            None => format!("{bin} session"),
+        },
         _ => bin,
     }
 }
@@ -630,6 +735,7 @@ pub fn takeover_external_pty(
     }) {
         return Ok(state.snapshot(conversation_id));
     }
+    crate::execution_backends::hydrate_external_provider_env_policies(store);
     let bin_path = crate::execution_backends::resolve_backend_binary(backend).ok_or_else(|| {
         (
             "backend_unavailable",
@@ -647,18 +753,29 @@ pub fn takeover_external_pty(
             .flatten()
     });
     let preview = build_interactive_cli_command(backend, &bin_path, resume.as_deref());
-    let command = wrap_command_with_runtime_env(store, backend, &preview)?;
+    let (command, env_script) = wrap_command_with_runtime_env(store, backend, &preview)?;
     let (cols, rows) = (cols.clamp(40, 300), rows.clamp(12, 120));
     let mut ctx = ToolContext::new(&workspace).with_session_id(nola_types::new_id());
     ctx.pty = Arc::clone(shared_pty_manager());
     ctx.permission_profile = PermissionProfile::AllowAll;
-    let data = execute(
+    let data = match execute(
         &ctx,
         json!({
             "action":"exec", "command":command, "cwd":".", "cols":cols, "rows":rows, "yield_ms":40,
         }),
-    )?;
+    ) {
+        Ok(d) => d,
+        Err(e) => {
+            if let Some(path) = env_script {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(e);
+        }
+    };
     let Some(id) = data["session_id"].as_str() else {
+        if let Some(path) = env_script {
+            let _ = std::fs::remove_file(path);
+        }
         ctx.pty.close_for_conversation(&ctx.session_id);
         return Err((
             "pty_error",

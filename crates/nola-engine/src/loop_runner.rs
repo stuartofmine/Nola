@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use nola_llm::{adapter_for, CallParams, LlmClient, LlmError, RetryNotice};
 use nola_store::{extract_bilingual_terms, EventPage, Store, StoreError, DEFAULT_MAX_EVENTS_PER_SCOPE};
 use nola_tools::{CodeModeDispatcher, ToolContext, ToolRegistry};
+use nola_tools::turn_activity::{Activity, TurnActivities};
 use nola_types::{
     estimate_request_tokens, estimate_text_tokens, halve_context_window_on_overflow,
     is_context_overflow_message, new_id, next_context_window_on_overflow, now_ms,
@@ -180,6 +181,9 @@ pub enum AgentEvent {
     ToolStarted { call_id: String, name: String, arguments: Value },
     ToolFinished {
         call_id: String, name: String, is_error: bool, summary: String, effects: Vec<ResourceEffect>,
+        /// Additive v2 discriminator. Old readers still see an unsuccessful call.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cancelled: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         full_output_ref: Option<String>,
     },
@@ -392,8 +396,8 @@ struct PersistedSessionStateRef<'a> {
     effective_context_model: Option<&'a str>,
 }
 
-fn private_device_read(name: &str) -> bool {
-    matches!(name, "device_read_health" | "device_search_contacts" | "device_search_reminders" | "device_search_calendar_events" | "data_source_query")
+fn private_tool_result(name: &str) -> bool {
+    matches!(name, "conversation_history" | "conversation_recall" | "device_read_health" | "device_search_contacts" | "device_search_reminders" | "device_search_calendar_events" | "data_source_query")
 }
 
 fn serialize_session_history<S: serde::Serializer>(history: &[HistoryMessage], serializer: S) -> Result<S::Ok, S::Error> {
@@ -401,7 +405,7 @@ fn serialize_session_history<S: serde::Serializer>(history: &[HistoryMessage], s
     let mut seq = serializer.serialize_seq(Some(history.len()))?;
     for message in history {
         match message {
-            HistoryMessage::Tool { call_id, tool_name, is_error, .. } if private_device_read(tool_name) => {
+            HistoryMessage::Tool { call_id, tool_name, is_error, .. } if private_tool_result(tool_name) => {
                 seq.serialize_element(&HistoryMessage::Tool {
                     call_id: call_id.clone(), tool_name: tool_name.clone(),
                     payload: ToolModelPayload::text("private_result_not_retained"), is_error: *is_error, media: Vec::new(),
@@ -497,6 +501,42 @@ fn maybe_handle_workspace_switch(
             });
         }
     }
+}
+
+fn execute_admitted_tool(
+    registry: &ToolRegistry, middleware: &ToolExecutionMiddleware, ctx: &ToolContext,
+    call: &nola_types::ModelToolCall, cancel: &AtomicBool,
+) -> MiddlewareOutcome {
+    if cancel.load(Ordering::Acquire) {
+        return err_outcome("cancelled", "execution cancelled");
+    }
+    middleware.execute(registry, ctx, &call.name, call.arguments.clone())
+}
+
+/// The channel is bounded to a single admitted batch. Slow readers do not
+/// delay another reader's finish event or move the model's call order.
+fn stream_parallel_reads(
+    registry: &ToolRegistry, middleware: &ToolExecutionMiddleware, ctx: &ToolContext,
+    calls: &[nola_types::ModelToolCall], cancel: &AtomicBool, mut receive: impl FnMut(usize, MiddlewareOutcome),
+) {
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::sync_channel(calls.len());
+        let mut handles = Vec::with_capacity(calls.len());
+        for (index, call) in calls.iter().enumerate() {
+            let tx = tx.clone();
+            handles.push(scope.spawn(move || {
+                let out = execute_admitted_tool(registry, middleware, ctx, call, cancel);
+                let _ = tx.send((index, out));
+            }));
+        }
+        drop(tx);
+        for (index, out) in rx { receive(index, out); }
+        for (index, handle) in handles.into_iter().enumerate() {
+            if handle.join().is_err() {
+                receive(index, err_outcome("tool_panic", "parallel read-only tool thread panicked"));
+            }
+        }
+    });
 }
 
 fn err_outcome(code: &str, msg: &str) -> MiddlewareOutcome {
@@ -713,6 +753,15 @@ impl AgentEngine {
             .with_route_disclosure(move || dc.discloses_externally(&dr))
             .with_session_id(session_id.clone())
             .with_cancel(Arc::clone(&cfg.cancel));
+        let activities = Arc::new(TurnActivities::default());
+        let _activity_guard = CancelTurnActivities(&activities, &cfg.cancel);
+        // A nested turn must not inherit its parent's leases.
+        run_ctx.turn_activities = cfg.json_schema.is_none().then(|| Arc::clone(&activities));
+        #[cfg(target_os = "macos")]
+        {
+            run_ctx.desktop_approval = cfg.approval.clone();
+        }
+        let mut notified = std::collections::BTreeSet::new();
         run_ctx.network_allowed =
             run_ctx.network_allowed && cfg.policy.network_allowed && cfg.host_capabilities.network_allowed;
 
@@ -855,6 +904,25 @@ impl AgentEngine {
         let (mut cancelled, mut stop_reason): (bool, Option<String>) = (false, None);
         let execution_deadline_ms: Option<i64> = std::env::var("NOLA_EXECUTION_DEADLINE_UNIX_MS").ok().and_then(|s| s.trim().parse().ok()).filter(|&v| v > 0);
         let (mut deadline_warn_180_sent, mut deadline_warn_60_sent) = (false, false);
+
+        // Foreground work can signal the next useful inference. Keep the
+        // wait interruptible, bounded, and shared with early completion recovery.
+        let mut await_activity = || {
+            let started = std::time::Instant::now();
+            while !cfg.cancel.load(Ordering::Acquire)
+                && !guidance.as_ref().is_some_and(|g| g.has_pending())
+                && !cfg.inbox.as_ref().is_some_and(|q| q.lock().is_ok_and(|v| !v.is_empty()))
+                && !execution_deadline_ms.is_some_and(|limit| now_ms() >= limit.saturating_sub(5_000))
+                && started.elapsed() < std::time::Duration::from_secs(120)
+            {
+                match activities.poll(&mut notified) {
+                    Activity::Finished => break,
+                    Activity::Waiting => std::thread::sleep(std::time::Duration::from_millis(250)),
+                    Activity::Ready { notice, .. } => return Some(notice),
+                }
+            }
+            None
+        };
 
         let mut active_route = cfg.route.clone();
         active_route.context_window = effective_context_window;
@@ -1166,6 +1234,7 @@ impl AgentEngine {
                 }
             };
 
+            let prior_spacing = prior_step_trailing_newlines;
             if !resp.content.trim().is_empty() {
                 if cfg.stream && !step_streamed_text {
                     emit_step_text_delta(resp.content.clone(), prior_step_trailing_newlines, &mut step_streamed_text, &mut step_streamed_trailing_newlines, &mut on_event);
@@ -1246,6 +1315,7 @@ impl AgentEngine {
                     if consecutive_malformed_tool_calls <= MAX_CONSECUTIVE_MALFORMED_TOOL_CALLS {
                         if accumulated_text_segments.last().is_some_and(|s| s == &resp.content) { accumulated_text_segments.pop(); }
                         if matches!(history.last(), Some(HistoryMessage::Assistant { content, tool_calls, .. }) if tool_calls.is_empty() && content == &resp.content) { history.pop(); }
+                        prior_step_trailing_newlines = prior_spacing;
                         if step_streamed_text { on_event(AgentEvent::StreamReset); }
                         pending_reminders.push(RuntimeReminder {
                             tag: "malformed_tool_call".into(),
@@ -1254,6 +1324,30 @@ impl AgentEngine {
                         save_state!();
                         continue;
                     }
+                }
+                // Before accepting a final reply, give the current turn's
+                // asynchronous tools a chance to report a decision or receipt.
+                // No inference or history writes while waiting for a worker.
+                if !activities.is_empty() && (cfg.max_steps == 0 || steps < cfg.max_steps) {
+                    if let Some(notice) = await_activity() {
+                        // This provisional completion has no tool calls.
+                        // Do not leave it in the transcript as a second final answer.
+                        if accumulated_text_segments.last().is_some_and(|s| s == &resp.content) {
+                            accumulated_text_segments.pop();
+                        }
+                        if matches!(history.last(), Some(HistoryMessage::Assistant { content, tool_calls, .. })
+                            if tool_calls.is_empty() && content == &resp.content) {
+                            history.pop();
+                        }
+                        // A discarded answer must not add a blank paragraph
+                        // before the next real delta on streaming clients.
+                        prior_step_trailing_newlines = prior_spacing;
+                        if step_streamed_text { on_event(AgentEvent::StreamReset); }
+                        pending_reminders.push(notice);
+                        save_state!();
+                        continue 'turn;
+                    }
+                    if cfg.cancel.load(Ordering::Acquire) { cancelled = true; break; }
                 }
                 if guidance.as_ref().is_some_and(|inbox| inbox.continue_or_close()) {
                     consecutive_empty_responses = 0;
@@ -1269,10 +1363,6 @@ impl AgentEngine {
             consecutive_empty_responses = 0;
             consecutive_malformed_tool_calls = 0;
 
-            for tc in &resp.tool_calls {
-                self.emit_and_persist(&session_id, AgentEvent::ToolStarted { call_id: tc.call_id.clone(), name: tc.name.clone(), arguments: tc.arguments.clone() }, &mut on_event);
-            }
-
             let mixed_skill_batch = resp.tool_calls.iter().any(|tc| tc.name == "skill_load") && resp.tool_calls.iter().any(|tc| tc.name != "skill_load");
             let all_read_only = !mixed_skill_batch && resp.tool_calls.len() > 1 && resp.tool_calls.iter().all(|tc| match tc.name.as_str() {
                 "set_workspace" => false,
@@ -1280,94 +1370,102 @@ impl AgentEngine {
                 name => self.registry.get(name).is_some_and(|h| h.spec().read_only),
             });
 
-            let outcomes: Vec<MiddlewareOutcome> = if mixed_skill_batch {
-                resp.tool_calls.iter().map(|_| err_outcome("mixed_skill_load_batch",
-                    "skill_load cannot be mixed with other tools in the same batch; invoke skill_load alone first so you can read and follow its instructions before running other tools.")).collect()
-            } else if all_read_only {
-                let mut collected = Vec::with_capacity(resp.tool_calls.len());
-                for chunk in resp.tool_calls.chunks(MAX_PARALLEL_READ_TOOLS) {
-                    if cfg.cancel.load(Ordering::Relaxed) {
-                        cancelled = true;
-                        collected.extend(chunk.iter().map(|_| err_outcome("cancelled", "execution cancelled")));
-                        continue;
-                    }
-                    let (mw, ctx_ref) = (&middleware, &run_ctx);
-                    let chunk_out: Vec<_> = std::thread::scope(|s| {
-                        let handles: Vec<_> = chunk.iter().map(|tc| {
-                            let (name, args) = (tc.name.as_str(), tc.arguments.clone());
-                            s.spawn(move || mw.execute(&self.registry, ctx_ref, name, args))
-                        }).collect();
-                        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| err_outcome("tool_panic", "parallel read-only tool thread panicked"))).collect()
-                    });
-                    collected.extend(chunk_out);
-                }
-                collected
-            } else {
-                let mut collected = Vec::with_capacity(resp.tool_calls.len());
-                for tc in &resp.tool_calls {
-                    if cfg.cancel.load(Ordering::Relaxed) {
-                        cancelled = true;
-                        collected.push(err_outcome("cancelled", "execution cancelled"));
-                        continue;
-                    }
-                    let outcome = middleware.execute(&self.registry, &run_ctx, &tc.name, tc.arguments.clone());
-                    maybe_handle_workspace_switch(&tc.name, &outcome.result, &mut run_ctx, &live_workspace, &mut active_policy, &middleware, &self.store, &session_id, &mut pending_reminders);
-                    collected.push(outcome);
-                }
-                collected
-            };
-
+            // Publish only admitted tools. A serial command is not running
+            // while the preceding one is still executing or awaiting approval.
+            let width = if all_read_only { MAX_PARALLEL_READ_TOOLS } else { 1 };
             let mut guard_batch = Vec::with_capacity(resp.tool_calls.len());
-            for (tc, out) in resp.tool_calls.iter().zip(outcomes) {
-                if tc.name == "tool_search" && !out.result.is_error {
-                    if let Some(arr) = out.result.payload.to_model_value().get("activate_names").and_then(Value::as_array) {
-                        let names: Vec<String> = arr.iter().filter_map(Value::as_str).take(nola_tools::MAX_TOOL_ACTIVATIONS).map(ToString::to_string).collect();
-                        catalog.activate_tail(&names, &self.registry);
-                    }
-                }
-                if tc.name == "skill_load" && !out.result.is_error {
-                    let val = out.result.payload.to_model_value();
-                    if val.get("body").and_then(Value::as_str).is_some() {
-                        let skill_name = val.get("name").and_then(Value::as_str).unwrap_or("skill");
-                        pending_reminders.push(RuntimeReminder {
-                            tag: format!("skill:{skill_name}"),
-                            text: format!("Follow the loaded '{skill_name}' skill instructions from the tool result above."),
+            for chunk in resp.tool_calls.chunks(width) {
+                if cfg.cancel.load(Ordering::Acquire) {
+                    // Keep the provider's call/result pairs intact without
+                    // inventing start events for work that was never attempted.
+                    for tc in chunk {
+                        history.push(HistoryMessage::Tool {
+                            call_id: tc.call_id.clone(), tool_name: tc.name.clone(),
+                            payload: err_outcome("cancelled", "execution cancelled").result.payload,
+                            is_error: true, media: Vec::new(),
                         });
                     }
+                    continue;
                 }
-                maybe_handle_workspace_switch(&tc.name, &out.result, &mut run_ctx, &live_workspace, &mut active_policy, &middleware, &self.store, &session_id, &mut pending_reminders);
-
-                pending_reminders.extend(out.reminders);
-                all_effects.extend(out.result.effects.clone());
-                verification_tracker.record_tool_outcome(steps, &tc.name, &tc.arguments, &out.result);
-
-                let mut full_output_ref = None;
-                let effective_payload = if tc.name != "tool_output" && !private_device_read(&tc.name) {
-                    if let Some((compact, meta)) = run_ctx.output_store.maybe_spill_payload_scoped(&session_id, &tc.name, &out.result.payload, nola_tools::DEFAULT_SPILL_THRESHOLD_BYTES) {
-                        full_output_ref = Some(meta.path.display().to_string());
-                        catalog.activate_tail(&["tool_output".into()], &self.registry);
-                        compact
-                    } else { out.result.payload.clone() }
-                } else { out.result.payload.clone() };
-                let (accepted_media, omitted_notes) = filter_media_for_route(&out.result.media, &active_route);
-                let effective_payload = if omitted_notes.is_empty() { effective_payload } else { attach_media_omission_notes(effective_payload, &omitted_notes) };
-
-                self.emit_and_persist(&session_id, AgentEvent::ToolFinished {
-                    call_id: tc.call_id.clone(), name: tc.name.clone(), is_error: out.result.is_error,
-                    summary: effective_payload.ui_summary().to_string(), effects: out.result.effects.clone(), full_output_ref,
-                }, &mut on_event);
-                if let (Some(ref atif), Some(step_idx)) = (&self.atif, atif_step_idx) {
-                    let task_id = matches!(tc.name.as_str(), "spawn_agent" | "delegate_expert" | "task_control")
-                        .then(|| effective_payload.to_model_value().get("task_id").and_then(Value::as_str).map(ToString::to_string)).flatten();
-                    atif.record_tool_observation(step_idx, &tc.call_id,
-                        if private_device_read(&tc.name) { "private_result_not_retained".into() } else { effective_payload.to_model_string() },
-                        out.result.is_error, task_id.as_deref());
+                for tc in chunk {
+                    self.emit_and_persist(&session_id, AgentEvent::ToolStarted {
+                        call_id: tc.call_id.clone(), name: tc.name.clone(), arguments: tc.arguments.clone(),
+                    }, &mut on_event);
                 }
-                history.push(HistoryMessage::Tool {
-                    call_id: tc.call_id.clone(), tool_name: tc.name.clone(), payload: effective_payload,
-                    is_error: out.result.is_error, media: accepted_media,
-                });
-                guard_batch.push((tc.name.clone(), tc.arguments.clone(), out.result));
+
+                // Only the caller publishes events. End each row on receipt,
+                // even when an earlier read in this chunk is still in flight.
+                let mut finished = Vec::with_capacity(chunk.len());
+                let mut receive = |index: usize, out: MiddlewareOutcome| {
+                    let tc = &chunk[index];
+                    let mut full_output_ref = None;
+                    let effective_payload = if tc.name != "tool_output" && !private_tool_result(&tc.name) {
+                        if let Some((compact, meta)) = run_ctx.output_store.maybe_spill_payload_scoped(&session_id, &tc.name, &out.result.payload, nola_tools::DEFAULT_SPILL_THRESHOLD_BYTES) {
+                            full_output_ref = Some(meta.path.display().to_string());
+                            catalog.activate_tail(&["tool_output".into()], &self.registry);
+                            compact
+                        } else { out.result.payload.clone() }
+                    } else { out.result.payload.clone() };
+                    let (accepted_media, omitted_notes) = filter_media_for_route(&out.result.media, &active_route);
+                    let effective_payload = if omitted_notes.is_empty() { effective_payload } else { attach_media_omission_notes(effective_payload, &omitted_notes) };
+
+                    // A later cancellation must never recolor an earlier failed sibling.
+                    let tool_cancelled = out.result.payload.reports_cancellation(out.result.is_error);
+                    self.emit_and_persist(&session_id, AgentEvent::ToolFinished {
+                        call_id: tc.call_id.clone(), name: tc.name.clone(), is_error: out.result.is_error,
+                        cancelled: tool_cancelled,
+                        summary: effective_payload.ui_summary().to_string(), effects: out.result.effects.clone(), full_output_ref,
+                    }, &mut on_event);
+                    finished.push((index, out, effective_payload, accepted_media));
+                };
+                if mixed_skill_batch {
+                    receive(0, err_outcome("mixed_skill_load_batch",
+                        "skill_load cannot be mixed with other tools in the same batch; invoke skill_load alone first so you can read and follow its instructions before running other tools."));
+                } else if chunk.len() == 1 {
+                    receive(0, execute_admitted_tool(&self.registry, &middleware, &run_ctx, &chunk[0], &cfg.cancel));
+                } else {
+                    stream_parallel_reads(&self.registry, &middleware, &run_ctx, chunk, &cfg.cancel, receive);
+                }
+
+                // Provider history, effects and verification stay in request order.
+                // A workspace switch takes effect exactly once, before the next call.
+                finished.sort_unstable_by_key(|entry| entry.0);
+                for (index, out, effective_payload, accepted_media) in finished {
+                    let tc = &chunk[index];
+                    if tc.name == "tool_search" && !out.result.is_error {
+                        if let Some(arr) = out.result.payload.to_model_value().get("activate_names").and_then(Value::as_array) {
+                            let names: Vec<String> = arr.iter().filter_map(Value::as_str).take(nola_tools::MAX_TOOL_ACTIVATIONS).map(ToString::to_string).collect();
+                            catalog.activate_tail(&names, &self.registry);
+                        }
+                    }
+                    if tc.name == "skill_load" && !out.result.is_error {
+                        let val = out.result.payload.to_model_value();
+                        if val.get("body").and_then(Value::as_str).is_some() {
+                            let skill_name = val.get("name").and_then(Value::as_str).unwrap_or("skill");
+                            pending_reminders.push(RuntimeReminder {
+                                tag: format!("skill:{skill_name}"),
+                                text: format!("Follow the loaded '{skill_name}' skill instructions from the tool result above."),
+                            });
+                        }
+                    }
+                    maybe_handle_workspace_switch(&tc.name, &out.result, &mut run_ctx, &live_workspace, &mut active_policy, &middleware, &self.store, &session_id, &mut pending_reminders);
+
+                    pending_reminders.extend(out.reminders);
+                    all_effects.extend(out.result.effects.clone());
+                    verification_tracker.record_tool_outcome(steps, &tc.name, &tc.arguments, &out.result);
+                    if let (Some(ref atif), Some(step_idx)) = (&self.atif, atif_step_idx) {
+                        let task_id = matches!(tc.name.as_str(), "spawn_agent" | "delegate_expert" | "task_control")
+                            .then(|| effective_payload.to_model_value().get("task_id").and_then(Value::as_str).map(ToString::to_string)).flatten();
+                        atif.record_tool_observation(step_idx, &tc.call_id,
+                            if private_tool_result(&tc.name) { "private_result_not_retained".into() } else { effective_payload.to_model_string() },
+                            out.result.is_error, task_id.as_deref());
+                    }
+                    history.push(HistoryMessage::Tool {
+                        call_id: tc.call_id.clone(), tool_name: tc.name.clone(), payload: effective_payload,
+                        is_error: out.result.is_error, media: accepted_media,
+                    });
+                    guard_batch.push((tc.name.clone(), tc.arguments.clone(), out.result));
+                }
             }
 
             if let Ok(mut effs) = nested_effects.lock() {
@@ -1384,6 +1482,11 @@ impl AgentEngine {
                 evict_stale_tool_media(&mut history, MAX_ACTIVE_TOOL_MEDIA_ATTACHMENTS);
             }
 
+            if cfg.cancel.load(Ordering::Acquire) {
+                cancelled = true;
+                save_state!();
+                break;
+            }
             match loop_guard.observe_batch_verdict(&guard_batch) {
                 LoopGuardVerdict::Continue => {}
                 LoopGuardVerdict::Remind(reminder) => pending_reminders.push(reminder),
@@ -1400,6 +1503,13 @@ impl AgentEngine {
                 }
             }
             save_state!();
+            // Don't spend an extra round trip asking the model to poll a task
+            // it just started. Mixed batches may have independent work to do.
+            if activities.take_wait_request() && resp.tool_calls.len() == 1
+                && (cfg.max_steps == 0 || steps < cfg.max_steps)
+            {
+                if let Some(notice) = await_activity() { pending_reminders.push(notice); }
+            }
         }
 
         if final_text.is_empty() && !accumulated_text_segments.is_empty() {
@@ -1434,6 +1544,17 @@ impl AgentEngine {
             let _ = self.store.append_event(session_id, &kind, val, DEFAULT_MAX_EVENTS_PER_SCOPE);
         }
         on_event(event);
+    }
+}
+
+// Includes all early returns (provider errors and interrupted tools).
+struct CancelTurnActivities<'a>(&'a TurnActivities, &'a AtomicBool);
+
+impl Drop for CancelTurnActivities<'_> {
+    fn drop(&mut self) {
+        if self.1.load(Ordering::Acquire) {
+            self.0.cancel();
+        }
     }
 }
 

@@ -129,6 +129,18 @@ extension ChatMessage {
         }.joined()
     }
 
+    struct CompactionNote: Identifiable {
+        let id: String
+        let title: String
+    }
+
+    var compactionNotes: [CompactionNote] {
+        canonicalParts.compactMap { part in
+            guard case .journalDetail(let id, _, "context.compacted", let title, _) = part else { return nil }
+            return CompactionNote(id: id, title: title)
+        }
+    }
+
     var canonicalTools: [IOSConversationProjectionV1.ToolPart] {
         canonicalParts.compactMap { part in
             guard case .tool(let value) = part else { return nil }
@@ -153,28 +165,6 @@ extension ChatMessage {
     var isCanonicalLive: Bool {
         metadata[ChatConversationSurfaceMeta.liveKey] == "true"
     }
-
-    /// Live chat communicates the one operation that currently needs
-    /// attention. `hostToolEvents` remains the complete persisted audit trail.
-    var liveHostToolEvents: [HostAgentToolEvent] {
-        if let currentID = metadata[ChatConversationSurfaceMeta.currentToolCallIDKey],
-           let current = hostToolEvents.first(where: { $0.id == currentID }) {
-            return [current]
-        }
-        guard let current = hostToolEvents.last(where: { event in
-            event.status == .running || event.status == .permissionRequired
-        }) else {
-            return []
-        }
-        return [current]
-    }
-
-    /// Keep failed receipts visible while a later model/tool round is running.
-    /// These are history, never another source of live permission actions.
-    var failedHistoricalToolEvents: [HostAgentToolEvent] {
-        let liveIDs = Set(liveHostToolEvents.map(\.id))
-        return hostToolEvents.filter { $0.status == .failed && !liveIDs.contains($0.id) }
-    }
 }
 
 struct ChatAssistantRuntimeState: Equatable {
@@ -183,6 +173,7 @@ struct ChatAssistantRuntimeState: Equatable {
     let hasContent: Bool
     let hasThinking: Bool
     let hasTools: Bool
+    let hasActiveTool: Bool
     let hasPhase: Bool
     private let hasProjectedProgress: Bool
 
@@ -191,7 +182,10 @@ struct ChatAssistantRuntimeState: Equatable {
         self.isRetrieving = isActive && isRetrieving
         self.hasContent = !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         self.hasThinking = !message.thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        self.hasTools = isActive && !message.liveHostToolEvents.isEmpty
+        self.hasTools = !message.hostToolEvents.isEmpty
+        self.hasActiveTool = isActive && message.hostToolEvents.contains {
+            $0.status == .running || $0.status == .permissionRequired
+        }
         // The canonical timeline can render before the legacy text/event fields update.
         self.hasProjectedProgress = isActive && message.canonicalParts.contains { part in
             switch part {

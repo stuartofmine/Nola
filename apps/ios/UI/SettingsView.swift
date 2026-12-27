@@ -174,7 +174,6 @@ struct SettingsView: View {
                 if let notificationError {
                     NolaSettingsStatusBanner(message: notificationError, isError: true) { self.notificationError = nil }
                 }
-                settingsSectionTitle(NSLocalizedString("model.subagent_routing.title", value: "Subagent & Tiered Routing", comment: "Subagent routing section"))
                 IOSSubagentRoutingSection(runtime: container.applicationRuntime, models: ModelSelectionManager.getAvailableModels())
             }
             .navigationTitle(LocalizedStringKey(category.titleKey)).navigationBarTitleDisplayMode(.inline)
@@ -275,20 +274,19 @@ struct SettingsView: View {
             AppleRemoteHostTimeoutPicker().labelsHidden().pickerStyle(.segmented)
             NolaDivider()
             VStack(alignment: .leading, spacing: 6) {
-                Text(NSLocalizedString("settings.conversations.auto_archive", value: "Auto-archive inactive conversations", comment: "Auto-archive inactive conversations setting"))
-                    .font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-                Picker(NSLocalizedString("settings.conversations.auto_archive", value: "Auto-archive inactive conversations", comment: "Auto-archive picker label"), selection: archiveSelection) {
-                    Text(NSLocalizedString("settings.conversations.auto_archive_off", value: "Never", comment: "Disable auto-archive")).tag(0)
-                    ForEach(CorePresentationPolicy.archiveChoices(including: archiveDays.value).dropFirst(), id: \.self) { days in
-                        Text(String(format: NSLocalizedString("settings.conversations.auto_archive_days", value: "After %d days without user input", comment: "Auto-archive threshold in days"), days)).tag(days)
+                let title = NSLocalizedString("settings.conversations.auto_archive", value: "Auto-archive inactive conversations", comment: "Auto-archive inactive conversations setting")
+                Text(title).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                NolaMenuField(
+                    title: title,
+                    selection: archiveSelection,
+                    choices: CorePresentationPolicy.archiveChoices(including: archiveDays.value).map { days in
+                        .init(id: days, title: days == 0
+                            ? NSLocalizedString("settings.conversations.auto_archive_off", value: "Never", comment: "Disable auto-archive")
+                            : String(format: NSLocalizedString("settings.conversations.auto_archive_days", value: "After %d days without user input", comment: "Auto-archive threshold in days"), days))
                     }
-                }
+                )
                 .disabled(!archiveDays.canEdit)
                 .accessibilityIdentifier("settings.conversations.autoArchive")
-                .labelsHidden().pickerStyle(.menu).tint(DesignTokens.actionColor)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .padding(.horizontal, 12)
-                .background(DesignTokens.choiceFillColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 if archiveDays.readFailed {
                     Text("settings.preference.read_failed").font(.footnote).foregroundStyle(.secondary)
                     Button("common.retry") { Task { await archiveDays.refresh(from: container.applicationRuntime) } }
@@ -526,7 +524,7 @@ struct SettingsView: View {
             ModelSelectionManager.removeModel(model)
         }
         ModelSelectionManager.clearSelectedModel()
-        ModelSelectionManager.clearAllWebHostCredentials()
+        if !ModelSelectionManager.clearAllWebHostCredentials() { completelyCleared = false }
         if !IOSPairedHostRoster.clearAll() { completelyCleared = false }
         _ = KeychainService.delete(service: "nola.llm", account: "baseURL")
         _ = KeychainService.delete(service: "nola.llm", account: "apiKey")
@@ -896,7 +894,7 @@ private struct IOSBotsSettingsView: View {
               let url = profile.baseURL,
               let token = IOSPairedHostRoster.token(for: profile),
               !token.isEmpty else { return nil }
-        return (profile.hostID, url, token, profile.displayName, profile.tlsCertificateSHA256)
+        return (profile.hostID, url, token, profile.computerName, profile.tlsCertificateSHA256)
     }
 
     var body: some View {

@@ -22,10 +22,12 @@ struct MacConversationCanvas: View {
     var showsComposer: Bool
     var expertWorkspace: MacAgentRoomWorkspace?
     var modelSetupRequired: Bool
+    let hostNotice: AppleHostConnectionNotice?
+    let checkHost: () -> Void
     var conversationControls, leadingComposerControls, trailingComposerControls, modelControls: AnyView
     var onCommand: (ComposerCommand, String) -> Void
     var quotedMessage: MacComposerQuotedMessage? = nil
-    var onDismissQuote: (() -> Void)? = nil
+    var onDismissQuote: ((MacComposerQuotedMessage) -> Void)? = nil
 
     @State private var localComposerFocusRequest = 0
     @State private var selectionRange: NSRange?
@@ -65,14 +67,16 @@ struct MacConversationCanvas: View {
         composerFocusRequest: Int = 0, showsComposer: Bool = true,
         sendToExperts: (() -> Void)? = nil, expertWorkspace: MacAgentRoomWorkspace? = nil,
         modelSetupRequired: Bool = false,
+        hostNotice: AppleHostConnectionNotice? = nil, checkHost: @escaping () -> Void = {},
         conversationControls: AnyView = AnyView(EmptyView()), leadingComposerControls: AnyView = AnyView(EmptyView()),
         trailingComposerControls: AnyView = AnyView(EmptyView()), modelControls: AnyView = AnyView(EmptyView()),
-        quotedMessage: MacComposerQuotedMessage? = nil, onDismissQuote: (() -> Void)? = nil,
+        quotedMessage: MacComposerQuotedMessage? = nil, onDismissQuote: ((MacComposerQuotedMessage) -> Void)? = nil,
         consumeQuoteForSend: ((String) -> String?)? = nil,
         onCommand: @escaping (ComposerCommand, String) -> Void = { _, _ in }
     ) {
         self.model = model; self.composerFocused = composerFocused; self.composerFocusRequest = composerFocusRequest
         self.showsComposer = showsComposer; self.expertWorkspace = expertWorkspace
+        self.hostNotice = hostNotice; self.checkHost = checkHost
         self.modelSetupRequired = modelSetupRequired; self.conversationControls = conversationControls
         self.leadingComposerControls = leadingComposerControls; self.trailingComposerControls = trailingComposerControls
         self.modelControls = modelControls; self.quotedMessage = quotedMessage
@@ -82,12 +86,14 @@ struct MacConversationCanvas: View {
         _composerActions = State(initialValue: MacComposerActionSink { action in
             switch action {
             case .updateDraft(let cid, let draft): model.setDraft(draft, conversationID: cid); return true
-            case .replaceDraft(let cid, let expected, let value):
-                guard model.selectedConversationID == cid, model.draft == expected else { return false }
+            case .replaceDraft(let cid, let expected, let revision, let value):
+                guard model.selectedConversationID == cid, model.draft == expected,
+                      model.draftRevision(for: cid) == revision, model.draftMentions(cid).isEmpty,
+                      value.isEmpty || model.selectedComposerState.attachments.isEmpty else { return false }
                 model.setDraft(value, conversationID: cid)
                 return true
-            case .submitQueued(let cid, let text, let accepted):
-                guard model.submitQueuedText(text, conversationID: cid, accepted: accepted) else { return false }
+            case .submitQueued(let cid, let item, let acknowledged):
+                guard model.submitQueuedText(item, conversationID: cid, acknowledged: acknowledged) else { return false }
                 scrollTrigger.token &+= 1
                 return true
             case .submit(let cid):
@@ -148,7 +154,7 @@ struct MacConversationCanvas: View {
                         if model.isSelectedConversationLoading { MacConversationLoadingView() }
                         else { Color.clear }
                     } else if model.selectedMessages.isEmpty {
-                        if modelSetupRequired {
+                        if modelSetupRequired && hostNotice == nil {
                             modelControls.frame(maxWidth: 520).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
                             MacEmptyConversationView { prompt in
@@ -182,7 +188,9 @@ struct MacConversationCanvas: View {
                             previewUI: model.previewUISurface, readUIChanges: model.readUISurfaceChanges,
                             readUIRevision: model.readUISurfaceRevision, pendingUI: model.pendingUIInteraction,
                             submitUI: model.submitUIInteraction, readLocalSource: { try model.isLocalConversationSource(cid) },
-                            botIdentity: model.selectedConversation?.botReplyIdentity
+                            botIdentity: model.selectedConversation?.botReplyIdentity,
+                            activityWait: model.selectedPendingRemotePermission.map { .permission($0.callID) }
+                                ?? model.selectedPendingUserInputRequest.map { _ in .input }
                         )
                     }
                 }
@@ -310,7 +318,7 @@ struct MacConversationCanvas: View {
                     .accessibilityIdentifier("chat.remote.cancelSubmission")
             }
         }
-        if let recovery = model.remoteRunRecovery, recovery.conversationID == model.selectedConversationID {
+        if hostNotice == nil, let recovery = model.remoteRunRecovery, recovery.conversationID == model.selectedConversationID {
             let text = model.remoteRecoveryError ?? (recovery.expectedRunID == nil
                 ? String(localized: "Remote run state needs confirmation. No canonical Run ID is available.", table: "Chat")
                 : model.remoteRecoveryIsCancellationPending
@@ -328,7 +336,7 @@ struct MacConversationCanvas: View {
                     .disabled(!model.canRecheckRemoteRun).accessibilityIdentifier("chat.remote.recheck")
             }
         }
-        if model.remoteRunRecovery == nil, model.remoteObservationNeedsAttention {
+        if hostNotice == nil, model.remoteRunRecovery == nil, model.remoteObservationNeedsAttention {
             interruptionBanner(icon: "exclamationmark.circle.fill", tint: MacDesignColor.danger,
                                text: model.remoteRecoveryError ?? String(localized: "Connection interrupted. Resume the existing remote run without sending a new message.", table: "Chat")) {
                 Button(String(localized: "Retry")) { model.recheckRemoteRun() }
@@ -363,8 +371,9 @@ struct MacConversationCanvas: View {
                 submit: { model.resolveUserInput(request: request, answers: $0) },
                 cancel: { model.resolveUserInput(request: request, answers: [], decline: true) },
                 later: { model.deferUserInputWait(request) },
-                errorMessage: model.selectedUserInputSubmissionError
-            ).id(request.id).disabled(model.resolvingUserInputWaitIDs.contains(request.id))
+                errorMessage: model.selectedUserInputSubmissionError,
+                draft: model.userInputDraft(for: request)
+            ).id(request).disabled(model.resolvingUserInputWaits.contains(request))
                 .transition(.move(edge: .bottom).combined(with: .opacity))
         } else if let error = model.selectedUserInputSubmissionError {
             interruptionBanner(icon: "exclamationmark.circle.fill", tint: MacDesignColor.danger, text: error) {
@@ -398,13 +407,14 @@ struct MacConversationCanvas: View {
                 }.frame(maxHeight: 200)
             }.padding(10).background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        if !modelSetupRequired || !model.selectedMessages.isEmpty { modelControls }
+        if hostNotice == nil && (!modelSetupRequired || !model.selectedMessages.isEmpty) { modelControls }
         conversationControls
         MacComposerView(
             toolsetRuntime: model.modelApplication, queueIsRemote: model.composerQueueIsRemote,
+            hostNotice: hostNotice, checkHost: checkHost,
             resolveQueue: { model.composerQueue() }, state: model.selectedComposerState, actions: composerActions,
             composerFocused: composerFocused, focusRequest: composerFocusRequest &+ localComposerFocusRequest,
-            isModelConfigured: !modelSetupRequired, leadingControls: leadingComposerControls, trailingControls: trailingComposerControls,
+            isModelConfigured: !modelSetupRequired && hostNotice == nil, leadingControls: leadingComposerControls, trailingControls: trailingComposerControls,
             mentionCommand: handleComposerKey,
             mentionEditor: AppleMentionEditor(
                 mentions: mentions, caretRequest: caretRequest,
@@ -419,7 +429,8 @@ struct MacConversationCanvas: View {
                 restore: { model.setDraft($0, conversationID: model.selectedComposerState.conversationID, mentions: $1) },
                 pasted: { dismissedExpertMention = $0 }
             ),
-            localCommand: executeCommand, currentRunID: { model.selectedComposerRunID }, quotedMessage: quotedMessage, onDismissQuote: onDismissQuote
+            localCommand: executeCommand, currentRunID: { model.selectedComposerRunID },
+            queueCompletion: { model.composerQueueCompletion }, quotedMessage: quotedMessage, onDismissQuote: onDismissQuote
         )
         .overlay(alignment: .topLeading) {
             if commandsVisible {
@@ -577,7 +588,11 @@ struct MacConversationCanvas: View {
         let index = candidates.firstIndex { $0.rawValue == highlightedCommand } ?? 0
         if key == "complete" { completeCommand(candidates[index].rawValue, executeIfNoArg: false) }
         else if key == "accept" {
-            if highlightedCommand == nil, !showsCommandHelp, ComposerCommand.parse(model.draft)?.command != nil { _ = executeCommand() }
+            if highlightedCommand == nil, !showsCommandHelp, let parsed = ComposerCommand.parse(model.draft), parsed.command != nil {
+                // Enter must follow the same ID-bound queue path as the Send button.
+                if parsed.command == .now { return false }
+                _ = executeCommand()
+            }
             else { completeCommand(candidates[index].rawValue, executeIfNoArg: true) }
         } else {
             highlightedCommand = candidates[(index + (key == "up" ? -1 : 1) + candidates.count) % candidates.count].rawValue
@@ -594,6 +609,24 @@ struct MacConversationCanvas: View {
         let running = model.selectedComposerState.isVisiblyRunning
         if let error = command.validationError(running: running, hasConversation: !convID.isEmpty) {
             commandError = error
+            return true
+        }
+        if command == .btw {
+            showsCommandHelp = false
+            commandError = nil
+            model.presentSideQuestion(owner: convID, prompt: parsed.argument)
+            return true
+        }
+        if command == .now {
+            // An idle send must never issue a remote stop, even if another
+            // client has started a turn since this composer was rendered.
+            guard !running, model.selectedComposerState.canSend, !parsed.argument.isEmpty else { return true }
+            let range = (original as NSString).range(of: parsed.argument, options: .backwards)
+            guard range.location != NSNotFound else { return true }
+            let mentions = AppleDraftMention.replacing(model.draftMentions(convID),
+                range: NSRange(location: 0, length: range.location), with: "")
+            model.setDraft(parsed.argument, conversationID: convID, mentions: mentions)
+            _ = composerActions.perform(.submit(conversationID: convID))
             return true
         }
         if command.runsInCore(argument: parsed.argument) {
@@ -634,9 +667,12 @@ struct MacConversationCanvas: View {
                     }
                     guard unchanged else { return }
                     if result.kind == "action" && result.action == "new_conversation" {
-                        model.setDraft("", conversationID: convID)
-                        slashCommandOutput = nil
-                        model.newConversation()
+                        model.requestNewConversation(onCreated: { _, _ in
+                            if model.draftRevision(for: convID) == revision {
+                                model.setDraft("", conversationID: convID)
+                            }
+                            slashCommandOutput = nil
+                        })
                     } else if result.kind == "prompt" || result.action == "steer_now" {
                         if result.action == "steer_now", running, model.selectedComposerRunID == runID {
                             _ = model.stopComposerRun(conversationID: convID)
@@ -684,8 +720,8 @@ struct MacConversationCanvas: View {
         model.localRunRecovery?.conversationID == model.selectedConversationID && model.localRunRecovery != nil
             || model.localSubmissionFailure?.conversationID == model.selectedConversationID && model.localSubmissionFailure != nil
             || model.remotePendingSubmission?.identity.conversation_id == model.selectedConversationID && model.remotePendingSubmission != nil
-            || model.remoteRunRecovery?.conversationID == model.selectedConversationID && model.remoteRunRecovery != nil
-            || (model.remoteRunRecovery == nil && model.remoteObservationNeedsAttention)
+            || hostNotice == nil && ((model.remoteRunRecovery?.conversationID == model.selectedConversationID && model.remoteRunRecovery != nil)
+                || (model.remoteRunRecovery == nil && model.remoteObservationNeedsAttention))
             || model.selectedPendingRemotePermission != nil || model.selectedPermissionResolutionError != nil
             || model.selectedPendingUserInputRequest != nil || model.hasDeferredUserInputWaits
             || model.selectedUserInputWaitError != nil || model.selectedUserInputSubmissionError != nil

@@ -27,9 +27,10 @@ import UniformTypeIdentifiers
         var selectedExperts: [AppleMainExpertSelectionEntry] = []
         var expertMentions: AppleExpertMentions? = nil
         var expertSelectionSourceEpoch: String? = nil
+        var queuedMessageID: String? = nil
     }
     private unowned let workspace: ChatManager
-    private var runs: [UUID: (identity: UUID, task: Task<Void, Never>)] = [:]
+    private var runs: [UUID: (identity: UUID, runID: String, task: Task<Void, Never>)] = [:]
     init(workspace: ChatManager) { self.workspace = workspace }
 
     func prepare(initialParameters: ModelParameters?, drafts: inout ConversationComposerDraftStore) throws -> Prepared {
@@ -41,14 +42,16 @@ import UniformTypeIdentifiers
         default:
             throw IOSApplicationRuntimeError.rejected("Conversation selection changed. Your original draft is retained; reopen its conversation before sending.")
         }
-        guard let conversationID = workspace.ensureCurrentConversation(language: nil, initialParameters: initialParameters, selectOnCreate: false) else {
-            throw ChatManagerError.failedToCreateConversation("The conversation could not be opened. Your draft is retained.")
+        guard let conversationID = workspace.currentConversationId ??
+                workspace.startConversation(initialParameters: initialParameters, selectOnCreate: false) else {
+            throw IOSApplicationRuntimeError.rejected(String(localized: "chat.history.create_failed"))
         }
+        let configuration = try workspace.conversationForSubmission(conversationID)
         guard runs[conversationID] == nil,
               let execution = workspace.executionForConversation(conversationID, prepareForSubmission: true),
               execution.canBeginNewMessage else { throw DeviceAgentCoordinatorError.alreadyRunning }
         let identity = IOSCanonicalAgentTurnIdentity(userMessageID: UUID())
-        let configurationRevision = workspace.conversation(for: conversationID)?.configurationRevision
+        let configurationRevision = configuration.configurationRevision
         let submittedDraft = try drafts.prepareSubmission(to: conversationID, identity: identity, configurationRevision: configurationRevision)
         workspace.currentConversationId = conversationID
         execution.prepareAgentTrace(conversationId: conversationID, canonicalAssistantMessageID: identity.assistantMessageID)
@@ -57,7 +60,12 @@ import UniformTypeIdentifiers
         return Prepared(conversationID: conversationID, identity: identity, execution: execution, draft: submittedDraft, configurationRevision: configurationRevision)
     }
 
-    func start(_ prepared: Prepared, input: Input, observers: [AnyCancellable], onCommit: (@MainActor @Sendable () -> Void)? = nil, completed: @escaping @MainActor (Result<String, Error>) async -> Void) {
+    func submittedRunID(for conversationID: UUID) -> String? { runs[conversationID]?.runID }
+
+    func start(_ prepared: Prepared, input: Input, observers: [AnyCancellable],
+               onCommit: (@MainActor @Sendable () -> Void)? = nil,
+               onSettled: (@MainActor (Bool) -> Void)? = nil,
+               completed: @escaping @MainActor (Result<String, Error>) async -> Void) {
         let owner = prepared.conversationID
         guard runs[owner] == nil else { return }
         let identity = prepared.identity.visibleAssistantMessageID, execution = prepared.execution, submittedDraft = prepared.draft
@@ -67,27 +75,34 @@ import UniformTypeIdentifiers
         execution.hybridDeviceToolsEnabled = input.hybridToolsEnabled
         execution.hybridDeviceCapabilities = input.hybridCapabilities
         let task = Task { [self] in
+            var completedNormally = false
             execution.submissionCommitted = {
                 try? submittedDraft.committed()
-                if let onCommit { Task { @MainActor in onCommit() } }
+                onCommit?()
             }
             defer {
                 execution.submissionCommitted = nil
                 observers.forEach { $0.cancel() }
                 if runs[owner]?.identity == identity { runs[owner] = nil }
                 try? workspace.reconcileCommittedDraftSubmissions()
+                // The final UI update can suspend after the stream has ended.
+                // Hand off only once this submission has released its owner.
+                onSettled?(completedNormally && !Task.isCancelled)
             }
             let result: Result<String, Error>
             do {
-                guard let current = workspace.conversation(for: owner), current.configurationRevision == prepared.configurationRevision else {
-                    throw IOSApplicationRuntimeError.rejected("Conversation configuration changed before submission; the captured draft is retained")
+                let current = try workspace.conversationForSubmission(owner)
+                guard current.configurationRevision == prepared.configurationRevision else {
+                    throw IOSConversationPermissionError()
                 }
                 result = .success(try await execution.processMessage(
                     input.prompt, displayMessage: input.displayText, userMessageMeta: input.metadata,
                     attachments: input.attachments, userMessageID: prepared.identity.visibleUserMessageID,
                     assistantMessageID: identity, responseStyle: input.responseStyle,
                     selectedExperts: input.selectedExperts, expertMentions: input.expertMentions,
-                    expertSelectionSourceEpoch: input.expertSelectionSourceEpoch
+                    expertSelectionSourceEpoch: input.expertSelectionSourceEpoch,
+                    queuedMessageID: input.queuedMessageID,
+                    onConfirmedCompletion: { completedNormally = true }
                 ))
             } catch {
                 execution.recordSubmissionFailure(error)
@@ -95,7 +110,7 @@ import UniformTypeIdentifiers
             }
             await completed(result)
         }
-        runs[owner] = (identity, task)
+        runs[owner] = (identity, prepared.identity.submissionID, task)
     }
 
     func cancel(conversationID: UUID) {
@@ -165,6 +180,21 @@ public final class ChatManager: ObservableObject {
         }
     }
 
+    /// Editor state belongs to one exact pending request, not to the visible
+    /// screen. Leaving the conversation must not discard an unsubmitted reply.
+    @MainActor final class QuestionReplyEditor: ObservableObject {
+        let prompt: V2UserQuestionPrompt
+        let source: AppleUIIntentSource?
+        @Published var text = ""
+        @Published var submitting = false
+        @Published var error: String?
+
+        init(prompt: V2UserQuestionPrompt, source: AppleUIIntentSource?) {
+            self.prompt = prompt
+            self.source = source
+        }
+    }
+
     lazy var submissionUseCase = SendConversationTurnUseCase(workspace: self)
     @Published public var processingState: ChatProcessingState = .idle
     @Published var submissionFailure: String?
@@ -188,7 +218,16 @@ public final class ChatManager: ObservableObject {
     @Published var unknownEffectPendingConversationID: UUID?
     var frozenUnknownEffectInspection: IOSUnknownEffectRecoveryInspection?
     @Published public var pendingHostPermissionRequest: HostAgentPermissionRequest?
-    @Published public var pendingV2UserQuestions: [V2UserQuestionPrompt] = []
+    private(set) var questionReplyEditor: QuestionReplyEditor?
+    @Published public var pendingV2UserQuestions: [V2UserQuestionPrompt] = [] {
+        didSet {
+            if isConversationExecution, oldValue.first != pendingV2UserQuestions.first {
+                questionReplyEditor = pendingV2UserQuestions.first.map {
+                    QuestionReplyEditor(prompt: $0, source: questionProvider?.uiIntentSource)
+                }
+            }
+        }
+    }
     public var pendingV2UserQuestion: V2UserQuestionPrompt? { pendingV2UserQuestions.first }
     @Published public internal(set) var v2UiSurfaces: [AgentCoreJSONValue] = []
     @Published public internal(set) var v2SessionID: String?
@@ -206,7 +245,11 @@ public final class ChatManager: ObservableObject {
     @Published var permissionConfigurationOwner: IOSPermissionConfigurationOwner = .unknown
     var permissionOwnerProjectionRunID: String?
     var permissionCommittedModes: [UUID: IOSPermissionMode] = [:]
-    public var draftPermissionMode: IOSPermissionMode = .workspaceAuto
+    var draftPermissionSelection: IOSPermissionMode?
+    public var draftPermissionMode: IOSPermissionMode {
+        get { draftPermissionSelection ?? .workspaceAuto }
+        set { draftPermissionSelection = newValue }
+    }
     var permissionObservedIdentity: IOSRemoteSubmissionIdentity?
     var permissionObservedRecovery: String?
     var permissionHydration: [UUID: IOSPermissionHydrationState] = [:]
@@ -230,7 +273,7 @@ public final class ChatManager: ObservableObject {
     var inPlaceExpertWorkspaces: [UUID: IOSRoomSubmissionWorkspace] = [:]
     var editedResendJobs: [UUID: Task<Void, Never>] = [:]
     let container: ServiceContainer
-    var submissionCommitted: (@Sendable () -> Void)? {
+    var submissionCommitted: (@MainActor @Sendable () -> Void)? {
         didSet {
             if submissionCommitted == nil { wakeDeferredLocalGoalIfReady() }
         }
@@ -277,7 +320,7 @@ public final class ChatManager: ObservableObject {
     var remoteStreamGeneration: UInt64?
     var remoteRecoveryGeneration: UInt64 = 0
     var observedRemoteRun: IOSRunObservation?
-    var remoteObservationUnresolved = false
+    @Published var remoteObservationUnresolved = false
     weak var localGoalWorkspace: ChatManager?
     var localGoalDriver: Task<Void, Never>?
     var localGoalDriverID: UUID?
@@ -302,6 +345,8 @@ public final class ChatManager: ObservableObject {
         didSet {
             guard currentConversationId != oldValue else { return }
             if !isConversationExecution {
+                // An unsent draft's choice belongs to its first conversation.
+                if currentConversationId != nil { draftPermissionSelection = nil }
                 if let oldValue { conversationExecutions[oldValue]?.discardLocalGoalControl() }
                 selectConversationExecution()
                 return
@@ -363,7 +408,8 @@ public final class ChatManager: ObservableObject {
     }
 
     func recordSubmissionFailure(_ error: Error) {
-        guard !(error is CancellationError) else { return }
+        // A stale queued item is reported with a reload action in its queue.
+        guard !(error is CancellationError), !(error is IOSStaleQueuedMessage) else { return }
         submissionFailure = Self.mainExpertRejection(error)?.localizedDescription ?? error.localizedDescription
     }
 
@@ -397,19 +443,24 @@ public final class ChatManager: ObservableObject {
         guard let currentID = currentConversationId, currentID.uuidString.caseInsensitiveCompare(rawKey) == .orderedSame, !processingState.blocksInput else { return }
 
         let head = snapshot.pendingInteractions.first
-        pendingV2UserQuestions.removeAll {
-            $0.conversationID.caseInsensitiveCompare(rawKey) == .orderedSame && $0.requestID != head?.requestID
+        // Restored questions must be routed through the same execution as live
+        // stream events. A Host's remote ID can differ from its local row ID.
+        if let owner = isConversationExecution ? self : selectedExecution, owner.currentConversationId == currentID {
+            if let head, head.kind == "user_question",
+               AppleRemoteHostAPI.sameOwner(head.conversationID, snapshot.conversationID),
+               let question = head.question?.trimmingCharacters(in: .whitespacesAndNewlines), !question.isEmpty {
+                let prompt = V2UserQuestionPrompt(requestID: head.requestID, conversationID: head.conversationID,
+                                                  question: question, options: head.options ?? [])
+                if owner.pendingV2UserQuestion != prompt { owner.pendingV2UserQuestions = [prompt] }
+            } else if !owner.pendingV2UserQuestions.isEmpty {
+                owner.clearPendingV2UserQuestions()
+            }
         }
         if pendingHostPermissionConversationId == currentID && pendingHostPermissionRequest?.id != head?.requestID {
             pendingHostPermissionRequest = nil
             pendingHostPermissionConversationId = nil
         }
         if let interaction = head {
-            if interaction.kind == "user_question" {
-                let question = interaction.question?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                guard !question.isEmpty else { return }
-                enqueuePendingV2UserQuestion(V2UserQuestionPrompt(requestID: interaction.requestID, conversationID: interaction.conversationID, question: question, options: interaction.options ?? []))
-            }
             if pendingHostPermissionRequest == nil, interaction.kind == "approval" {
                 let approval = interaction
                 pendingHostPermissionRequest = HostAgentPermissionRequest(
@@ -422,8 +473,6 @@ public final class ChatManager: ObservableObject {
             }
         } else if snapshot.phase == .running {
             if selectedModelInfo?.isWebBackend == true { remoteRunNeedsResume = true }
-        } else if snapshot.phase == .idle {
-            pendingV2UserQuestions.removeAll { $0.conversationID.caseInsensitiveCompare(rawKey) == .orderedSame }
         }
     }
 
@@ -435,13 +484,6 @@ public final class ChatManager: ObservableObject {
         if !coreAgentUserQuestionContinuations.isEmpty {
             let pending = coreAgentUserQuestionContinuations; coreAgentUserQuestionContinuations.removeAll()
             for (requestId, continuation) in pending { removePendingV2UserQuestion(requestID: requestId); continuation.resume(returning: nil) }
-        }
-    }
-
-    func finalizeRunningHostToolEventsAsFailed() {
-        guard hostToolEvents.contains(where: { $0.status == .running }) else { return }
-        hostToolEvents = hostToolEvents.map { event in
-            event.status == .running ? HostAgentToolEvent(id: event.id, name: event.name, argsPreview: event.argsPreview, status: .failed, display: event.display, text: event.text) : event
         }
     }
 
@@ -627,6 +669,7 @@ public final class ChatManager: ObservableObject {
             agentCoreSnapshot = nil; permissionConfigurationOwner = .inactive; latestResponseMeta = [:]
             currentTokenCount = 0; retrievalInProgress = false; thinkingFinished = false; sourceReferences = []
             hostPermissionSubmissionError = nil; submittingHostPermissionRequestID = nil; modelFallbackNotice = nil
+            remoteObservationUnresolved = false
             remoteRunNeedsResume = false; remoteSubmissionPending = false; remoteRunObservationError = nil
             activeConversationHostPinnedSHA256 = Self.hostPinnedSHA256(for: selectedModelInfo)
             return
@@ -683,6 +726,7 @@ public final class ChatManager: ObservableObject {
         bindEq(session.$retrievalInProgress, to: \.retrievalInProgress)
         bindEq(session.$remoteRunNeedsResume, to: \.remoteRunNeedsResume)
         bindEq(session.$remoteRunObservationError, to: \.remoteRunObservationError)
+        bindEq(session.$remoteObservationUnresolved, to: \.remoteObservationUnresolved)
         bindEq(session.$remoteSubmissionPending, to: \.remoteSubmissionPending)
         bind(session.$pendingV2UserQuestions, to: \.pendingV2UserQuestions)
         bind(session.$v2UiSurfaces, to: \.v2UiSurfaces)
@@ -717,7 +761,8 @@ public final class ChatManager: ObservableObject {
                 committedAssistantOwner = IOSCommittedAssistantOwner(conversationID: owner.conversationID, assistantMessageID: owner.assistantMessageID, generation: cancelledGeneration)
             }
             cancelHostPermissionInteraction(); cancelCoreAgentInteractions(); clearPendingV2UserQuestions()
-            finalizeRunningHostToolEventsAsFailed()
+            // Cancellation is a request, not a failed tool result. Preserve
+            // the call until Core publishes its terminal journal record.
             bridgeScopedResourceContinuation?.resume(returning: nil); bridgeScopedResourceContinuation = nil
             localAgentPermissionRequest = nil; localAgentScopedResourceRequest = nil
             localAgentPermissionQueue.removeAll(); localAgentPermissionDecisions.removeAll()

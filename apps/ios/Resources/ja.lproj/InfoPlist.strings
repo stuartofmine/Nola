@@ -7,3 +7,4 @@
 "NSHealthShareUsageDescription" = "Nola は、選んだヘルスケアの項目を読み取り、活動と健康の概要を表示します。会話でヘルスケアを有効にすると、概要は選択したモデルに送信されます。クラウドモデルも対象です。";
 "NSHealthUpdateUsageDescription" = "Nola は、傾向を追跡し対応するヘルスサービスとインサイトを共有できるよう、概要指標を記録するために HealthKit の書き込みアクセスを必要とします。";
 "NSLocalNetworkUsageDescription" = "Nola Web host モデルを選択した場合、Nola はローカルネットワーク上のセルフホスト Web サービスに接続します。";
+"NSCameraUsageDescription" = "Nola はパソコンのペアリングコードの読み取りや、ご依頼に応じた写真撮影にカメラを使います。";

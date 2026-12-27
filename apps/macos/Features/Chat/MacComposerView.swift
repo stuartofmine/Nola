@@ -566,6 +566,8 @@ extension MacApplicationPort: AppleLocalQueue {}
 struct MacComposerView: View {
     var toolsetRuntime: MacApplicationPort? = nil
     var queueIsRemote = false
+    var hostNotice: AppleHostConnectionNotice? = nil
+    var checkHost: () -> Void = {}
     var resolveQueue: (() -> AppleConversationQueue)? = nil
     let state: MacComposerDisplayState
     let actions: MacComposerActionSink
@@ -578,8 +580,9 @@ struct MacComposerView: View {
     var mentionEditor = AppleMentionEditor()
     var localCommand: () -> Bool = { false }
     var currentRunID: () -> String? = { nil }
+    var queueCompletion: () -> (runID: String, accepted: Bool, successful: Bool)? = { nil }
     var quotedMessage: MacComposerQuotedMessage? = nil
-    var onDismissQuote: (() -> Void)? = nil
+    var onDismissQuote: ((MacComposerQuotedMessage) -> Void)? = nil
     @State private var fileImporterPresented = false
     @State private var fileImporterConversationID: String?
     @State private var fileImportFailure: (conversationID: String, message: String)?
@@ -593,6 +596,10 @@ struct MacComposerView: View {
     @State private var queueBusy = false
     @State private var queueFailed = false
     @State private var pendingQueueItem: String?
+    @State private var queuedHere = Set<String>()
+    @State private var predecessorRunID: String?
+    @State private var steerItemID: String?
+    @State private var queueChanged = false
     @State private var queueRevision = UUID()
     @Environment(\.macOpenFileReference) private var openFileReference
 
@@ -602,19 +609,25 @@ struct MacComposerView: View {
         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { queuedMessages = items }
     }
 
+    private var queueHasExtras: Bool { !state.attachments.isEmpty || !mentionEditor.mentions.isEmpty }
+
+    private var queueHint: String? {
+        let command = ComposerCommand.parse(state.draft)
+        if command?.command == .now, command?.argument.isEmpty == true {
+            return queueOwner == state.conversationID && queuedMessages.isEmpty ? AppleQueueCopy.empty : nil
+        }
+        return state.isVisiblyRunning && queueHasExtras && (command == nil || command?.command == .now)
+            ? AppleQueueCopy.textOnly : nil
+    }
+
     private func handleLocalCommand() -> Bool {
-        guard state.isVisiblyRunning, let parsed = ComposerCommand.parse(state.draft),
-              parsed.command == .now, !parsed.argument.isEmpty else { return localCommand() }
-        let original = state.draft
-        let owner = state.conversationID
-        let active = currentRunID()
-        mutateQueue(.enqueueNow(parsed.argument)) { response in
-            actions.perform(.replaceDraft(conversationID: owner, expected: original, value: ""))
-            if let active, currentRunID() == active {
-                if !response.cancelledActiveRun { actions.perform(.stop(conversationID: owner)) }
-            } else if currentRunID() == nil {
-                drainNextQueuedMessage()
-            }
+        guard let parsed = ComposerCommand.parse(state.draft), parsed.command == .now else { return localCommand() }
+        if parsed.argument.isEmpty {
+            if let head = queuedMessages.first { steerQueuedMessage(head, consumeCommand: true) }
+        } else if state.isVisiblyRunning {
+            enqueueCurrentDraft(steerText: parsed.argument)
+        } else if isModelConfigured {
+            return localCommand()
         }
         return true
     }
@@ -625,80 +638,187 @@ struct MacComposerView: View {
     }
 
     private func mutateQueue(
-        _ operation: AppleConversationQueue.Action,
+        _ operation: AppleConversationQueue.Action, expectedRunID: String? = nil,
         completion: @escaping @MainActor (AppleConversationQueueResponse) -> Void = { _ in }
     ) {
         let id = state.conversationID, runtime = queueRuntime, revision = UUID()
-        guard !queueBusy, queueOwner == id else { return }
+        guard !queueBusy, pendingQueueItem == nil, queueOwner == id else { return }
         queueRevision = revision
         queueBusy = true
         queueFailed = false
+        queueChanged = false
         Task { @MainActor in
-            let result = try? await runtime.apply(operation, to: id)
-            guard queueRevision == revision, queueOwner == id else { return }
-            queueBusy = false
-            guard let result else { queueFailed = true; return }
-            setQueuedMessagesAnimated(result.queuedMessages)
-            completion(result)
+            do {
+                let result = try await runtime.apply(operation, to: id, expectedRunID: expectedRunID)
+                guard queueRevision == revision, queueOwner == id else { return }
+                queueBusy = false
+                setQueuedMessagesAnimated(result.queuedMessages)
+                completion(result)
+            } catch {
+                guard queueRevision == revision, queueOwner == id else { return }
+                queueBusy = false
+                if case MacApplicationServiceError.queuedMessageStale = error {
+                    pauseQueue(stale: true)
+                } else {
+                    pauseQueue(stale: (error as? AppleRemoteHostServiceError)?.code == "queued_message_stale")
+                    if queueIsRemote && (error as NSError).domain == NSURLErrorDomain { checkHost() }
+                }
+            }
         }
     }
 
-    private func enqueueCurrentDraft() {
+    private func readQueue(_ runtime: AppleConversationQueue, owner: String, revision: UUID, verifyFailure: Bool = true) async {
+        guard !owner.isEmpty else { return }
+        do {
+            let loaded = try await runtime.load(owner)
+            guard !Task.isCancelled, queueOwner == owner, queueRevision == revision else { return }
+            queuedMessages = loaded
+            if !queueChanged { queueFailed = false }
+        } catch {
+            guard !Task.isCancelled, queueOwner == owner, queueRevision == revision else { return }
+            queueFailed = true
+            if verifyFailure && queueIsRemote && (error as NSError).domain == NSURLErrorDomain { checkHost() }
+        }
+    }
+
+    private func pauseQueue(stale: Bool = false) {
+        pendingQueueItem = nil
+        queuedHere.removeAll()
+        predecessorRunID = nil
+        steerItemID = nil
+        queueFailed = true
+        queueChanged = stale
+        let runtime = queueRuntime, owner = state.conversationID, revision = UUID()
+        queueRevision = revision
+        Task { @MainActor in
+            guard let latest = try? await runtime.load(owner), owner == queueOwner, revision == queueRevision else { return }
+            queueChanged = stale || latest != queuedMessages
+            setQueuedMessagesAnimated(latest)
+        }
+    }
+
+    // A local runner lives outside the daemon. Its queue must not cancel
+    // an unrelated turn running in that daemon.
+    private func queueTarget(_ active: String?) -> String {
+        queueIsRemote ? (active ?? "") : ""
+    }
+
+    private func continueSteer(_ response: AppleConversationQueueResponse, after active: String?) {
+        guard let selected = response.item?.id, response.queuedMessages.first?.id == selected else {
+            pauseQueue(stale: true)
+            return
+        }
+        steerItemID = selected
+        predecessorRunID = active
+        if let current = currentRunID() {
+            guard current == active,
+                  response.cancelledActiveRun || actions.perform(.stop(conversationID: state.conversationID)) else {
+                pauseQueue(stale: true)
+                return
+            }
+        } else {
+            drainNextQueuedMessage()
+        }
+    }
+
+    private func replaceQueueDraft(_ original: String, with value: String = "") {
+        actions.perform(.replaceDraft(conversationID: state.conversationID, expected: original,
+                                      revision: state.draftRevision, value: value))
+    }
+
+    private func enqueueCurrentDraft(steerText: String? = nil) {
         let original = state.draft
-        let text = original.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, isModelConfigured else { return }
-        mutateQueue(.enqueue(text.hasPrefix("//") ? String(text.dropFirst()) : text)) { _ in
-            actions.perform(.replaceDraft(conversationID: state.conversationID, expected: original, value: ""))
+        let text = steerText ?? (original.hasPrefix("//") ? String(original.dropFirst()) : original)
+        guard !queueHasExtras, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, isModelConfigured else { return }
+        let previous = currentRunID()
+        let quote = quotedMessage.flatMap { $0.conversationID == state.conversationID ? $0 : nil }
+        let content = (quote?.markdownBlock ?? "") + text
+        let steer = steerText != nil
+        mutateQueue(steer ? .enqueueNow(content) : .enqueue(content),
+                    expectedRunID: steer ? queueTarget(previous) : nil) { response in
+            replaceQueueDraft(original)
+            if let quote { onDismissQuote?(quote) }
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            if steer {
+                continueSteer(response, after: previous)
+                return
+            }
+            if let id = response.item?.id, let previous {
+                queuedHere.insert(id)
+                predecessorRunID = previous
+            }
+            if currentRunID() == nil { drainNextQueuedMessage() }
         }
     }
 
-    private func steerQueuedMessage(_ item: AppleQueuedMessageItem) {
+    private func steerQueuedMessage(_ item: AppleQueuedMessageItem, consumeCommand: Bool = false) {
         let active = currentRunID()
-        mutateQueue(.steer(item.id)) { response in
-            if let active, currentRunID() == active {
-                if !response.cancelledActiveRun { actions.perform(.stop(conversationID: state.conversationID)) }
-            } else if currentRunID() == nil { drainNextQueuedMessage() }
+        mutateQueue(.steer(item.id), expectedRunID: queueTarget(active)) { response in
+            guard response.item?.id == item.id else { pauseQueue(stale: true); return }
+            if consumeCommand { replaceQueueDraft(state.draft) }
+            continueSteer(response, after: active)
         }
     }
 
     private func removeQueuedMessage(_ item: AppleQueuedMessageItem) {
         mutateQueue(.remove(item.id)) { response in
-            if response.removed {
-                actions.perform(.replaceDraft(conversationID: state.conversationID, expected: "", value: item.content))
-            }
+            queuedHere.remove(item.id)
+            if steerItemID == item.id { steerItemID = nil }
+            guard response.removed else { pauseQueue(stale: true); return }
+            if quotedMessage == nil { replaceQueueDraft("", with: item.content) }
         }
     }
 
     private func drainNextQueuedMessage() {
-        guard !queueBusy, !queueFailed, pendingQueueItem == nil,
+        guard !queueBusy, !queueFailed, pendingQueueItem == nil, currentRunID() == nil,
               queueOwner == state.conversationID, let next = queuedMessages.first else { return }
-        let owner = state.conversationID, runtime = queueRuntime
-        let acknowledge: @MainActor @Sendable (AppleConversationQueueResponse?) -> Void = { result in
-            guard queueOwner == owner else { return }
-            pendingQueueItem = nil
-            if let result { queueFailed = false; setQueuedMessagesAnimated(result.queuedMessages) }
-            else { queueFailed = true }
-        }
-        pendingQueueItem = next.id
-        let started = actions.perform(.submitQueued(conversationID: owner, text: next.content) {
-            Task.detached(priority: .userInitiated) {
-                let result = try? await runtime.apply(.remove(next.id), to: owner)
-                await acknowledge(result)
+        if let selected = steerItemID {
+            steerItemID = nil
+            guard selected == next.id, predecessorRunID == nil || queueCompletion()?.runID == predecessorRunID else {
+                pauseQueue(stale: true)
+                return
             }
+        } else {
+            guard queuedHere.contains(next.id), let previous = queueCompletion(),
+                  previous.runID == predecessorRunID, previous.successful else {
+                queuedHere.removeAll()
+                predecessorRunID = nil
+                return
+            }
+        }
+        let owner = state.conversationID
+        pendingQueueItem = next.id
+        let started = actions.perform(.submitQueued(conversationID: owner, item: next) { result in
+            guard queueOwner == owner, pendingQueueItem == next.id else { return }
+            pendingQueueItem = nil
+            guard let result else { pauseQueue(); return }
+            queuedHere.remove(next.id)
+            setQueuedMessagesAnimated(result.queuedMessages)
+            if currentRunID() == nil { drainNextQueuedMessage() }
         })
-        if !started { pendingQueueItem = nil }
+        if started {
+            predecessorRunID = currentRunID()
+        } else {
+            pauseQueue()
+        }
     }
 
     var body: some View {
         VStack(spacing: 6) {
             HStack(spacing: 6) { leadingControls; Spacer(minLength: 0) }.padding(.horizontal, 6).opacity(0.78)
-            if queueFailed && queueOwner == state.conversationID {
-                MacInlineNotice(message: AppleQueueCopy.failure, kind: .failure, dismiss: { queueFailed = false })
+            if let queueHint {
+                Text(verbatim: queueHint).font(.subheadline).foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 6).accessibilityIdentifier("mac-composer-queue-hint")
+            }
+            if hostNotice == nil && queueFailed && queueOwner == state.conversationID {
+                MacInlineNotice(message: queueChanged ? AppleQueueCopy.stale : AppleQueueCopy.failure, kind: .failure,
+                                dismiss: { queueFailed = false })
             }
             if queueOwner == state.conversationID && !queuedMessages.isEmpty {
-                queuedMessagesTray.disabled(queueBusy || pendingQueueItem != nil).transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
+                queuedMessagesTray.disabled(hostNotice != nil || queueBusy || pendingQueueItem != nil).transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
             }
+            hostNotice
             inputSurface
             if let notice = state.attachmentImportNotice {
                 MacInlineNotice(message: notice, kind: .information, dismiss: { actions.perform(.dismissAttachmentImportNotice(conversationID: state.conversationID)) })
@@ -710,7 +830,11 @@ struct MacComposerView: View {
             }
             if state.permissionConfigurationState == .failed {
                 HStack(spacing: 8) {
-                    Text(state.permissionConfigurationState.title).font(.caption).foregroundStyle(MacDesignColor.warning)
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(MacDesignColor.warning).accessibilityHidden(true)
+                    Text(state.permissionConfigurationState.title)
+                        .font(.subheadline).foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("mac-composer-permission-status")
                     Button(String(localized: "Refresh", table: "Chat")) {
                         actions.perform(.reloadPermissionConfiguration(conversationID: state.conversationID))
@@ -727,30 +851,46 @@ struct MacComposerView: View {
             }
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: queuedMessages)
-        .task(id: state.conversationID + (queueIsRemote ? ":remote" : ":local")) {
+        .task(id: [state.conversationID, queueIsRemote ? "remote" : "local", state.isHandedOff ? "away" : "here"]) {
             let conversationID = state.conversationID, runtime = queueRuntime, revision = UUID()
             queueOwner = conversationID
             pendingQueueItem = nil
+            queuedHere.removeAll()
+            predecessorRunID = nil
+            steerItemID = nil
+            queueChanged = false
             queueRevision = revision
             queueBusy = false
             queueFailed = false
             queuedMessages = []
-            let loaded = try? await runtime.load(conversationID)
-            guard !Task.isCancelled, queueRevision == revision else { return }
-            if let loaded { queuedMessages = loaded } else { queueFailed = true }
+            // Re-read the shared queue on return, even if the selected row never
+            // changed. An earlier automatic-send grant belongs to the old owner.
+            guard !state.isHandedOff, hostNotice == nil else { return }
+            await readQueue(runtime, owner: conversationID, revision: revision)
         }
-        .onChange(of: state.isVisiblyRunning) { wasRunning, nowRunning in
-            guard wasRunning && !nowRunning && !queuedMessages.isEmpty else { return }
-            if pendingQueueItem != nil {
-                pendingQueueItem = nil
-                queueFailed = true
+        .onChange(of: hostNotice != nil) { _, disconnected in
+            guard !state.isHandedOff, queueIsRemote, queueOwner == state.conversationID else { return }
+            if disconnected {
+                queuedHere.removeAll()
+                predecessorRunID = nil
                 return
             }
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(60))
-                guard !state.isVisiblyRunning else { return }
-                drainNextQueuedMessage()
+            guard !queueBusy, pendingQueueItem == nil, let owner = queueOwner else { return }
+            let revision = UUID(), runtime = queueRuntime
+            queueRevision = revision
+            Task { await readQueue(runtime, owner: owner, revision: revision, verifyFailure: false) }
+        }
+        .onChange(of: state.isVisiblyRunning) { wasRunning, nowRunning in
+            guard !state.isHandedOff, wasRunning && !nowRunning && !queuedMessages.isEmpty,
+                  queueOwner == state.conversationID else { return }
+            if pendingQueueItem != nil {
+                // A very short turn can finish before the daemon has confirmed
+                // removal. Its acknowledgement will resume the queue once.
+                if queueCompletion()?.accepted == true { return }
+                pauseQueue()
+                return
             }
+            drainNextQueuedMessage()
         }
     }
 
@@ -759,33 +899,42 @@ struct MacComposerView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "clock").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                Text(verbatim: AppleQueueCopy.queuedHeader(count: queuedMessages.count)).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
+                Text(verbatim: AppleQueueCopy.queuedHeader(count: queuedMessages.count)).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary)
                 Spacer(minLength: 0)
             }
-            ForEach(Array(queuedMessages.enumerated()), id: \.element.id) { index, item in
-                HStack(spacing: 8) {
-                    Text(verbatim: "\(index + 1)").font(.system(size: 10.5, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18).background(Color.primary.opacity(0.06), in: Circle())
-                    Text(item.content).font(.system(size: 12.5)).foregroundStyle(.primary).lineLimit(1).truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button { steerQueuedMessage(item) } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "bolt.fill").font(.system(size: 9.5, weight: .semibold))
-                            Text(verbatim: AppleQueueCopy.steerNow).font(.system(size: 11, weight: .medium))
+            let steerLabel = state.isVisiblyRunning ? AppleQueueCopy.interruptAndSend : AppleQueueCopy.steerNow
+            let rows = VStack(spacing: 5) {
+                ForEach(Array(queuedMessages.enumerated()), id: \.element.id) { index, item in
+                    HStack(spacing: 8) {
+                        Text(verbatim: "\(index + 1)").font(.system(size: 10.5, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
+                            .frame(width: 18, height: 18).background(Color.primary.opacity(0.06), in: Circle())
+                        Text(verbatim: item.content).font(.system(size: 13)).foregroundStyle(.primary).lineLimit(1).truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .help(String(item.content.prefix(800)))
+                        Button { steerQueuedMessage(item) } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "bolt.fill").font(.system(size: 9.5, weight: .semibold))
+                                Text(verbatim: steerLabel).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                            }
+                            .foregroundStyle(MacDesignColor.brand).padding(.horizontal, 9).frame(minHeight: 26).contentShape(Capsule())
+                            .background(MacDesignColor.brand.opacity(colorScheme == .dark ? 0.16 : 0.10), in: Capsule())
                         }
-                        .foregroundStyle(MacDesignColor.brand).padding(.horizontal, 8).padding(.vertical, 3.5)
-                        .background(MacDesignColor.brand.opacity(colorScheme == .dark ? 0.16 : 0.10), in: Capsule())
+                        .buttonStyle(.plain).layoutPriority(1).help(steerLabel).accessibilityIdentifier("mac-composer-queue-steer-\(item.id)")
+                        Button { removeQueuedMessage(item) } label: {
+                            Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(MacInlineIconButtonStyle(size: 26)).help(AppleQueueCopy.queueRemove)
+                        .accessibilityLabel(AppleQueueCopy.queueRemove).accessibilityIdentifier("mac-composer-queue-remove-\(item.id)")
                     }
-                    .buttonStyle(.plain).help(AppleQueueCopy.steerNow).accessibilityIdentifier("mac-composer-queue-steer-\(item.id)")
-                    Button { removeQueuedMessage(item) } label: {
-                        Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(MacInlineIconButtonStyle(size: 22)).help(AppleQueueCopy.queueRemove)
-                    .accessibilityLabel(AppleQueueCopy.queueRemove).accessibilityIdentifier("mac-composer-queue-remove-\(item.id)")
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                .padding(.horizontal, 8).padding(.vertical, 5)
-                .background(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
+            if queuedMessages.count > 3 {
+                ScrollView { rows }
+                    .frame(height: 124)
+                    .scrollBounceBehavior(.basedOnSize)
+            } else { rows }
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
         .background(MacDesignColor.canvas, in: shape).clipShape(shape)
@@ -839,7 +988,7 @@ struct MacComposerView: View {
                 Text(quoted.preview).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button { onDismissQuote?() } label: { Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary) }
+            Button { onDismissQuote?(quoted) } label: { Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary) }
                 .buttonStyle(MacInlineIconButtonStyle(size: 22))
                 .help(String(localized: "Dismiss", table: "Chat")).accessibilityLabel(String(localized: "Dismiss", table: "Chat"))
                 .accessibilityIdentifier("mac-composer-dismiss-quote")
@@ -982,51 +1131,52 @@ struct MacComposerView: View {
     }
 
     nonisolated static func isSlashCommandDraft(_ draft: String) -> Bool { ComposerCommand.parse(draft) != nil }
-    nonisolated static func shouldShowStopAction(isVisiblyRunning: Bool, draft: String) -> Bool { isVisiblyRunning && !isSlashCommandDraft(draft) }
-    nonisolated static func isPrimaryButtonDisabled(draft: String, isVisiblyRunning: Bool, isPrimaryActionDisabled: Bool, isModelConfigured: Bool) -> Bool {
-        !isSlashCommandDraft(draft) && (isPrimaryActionDisabled || (!isModelConfigured && !isVisiblyRunning))
-    }
 
     @ViewBuilder
     private var sendOrStopButton: some View {
-        let isSlashCommand = Self.isSlashCommandDraft(state.draft)
-        let showsStopAction = Self.shouldShowStopAction(isVisiblyRunning: state.isVisiblyRunning, draft: state.draft)
-        let hasQueueableDraft = showsStopAction && isModelConfigured && !state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let isActiveSend = isSlashCommand || (state.canSend && isModelConfigured)
-        let buttonFill: Color = showsStopAction
-            ? (colorScheme == .dark ? Color(red: 0.84, green: 0.27, blue: 0.29) : MacDesignColor.danger)
-            : (isActiveSend ? MacDesignColor.primaryAction : Color.primary.opacity(0.08))
-        let buttonForeground: Color = showsStopAction ? .white : (isActiveSend ? MacDesignColor.onPrimaryAction : .secondary)
-        let actionLabel = showsStopAction ? String(localized: "Stop") : String(localized: "Send")
+        let running = state.isVisiblyRunning
+        let command = ComposerCommand.parse(state.draft)
+        let canQueue = running && command == nil && !queueHasExtras && isModelConfigured
+            && !state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let showSend = !running || command != nil || canQueue
+        let disabled = command != nil
+            ? (command?.command == .now && (queueHint != nil || queueBusy || pendingQueueItem != nil))
+            : (running ? queueBusy || pendingQueueItem != nil : state.isPrimaryActionDisabled || !isModelConfigured)
+        let sendLabel = canQueue ? AppleQueueCopy.queueSend
+            : (command?.command == .now && running ? AppleQueueCopy.interruptAndSend : String(localized: "Send"))
         HStack(spacing: 6) {
-            if hasQueueableDraft {
-                Button { enqueueCurrentDraft() } label: {
-                    Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold)).foregroundStyle(MacDesignColor.onPrimaryAction)
+            if showSend {
+                Button {
+                    if handleLocalCommand() { return }
+                    if running { enqueueCurrentDraft() }
+                    else { submitMessage() }
+                } label: {
+                    Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(disabled ? Color.secondary : MacDesignColor.onPrimaryAction)
                 }
-                .buttonStyle(MacCircularComposerButtonStyle(baseFill: MacDesignColor.primaryAction, isLightFill: colorScheme == .dark))
+                .buttonStyle(MacCircularComposerButtonStyle(
+                    baseFill: disabled ? Color.primary.opacity(0.08) : MacDesignColor.primaryAction,
+                    isLightFill: disabled ? colorScheme != .dark : colorScheme == .dark
+                ))
                 .transition(.scale(scale: 0.85).combined(with: .opacity))
-                .help(AppleQueueCopy.queueSend).accessibilityLabel(AppleQueueCopy.queueSend)
-                .accessibilityIdentifier("mac-composer-queue-send")
+                .disabled(disabled)
+                .help(sendLabel).accessibilityLabel(sendLabel)
+                .accessibilityIdentifier(canQueue ? "mac-composer-queue-send" : "mac-composer-send")
             }
-            Button {
-                if handleLocalCommand() { return }
-                if state.isVisiblyRunning { actions.perform(.stop(conversationID: state.conversationID)) }
-                else if state.canSend && isModelConfigured { submitMessage() }
-            } label: {
-                Image(systemName: showsStopAction ? "stop.fill" : "arrow.up")
-                    .contentTransition(.symbolEffect(.replace))
-                    .animation(.easeOut(duration: MacDesignTokens.Motion.selection), value: showsStopAction)
-                    .font(.system(size: showsStopAction ? 11.5 : 13, weight: .bold)).foregroundStyle(buttonForeground)
+            if running {
+                Button { actions.perform(.stop(conversationID: state.conversationID)) } label: {
+                    Image(systemName: "stop.fill").font(.system(size: 11.5, weight: .bold)).foregroundStyle(.white)
+                }
+                .buttonStyle(MacCircularComposerButtonStyle(
+                    baseFill: colorScheme == .dark ? Color(red: 0.84, green: 0.27, blue: 0.29) : MacDesignColor.danger,
+                    isLightFill: false
+                ))
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
+                .accessibilityIdentifier("mac-composer-stop")
+                .help(String(localized: "Stop")).accessibilityLabel(String(localized: "Stop"))
             }
-            .buttonStyle(MacCircularComposerButtonStyle(
-                baseFill: buttonFill, isLightFill: showsStopAction ? false : (isActiveSend ? (colorScheme == .dark) : (colorScheme != .dark))
-            ))
-            .disabled(Self.isPrimaryButtonDisabled(draft: state.draft, isVisiblyRunning: state.isVisiblyRunning,
-                                                   isPrimaryActionDisabled: state.isPrimaryActionDisabled, isModelConfigured: isModelConfigured))
-            .accessibilityIdentifier(showsStopAction ? "mac-composer-stop" : "mac-composer-send")
-            .help(actionLabel).accessibilityLabel(actionLabel)
         }
-        .animation(.spring(response: 0.24, dampingFraction: 0.84), value: hasQueueableDraft)
+        .animation(.spring(response: 0.24, dampingFraction: 0.84), value: showSend)
     }
 
     @ViewBuilder

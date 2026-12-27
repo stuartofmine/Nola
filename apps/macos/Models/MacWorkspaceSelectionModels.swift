@@ -12,9 +12,10 @@ struct MacAgentActivity: Identifiable, Hashable {
         case waiting
         case completed
         case failed
+        case cancelled
 
         var isTerminal: Bool {
-            self == .completed || self == .failed
+            self == .completed || self == .failed || self == .cancelled
         }
     }
 

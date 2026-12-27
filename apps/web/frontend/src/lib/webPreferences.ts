@@ -39,7 +39,7 @@ const DEFAULTS: WebAssistantPreferences = {
     defaultReasoningEffort: 'automatic',
     autoCompactTriggerPercent: autoCompactDefault,
     conversationAutoArchiveDays: autoArchiveDefault,
-    groupConversationsByWorkspace: true,
+    groupConversationsByWorkspace: false,
     externalAgentDefaults: {},
 };
 

@@ -212,7 +212,14 @@
 <style>
     .notif-inbox {
         display: grid;
-        gap: 12px;
+        grid-template-columns: minmax(0, 1fr);
+        padding: 14px 18px;
+        border: 0;
+        border-radius: var(--panel-radius);
+        background: var(--group-bg);
+        box-shadow: none;
+        backdrop-filter: none;
+        gap: 10px;
         margin-bottom: 0;
     }
     .inbox-head {
@@ -222,6 +229,7 @@
         justify-content: space-between;
         gap: 10px;
     }
+    .inbox-head button { font-size: 13px; min-height: var(--control-hit-size); }
     .inbox-title {
         display: flex;
         align-items: center;
@@ -234,17 +242,23 @@
     .filter-row {
         display: flex;
         justify-self: start;
-        flex-wrap: wrap;
+        max-width: 100%;
         gap: 2px;
         padding: 3px;
-        border-radius: 999px;
+        border-radius: 22px;
         background: var(--glass-track-bg);
         border: 1px solid var(--glass-track-border);
     }
     .notif-inbox > p.muted { font-size: 13px; line-height: 1.55; margin: 0; }
     .filter-chip {
         padding: 4px 11px;
-        border-radius: 999px;
+        min-width: var(--control-hit-size);
+        min-height: var(--control-hit-size);
+        text-wrap: balance;
+        hyphens: auto;
+        outline-offset: -2px;
+        box-shadow: none;
+        border-radius: 18px;
         border: 1px solid transparent;
         background: transparent;
         color: var(--muted);
@@ -252,6 +266,10 @@
         cursor: pointer;
         transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
     }
+    @media (max-width: 760px) {
+        .filter-chip { padding-inline: 7px; }
+    }
+    .filter-chip:not(.active):hover:not(:disabled) { color: var(--content); border-color: transparent; background: var(--row-hover); }
     .filter-chip.active {
         background: var(--glass-pill-bg);
         color: var(--content);
@@ -273,15 +291,18 @@
         gap: 8px;
     }
     .inbox-item {
-        padding: 12px 14px;
-        border: 1px solid var(--hairline);
-        border-radius: 12px;
-        background: var(--surface);
+        padding: 12px 0 4px;
+        border-top: 1px solid var(--row-divider);
+        min-width: 0;
         display: grid;
         gap: 6px;
     }
-    .inbox-item.unread {
-        border-left: 3px solid var(--accent);
+    .inbox-item.unread .item-badges::before {
+        content: '';
+        width: 7px;
+        height: 7px;
+        background: var(--info);
+        border-radius: 50%;
     }
     .item-head {
         display: flex;
@@ -300,7 +321,8 @@
     .item-body {
         margin: 0;
         font-size: 0.875rem;
-        color: var(--muted);
+        color: var(--content);
+        overflow-wrap: anywhere;
         line-height: 1.5;
     }
     .badge {

@@ -1,5 +1,6 @@
 import { readable } from 'svelte/store';
 import { api } from './api';
+import { t, type Locale } from './i18n';
 import { pollWhileVisible, type VisiblePoll } from './visiblePoll';
 
 export interface VerifyNode {
@@ -78,6 +79,8 @@ export function verifiedInvite(value: WorkerInviteResponse, name: string, os: st
 
 interface VerifyHost {
     os: string;
+    sharing?: boolean;
+    has_activity?: boolean;
     invoked: boolean;
     active_runs: number;
     active_jobs: number;
@@ -86,19 +89,31 @@ interface VerifyHost {
     total_nodes: number;
 }
 
+export function deviceHasActivity(host: VerifyHost | null): boolean {
+    return !!host && (host.has_activity ?? (host.invoked || host.busy_nodes > 0 || host.active_jobs > 0));
+}
+
 interface Status {
     host: VerifyHost | null;
     nodes: VerifyNode[];
     unavailable: boolean;
 }
 
-export function verifyOsName(os: string): string {
+export function verifyOsName(os: string, locale?: Locale): string {
     switch (os.toLowerCase()) {
+        case 'any': return locale ? t(locale, 'verifyRuntime.anyPlatform') : os;
         case 'macos': return 'macOS';
         case 'windows': return 'Windows';
         case 'linux': return 'Linux';
         default: return os;
     }
+}
+
+export function verifyCapabilityName(cap: string, locale: Locale): string {
+    if (cap === 'default') return t(locale, 'verifyRuntime.defaultCap');
+    if (cap === 'gui') return t(locale, 'verifyRuntime.guiCap');
+    if (cap === 'headless') return t(locale, 'verifyRuntime.headlessCap');
+    return cap;
 }
 
 const empty: Status = { host: null, nodes: [], unavailable: false };
@@ -120,7 +135,7 @@ export const verifyNodes = readable<Status>(empty, set => {
             if (result.ok !== true || !result.host || !Array.isArray(result.nodes)
                 || result.nodes.some(row => !row.node_id || !Array.isArray(row.capabilities) || !Array.isArray(row.active_jobs))
                 || new Set(result.nodes.map(row => row.node_id)).size !== result.nodes.length) throw new Error();
-            active = result.host.invoked || result.host.busy_nodes > 0;
+            active = deviceHasActivity(result.host);
             failures = 0;
             // A heartbeat alone does not change availability, routing or slot usage.
             const key = JSON.stringify(result, (field, value) => field === 'last_heartbeat_ms' ? undefined : value);

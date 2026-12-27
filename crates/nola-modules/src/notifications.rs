@@ -378,7 +378,7 @@ fn locale_index(locale: &str) -> usize {
     }
 }
 
-fn pick9(arr: [&str; 9], locale: &str) -> String {
+pub(crate) fn pick9(arr: [&str; 9], locale: &str) -> String {
     arr[locale_index(locale)].to_string()
 }
 

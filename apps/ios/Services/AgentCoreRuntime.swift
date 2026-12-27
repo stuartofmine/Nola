@@ -200,14 +200,14 @@ nonisolated public struct AgentCoreEvent: Codable, Sendable {
     public let tools: [AgentCoreJSONValue]?
     public let capability: AgentCoreCapability?
     public let arguments, grant: AgentCoreJSONValue?
-    public let isError: Bool?
+    public let isError, cancelled: Bool?
     public let decision: AgentCorePermissionDecision?
 
     enum CodingKeys: String, CodingKey {
         case type, phase, iteration, messages, tools, capability, authorization, rationale, scope, decision, arguments, grant, content, thinking, reason, code, message
         case sessionId = "session_id", turnId = "turn_id", estimatedContextTokens = "estimated_context_tokens"
         case contextWindowTokens = "context_window_tokens", reservedOutputTokens = "reserved_output_tokens"
-        case requestId = "request_id", callId = "call_id", toolName = "tool_name", isError = "is_error"
+        case requestId = "request_id", callId = "call_id", toolName = "tool_name", isError = "is_error", cancelled
     }
 }
 

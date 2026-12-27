@@ -48,7 +48,7 @@ impl ConversationOrganization {
         let mut record = |key: &str| get(&format!("product_setting:{key}"));
         Ok(Self {
             days: read(record(ARCHIVE_DAYS)?, ARCHIVE_DAYS, archive_days, DEFAULT_ARCHIVE_DAYS)?,
-            grouped: read(record(GROUP_WORKSPACES)?, GROUP_WORKSPACES, Value::as_bool, true)?,
+            grouped: read(record(GROUP_WORKSPACES)?, GROUP_WORKSPACES, Value::as_bool, false)?,
             order: read(record(WORKSPACE_ORDER)?, WORKSPACE_ORDER, workspace_order, Vec::new())?,
         })
     }

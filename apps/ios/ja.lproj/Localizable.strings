@@ -59,6 +59,8 @@
 "common.cancel" = "キャンセル";
 "common.close" = "閉じる";
 "common.copy" = "コピー";
+"common.copied" = "コピーしました";
+"model.picker.search" = "モデルを検索";
 "common.delete" = "削除";
 "common.description" = "説明";
 "common.done" = "完了";
@@ -112,7 +114,7 @@
 "model.management.local.offline_note" = "ダウンロード後は完全にオフラインで利用可能 — 追加料金なし。";
 "model.management.local.title" = "ローカルAIモデル";
 "model.management.title" = "モデル管理";
-"model.no_available.title" = "利用可能なモデルがありません";
+"model.no_available.title" = "チャットの方法を選択";
 "model.not_downloaded" = "未ダウンロード — モデル管理からダウンロードしてください";
 "model.not_selected" = "モデルが選択されていません";
 "model.notes.delete_space" = "モデルはいつでも削除して容量を解放できます";
@@ -730,7 +732,7 @@
 "chat.answer.memory_updates" = "%d 件のメモリ更新";
 "chat.history.delete.title" = "この会話を削除しますか?";
 "chat.history.empty.action" = "新しい会話";
-"chat.history.empty.message" = "上部にあるプラス ボタンをタップして、新しいローカル会話を開始します。";
+"chat.history.empty.message" = "最初の質問をしてみましょう。続きはいつでもここから再開できます。";
 "chat.history.empty.title" = "まだ会話はありません";
 "chat.history.short" = "歴史";
 "chat.host_skill.default_name" = "ホストスキル";
@@ -771,7 +773,7 @@
 "chat.model.unconfigured" = "モデルが設定されていません";
 "chat.model.web_backend" = "ホスト";
 "chat.more_settings.auto_compact_trigger" = "自動コンパクトトリガー";
-"chat.more_settings.execution.footer" = "Web ホストに接続されている場合、iOS は入力と確認の画面です。Agent はホスト上で承認済みのファイル、grep、bash、実際の Chrome、デスクトップ computer-use ツールを使用できます。スクリーンショット、マウス、キーボード、クリップボード、ログイン、OAuth、認証情報変更、権限変更、削除には確認が必要です。";
+"chat.more_settings.execution.footer" = "Nola はタスクを実行する端末の権限設定に従います。";
 "chat.host_tool.computer_screenshot_hint" = "これはホストのデスクトップのスクリーンショットで、現在の iPhone 画面ではありません。";
 "chat.more_settings.execution.header" = "実行、ホスト、およびコンテキスト ウィンドウ";
 "chat.more_settings.model_output.footer" = "詳細な既定値は選択したモデルに保存され、そのモデルを使うすべての会話に適用されます。";
@@ -922,7 +924,7 @@
 "main.tab.data" = "データ";
 "model.center.cloud_models" = "クラウドモデル";
 "model.center.local_models" = "ローカルモデル";
-"model.center.host_models" = "ホスト";
+"model.center.host_models" = "パソコン";
 "model.center.downloaded" = "ダウンロード済み";
 "model.center.parameters" = "パラメータ";
 "model.center.use" = "使用";
@@ -1063,13 +1065,13 @@
 "scheduled.timeline.history" = "実行履歴";
 
 /* Web Host and hybrid device UI */
-"chat.host_pairing.forget" = "ホストのペアリングを解除";
+"chat.host_pairing.forget" = "このパソコンの登録を解除";
 "chat.permission.action.read_calendar" = "カレンダーの予定を共有";
-"model.web_host.missing_token" = "このホストのアクセストークンを入力してください。";
+"model.web_host.missing_token" = "手動で接続する場合は、パソコンに表示されたアクセストークンを入力してください。";
 "chat.tool_activity.failed_format" = "%d 件失敗";
 "chat.attachments.partial_failure" = "選択したファイルのうち%d件を読み込めませんでした。ほかのファイルは使用できます。";
 "chat.permission.action.location" = "位置情報を共有";
-"model.web_host.public_http_forbidden" = "公開 Web Host アドレスには HTTPS が必要です。HTTP はこのデバイスまたはプライベートなローカルネットワークに限定されます。";
+"model.web_host.public_http_forbidden" = "公開アドレスには HTTPS が必要です。HTTP はこの端末またはプライベートネットワーク内でのみ使用できます。";
 "chat.hybrid.capabilities.hint" = "選択した機能だけがホストモデルに表示されます。各操作には引き続き確認が必要です。";
 "chat.permission.hybrid.request_reason" = "ペアリング済みホストがデバイス機能を要求しています。結果はこのホストセッションにのみ返されます。";
 "chat.tool_activity" = "ツールのアクティビティ";
@@ -1077,46 +1079,61 @@
 "chat.permission.action.read_clipboard" = "クリップボードを読み取る";
 "chat.model.group.host" = "ホスト";
 "chat.hybrid.files" = "選択したファイル";
-"model.web_host.connection.footer" = "Nola がホストを検証した後、トークンをこのデバイスのキーチェーンに保存します。";
+"model.web_host.connection.footer" = "Nola はパソコンを確認してから、このデバイスのキーチェーンにトークンを保存します。";
 "chat.error.edit_retry" = "編集して再試行";
 "model.web_host.connection" = "接続";
-"model.web_host.title" = "ホスト接続";
+"model.web_host.scan.direction" = "ここからパソコンに指示を送る";
+"model.web_host.scan.role" = "この端末からメッセージを送り、パソコンの Nola が作業を実行します。ペアリングでパソコンにこの端末の操作権限は付与されません。";
+"model.web_host.scan" = "QRコードをスキャン";
+"model.web_host.photo" = "写真から選択";
+"model.web_host.scan.guide" = "パソコンの Nola で作成したモバイル用のペアリングコードにカメラを向けてください。読み取り後に接続を確認できます。";
+"model.web_host.scan.reading" = "QRコードを読み取り中…";
+"model.web_host.scan.invalid" = "モバイル用のコードを読み取れません。パソコンの Nola で「スマートフォンまたはタブレット」用に作成した QR コードを 1 つだけ写してください。";
+"model.web_host.scan.worker" = "これは協働用パソコン向けの招待です。「スマートフォンまたはタブレット」を選んで再発行してください。";
+"model.web_host.scan.expired" = "有効期限が切れました。パソコンの Nola で QR コードかリンクを再発行してください。";
+"model.web_host.scan.denied" = "カメラへのアクセスがオフです。設定で許可するか、コードの写真を選択するか、ペアリングリンクを貼り付けてください。";
+"model.web_host.scan.unavailable" = "カメラでスキャンできません。QRコードの写真を選択するか、ペアリングリンクを貼り付けてください。";
+"model.web_host.scan.invitation_id" = "招待番号";
+"model.web_host.scan.choose_another" = "別のコードを使う";
+"model.web_host.scan.trust" = "パソコンに表示された招待番号と照合してください。番号が一致し、信頼できるパソコンの場合だけ接続してください。";
+"model.web_host.scan.failed" = "接続できません。両方の端末の通信状態を確認してください。招待の期限が切れた場合や取り消された場合は、パソコンの Nola の「接続」でほかの端末からの操作を許可し、新しいモバイル用コードを作成して読み取ってください。";
+"model.web_host.title" = "パソコンの Nola に接続";
 "chat.permission.hybrid.run_format" = "このデバイスで%@を実行";
 "chat.tool_activity.running_format" = "%d 件実行中";
-"model.web_host.connect.accessibility_hint" = "保存前にこのホストを検証し、識別情報をペアリングします。";
-"model.web_host.invalid_url" = "有効な HTTP または HTTPS ホスト URL を入力してください。";
+"model.web_host.connect.accessibility_hint" = "パソコンを確認してから接続を保存します。";
+"model.web_host.invalid_url" = "ペアリングリンクを貼り付けるか、HTTP または HTTPS で始まるパソコンのアドレスを入力してください。";
 "chat.model.group.device" = "デバイス上";
 "chat.host_pairing.transport.encrypted_lan" = "暗号化 LAN ブリッジ";
-"chat.host_pairing.identity" = "ペアリング済みホスト";
+"chat.host_pairing.identity" = "ペアリング済みのパソコン";
 "chat.tool_activity.completed_format" = "%d 件完了";
 "chat.error.dismiss" = "閉じる";
-"model.web_host.url" = "ホスト URL";
+"model.web_host.url" = "ペアリングリンクまたはパソコンのアドレス";
 "chat.permission.action.read_file" = "ファイルを選択して読み取る";
-"chat.host_pairing.forget.confirm.title" = "このホストとのペアリングを解除しますか？";
-"chat.more_settings.hybrid_device_tools.hint" = "各リクエストには引き続き承認が必要です。デバイスの結果はこのホストセッションにのみ返されます。";
-"chat.empty.mode.host" = "Mac に接続し、プロジェクトツールや長時間の作業を利用できます。";
+"chat.host_pairing.forget.confirm.title" = "このパソコンの登録を解除しますか？";
+"chat.more_settings.hybrid_device_tools.hint" = "ペアリングだけではアクセスできません。毎回あなたが許可し、結果はこの会話にだけ返されます。";
+"chat.empty.mode.host" = "パソコンに接続しました。プロジェクトのツールを使ったり、時間のかかるタスクを実行したりできます。";
 "chat.hybrid.location" = "おおよその位置情報";
-"chat.empty.mode.hybrid" = "Mac が作業を調整し、許可された操作をこのデバイスに要求できます。";
+"chat.empty.mode.hybrid" = "パソコンがタスクを調整し、このデバイスでの操作が必要なときは許可を求めます。";
 "chat.permission.action.write_file" = "ファイルを選択して書き込む";
 "model.center.configure_host" = "ホストを設定";
 "chat.permission.action.create_calendar" = "予定を作成";
 "chat.hybrid.clipboard" = "クリップボード";
-"model.web_host.connect" = "接続";
-"model.web_host.setup_payload" = "接続情報";
-"model.web_host.paste_setup" = "接続情報をペースト";
-"model.web_host.invalid_setup" = "ホストの Nola で接続情報をコピーして、ここにペーストしてください。";
+"model.web_host.connect" = "確認して接続";
+"model.web_host.setup_payload" = "ペアリングリンクまたは接続設定";
+"model.web_host.paste_setup" = "リンクまたは設定を貼り付ける";
+"model.web_host.invalid_setup" = "パソコンの Nola でペアリングリンクか接続設定をコピーして、ここに貼り付けてください。";
 "model.web_host.cancel_verification" = "確認をキャンセル";
 "model.web_host.error.forget" = "保存したペアリングを削除できませんでした。端末のロックを解除して、もう一度お試しください。";
-"model.web_host.error.rollback" = "トークンを保存できず、新しいホストの識別情報も削除できませんでした。ペアリングを解除してから再試行してください。";
+"model.web_host.error.rollback" = "トークンを保存できず、新しいパソコンの識別情報も削除できませんでした。このパソコンの登録を解除して再度お試しください。";
 "model.web_host.recheck" = "再確認";
 "chat.permission.action.write_clipboard" = "クリップボードを更新";
 "chat.model.group.cloud" = "クラウド";
 "chat.host_pairing.transport" = "通信セキュリティ";
 "chat.host_pairing.transport.system_https" = "システム HTTPS";
 "model.web_host.token" = "アクセストークン";
-"chat.more_settings.hybrid_device_tools" = "ホストによるデバイスツールの要求を許可";
+"chat.more_settings.hybrid_device_tools" = "パソコンからこの端末の機能の使用をリクエストできるようにする";
 "chat.hybrid.calendar" = "カレンダー";
-"chat.host_pairing.forget.confirm.message" = "Nola は信頼済みホストの識別情報を消去します。会話はこのデバイスに残ります。";
+"chat.host_pairing.forget.confirm.message" = "この端末のペアリング情報とアクセストークンを削除します。会話は残ります。再度接続するにはペアリングが必要です。";
 
 "chat.scope.current_conversation" = "この会話";
 "chat.scope.across_conversations" = "会話をまたいで";
@@ -1525,19 +1542,19 @@
 "chat.task.guidance.placeholder" = "このタスクに指示する";
 
 "chat.task.guidance.send" = "指示を送信";
-"model.web_host.setup" = "接続する前に";
-"model.web_host.setup.start" = "Mac の Nola で「設定 > 接続」を開き、「この Mac を Nola Server として共有」をオンにします。";
-"model.web_host.setup.copy" = "Mac で接続情報をコピーし、このデバイスに貼り付けてください。信頼できるプライベートネットワークまたは HTTPS を使用してください。";
-"model.web_host.checking" = "ホストを確認中";
-"model.web_host.checking.detail" = "保存前にトークン、権限プロトコル、ホスト識別情報を検証しています。";
-"model.web_host.error.protocol" = "このホストの権限プロトコルはサポートされていません。ホスト側の Nola を更新して再試行してください。";
-"model.web_host.error.identity_changed" = "このアドレスは別のホストを示しています。以前のペアリングを解除してから再接続してください。";
+"model.web_host.setup" = "アドレスとトークンを入力";
+"model.web_host.setup.start" = "パソコンの Nola で「接続」を開き、他の端末からの操作を許可してスマホ用の QR コードを作成します。";
+"model.web_host.setup.copy" = "スマートフォンまたはタブレット用のコードとリンクを作成します。ここでスキャンするかリンクを貼り付け、接続を確認します。どちらも他人に教えないでください。";
+"model.web_host.checking" = "パソコンを確認中…";
+"model.web_host.checking.detail" = "パソコンの識別情報と接続権限を確認してからペアリング情報を保存します。";
+"model.web_host.error.protocol" = "このパソコンの権限プロトコルには対応していません。パソコンの Nola を更新して再度お試しください。";
+"model.web_host.error.identity_changed" = "このアドレスは別のパソコンを指しています。接続先を確認してから、以前の登録を解除して接続し直してください。";
 "model.web_host.error.secure_storage" = "このデバイスにアクセストークンを安全に保存できませんでした。";
-"model.web_host.error.pairing" = "検証済みのホスト識別情報を保存できませんでした。再試行してください。";
-"model.web_host.error.timeout" = "ホストから時間内に応答がありません。Mac の Nola でデバイス接続が有効か確認してください。";
-"model.web_host.error.unreachable" = "ホストに接続できません。アドレス、ネットワーク、実行状態を確認してください。";
-"model.web_host.error.unauthorized" = "アクセストークンが拒否されました。ホストから現在のトークンをコピーして再試行してください。";
-"model.web_host.error.generic" = "ホストを検証できませんでした。接続情報を確認して再試行してください。";
+"model.web_host.error.pairing" = "パソコンの識別情報を保存できませんでした。もう一度お試しください。";
+"model.web_host.error.timeout" = "パソコンからの応答がありません。パソコンの Nola で「接続」を開き、共有設定を確認してください。";
+"model.web_host.error.unreachable" = "パソコンに接続できません。アドレスとネットワークを確認し、パソコンで Nola が起動していることを確認してください。";
+"model.web_host.error.unauthorized" = "アクセストークンが拒否されました。パソコンの Nola から現在のトークンをコピーして再度お試しください。";
+"model.web_host.error.generic" = "パソコンを確認できませんでした。接続情報を確認して再度お試しください。";
 
 "model.host.messaging.title" = "メッセージチャンネル";
 "model.host.messaging.summary" = "%1$lld / %2$lld 接続済み · バックグラウンドワーカー %3$@";
@@ -1590,7 +1607,7 @@
 
 "chat.model.host_unconfigured" = "ホスト未接続";
 
-"chat.empty.mode.host_unconfigured" = "ホストが接続されていません。ペアリングすると、プロジェクトツールや長時間の作業を利用できます。";
+"chat.empty.mode.host_unconfigured" = "パソコンの Nola に接続すると、パソコンのモデル、ツール、プロジェクトを利用できます。";
 
 "chat.empty.configure_host" = "ホストを設定";
 
@@ -1600,9 +1617,9 @@
 
 "chat.model.host_unavailable" = "ホストを利用できません";
 
-"chat.empty.mode.host_checking" = "ホストに接続して利用可能な機能を読み込んでいます…";
+"chat.empty.mode.host_checking" = "パソコンに接続して利用可能なツールを確認しています…";
 
-"chat.empty.mode.host_unavailable" = "ホストは一時的に利用できません。Mac の Nola とネットワークを確認してください。";
+"chat.empty.mode.host_unavailable" = "パソコンに接続できません。ネットワークと、パソコンで Nola が起動して共有がオンになっているかを確認してください。";
 
 "chat.empty.retry_host" = "接続を再試行";
 
@@ -1740,6 +1757,7 @@
 "chat.permission_state.checking" = "タスクの権限を確認しています…";
 "chat.permission_state.active" = "実行中のタスクに適用済み";
 "chat.permission_state.failed" = "保存を確認できません。選択を保持しました。再試行できます。";
+"chat.permission_state.unavailable" = "この会話の権限を確認できませんでした。権限設定を確認してから、もう一度お試しください。";
 "room.model" = "モデル";
 "room.older_messages" = "以前のメッセージ";
 "room.latest" = "最新のメッセージ";
@@ -1953,7 +1971,7 @@
 "model.setup.configured" = "設定済みのモデル";
 "model.setup.source" = "モデルのソース";
 "model.setup.service" = "サービスのアドレス";
-"model.setup.missing" = "会話を始めるには、サービス、ローカルモデル、またはホストを設定してください。";
+"model.setup.missing" = "下書きは残ります。設定が終わったら、ここに戻って送信してください。";
 "model.setup.discover" = "モデルを検索";
 "model.setup.discovered" = "検出されたモデルを選択";
 "model.setup.choose" = "モデルを選択";
@@ -1969,8 +1987,8 @@
 "settings.navigation.appearance.detail" = "テーマとシステムの動き";
 "settings.navigation.notifications" = "通知";
 "settings.navigation.notifications.detail" = "リマインダーと要対応の項目";
-"settings.navigation.providers" = "プロバイダー";
-"settings.navigation.providers.detail" = "ローカル・API・ホストのモデル接続";
+"settings.navigation.providers" = "モデルと接続";
+"settings.navigation.providers.detail" = "モデルを追加するか、パソコンの Nola に接続";
 "settings.navigation.agent" = "エージェントと接続";
 "settings.navigation.agent.detail" = "Skills と MCP を管理";
 "settings.navigation.memory" = "データと記憶";
@@ -2088,7 +2106,7 @@
 "mcp.permission.server_and_model" = "HTTP サーバーと選択中のモデル";
 
 "execution.scope.local" = "ツールはこの端末で実行され、この端末の利用可能なツールとファイルを使用します。";
-"execution.scope.host" = "ツールとファイルは選択した Host のものです。接続しても端末の権限は付与されません。";
+"execution.scope.host" = "この端末から指示を送ると、パソコンの Nola がそのパソコンのファイルとツールで作業します。";
 "execution.scope.child" = "子タスクのコンテキストは独立し、委任された権限の範囲内で実行されます。";
 "execution.scope.noApprovalBridge" = "Nola の承認連携はありません。確認が必要な操作は実行側の権限により拒否される場合があります。";
 
@@ -2170,7 +2188,7 @@
 "model.setup.discard_title" = "保存していない変更を破棄しますか？";
 "model.setup.discard" = "変更を破棄";
 "model.setup.keep_editing" = "編集を続ける";
-"model.web_host.saved_token_hint" = "空欄の場合は、このホストの保存済みトークンを使用します。";
+"model.web_host.saved_token_hint" = "空欄にすると、このパソコン用に保存したトークンを使います。";
 
 "chat.context.import.invalid_text" = "空ではない UTF-8 テキストファイルを選択してください。上限は %d 文字（192 KB）です。";
 
@@ -2235,14 +2253,14 @@
 "a2ui.form.updated" = "フォームが更新されました。送信前にもう一度確認してください。";
 "a2ui.queue.not_executed" = "元のリクエストが拒否または取り消されたため、フォーム操作は実行されませんでした。";
 "a2ui.queue.cancel_rejected" = "未実行のフォーム操作を削除";
-"chat.host.reconnect_bound" = "この会話に紐づく Host に再接続してください。";
+"chat.host.reconnect_bound" = "この会話を続けるには、接続設定で元のパソコンに再接続してください。";
 "chat.host.source_unavailable" = "この会話の接続元 Host を確認できません。";
 
 "composer.command.goal" = "目標";
 "chat.composer.attach_photos" = "写真";
 "model.center.start_blocked_hint" = "別のローカルモデルが実行中です。先に停止してから開始してください。";
-"model.web_host.forget_pairing" = "以前のペアリングを解除";
-"model.web_host.forget_pairing.footer" = "このホストアドレスの記録済み ID と保存済みトークンを削除し、再ペアリングできるようにします。";
+"model.web_host.forget_pairing" = "このパソコンの登録を解除";
+"model.web_host.forget_pairing.footer" = "このパソコンのペアリング情報とトークンを削除します。次に接続するときは再度ペアリングが必要です。";
 "chat.context.mcp.empty" = "利用可能な MCP サーバーはまだありません。";
 "chat.context.mcp.local.footer" = "ローカル MCP サーバーはライブラリ > 機能で設定・管理できます。";
 
@@ -2284,7 +2302,7 @@
 "model.download.source.modelscope" = "ModelScope（中国向け推奨）";
 "model.execution.output_completion" = "生成上限（新しいモデル）";
 "model.execution.output_standard" = "標準の上限";
-"model.setup.preset.custom" = "カスタム";
+"model.setup.preset.custom" = "手動で入力";
 "model.setup.presets" = "プロバイダーのプリセット";
 "onboarding.capability.cloud.detail" = "OpenAI、Anthropic、DeepSeek、OpenRouter、または独自のエンドポイントに接続できます。";
 "onboarding.capability.cloud.title" = "クラウド API";
@@ -2415,6 +2433,9 @@
 "chat.v2.question.placeholder" = "回答を入力…";
 "chat.v2.question.submit" = "送信";
 "chat.v2.question.skip" = "スキップ";
+"chat.v2.question.unavailable" = "質問が更新されたか、接続が切れました。会話を開き直して確認してください。";
+"chat.v2.question.sending" = "送信中…";
+"chat.v2.question.option_hint" = "この選択肢をすぐに送信します。";
 
 "chat.attachment.operation.created" = "作成済み";
 "chat.attachment.operation.updated" = "更新済み";
@@ -2464,6 +2485,8 @@
 "inspector.main_session.ready" = "調整準備完了 · 設定済みエキスパートへ直接委任できます";
 "inspector.subagent.default_title" = "サブエージェントタスク";
 "inspector.subagent.delegated_from_main" = "@%@ · メインセッションから委任";
+"model.host.transport.relay" = "暗号化リレー";
+"model.host.transport.lan" = "ローカルネットワーク";
 "model.host.transport.direct" = "直接接続";
 "model.host.transport.tailcat" = "Tailcat 経由";
 
@@ -2511,14 +2534,14 @@
 "model.host.roster.name_placeholder" = "ホスト名";
 "model.host.roster.remove" = "削除";
 "model.host.roster.remove_title" = "ホストを削除しますか？";
-"model.host.roster.missing_credentials" = "このホストの保存済み認証情報が見つかりません。アクセストークンを再入力して接続してください。";
+"model.host.roster.missing_credentials" = "保存した接続情報がありません。新しいコードを読み取るか、パソコンのアドレスとトークンを入力してください。";
 "model.host.workspace.title" = "作業ディレクトリ";
 "model.host.workspace.sandbox" = "サンドボックス";
-"model.host.models.empty" = "このホストにはまだモデルが設定されていません。";
+"model.host.models.empty" = "パソコンでモデルを追加するか、有効にしてください。";
 "model.host.models.default_badge" = "デフォルト";
 "chat.host_workspace.default_label" = "作業ディレクトリ";
 "chat.host_workspace.reset_default" = "デフォルトに戻す";
-"chat.host_workspace.models_section" = "ホストのモデル";
+"chat.host_workspace.models_section" = "パソコンのモデル";
 "chat.host_workspace.recent_section" = "最近のディレクトリ";
 "chat.host_workspace.browse_section" = "共有可能なディレクトリ";
 "chat.host_workspace.up" = "上へ";
@@ -2526,16 +2549,16 @@
 "chat.host_workspace.select" = "使用";
 "chat.host_workspace.loading" = "ディレクトリを読み込み中…";
 "chat.host_workspace.empty_dirs" = "共有可能なディレクトリがありません。ホストで共有ルートディレクトリを設定してください。";
-"model.host.manager.title" = "ホスト";
-"model.host.add_host" = "ホストを追加";
-"model.host.lan.discover" = "LANホストを検出";
-"model.host.lan.scanning" = "LANホストを検索中…";
-"model.host.lan.searching_hint" = "ローカルネットワーク上のNolaホストを探しています…";
-"model.host.lan.none_found" = "このネットワーク上にNolaホストが見つかりませんでした。";
+"model.host.manager.title" = "マイコンピュータ";
+"model.host.add_host" = "パソコンを追加";
+"model.host.lan.discover" = "同じネットワークのパソコンを探す";
+"model.host.lan.scanning" = "パソコンを検索中…";
+"model.host.lan.searching_hint" = "Nola で共有がオンのパソコンを検索中…";
+"model.host.lan.none_found" = "パソコンが見つかりません。両方の端末が同じネットワークにあるか確認するか、下にペアリングリンクを貼り付けてください。";
 "model.host.lan.select" = "使用";
-"model.host.lan.section_title" = "LAN上で検出";
+"model.host.lan.section_title" = "同じネットワークのパソコン";
 "model.host.roster.current_section" = "現在の接続";
-"model.host.roster.previous_section" = "接続済みのホスト";
+"model.host.roster.previous_section" = "ほかのペアリング済みパソコン";
 "model.host.roster.reconnect" = "再接続";
 "model.host.status.online" = "オンライン";
 "model.host.status.offline" = "オフライン";
@@ -2702,6 +2725,9 @@
 "chat.execution.stage.exploring.active" = "コードベースを探索中…";
 "chat.execution.stage.editing.active" = "ファイルを編集中…";
 "chat.execution.stage.command.active" = "コマンドを実行して検証中…";
+"chat.execution.stage.building.active" = "プロジェクトをビルド中…";
+"chat.execution.stage.testing.active" = "テストを実行中…";
+"chat.execution.stage.inspecting_device.active" = "デバイス画面を確認中…";
 "chat.execution.stage.web.active" = "Webを検索中…";
 "chat.execution.stage.memory.active" = "メモリを確認中…";
 "chat.execution.stage.delegating.active" = "サブタスクを調整中…";
@@ -2709,6 +2735,9 @@
 "chat.execution.stage.exploring.group" = "探索・読み込み";
 "chat.execution.stage.editing.group" = "ファイル編集";
 "chat.execution.stage.command.group" = "コマンド実行";
+"chat.execution.stage.building.group" = "ビルド";
+"chat.execution.stage.testing.group" = "テスト";
+"chat.execution.stage.inspecting_device.group" = "デバイスの確認";
 "chat.execution.stage.web.group" = "Web検索";
 "chat.execution.stage.memory.group" = "メモリ";
 "chat.execution.stage.delegating.group" = "サブタスク委任";
@@ -3008,15 +3037,15 @@
 "settings.about.created_by" = "Gao によって制作されました。";
 
 
-"model.subagent_routing.title" = "サブエージェントと階層ルーティング";
-"model.subagent_routing.subtitle" = "サブエージェントや高速・高性能ティアに専用モデルを割り当てます。自動のままにすると現在の会話モデルを継承します。";
-"model.subagent_routing.default_subagent" = "デフォルトのサブエージェントモデル";
+"model.subagent_routing.title" = "サブエージェントのモデル";
+"model.subagent_routing.subtitle" = "通常は現在の会話のモデルを使います。別のモデルを使いたい作業の項目だけ変更してください。";
+"model.subagent_routing.default_subagent" = "既定のモデル";
 "model.subagent_routing.fast_model" = "高速モデル";
 "model.subagent_routing.strong_model" = "高性能モデル";
-"model.subagent_routing.default_subagent_hint" = "モデルやティアが明示されない場合、アドホックサブエージェントが使用します。";
-"model.subagent_routing.fast_model_hint" = "軽量な高速ティアのサブエージェントタスクに使用します。";
-"model.subagent_routing.strong_model_hint" = "複雑な推論や検証を行う高性能ティアのタスクに使用します。";
-"model.subagent_routing.auto_inherit" = "自動（現在の会話モデルを継承）";
+"model.subagent_routing.default_subagent_hint" = "一時的なサブエージェントにモデルや区分の指定がない場合に使います。";
+"model.subagent_routing.fast_model_hint" = "検索やファイルの確認など、軽い作業に向いています。";
+"model.subagent_routing.strong_model_hint" = "計画の作成、複雑な推論、コードレビューに向いています。";
+"model.subagent_routing.auto_inherit" = "会話のモデルを使用";
 "model.subagent_routing.custom_value_format" = "%@（カスタム）";
 "model.subagent_routing.configured_count_format" = "%d件設定済み";
 "model.subagent_routing.load_failed" = "サブエージェントルーティング設定を読み込めませんでした。";
@@ -3091,7 +3120,7 @@
 "hub.action.deny" = "拒否";
 "hub.action.open" = "開く";
 
-"model.setup.step_provider" = "提供元";
+"model.setup.step_provider" = "プロバイダを選択";
 "model.setup.step_credentials" = "接続情報";
 "model.setup.endpoint_title" = "接続先と API キー";
 "model.setup.step_model" = "モデル";
@@ -3163,3 +3192,30 @@
 
 "settings.preference.read_failed" = "最新の設定を読み込めませんでした。もう一度お試しください。";
 "settings.preference.save_failed" = "変更を保存できませんでした。現在の設定を確認してもう一度お試しください。";
+"model.web_host.relay_detected" = "モバイル用コードを認識しました。まだ接続していません。";
+
+"model.host.active_badge" = "既定";
+"model.host.use_default" = "既定にする";
+"chat.host_sheet.models_preview_footer" = "会話ごとに実行エンジンとモデルを切り替えるにはチャット画面を開いてください。";
+"chat.setup.title" = "どの方法でチャットしますか？";
+"chat.setup.add" = "モデルを追加";
+"chat.setup.addBody" = "オンラインサービスを使うか、このデバイスでモデルを実行します";
+"chat.setup.host" = "パソコンの Nola に接続";
+"chat.setup.hostBody" = "パソコンのモデル、ツール、プロジェクトを使います";
+"chat.setup.pickBody" = "送信前に、追加済みのモデルを選んでください。";
+"chat.setup.readFailed" = "モデル一覧を読み込めませんでした。もう一度お試しください。";
+"model.web_host.setup.lan" = "同じ信頼できるネットワーク上のパソコンを検索してアクセストークンを入力するか、接続設定を貼り付けることもできます。";
+"model.web_host.clear_link" = "ペアリングをキャンセル";
+"model.setup.presets_unavailable" = "プロバイダ一覧を取得できません。アドレスを直接入力できます。";
+"model.setup.key_needed" = "プロバイダの API キーを入力すると、利用できるモデルを確認できます。";
+"activity.guide.automations" = "自動化を見る";
+"activity.guide.detail" = "タスクが始まると、ここで進捗や結果を確認し、リクエストに対応できます。";
+"activity.guide.running" = "実行中のタスクはありません";
+"activity.guide.background" = "バックグラウンドやスケジュール実行の履歴はまだありません";
+"activity.guide.noMatches" = "一致する履歴はありません";
+"activity.automationReadOnly" = "自動化の実行履歴 · 読み取り専用";
+"activity.automationNoMessages" = "今回の実行にはまだメッセージがありません";
+"activity.automationUnavailable" = "今回の実行のメッセージを読み込めませんでした";
+"activity.automationTabFallback" = "自動化実行セッション";
+"scheduled.timeline.firstSource" = "定期的に確認したいデータソースを追加します。保存後に実行時間を設定できます。";
+"scheduled.timeline.noUpcomingRun" = "自動化を開き、有効になっていて実行時間が設定されているか確認してください。";

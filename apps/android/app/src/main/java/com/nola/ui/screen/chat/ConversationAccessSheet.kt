@@ -108,8 +108,13 @@ internal fun ConversationAccessSheet(
                 ) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.chat_access_host), style = MaterialTheme.typography.bodyMedium)
-                        TextButton(onClick = openHost, contentPadding = PaddingValues(0.dp)) {
-                            Text(stringResource(R.string.models_web_host))
+                        TextButton(
+                            onClick = openHost,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("chat.access.manageHost"),
+                            contentPadding = PaddingValues(horizontal = 4.dp),
+                        ) {
+                            Text(stringResource(R.string.chat_manage_host_connection), Modifier.weight(1f))
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
                         }
                     }
                 }
@@ -123,8 +128,8 @@ internal fun ConversationAccessSheet(
                         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 stringResource(R.string.chat_access_prerequisites),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (!agentMode) {

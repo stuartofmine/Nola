@@ -140,7 +140,7 @@ impl ToolExecutionMiddleware {
 
         let mut approved_decision = None;
         // Stage 2: EffectivePolicy evaluation
-        if let Some(blocked) = self.enforce_policy(registry, &spec, &args, &ctx.workspace_root, &mut approved_decision) {
+        if let Some(blocked) = self.enforce_policy(registry, &spec, &args, ctx, &mut approved_decision) {
             return MiddlewareOutcome {
                 result: blocked,
                 reminders,
@@ -176,7 +176,7 @@ impl ToolExecutionMiddleware {
                             modified_this_round = true;
                         }
                         // Security invariant: a hook-modified input MUST pass EffectivePolicy again!
-                        if let Some(blocked) = self.enforce_policy(registry, &spec, &args, &ctx.workspace_root, &mut approved_decision)
+                        if let Some(blocked) = self.enforce_policy(registry, &spec, &args, ctx, &mut approved_decision)
                         {
                             return MiddlewareOutcome {
                                 result: blocked,
@@ -197,7 +197,7 @@ impl ToolExecutionMiddleware {
             }
             if round == 2 {
                 // Final policy guard after maximum modification rounds
-                if let Some(blocked) = self.enforce_policy(registry, &spec, &args, &ctx.workspace_root, &mut approved_decision) {
+                if let Some(blocked) = self.enforce_policy(registry, &spec, &args, ctx, &mut approved_decision) {
                     return MiddlewareOutcome {
                         result: blocked,
                         reminders,
@@ -549,9 +549,10 @@ impl ToolExecutionMiddleware {
         registry: &ToolRegistry,
         spec: &ToolSpec,
         args: &Value,
-        workspace_root: &std::path::Path,
+        ctx: &ToolContext,
         approved_decision: &mut Option<nola_types::PermissionDecision>,
     ) -> Option<ToolExecutionResult> {
+        let workspace_root = ctx.workspace_root.as_path();
         *approved_decision = None;
         match self.scope() {
             Ok(scope) if !registry.bot_allows(&spec.schema.name, &scope.bot)
@@ -624,7 +625,13 @@ impl ToolExecutionMiddleware {
                 ))
             }
             PermissionAction::Ask => {
-                if self.approval.as_ref().is_some_and(|cb| request_approval(cb, workspace_root, spec, args, &decision.reason)) {
+                let approved = self.approval.as_ref().is_some_and(|cb| request_approval(cb, workspace_root, spec, args, &decision.reason));
+                // Closing a pending approval during Stop is not a denial. Check
+                // at the decision boundary, before any sibling can finish later.
+                if ctx.cancel.as_deref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+                    return Some(ToolExecutionResult::err_structured("cancelled", "Approval cancelled", None));
+                }
+                if approved {
                     *approved_decision = Some(decision);
                     return None;
                 }

@@ -41,7 +41,9 @@ internal fun ModelConnectionsSection(
         if (state.connectionInventoryFailed) Text(stringResource(R.string.model_connections_failed), color = MaterialTheme.colorScheme.error)
         Text(stringResource(R.string.model_connections_host_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (state.webHostUrl.isBlank() || state.webHostToken.isBlank()) {
-            TextButton(onClick = connectHost) { Text(stringResource(R.string.onboarding_guide_runtime_host)) }
+            TextButton(onClick = connectHost) { Text(stringResource(R.string.chat_setup_host)) }
+        } else if (isRelayLogicalOrigin(state.webHostUrl)) {
+            Text(stringResource(R.string.models_host_relay_manage), style = MaterialTheme.typography.bodyMedium)
         } else {
             TextButton(enabled = !state.openingHostManagement, onClick = manageHost) {
                 Text(stringResource(R.string.model_connections_host_manage))
@@ -74,6 +76,12 @@ internal fun ModelConnectionsSection(
                     "dsh", "deepseek_harness", "deepseek-harness" -> "DeepSeek Harness"
                     "claude_code" -> "Claude Code"
                     "codex" -> "Codex"
+                    "antigravity", "antigravity_cli", "antigravity-cli", "agy" -> "Antigravity CLI"
+                    "cursor_agent", "cursor-agent", "cursor_cli", "cursor-cli", "cursor" -> "Cursor Agent"
+                    "kimi_code", "kimi-code", "kimi", "kimi_cli", "kimi-cli" -> "Kimi Code"
+                    "qwen_code", "qwen-code", "qwen" -> "Qwen Code"
+                    "copilot_cli", "copilot-cli", "github_copilot", "copilot" -> "GitHub Copilot CLI"
+                    "goose", "goose_cli", "goose-cli" -> "Goose"
                     else -> connection.source.replace('_', ' ').replaceFirstChar { it.uppercase() }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

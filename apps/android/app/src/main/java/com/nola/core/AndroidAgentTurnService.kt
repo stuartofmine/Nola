@@ -24,7 +24,7 @@ data class AndroidAgentTurnRequest(
     val model: AndroidTurnModelSnapshot?, val sessionId: String, val input: String,
     val history: List<AgentCoreMessage> = emptyList(), val tools: List<JsonElement>, val toolPlan: AgentCoreAndroidToolPlan,
     val config: AgentCoreRuntimeConfig? = null, val inputOrigin: DeviceAgentInputOrigin = DeviceAgentInputOrigin.INTERACTIVE_USER,
-    val turnContextComponents: List<AgentCoreContextComponent> = emptyList(), val preparedReferences: List<AgentCoreMessage> = emptyList(),
+    val preparedReferences: List<AgentCoreMessage> = emptyList(),
     val responseStyle: String? = null, val customSystemPrompt: String? = null, val enableThinking: Boolean? = null,
     val attachments: List<ModelAttachment> = emptyList(), val canonicalTurn: AndroidCanonicalTurnDescriptor,
     val recoverExistingRun: Boolean = false, val resultEgressAuthorized: Boolean = false,
@@ -39,7 +39,11 @@ class AndroidAgentTurnHandle internal constructor(
 ) {
     suspend fun resolvePermission(decision: AndroidAgentPermissionDecision) = interactionBridge.resolve(decision)
     fun requestCancellation(reason: String = "user_requested"): Boolean {
-        coreCancelledFlag.set(true); interactionBridge.cancelAll(); coreSessionRef.get()?.cancel(); return true
+        if (!coreCancelledFlag.compareAndSet(false, true)) return true
+        // Signal the native owner first. Waking an approval waiter before that could
+        // otherwise submit a denial and persist "failed" for a cancelled call.
+        try { coreSessionRef.get()?.cancel() } finally { interactionBridge.cancelAll() }
+        return true
     }
 }
 
@@ -82,7 +86,7 @@ class AndroidAgentTurnService @Inject constructor(
         val prompt = CoreAgentPromptComposer.compose(AndroidSystemPrompt.agentFragments(applicationContext, request.responseStyle ?: params.responseStyle, ""))
         val isEditedResend = request.canonicalTurn.editedResendOperationId != null
         require(!isEditedResend || (!request.recoverExistingRun && request.history.isEmpty() && request.attachments.isEmpty() &&
-            request.turnContextComponents.isEmpty() && request.preparedReferences.isEmpty() && model.editedResendModel != null)) {
+            request.preparedReferences.isEmpty() && model.editedResendModel != null)) {
             "Edited resend requires a fresh isolated input"
         }
         val expertDefs = applicationRuntime.expertChildInstructions(request.canonicalTurn.conversationId, request.canonicalTurn.submissionId)
@@ -90,16 +94,17 @@ class AndroidAgentTurnService @Inject constructor(
             require(invocationSha256(it.content) == it.contentSha256) { "Original instruction definition digest changed" }
             AgentCoreContextComponent("prompt_template", it.componentId, JsonPrimitive(it.content), AgentCoreContextComponentSource(platform = "android", title = "Expert instructions"))
         }
-        require(expertDefs == null || request.turnContextComponents.none { it.kind == "prompt_template" }) {
+        require(expertDefs == null || request.preparedReferences.none { it.contextKind == "prompt_template" }) {
             "Expert instructions must enter once through the authorized source manifest"
         }
         val mainSel = request.canonicalTurn.mainExpertSelection?.let {
             require(localMainContext(request.canonicalTurn.conversationId) && !request.recoverExistingRun && !isEditedResend)
             AgentCoreContextComponent("main_expert_selection", "nola.main-expert-selection", it)
         }
-        val coreComponents = listOfNotNull(mainSel) + if (isEditedResend) defComponents else {
-            request.turnContextComponents + (if (expertDefs != null) defComponents
-            else listOfNotNull(AndroidSystemPrompt.customInstructionComponent(request.customSystemPrompt ?: params.customSystemPrompt)))
+        // Reference data is already bounded by Core in preparedReferences. Only append
+        // turn-specific instructions here, never their unbounded input components.
+        val coreComponents = listOfNotNull(mainSel) + if (isEditedResend || expertDefs != null) defComponents else {
+            listOfNotNull(AndroidSystemPrompt.customInstructionComponent(request.customSystemPrompt ?: params.customSystemPrompt))
         }
         val planMode = request.planMode ?: runCatching { applicationRuntime.conversationRuntimeSnapshot(request.canonicalTurn.conversationId).control.planMode }.getOrDefault(false)
         val started = AndroidCoreAgentTurnRunner.startTurn(

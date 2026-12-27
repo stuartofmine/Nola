@@ -406,7 +406,7 @@
                     </div>
                 {/if}
                 <details>
-                    <summary>{t($locale, 'customTools.excluded')} · {tsExcluded.split(',').filter(s => s.trim()).length}</summary>
+                    <summary class="disclosure-toggle">{t($locale, 'customTools.excluded')} · {tsExcluded.split(',').filter(s => s.trim()).length}</summary>
                     <label>{t($locale, 'customTools.excludedToolsLabel')}<input type="text" bind:value={tsExcluded} /></label>
                 </details>
                 {#if tools.length > 0}
@@ -613,27 +613,27 @@
     .ct-sub { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
     .ct-head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
     .ct-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 12px; }
-    .ct-card { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 16px; border: 1px solid var(--group-edge); background: var(--surface); box-shadow: var(--surface-shadow); }
+    .ct-card { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: var(--panel-radius); background: var(--surface); }
     .ct-card-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px; }
     .ct-card-top strong { font-size: 15px; }
     .ct-section:first-of-type .ct-card-top { flex-direction: column; gap: 8px; }
     .ct-code { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px; font-size: 11px; background: var(--panel); color: var(--muted); }
     .ct-badges { display: flex; gap: 6px; flex-wrap: wrap; }
-    .ct-badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--glass-rim); color: var(--muted); }
-    .ct-badge.safe { color: var(--success); border-color: color-mix(in srgb, var(--success) 35%, transparent); }
-    .ct-desc { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+    .ct-badge { padding: 2px 8px; border-radius: 999px; font-size: 12px; background: var(--choice-bg); color: var(--muted); }
+    .ct-badge.safe { color: var(--success); background: color-mix(in srgb, var(--success) 11%, transparent); }
+    .ct-desc { margin: 0; font-size: 14px; color: var(--muted); line-height: 1.5; }
     .ct-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
-    .ct-card-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--hairline); }
+    .ct-card-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--row-divider); }
     .ct-card-actions .ct-btn.small { border-radius: 9px; padding: 4px 9px; min-height: 32px; font-size: 12px; }
     .ct-card-actions .ct-btn.small:not(.danger) { background: var(--control-bg); }
     .ct-card-actions .ct-btn.small:not(.danger):hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
-    .ct-form { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 16px; border: 1px solid var(--glass-rim); background: var(--surface); }
+    .ct-form { display: flex; flex-direction: column; gap: 14px; padding: 16px; border-radius: var(--panel-radius); background: var(--surface); }
     .ct-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; }
-    .ct-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
-    .ct-form :is(input[type="text"], input[type="password"], select, textarea) { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--control-border); background-color: var(--panel); color: var(--content); font-size: 13px; }
+    .ct-form label { display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--content); }
+    .ct-form :is(input[type="text"], input[type="password"], select, textarea) { min-width: 0; width: 100%; padding: 8px 12px; border-radius: var(--field-radius); border: 1px solid var(--input-border); background-color: var(--input-bg); color: var(--content); font-size: 14px; }
     .ct-form select { padding-inline-end: 32px; }
-    .ct-form input[type="search"] { width: 100%; padding: 9px 12px; background: var(--panel); color: var(--content); border-radius: 10px; border: 1px solid var(--control-border); }
-    .ct-form summary { cursor: pointer; }
+    .ct-form input[type="search"] { width: 100%; padding: 8px 12px; background: var(--input-bg); color: var(--content); border-radius: var(--field-radius); border: 1px solid var(--input-border); }
+    .ct-form summary { display: flex; align-items: center; width: 100%; min-height: 44px; cursor: pointer; }
     .ct-form .tool-catalog { overflow: auto; max-height: 180px; padding: 3px; }
     .ct-form .ct-chip { min-height: 32px; overflow-wrap: anywhere; }
     .ct-check { flex-direction: row !important; align-items: center; gap: 8px !important; color: var(--content) !important; }
@@ -658,6 +658,8 @@
     .ct-alert.ok { color: var(--success); }
     .ct-empty { margin: 0; font-size: 13px; color: var(--muted); }
     @media (pointer: coarse), (max-width: 760px) {
+        .ct-form :is(input[type="text"], input[type="password"], select, textarea),
+        .ct-form input[type="search"], .ct-test-box textarea { font-size: 16px; }
         .ct-form .ct-chip,
         .ct-card-actions .ct-btn.small,
         .ct-btn.small { min-height: 44px; }

@@ -222,6 +222,64 @@
         }
       }
     },
+    "%lld running in parallel" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld parallel aktiv"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld running in parallel"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld en paralelo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld en parallèle"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 件を並行実行中"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld개 동시 실행 중"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Параллельно: %lld"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 项并行"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 項並行"
+          }
+        }
+      }
+    },
     "%lld summaries" : {
       "localizations" : {
         "de" : {
@@ -2724,6 +2782,124 @@
         }
       }
     },
+    "chat.setup.choose" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wähle ein vorhandenes Modell oder füge ein neues hinzu. Dein Entwurf bleibt hier."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose an existing model or add a new one. Your draft stays here."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige un modelo existente o añade uno nuevo. Tu borrador se conservará aquí."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisissez un modèle existant ou ajoutez-en un. Votre brouillon restera ici."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "既存のモデルを選択するか、新しく追加します。下書きはここに残ります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "기존 모델을 선택하거나 새 모델을 추가하세요. 작성 중인 내용은 여기에 유지됩니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выберите модель из списка или добавьте новую. Черновик останется здесь."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择已有模型或添加新模型。草稿会保留在这里。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇現有模型或新增模型。草稿會保留在這裡。"
+          }
+        }
+      }
+    },
+    "chat.setup.localOrHost" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Füge ein Online- oder lokales Modell hinzu oder verbinde dich mit einem anderen Computer, auf dem Nola läuft. Dein Entwurf bleibt hier."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add an online or local model, or connect to another computer running Nola. Your draft stays here."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Añade un modelo en línea o local, o conéctate a otro equipo con Nola. Tu borrador se conservará aquí."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajoutez un modèle en ligne ou local, ou connectez-vous à un autre ordinateur qui exécute Nola. Votre brouillon restera ici."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オンラインまたはローカルのモデルを追加するか、Nola が動作する別のパソコンに接続します。下書きはここに残ります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "온라인 또는 로컬 모델을 추가하거나 Nola를 실행 중인 다른 컴퓨터에 연결하세요. 작성 중인 내용은 여기에 유지됩니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Добавьте сетевую или локальную модель либо подключитесь к другому компьютеру с Nola. Черновик останется здесь."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加在线或本地模型，也可以连接另一台运行 Nola 的电脑。草稿会保留在这里。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增線上或本機模型，也可以連接另一台執行 Nola 的電腦。草稿會保留在這裡。"
+          }
+        }
+      }
+    },
     "Check cancellation status" : {
       "localizations" : {
         "de" : {
@@ -3668,6 +3844,64 @@
         }
       }
     },
+    "Completed one step" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein Schritt abgeschlossen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Completed one step"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se completó un paso"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une étape terminée"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 ステップが完了しました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1단계 완료"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выполнен один шаг"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已完成 1 步"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已完成 1 步"
+          }
+        }
+      }
+    },
     "Computer use" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -3781,64 +4015,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "配置模型"
-          }
-        }
-      }
-    },
-    "Connect an API account or use a model on this Mac. Your draft stays here." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Verbinde ein API-Konto oder verwende ein Modell auf diesem Mac. Dein Entwurf bleibt erhalten."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Connect an API account or use a model on this Mac. Your draft stays here."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Conecta una cuenta de API o usa un modelo de este Mac. Tu borrador se conservará."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Connectez un compte API ou utilisez un modèle sur ce Mac. Votre brouillon est conservé."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "APIアカウントに接続するか、このMac上のモデルを使用します。下書きは保持されます。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API 계정에 연결하거나 이 Mac의 모델을 사용하세요. 작성 중인 내용은 유지됩니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Подключите аккаунт API или используйте модель на этом Mac. Черновик будет сохранён."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "连接 API 账户，或使用这台 Mac 上的模型。输入草稿会保留。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "連接 API 帳戶，或使用這台 Mac 上的模型。輸入草稿會保留。"
           }
         }
       }
@@ -10658,6 +10834,7 @@
       }
     },
     "Processing…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -10770,6 +10947,64 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "提示詞快取"
+          }
+        }
+      }
+    },
+    "Ran a command" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Befehl ausgeführt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ran a command"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se ejecutó un comando"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Commande exécutée"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンドを実行しました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "명령 실행 완료"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Команда выполнена"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已运行命令"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已執行指令"
           }
         }
       }
@@ -16426,58 +16661,58 @@
     "Thinking…" : {
       "extractionState" : "manual",
       "localizations" : {
-        "zh-Hans" : {
+        "de" : {
           "stringUnit" : {
-            "value" : "思考中…",
-            "state" : "translated"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "value" : "思考中…",
-            "state" : "translated"
+            "state" : "translated",
+            "value" : "Denke nach…"
           }
         },
         "en" : {
           "stringUnit" : {
-            "value" : "Thinking…",
-            "state" : "translated"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "value" : "思考中…",
-            "state" : "translated"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "value" : "생각 중…",
-            "state" : "translated"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "value" : "Denke nach…",
-            "state" : "translated"
+            "state" : "translated",
+            "value" : "Thinking…"
           }
         },
         "es" : {
           "stringUnit" : {
-            "value" : "Pensando…",
-            "state" : "translated"
+            "state" : "translated",
+            "value" : "Pensando…"
           }
         },
         "fr" : {
           "stringUnit" : {
-            "value" : "Réflexion…",
-            "state" : "translated"
+            "state" : "translated",
+            "value" : "Réflexion…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "思考中…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "생각 중…"
           }
         },
         "ru" : {
           "stringUnit" : {
-            "value" : "Размышляю…",
-            "state" : "translated"
+            "state" : "translated",
+            "value" : "Размышляю…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "思考中…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "思考中…"
           }
         }
       }

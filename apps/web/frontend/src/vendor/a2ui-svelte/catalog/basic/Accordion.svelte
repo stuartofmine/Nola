@@ -158,9 +158,4 @@
 		border-top: 1px solid var(--a2ui-hairline);
 	}
 
-	@media (prefers-reduced-motion: reduce) {
-		.accordion-chevron {
-			transition: none;
-		}
-	}
 </style>

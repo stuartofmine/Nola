@@ -149,7 +149,7 @@ pub fn format_user_friendly_llm_error(err: &LlmError) -> String {
         }
         LlmError::Cancelled => "Request cancelled.".into(),
         LlmError::RepetitiveReasoning => "Model entered a repetitive reasoning loop and was stopped.".into(),
-        LlmError::Wire(m) => format!("Provider stream error: {}", truncate_chars_with_ellipsis(&collapse_whitespace(m), 240)),
+        LlmError::Wire(m) => format!("Provider stream error: {}", extract_provider_error_message(m)),
         LlmError::Media(m) => format!("Media attachment error: {m}"),
         LlmError::Io(e) => format!("Stream I/O error: {e}"),
         LlmError::Json(e) => format!("Invalid JSON response from provider: {e}"),
@@ -166,6 +166,13 @@ fn is_context_overflow_body(body: &str) -> bool {
         "context_length_exceeded", "context length", "maximum context", "too many tokens",
         "token limit", "prompt is too long", "input is too long", "payload too large",
     ].iter().any(|p| lower.contains(p))
+}
+
+// A streaming provider or external CLI can return the provider's error
+// envelope without an HTTP status. Only trust an explicit protocol field.
+fn is_invalid_request_envelope(body: &str) -> bool {
+    body.trim_start().starts_with('{') && serde_json::from_str::<Value>(body)
+        .is_ok_and(|value| value.pointer("/error/type").and_then(Value::as_str) == Some("invalid_request_error"))
 }
 
 impl From<&LlmError> for nola_types::CanonicalError {
@@ -191,6 +198,8 @@ impl From<&LlmError> for nola_types::CanonicalError {
             }
             LlmError::Cancelled => ("cancelled", ErrorCategory::Cancelled, None, false, RecoveryAction::None, false),
             LlmError::RepetitiveReasoning => ("repetitive_reasoning", ErrorCategory::Upstream, None, false, RecoveryAction::EditAndRetry, true),
+            LlmError::Wire(body) if is_invalid_request_envelope(body) =>
+                ("invalid_request", ErrorCategory::Validation, None, false, RecoveryAction::EditAndRetry, true),
             LlmError::Wire(_) => ("upstream_wire_error", ErrorCategory::Upstream, None, true, RecoveryAction::Retry, true),
             LlmError::Media(_) => ("invalid_media", ErrorCategory::Validation, None, false, RecoveryAction::EditAndRetry, true),
             LlmError::Io(_) => ("network_io_error", ErrorCategory::Network, None, true, RecoveryAction::CheckNetwork, true),

@@ -11,3 +11,5 @@ Local adaptations include IME composition buffering, identity-scoped drafts, rev
 The Surface maps the complete renderer palette to Nola design tokens, including manual appearance selection; native modal backgrounds use the same tokens. Text links reject URL credentials and control characters. Pending/deleted projections expose localized noninteractive status instead of an empty card. These changes affect rendering and URL admission only, not Core authority or wire interpretation.
 
 Cold recovery retains the original submission's field edits and revision. Failed durable reads block new submissions and expose an explicit retry; a retry never invents a replacement request or discards the original intent. Recovery labels follow the client locale. Model diagrams use the separate Markdown renderer, not this form catalog.
+
+Nola uses the same streaming, accordion and progress animations across system motion preferences.

@@ -1,14 +1,8 @@
-<script module lang="ts">
-    import type { MemoryRecord } from '../lib/memoryCenter';
-    type CoreProfileItem = { id: string; title: string; content: string; kind?: string };
-    let cachedRecords: MemoryRecord[] = [], cachedCoreProfileItems: CoreProfileItem[] = [], cachedLoaded = false;
-</script>
-
 <script lang="ts">
     import { onMount, tick } from 'svelte';
     import { api as unscopedApi } from '../lib/api';
     import { locale, t } from '../lib/i18n';
-    import { memoryKinds, memoryRecords, memoryView, memoryDeleteUrl, memoryDeletionConfirmed } from '../lib/memoryCenter';
+    import { memoryKinds, memoryView, memoryDeleteUrl, memoryDeletionConfirmed, type MemoryRecord, type CoreProfileItem } from '../lib/memoryCenter';
     import { workspacePageApi, workspacePageLocation, workspaceUnloadScope } from '../lib/workspacePageLocation';
     import RefreshButton from './RefreshButton.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
@@ -19,11 +13,14 @@
     let refreshButton = $state<HTMLButtonElement>(), editorOpener: HTMLButtonElement | undefined;
     let editing = $state(false), editRecord = $state<MemoryRecord>();
     let removing = $state(false), deletionFailed = $state(false), promoting = $state(false), promotionFailed = $state(false);
-    let records = $state.raw<MemoryRecord[]>(cachedRecords), coreProfileItems = $state<CoreProfileItem[]>(cachedCoreProfileItems);
+    let { records, coreProfileItems, loading, loaded, readFailed, load, ondeleted }: {
+        records: MemoryRecord[]; coreProfileItems: CoreProfileItem[]; loading: boolean; loaded: boolean; readFailed: boolean;
+        load: () => Promise<void>; ondeleted: (id: string) => void;
+    } = $props();
     let query = $state(''), selectedKind = $state(''), shown = $state(pageSize);
-    let consolidating = $state(false), consolidateNotice = $state(''), loading = $state(false), failed = $state(false), loaded = $state(cachedLoaded);
-    let disposed = false, controller: AbortController | undefined;
-    const actionLocked = $derived((loading && !loaded) || removing || promoting || editing);
+    let consolidating = $state(false), consolidateNotice = $state(''), consolidateFailed = $state(false);
+    let disposed = false;
+    const actionLocked = $derived(loading || consolidating || removing || promoting || editing);
     const percent = $derived(new Intl.NumberFormat($locale, { style: 'percent', maximumFractionDigits: 0 }));
     const visible = $derived(memoryView(records, query, $locale).filter(r => !selectedKind || r.kind === selectedKind));
     function edit(record: MemoryRecord | undefined, opener: HTMLButtonElement) {
@@ -34,33 +31,16 @@
         editing = false; await tick();
         if (!disposed && pageLocation.active()) (editorOpener?.isConnected ? editorOpener : refreshButton)?.focus();
     }
-    async function load() {
-        if (loading || disposed) return;
-        loading = true; controller = new AbortController();
-        try {
-            const [memResp, profileResp] = await Promise.all([
-                api('/api/memory', { signal: controller.signal }),
-                api<{ items?: CoreProfileItem[] }>('/api/memory/core-profile', { signal: controller.signal }).catch(() => ({ items: [] })),
-            ]);
-            const next = memoryRecords(memResp);
-            if (!disposed) {
-                records = cachedRecords = next;
-                coreProfileItems = cachedCoreProfileItems = Array.isArray(profileResp?.items) ? profileResp.items : [];
-                loaded = cachedLoaded = true; failed = false;
-            }
-        } catch { if (!disposed) failed = true; }
-        finally { if (!disposed) loading = false; }
-    }
     async function runConsolidate() {
-        if (consolidating || actionLocked) return;
-        consolidating = true; consolidateNotice = '';
+        if (actionLocked) return;
+        consolidating = true; consolidateFailed = false; consolidateNotice = '';
         try {
             const res = await api<{ mergedDuplicates?: number; backfilledEmbeddings?: number; promotedCoreProfile?: number }>('/api/memory/consolidate', { method: 'POST', body: '{}' });
             if (!disposed) {
                 consolidateNotice = t($locale, 'memoryCenter.consolidateDone', { merged: String(res?.mergedDuplicates ?? 0), embedded: String(res?.backfilledEmbeddings ?? 0), promoted: String(res?.promotedCoreProfile ?? 0) });
                 await load();
             }
-        } catch { if (!disposed) failed = true; }
+        } catch { if (!disposed) consolidateFailed = true; }
         finally { if (!disposed) consolidating = false; }
     }
     async function promote(record: MemoryRecord) {
@@ -83,7 +63,7 @@
                 const receipt = await api(memoryDeleteUrl(target), { method: 'DELETE' });
                 if (disposed) return;
                 if (!memoryDeletionConfirmed(receipt, id)) throw new Error('Unconfirmed deletion');
-                records = cachedRecords = records.filter(r => r.id !== id);
+                ondeleted(id);
             } catch { if (!disposed) deletionFailed = true; }
             if (!disposed) await load();
         } finally {
@@ -93,7 +73,7 @@
             }
         }
     }
-    onMount(() => { void load(); return () => { disposed = true; controller?.abort(); }; });
+    onMount(() => { void load(); return () => { disposed = true; }; });
 </script>
 <svelte:window onbeforeunload={event => { if (acceptsWorkspaceUnload(event) && (removing || promoting)) { event.preventDefault(); event.returnValue = ''; } }} />
 <ConfirmationDialog bind:this={confirmation} />
@@ -102,8 +82,8 @@
     <header class="memory-header">
         <div class="memory-heading"><h2>{t($locale, 'memoryCenter.title')}</h2><p class="muted">{t($locale, 'memoryCenter.hint')}</p></div>
         <div class="memory-actions">
-            <button type="button" disabled={actionLocked || consolidating || !loaded} onclick={() => void runConsolidate()}>{t($locale, consolidating ? 'memoryCenter.consolidating' : 'memoryCenter.consolidate')}</button>
-            <button type="button" class="primary" disabled={actionLocked || consolidating || !loaded} onclick={event => edit(undefined, event.currentTarget)}>{t($locale, 'memoryCenter.create')}</button>
+            <button type="button" disabled={actionLocked || !loaded} onclick={() => void runConsolidate()}>{t($locale, consolidating ? 'memoryCenter.consolidating' : 'memoryCenter.consolidate')}</button>
+            <button type="button" class="primary" disabled={actionLocked || !loaded} onclick={event => edit(undefined, event.currentTarget)}>{t($locale, 'memoryCenter.create')}</button>
             <RefreshButton bind:element={refreshButton} disabled={removing || promoting || consolidating} {loading} refresh={load} />
         </div>
     </header>
@@ -127,7 +107,7 @@
         </select></label>
     </div>
     {#if loading && !loaded}<p role="status">{t($locale, 'memoryCenter.loading')}</p>{/if}
-    {#if failed}<p role="alert" class="error">{t($locale, 'memoryCenter.failed')}{#if loaded} {t($locale, 'data_sources.stale')}{/if}</p>{/if}
+    {#if readFailed || consolidateFailed}<p role="alert" class="error">{t($locale, 'memoryCenter.failed')}{#if loaded} {t($locale, 'data_sources.stale')}{/if}</p>{/if}
     {#if deletionFailed}<p role="alert" class="error">{t($locale, 'memoryCenter.deleteFailed')}</p>{/if}
     {#if promotionFailed}<p role="alert" class="error">{t($locale, 'memoryCenter.promoteFailed')}</p>{/if}
     {#if loaded}
@@ -163,11 +143,11 @@
     .memory-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, min(40%, 180px)); gap: 12px; }
     @media (max-width: 560px) { .memory-center .memory-filters { grid-template-columns: minmax(0, 1fr); } .memory-actions :global(button) { flex: 1 1 auto; } }
     input, select { width: 100%; min-width: 0; box-sizing: border-box; } section { overflow-wrap: anywhere; }
-    article { border-top: 1px solid var(--border); padding-top: 16px; overflow-wrap: anywhere; }
+    article { border-top: 1px solid var(--row-divider); padding-top: 16px; overflow-wrap: anywhere; }
     .memory-content { white-space: pre-wrap; user-select: text; } p { margin: 0; }
     .empty-search { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
     .consolidate-notice { padding: 10px 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--hairline); font-size: 13px; }
-    .core-profile-card { display: grid; gap: 8px; padding: 14px 16px; border-radius: 14px; background: var(--panel); border: 1px solid var(--hairline); }
-    .core-profile-hint { font-size: 12.5px; }
-    .core-profile-list { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; line-height: 1.5; }
+    .core-profile-card { display: grid; gap: 8px; padding: 14px 16px; border-radius: var(--field-radius); background: var(--glass-track-bg); }
+    .core-profile-hint { font-size: 14px; color: var(--content); }
+    .core-profile-list { margin: 0; padding-inline-start: 18px; display: grid; gap: 6px; font-size: 14px; line-height: 1.55; }
 </style>

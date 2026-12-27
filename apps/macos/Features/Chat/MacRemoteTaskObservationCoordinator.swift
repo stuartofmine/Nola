@@ -87,7 +87,7 @@ final class MacRemoteTaskObservationCoordinator {
                     cursor = max(cursor, event.cursor)
                     if let item = event.items?.first(where: { $0.kind == "subagent" && $0.id == taskID }) {
                         output(.summary(conversationID: conversationID, item: item))
-                        if ["completed", "failed", "stopped", "interrupted"].contains(item.status) { return }
+                        if ["completed", "failed", "cancelled", "stopped", "interrupted"].contains(item.status) { return }
                     }
                     guard let projection = event.projection, let task = projection.tasks[taskID] else { continue }
                     output(.projection(

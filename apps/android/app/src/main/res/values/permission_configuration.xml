@@ -5,7 +5,7 @@
     <string name="chat_permission_state_pending">Saved; waiting for the running task</string>
     <string name="chat_permission_state_checking">Checking task permissions…</string>
     <string name="chat_permission_state_active">Active for the running task</string>
-    <string name="chat_permission_state_failed">Save not confirmed. Your selection is retained for retry.</string>
+    <string name="chat_permission_state_failed">Permission not confirmed. Retry or choose a mode before sending.</string>
     <string name="chat_context_estimated_request">Estimated next request</string>
     <string name="chat_context_measured_request">Measured request context</string>
     <string name="chat_cache_conversation_rate">Conversation cache hit rate</string>

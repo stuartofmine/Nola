@@ -725,8 +725,10 @@ def audit_relay_pairing(quality: bool) -> list[str]:
                 continue
             keys.update(call.findall(path.read_text(encoding="utf-8")))
     for name in sorted(keys):
-        if f"relay.{name}" not in known:
-            failures.append(f"{source}: unregistered native key {name}")
+        # Match AppleRelayText.callAsFunction, which accepts a full path or a short relay label.
+        key = name if "." in name else f"relay.{name}"
+        if key not in known:
+            failures.append(f"{source}: unregistered native key {key}")
     return failures
 
 
@@ -875,6 +877,32 @@ def audit_tool_names(catalog: dict, required: set[str], device_pairs: list[tuple
     return failures
 
 
+def audit_tool_summaries() -> list[str]:
+    """Core summaries share numbered capture slots across native clients and Web."""
+    path = "shared/localization/tool-summaries.json"
+    catalog = json.loads((ROOT / path).read_text(encoding="utf-8"))
+    failures = []
+    for tool, entries in catalog.items():
+        for index, entry in enumerate(entries):
+            source = f"{path} {tool}[{index}]"
+            pattern = entry["pattern"]
+            try:
+                groups = re.compile(pattern).groups
+            except re.error as exc:
+                failures.append(f"{source} invalid pattern {exc}")
+                continue
+            if not pattern.startswith("^") or not pattern.endswith("$") or groups > 9:
+                failures.append(f"{source} expected an anchored pattern with at most nine captures")
+            expected = [str(number) for number in range(1, groups + 1)]
+            for locale in CLI_LOCALES:
+                label = entry["labels"].get(locale)
+                if not isinstance(label, str) or not label.strip():
+                    failures.append(f"{source} missing {locale}")
+                elif sorted(re.findall(r"\{([^{}]*)\}", label)) != expected:
+                    failures.append(f"{source} capture mismatch in {locale}")
+    return failures
+
+
 def audit_shipped_tool_names() -> list[str]:
     catalog = json.loads((ROOT / "shared/localization/tool-names.json").read_text(encoding="utf-8"))
     host_ids: set[str] = set()
@@ -918,6 +946,7 @@ def main() -> int:
     args = parser.parse_args()
 
     failures = audit_shipped_tool_names()
+    failures.extend(audit_tool_summaries())
     if args.platform in {"all", "mac", "ios", "android", "web", "windows"}:
         failures.extend(audit_bot_editor(args.quality))
         failures.extend(audit_worker_pairing(args.quality))

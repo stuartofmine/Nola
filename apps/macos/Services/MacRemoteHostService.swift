@@ -746,18 +746,6 @@ nonisolated func macRemoteHostUserFacingError(_ error: Error) -> String {
     return error.localizedDescription
 }
 
-nonisolated enum MacHostConfigurationPersistence {
-    static func commit(token: String, previousToken: String, writeToken: (String) throws -> Void,
-                       writeConfiguration: () throws -> Void) throws {
-        try writeToken(token)
-        do { try writeConfiguration() }
-        catch {
-            try writeToken(previousToken)
-            throw error
-        }
-    }
-}
-
 nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
     static let shared = MacRemoteHostConfigurationStore()
     private static let logger = os.Logger(subsystem: "com.gaojc.Nola.mac", category: "MacRemoteHostConfigurationStore")
@@ -778,12 +766,13 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
     init(
         applicationPort: MacApplicationPort = MacApplicationPort.shared,
         userDefaults: UserDefaults = .standard,
-        usesEphemeralCredentials: Bool = MacProcessRuntimePolicy.usesEphemeralCredentials
+        usesEphemeralCredentials: Bool = MacProcessRuntimePolicy.usesEphemeralCredentials,
+        syncsWithApplicationPort: Bool? = nil
     ) {
         self.applicationPort = applicationPort
         self.userDefaults = userDefaults
         self.usesEphemeralCredentials = usesEphemeralCredentials
-        self.syncsWithApplicationPort = (userDefaults === UserDefaults.standard)
+        self.syncsWithApplicationPort = syncsWithApplicationPort ?? (userDefaults === UserDefaults.standard)
     }
 
     var isConfigured: Bool {
@@ -831,6 +820,7 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
                 return AppleHostConnectionSetup.endpoint(existing.baseURLString).map { AppleHostConnectionSetup.sameEndpoint($0, configuration.baseURL) } ?? false
             }
 
+            let replaced = existingIndex.map { hosts[$0] }
             let targetHost: MacSavedRemoteHost
             if let idx = existingIndex {
                 var updated = hosts[idx]
@@ -849,17 +839,20 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
                 hosts.append(created); targetHost = created
             }
 
-            let account = tokenKey(for: targetHost.id)
-            let shouldActivate = makeActive || activeSavedHostLocked() == nil
-            try MacHostConfigurationPersistence.commit(token: normalizedToken, previousToken: loadToken(account: account) ?? "", writeToken: { try saveToken($0, account: account) }) {
-                try encodeSavedHostsLocked(hosts)
-                if shouldActivate {
-                    userDefaults.set(targetHost.id, forKey: activeHostIDKey)
-                    if syncsWithApplicationPort { try syncLegacyConfigurationLocked(host: targetHost, token: normalizedToken) }
+            let encoded = try AppleJSONCodec.encoder.encode(hosts)
+            let shouldActivate = makeActive || previousActive == nil || previousActive?.id == targetHost.id
+            try commitCredentialLocked(normalizedToken, account: tokenKey(for: targetHost.id)) {
+                if shouldActivate, syncsWithApplicationPort {
+                    try syncLegacyConfigurationLocked(host: targetHost, token: normalizedToken, replacing: previousActive)
                 }
             }
-            if shouldActivate, let prev = previousActive?.baseURLString, prev != normalizedURL, let prevURL = URL(string: prev) {
-                NolaTailcatTransport.unregister(baseURL: prevURL)
+            // Publish the new endpoint only after both credentials and Core have committed.
+            userDefaults.set(encoded, forKey: savedHostsKey)
+            if shouldActivate { userDefaults.set(targetHost.id, forKey: activeHostIDKey) }
+            // Inactive hosts also register a transport when the roster probes them.
+            unregisterTransportLocked(replaced, unlessUsing: configuration.baseURL)
+            if shouldActivate, previousActive?.id != replaced?.id {
+                unregisterTransportLocked(previousActive, unlessUsing: configuration.baseURL)
             }
             NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
             return targetHost
@@ -869,15 +862,16 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
     @discardableResult
     func selectActiveHost(id: String) -> Bool {
         configurationLock.withLock {
-            guard let selected = decodeSavedHostsLocked().first(where: { $0.id == id }) else { return false }
+            guard let selected = decodeSavedHostsLocked().first(where: { $0.id == id }),
+                  let url = AppleHostConnectionSetup.endpoint(selected.baseURLString),
+                  let token = loadTokenForHostLocked(selected) else { return false }
             let previousActive = activeSavedHostLocked()
-            userDefaults.set(selected.id, forKey: activeHostIDKey)
             if syncsWithApplicationPort {
-                try? syncLegacyConfigurationLocked(host: selected, token: loadToken(account: tokenKey(for: selected.id)) ?? "")
+                do { try syncLegacyConfigurationLocked(host: selected, token: token, replacing: previousActive) }
+                catch { return false }
             }
-            if let prev = previousActive?.baseURLString, prev != selected.baseURLString, let prevURL = URL(string: prev) {
-                NolaTailcatTransport.unregister(baseURL: prevURL)
-            }
+            userDefaults.set(selected.id, forKey: activeHostIDKey)
+            unregisterTransportLocked(previousActive, unlessUsing: url)
             NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
             return true
         }
@@ -902,33 +896,27 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
             var hosts = decodeSavedHostsLocked()
             guard let index = hosts.firstIndex(where: { $0.id == id }) else { return false }
             let removed = hosts.remove(at: index)
-            do { try encodeSavedHostsLocked(hosts) }
-            catch { Self.logger.error("Failed to persist host list after removing \(id, privacy: .public): \(error.localizedDescription, privacy: .public)"); return false }
-
-            var persistedCleanly = true
-            do { try saveToken("", account: tokenKey(for: removed.id)) }
-            catch { persistedCleanly = false; Self.logger.error("Failed to clear Keychain token for removed host \(removed.id, privacy: .public): \(error.localizedDescription, privacy: .public)") }
-            if let removedURL = URL(string: removed.baseURLString) { NolaTailcatTransport.unregister(baseURL: removedURL) }
-
-            if userDefaults.string(forKey: activeHostIDKey) == id {
-                if let next = hosts.first {
-                    userDefaults.set(next.id, forKey: activeHostIDKey)
-                    if syncsWithApplicationPort {
-                        do { try syncLegacyConfigurationLocked(host: next, token: loadToken(account: tokenKey(for: next.id)) ?? "") }
-                        catch { persistedCleanly = false; Self.logger.error("Failed to sync fallback active host \(next.id, privacy: .public): \(error.localizedDescription, privacy: .public)") }
-                    }
-                } else {
-                    userDefaults.removeObject(forKey: activeHostIDKey)
-                    if syncsWithApplicationPort {
-                        do { try saveToken("", account: legacyKeychainAccount) }
-                        catch { persistedCleanly = false; Self.logger.error("Failed to clear legacy Keychain token: \(error.localizedDescription, privacy: .public)") }
-                        do { _ = try applicationPort.deleteProductSetting(key: MacProductSettingKeys.connectedHostConfiguration) }
-                        catch { persistedCleanly = false; Self.logger.error("Failed to delete connected-host product setting: \(error.localizedDescription, privacy: .public)") }
+            let wasActive = userDefaults.string(forKey: activeHostIDKey) == id
+            do {
+                let encoded = try AppleJSONCodec.encoder.encode(hosts)
+                try commitCredentialLocked("", account: tokenKey(for: removed.id)) {
+                    guard wasActive, syncsWithApplicationPort else { return }
+                    if let next = hosts.first {
+                        let token = try loadToken(account: tokenKey(for: next.id)) ?? ""
+                        try syncLegacyConfigurationLocked(host: next, token: token)
+                    } else {
+                        try clearLegacyConfigurationLocked()
                     }
                 }
+                userDefaults.set(encoded, forKey: savedHostsKey)
+                if wasActive { userDefaults.set(hosts.first?.id, forKey: activeHostIDKey) }
+            } catch {
+                Self.logger.error("Failed to remove saved host: \(error.localizedDescription, privacy: .private)")
+                return false
             }
+            if let removedURL = URL(string: removed.baseURLString) { NolaTailcatTransport.unregister(baseURL: removedURL) }
             NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
-            return persistedCleanly
+            return true
         }
     }
 
@@ -976,10 +964,10 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
         try configurationLock.withLock {
             let normalized = url.trimmingCharacters(in: .whitespacesAndNewlines)
             if normalized.isEmpty {
-                if let active = activeSavedHostLocked() { _ = removeHost(id: active.id) }
-                else if syncsWithApplicationPort {
-                    try saveToken("", account: legacyKeychainAccount)
-                    _ = try applicationPort.deleteProductSetting(key: MacProductSettingKeys.connectedHostConfiguration)
+                if let active = activeSavedHostLocked() {
+                    guard removeHost(id: active.id) else { throw ConfigurationError.secureStorageFailed }
+                } else if syncsWithApplicationPort {
+                    try clearLegacyConfigurationLocked()
                     NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
                 }
                 return
@@ -991,9 +979,9 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
 
     func clientID() throws -> String {
         try configurationLock.withLock {
-            if let existing = storedConfiguration()?.clientID, !existing.isEmpty { return existing }
+            let existing = try storedConfiguration()
+            if let id = existing?.clientID, !id.isEmpty { return id }
             let generated = UUID().uuidString.lowercased()
-            let existing = storedConfiguration()
             try put(Configuration(schemaVersion: 1, url: existing?.url ?? "", hostID: existing?.hostID, clientID: generated), in: applicationPort)
             return generated
         }
@@ -1007,24 +995,64 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
     private func activeSavedHostLocked() -> MacSavedRemoteHost? {
         userDefaults.string(forKey: activeHostIDKey).flatMap { id in decodeSavedHostsLocked().first(where: { $0.id == id }) }
     }
+    private func unregisterTransportLocked(_ previous: MacSavedRemoteHost?, unlessUsing endpoint: URL) {
+        guard let previous, let url = URL(string: previous.baseURLString),
+              let origin = NolaTailcatTransport.origin(url),
+              origin.absoluteString != NolaTailcatTransport.origin(endpoint)?.absoluteString else { return }
+        NolaTailcatTransport.unregister(baseURL: origin)
+    }
     private func loadTokenForHostLocked(_ host: MacSavedRemoteHost) -> String? {
-        if let token = loadToken(account: tokenKey(for: host.id)), !token.isEmpty { return token }
-        if syncsWithApplicationPort, let legacy = loadToken(account: legacyKeychainAccount), !legacy.isEmpty { return legacy }
-        return nil
+        do {
+            if let token = try loadToken(account: tokenKey(for: host.id)), !token.isEmpty { return token }
+            // The shared account is a mirror of exactly one active endpoint, never a default credential.
+            guard syncsWithApplicationPort, userDefaults.string(forKey: activeHostIDKey) == host.id,
+                  let hostID = host.hostID, !hostID.isEmpty,
+                  let stored = try storedConfiguration(), stored.hostID == hostID,
+                  let savedURL = AppleHostConnectionSetup.endpoint(host.baseURLString),
+                  let storedURL = AppleHostConnectionSetup.endpoint(stored.url),
+                  AppleHostConnectionSetup.sameEndpoint(savedURL, storedURL),
+                  let token = try loadToken(account: legacyKeychainAccount), !token.isEmpty else { return nil }
+            return token
+        } catch { return nil }
     }
     private func configurationLocked(for host: MacSavedRemoteHost) -> MacRemoteHostConfiguration? {
         guard let url = URL(string: host.baseURLString), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let token = loadTokenForHostLocked(host), !token.isEmpty else { return nil }
         return MacRemoteHostConfiguration(baseURL: url, token: token, expectedHostID: host.hostID)
     }
-    private func syncLegacyConfigurationLocked(host: MacSavedRemoteHost, token: String) throws {
-        try saveToken(token, account: legacyKeychainAccount)
-        try put(Configuration(schemaVersion: 1, url: host.baseURLString, hostID: host.hostID, clientID: storedConfiguration()?.clientID), in: applicationPort)
+    private func commitCredentialLocked(_ token: String, account: String, persist: () throws -> Void) throws {
+        // A failed Keychain read must never be treated as an absent item during rollback.
+        let previous = try loadToken(account: account) ?? ""
+        guard previous != token else { return try persist() }
+        try saveToken(token, account: account)
+        do { try persist() }
+        catch {
+            try saveToken(previous, account: account)
+            throw error
+        }
     }
-    private func storedConfiguration() -> Configuration? {
-        guard let setting = try? applicationPort.productSetting(key: MacProductSettingKeys.connectedHostConfiguration),
-              let data = setting.valueJSON.data(using: .utf8),
-              let value = try? AppleJSONCodec.decoder.decode(Configuration.self, from: data), value.schemaVersion == 1 else { return nil }
+    private func syncLegacyConfigurationLocked(host: MacSavedRemoteHost, token: String, replacing previous: MacSavedRemoteHost? = nil) throws {
+        let stored = try storedConfiguration()
+        // An active host may have only the verified mirror left. Preserve that credential before switching.
+        if let previous, previous.id != host.id, try loadToken(account: tokenKey(for: previous.id)) == nil,
+           let oldToken = loadTokenForHostLocked(previous) {
+            try saveToken(oldToken, account: tokenKey(for: previous.id))
+        }
+        try commitCredentialLocked(token, account: legacyKeychainAccount) {
+            try put(Configuration(schemaVersion: 1, url: host.baseURLString, hostID: host.hostID, clientID: stored?.clientID), in: applicationPort)
+        }
+    }
+    private func clearLegacyConfigurationLocked() throws {
+        try commitCredentialLocked("", account: legacyKeychainAccount) {
+            _ = try applicationPort.deleteProductSetting(key: MacProductSettingKeys.connectedHostConfiguration)
+        }
+    }
+    private func storedConfiguration() throws -> Configuration? {
+        guard let setting = try applicationPort.productSetting(key: MacProductSettingKeys.connectedHostConfiguration) else { return nil }
+        guard let data = setting.valueJSON.data(using: .utf8),
+              let value = try? AppleJSONCodec.decoder.decode(Configuration.self, from: data), value.schemaVersion == 1 else {
+            throw ConfigurationError.invalidEncodedState
+        }
         return value
     }
     private func put(_ configuration: Configuration, in store: MacApplicationPort) throws {
@@ -1044,7 +1072,7 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: keychainService, kSecAttrAccount as String: account]
     }
 
-    private func loadToken(account: String) -> String? {
+    private func loadToken(account: String) throws -> String? {
         if usesEphemeralCredentials { return testCredentialLock.withLock { testTokens[account] } }
         var query = keychainBaseQuery(account: account)
         query[kSecReturnData as String] = true; query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -1053,9 +1081,10 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data else {
             Self.logger.error("Keychain loadToken failed for account \(account, privacy: .public) with OSStatus \(status)")
-            return nil
+            throw ConfigurationError.secureStorageFailed
         }
-        return String(data: data, encoding: .utf8)
+        guard let token = String(data: data, encoding: .utf8) else { throw ConfigurationError.secureStorageFailed }
+        return token
     }
 
     private func saveToken(_ token: String, account: String) throws {
@@ -1361,7 +1390,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     func testConnection(configuration: MacRemoteHostConfiguration, timeoutInterval: TimeInterval) async throws -> MacRemoteHostConnectionReport {
         let clock = ContinuousClock()
         let startedAt = clock.now
-        let settings = try await fetchSettingsObject(configuration: configuration, timeoutInterval: timeoutInterval)
+        let settings = try await fetchSettingsObject(configuration: configuration, modelsOnly: true, timeoutInterval: timeoutInterval)
         let elapsed = startedAt.duration(to: clock.now)
         let latencyMs = max(1, Int(elapsed.components.seconds * 1_000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
         guard let identity = settings["host_identity"] as? [String: Any],
@@ -1479,7 +1508,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     }
 
     func fetchRemoteModelCatalog(configuration: MacRemoteHostConfiguration) async throws -> MacRemoteModelCatalogSnapshot {
-        try MacRemoteModelCatalog.decodeSnapshot(settings: await fetchSettingsObject(configuration: configuration), expectedHostID: configuration.expectedHostID)
+        try MacRemoteModelCatalog.decodeSnapshot(settings: await fetchSettingsObject(configuration: configuration, modelsOnly: true), expectedHostID: configuration.expectedHostID)
     }
 
     func fetchRemoteWorkspaceDirectories(path: String? = nil) async throws -> MacRemoteWorkspaceDirectoryListing {
@@ -1491,7 +1520,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     }
 
     func updateRemoteConversationWorkspace(conversationId: String, workspaceRoot: String) async throws -> (workspaceRoot: String, isScratch: Bool) {
-        try await updateRemoteConversationWorkspace(conversationId: conversationId, workspaceRoot: workspaceRoot, configuration: try requireConfiguration())
+        try await updateRemoteConversationWorkspace(conversationId: conversationId, workspaceRoot: workspaceRoot, configuration: try requireConversationConfiguration(conversationId))
     }
 
     func updateRemoteConversationWorkspace(conversationId: String, workspaceRoot: String, configuration: MacRemoteHostConfiguration) async throws -> (workspaceRoot: String, isScratch: Bool) {
@@ -1505,7 +1534,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     }
 
     func fetchConversationRuntimeSnapshot(conversationID: String, configuration: MacRemoteHostConfiguration?) async throws -> AppleConversationRuntimeSnapshot {
-        let ep = endpoint(for: try requireConfiguration(configuration))
+        let ep = endpoint(for: try configuration ?? requireConversationConfiguration(conversationID))
         return try await mapClientError { try await AppleRemoteHostAPI.fetchConversationRuntimeSnapshot(endpoint: ep, conversationID: conversationID, timeout: 20) }
     }
 
@@ -1514,7 +1543,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     }
 
     func patchConversationControlState(conversationID: String, patch: AppleConversationControlPatch, configuration: MacRemoteHostConfiguration?) async throws -> AppleConversationRuntimeSnapshot {
-        let ep = endpoint(for: try requireConfiguration(configuration))
+        let ep = endpoint(for: try configuration ?? requireConversationConfiguration(conversationID))
         return try await mapClientError { try await AppleRemoteHostAPI.patchConversationControlState(endpoint: ep, conversationID: conversationID, patch: patch, timeout: 20) }
     }
 
@@ -1546,10 +1575,11 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
 
     private func fetchSettingsObject(
         configuration: MacRemoteHostConfiguration,
+        modelsOnly: Bool = false,
         timeoutInterval: TimeInterval = 20
     ) async throws -> [String: Any] {
         try await mapClientError {
-            try await AppleRemoteHostAPI.fetchSettingsObject(endpoint: endpoint(for: configuration), timeout: timeoutInterval)
+            try await AppleRemoteHostAPI.fetchSettingsObject(endpoint: endpoint(for: configuration), modelsOnly: modelsOnly, timeout: timeoutInterval)
         }
     }
 
@@ -2308,6 +2338,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             modelProviderID: modelProviderID, modelIntent: modelIntent, target: submission.target,
             checkPreparation: { try submission.ticket.checkPreparation() })
         payload["expert_dispatch"] = "main_agent"
+        if let queuedMessageID = submission.queuedMessageID { payload["queued_message_id"] = queuedMessageID }
         if let command = submission.queuedUserCommandID {
             guard !command.isEmpty, command.utf8.count <= 128,
                   command == command.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -2427,7 +2458,28 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             url: url, method: "POST", token: configuration.token, clientName: "nola-macos",
             timeout: 300, accept: "text/event-stream", jsonBody: wirePayload, encryptBody: true
         )
-        let stream = try await openEventStream(for: request)
+        let stream: AppleHTTPBodyStream
+        do {
+            stream = try await openEventStream(for: request)
+        } catch let MacRemoteHostError.http(409, payload) {
+            // Only an authenticated refusal of this exact queue submission
+            // can discard the overlay. A lost connection must stay recoverable.
+            guard let submission, submission.queuedMessageID != nil,
+                  let identity = submissionIdentity, submission.ticket.phase == .dispatching,
+                  let envelope = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any],
+                  envelope["type"] as? String == "encrypted",
+                  let rejection = try? AppleMobileBridgeCrypto.decryptJSON(envelope, token: configuration.token),
+                  rejection["code"] as? String == "queued_message_stale" else {
+                throw MacRemoteHostError.http(409, payload)
+            }
+            _ = try configurationStore.applicationPort.abandonPreparedRemoteSubmission(identity)
+            submission.ticket.rejectBeforeAdmission()
+            if let owner = planOwner, activeToolPlanOwners[conversationID] == owner {
+                retireToolPlan(conversationID: conversationID, owner: owner)
+                runTargets.removeValue(forKey: conversationID)
+            }
+            throw MacApplicationServiceError.queuedMessageStale
+        }
         defer { stream.cancel() }
 
         func tryRecoverStreamEnd() async -> Bool {

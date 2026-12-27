@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: Apache-2.0
+import Foundation
+
+nonisolated struct AppleHostConversation: Decodable, Identifiable, Hashable, Sendable {
+    struct Handoff: Decodable, Hashable, Sendable { let active: Bool }
+    let id: String
+    let title, workspace_display_name, botName: String?
+    let handoff: Handoff?
+}
+
+nonisolated struct AppleHostMessageWindow: Decodable, Sendable {
+    struct Row: Decodable, Sendable {
+        let id, role: String
+        let content, reasoning: String?
+        let toolCalls: [AppleLiveTurnToolCall]?
+        let reply_attribution: AppleReplyAttribution?
+    }
+    let conversationId: String
+    let messages: [Row]
+    let beforeOrdinal: Int64?
+}
+
+nonisolated enum AppleContinuityError: Error {
+    case locked, expired, busy, unpaired, invalid, uncertain
+
+    static func decode(_ data: Data, token: String) -> Self {
+        let detail = try? AppleRemoteHostHTTP.decodeMobileResponseObject(data, token: token)
+        switch (detail?["error"] as? String) ?? (detail?["code"] as? String) {
+        case "conversation_locked": return .locked
+        case "handoff_expired": return .expired
+        case "conversation_busy", "queued_message_stale", "side_question_busy", "stale_run": return .busy
+        case "host_identity_mismatch", "source_store_epoch_mismatch": return .unpaired
+        default: return .invalid
+        }
+    }
+}
+
+/// A picker is pinned to one authenticated endpoint. A new active Host cannot
+/// receive a request made for a previous selection, even for matching IDs.
+nonisolated struct AppleContinuityHost: Sendable {
+    let endpoint: AppleRemoteHostEndpoint
+    let hostID: String
+    let displayName: String
+    private let isCurrent: @MainActor @Sendable () -> Bool
+    @MainActor var stillSelected: Bool { isCurrent() }
+
+    init(endpoint: AppleRemoteHostEndpoint, hostID: String, displayName: String,
+         isCurrent: @escaping @MainActor @Sendable () -> Bool = { true }) throws {
+        guard !endpoint.token.isEmpty, !hostID.isEmpty else { throw AppleContinuityError.unpaired }
+        self.endpoint = endpoint
+        self.hostID = hostID
+        self.displayName = displayName
+        self.isCurrent = isCurrent
+    }
+
+    func conversations() async throws -> [AppleHostConversation] {
+        struct List: Decodable, Sendable { let conversations: [AppleHostConversation] }
+        let request = try AppleRemoteHostHTTP.makeRequest(
+            url: endpoint.url(path: "chat/conversations"), method: "POST", token: endpoint.token,
+            clientName: endpoint.clientName, timeout: 15,
+            jsonBody: ["operation": "list", "expected_host_id": hostID, "limit": 500],
+            encryptBody: true, clearAuthorizationHeader: true)
+        let (data, response) = try await AppleBoundedHTTP.read(request, session: endpoint.session, limit: 16 << 20)
+        let result: List = try AppleRemoteHostHTTP.decodePairedReadResponse(
+            data: data, httpStatusCode: response.statusCode, token: endpoint.token, expectedHostID: hostID, envelope: .result)
+        var seen = Set<String>()
+        return result.conversations.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
+    }
+}
+
+/// Deliberately not Codable. A lease key belongs only to one explicitly
+/// selected Host conversation. Normal chats and the directory never inherit it.
+nonisolated struct AppleHostConversationClient: Sendable {
+    let host: AppleContinuityHost
+    let owner: String
+    private let key: String?
+
+    init(host: AppleContinuityHost, owner: String, takeOver: Bool = false) throws {
+        guard !owner.isEmpty, owner != ".", owner != "..",
+              owner.rangeOfCharacter(from: .controlCharacters.union(.whitespacesAndNewlines)
+                .union(CharacterSet(charactersIn: "/\\%?#"))) == nil else { throw AppleContinuityError.invalid }
+        self.host = host
+        self.owner = owner
+        key = takeOver ? UUID().uuidString : nil
+    }
+
+    private func request(_ path: String, query: [URLQueryItem] = [], body: [String: Any]? = nil,
+                         timeout: TimeInterval = 12, stream: Bool = false, method: String? = nil) throws -> URLRequest {
+        let ep = host.endpoint
+        guard let base = AppleRemoteHostRuntimeURL.conversationEndpoint(
+            base: ep.url(path: "chat/conversations"), conversationID: owner, endpoint: path),
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { throw AppleContinuityError.invalid }
+        components.queryItems = query + [URLQueryItem(name: "expected_host_id", value: host.hostID)]
+        guard let url = components.url else { throw AppleContinuityError.invalid }
+        var fields = body
+        fields?["expected_host_id"] = host.hostID
+        var request = try AppleRemoteHostHTTP.makeRequest(url: url, method: method ?? (fields == nil ? "GET" : "POST"),
+            token: ep.token, clientName: ep.clientName, timeout: timeout, accept: stream ? "text/event-stream" : "application/json",
+            jsonBody: fields, encryptBody: true, clearAuthorizationHeader: true)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        if let key { request.setValue(key, forHTTPHeaderField: "X-Nola-Handoff-Key") }
+        return request
+    }
+
+    private func read(_ request: URLRequest, limit: Int = 1 << 20) async throws -> Data {
+        let ep = host.endpoint
+        // AppleBoundedHTTP rejects redirects, including same-origin redirects
+        // that would otherwise forward the lease to another conversation.
+        let (data, response) = try await AppleBoundedHTTP.read(request, session: ep.session, limit: limit, errorLimit: 65_536)
+        guard (200..<300).contains(response.statusCode) else {
+            if response.statusCode == 404 { throw URLError(.resourceUnavailable) }
+            throw AppleContinuityError.decode(data, token: ep.token)
+        }
+        return try AppleMobileBridgeCrypto.unwrapResponseData(data, token: ep.token)
+    }
+
+    func status(_ action: String? = nil) async throws -> AppleConversationHandoff {
+        guard action == nil || key != nil else { throw AppleContinuityError.expired }
+        let data = try await read(request("handoff", body: action.map { ["action": $0] }, timeout: 8))
+        let value = try AppleJSONCodec.decoder.decode(AppleConversationHandoff.self, from: data)
+        guard value.source_host_id == host.hostID, AppleRemoteHostAPI.sameOwner(value.conversation_id, owner)
+        else { throw AppleContinuityError.invalid }
+        return value
+    }
+
+    func snapshot() async throws -> AppleConversationRuntimeSnapshot {
+        let data = try await read(request("runtime-snapshot"), limit: 8 << 20)
+        let value = try AppleJSONCodec.decoder.decode(AppleConversationRuntimeSnapshot.self, from: data)
+        guard AppleRemoteHostAPI.sameOwner(value.conversationID, owner) else { throw AppleContinuityError.invalid }
+        if key != nil {
+            guard let handoff = value.handoff, AppleRemoteHostAPI.sameOwner(handoff.conversation_id, owner),
+                  handoff.active else { throw AppleContinuityError.expired }
+            guard handoff.owned else { throw AppleContinuityError.locked }
+        }
+        return value
+    }
+
+    func history(before: Int64? = nil) async throws -> AppleHostMessageWindow {
+        var query = [URLQueryItem(name: "window_only", value: "true"), URLQueryItem(name: "limit", value: "48")]
+        if let before { query.append(.init(name: "before_ordinal", value: String(before))) }
+        let data = try await read(request("messages", query: query), limit: 16 << 20)
+        let value = try AppleJSONCodec.decoder.decode(AppleHostMessageWindow.self, from: data)
+        guard AppleRemoteHostAPI.sameOwner(value.conversationId, owner) else { throw AppleContinuityError.invalid }
+        return value
+    }
+
+    func resolve(_ pending: AppleRuntimePendingInteraction, answer: String? = nil, allow: Bool? = nil) async throws {
+        guard key != nil, AppleRemoteHostAPI.sameOwner(pending.conversationID, owner),
+              !pending.requestID.isEmpty else { throw AppleContinuityError.expired }
+        var body: [String: Any] = ["request_id": pending.requestID]
+        switch pending.kind {
+        case "approval":
+            guard let allow else { throw AppleContinuityError.invalid }
+            body["allow"] = allow
+            body["scope"] = "once"
+            _ = try await read(request("permission", body: body))
+        case "user_question":
+            if let answer { body["answer"] = answer }
+            _ = try await read(request("user-input", body: body))
+        default: throw AppleContinuityError.invalid
+        }
+    }
+
+    func stop(_ run: String) async throws {
+        guard key != nil, !run.isEmpty else { throw AppleContinuityError.expired }
+        _ = try await read(request("cancel", body: ["expected_run_id": run]))
+    }
+
+    func enqueue(_ text: String) async throws {
+        guard key != nil else { throw AppleContinuityError.expired }
+        let data = try await read(request("queue", body: ["content": text, "mode": "queue"]))
+        let result = try AppleJSONCodec.decoder.decode(AppleConversationQueueResponse.self, from: data)
+        guard let item = result.item, item.content == text, result.queuedMessages.contains(item) else {
+            throw AppleContinuityError.uncertain
+        }
+    }
+
+    func removeQueued(_ item: AppleQueuedMessageItem) async throws {
+        guard key != nil, !item.id.isEmpty, item.id.utf8.allSatisfy({
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        }) else { throw AppleContinuityError.invalid }
+        _ = try await read(request("queue/\(item.id)", method: "DELETE"))
+    }
+
+    /// Consume the real SSE stream once. The runtime snapshot owns live
+    /// controls and tool state, and the Host history owns the final bubbles.
+    func send(_ text: String, queuedID: String? = nil, locale: String,
+              onAdmission: @escaping @MainActor @Sendable () -> Void) async throws {
+        guard key != nil else { throw AppleContinuityError.expired }
+        var body: [String: Any] = ["content": text, "conversationId": owner, "language": locale, "stream": true]
+        if let queuedID { body["queued_message_id"] = queuedID }
+        let req = try request("messages", body: body, timeout: 120, stream: true)
+        let ep = host.endpoint
+        let (stream, response) = try await AppleHTTPBodyStream.open(req, session: ep.session)
+        defer { stream.cancel() }
+        guard (200..<300).contains(response.statusCode) else {
+            let data = try await stream.prefix(upTo: 65_536)
+            throw AppleContinuityError.decode(data, token: ep.token)
+        }
+        var admitted = false
+        var ended = false
+        try await AppleSSEFrameParser.consumeFrames(stream: stream) { raw in
+            guard let frame = try AppleSSEFrameParser.decodeJSONFrame(raw, token: ep.token) else { return false }
+            if frame["type"] as? String == "error" { throw AppleContinuityError.uncertain }
+            guard let event = AppleV2StreamEventPayload.decode(frame, defaultConversationID: owner) else { return false }
+            switch event {
+            case .sessionStarted(let id, _):
+                guard AppleRemoteHostAPI.sameOwner(id, owner) else { throw AppleContinuityError.invalid }
+                if !admitted { admitted = true; await onAdmission() }
+            case .turnCompleted(let id, _, let cancelled, let incomplete):
+                guard AppleRemoteHostAPI.sameOwner(id, owner) else { throw AppleContinuityError.invalid }
+                if !admitted { admitted = true; await onAdmission() }
+                ended = true
+                if !cancelled && incomplete { throw AppleContinuityError.uncertain }
+            default: break
+            }
+            return ended
+        }
+        guard ended else { throw AppleContinuityError.uncertain }
+    }
+
+    func question(_ text: String, locale: String) async throws -> AppleSideAnswer {
+        if key != nil, !(await host.stillSelected) { throw AppleContinuityError.unpaired }
+        let data = try await read(request("side-question", body: ["question": text, "locale": locale], timeout: 55))
+        let result = try AppleJSONCodec.decoder.decode(AppleSideAnswer.self, from: data)
+        guard result.source_host_id == host.hostID else { throw AppleContinuityError.unpaired }
+        return result
+    }
+
+    func transcript(offset: Int64, revision: UInt64?, locale: String) async throws -> AppleTranscriptPage {
+        if key != nil, !(await host.stillSelected) { throw AppleContinuityError.unpaired }
+        var query = [URLQueryItem(name: "offset", value: String(offset)), URLQueryItem(name: "limit", value: "65536"),
+                     URLQueryItem(name: "locale", value: locale)]
+        if let revision { query.append(.init(name: "revision", value: String(revision))) }
+        let data = try await read(request("transcript", query: query))
+        let result = try AppleJSONCodec.decoder.decode(AppleTranscriptPage.self, from: data)
+        guard result.source_host_id == host.hostID else { throw AppleContinuityError.unpaired }
+        return result
+    }
+}
+
+nonisolated struct AppleContinuityCommand: Encodable, Sendable {
+    let type: String
+    var conversation_id: String?
+    var locale: String?
+    var question: String?
+    var offset, limit: Int64?
+    var revision: UInt64?
+    var directory: Bool?
+}
+
+nonisolated struct AppleSideAnswer: Decodable, Sendable {
+    let conversation_id, answer: String
+    let source_host_id: String?
+}
+
+nonisolated struct AppleTranscriptPage: Decodable, Sendable {
+    let conversation_id, text: String
+    let source_host_id: String?
+    let revision: UInt64
+    let next_offset: Int64
+    let has_more: Bool
+
+    func validate(owner: String, offset: Int64, expectedRevision: UInt64?) throws {
+        guard AppleRemoteHostAPI.sameOwner(conversation_id, owner),
+              expectedRevision == nil || expectedRevision == revision,
+              offset >= 0, next_offset >= offset,
+              next_offset - offset == Int64(text.utf8.count), !has_more || next_offset > offset
+        else { throw AppleContinuityError.invalid }
+    }
+}

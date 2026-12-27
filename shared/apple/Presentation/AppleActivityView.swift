@@ -135,12 +135,86 @@ private extension View {
     }
 }
 
+struct AppleActivityEmptyState: View {
+    enum Kind {
+        case all, attention, running, background, search
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .all: "information.activity.empty"
+            case .attention: "activity.emptyResponse"
+            case .running: "activity.guide.running"
+            case .background: "activity.guide.background"
+            case .search: "activity.guide.noMatches"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .all: "clock.arrow.circlepath"
+            case .attention: "checkmark.circle"
+            case .running: "waveform.path.ecg"
+            case .background: "calendar"
+            case .search: "magnifyingglass"
+            }
+        }
+    }
+
+    let kind: Kind
+    let openAutomations: () -> Void
+    let reset: (() -> Void)?
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: kind.symbol)
+                .font(.system(size: 26, weight: .regular))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(spacing: 6) {
+                Text(kind.title).font(.headline)
+                if kind == .all {
+                    Text("activity.guide.detail").font(.subheadline)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            if kind == .all || kind == .background {
+                Button(action: openAutomations) {
+                    Label("activity.guide.automations", systemImage: "calendar")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        #if os(iOS)
+                        .frame(minHeight: 32)
+                        #endif
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .accessibilityIdentifier("activity.empty.automations")
+            }
+            if let reset {
+                Button("activity.resetFilters", action: reset)
+                    .font(.subheadline.weight(.medium))
+                    .buttonStyle(.borderless)
+                    #if os(iOS)
+                    .controlSize(.large)
+                    #endif
+                    .accessibilityIdentifier("activity.resetFilters")
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 36)
+        .padding(.horizontal, 20)
+    }
+}
+
 struct AppleActivityView: View {
     private enum InboxTab: String, CaseIterable { case all, attention, background }
     @Environment(\.colorScheme) private var colorScheme
     let load: @MainActor (AppleActivityQuery) async throws -> AppleActivityPage
     let detail: @MainActor (AppleActivityEntry) async throws -> AppleActivityDetail?
     let openSource: (String) -> Void
+    let openAutomations: () -> Void
     let openDetail: ((AppleActivityEntry) -> Void)?
     let canOpenSource: (String) -> Bool
     let executeAction: (@MainActor (AppleActivityAction, AppleActivityEntry) async -> Void)?
@@ -185,10 +259,12 @@ struct AppleActivityView: View {
         source: String = "all", horizontalInset: CGFloat = 16,
         load: @escaping @MainActor (AppleActivityQuery) async throws -> AppleActivityPage,
         detail: @escaping @MainActor (AppleActivityEntry) async throws -> AppleActivityDetail?,
+        openAutomations: @escaping () -> Void,
         openSource: @escaping (String) -> Void, openDetail: ((AppleActivityEntry) -> Void)? = nil,
         canOpenSource: @escaping (String) -> Bool = { _ in true },
         executeAction: (@MainActor (AppleActivityAction, AppleActivityEntry) async -> Void)? = nil
     ) {
+        self.openAutomations = openAutomations
         self.load = load; self.detail = detail; self.openSource = openSource; self.openDetail = openDetail
         self.canOpenSource = canOpenSource; self.executeAction = executeAction; self.horizontalInset = horizontalInset
         let mapped: InboxTab = (source == "automation" || source == "agent" || source == "background") ? .background : .all
@@ -447,27 +523,25 @@ struct AppleActivityView: View {
         return table[idx]
     }
     private var emptyStateCard: some View {
-        VStack(spacing: 12) {
-            if !query.isEmpty { ContentUnavailableView.search(text: query) }
-            else {
-                Image(systemName: "checkmark.circle").font(.system(size: 26, weight: .medium)).foregroundStyle(.secondary)
-                Text(selectedTab == .attention ? "activity.emptyResponse" : (selectedTab != initialTab ? "activity.emptyFiltered" : "information.activity.empty"))
-                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            }
-            if selectedTab != initialTab || !query.isEmpty {
-                Button { selectedTab = initialTab; query = "" } label: {
-                    Text("activity.resetFilters").font(.subheadline.weight(.medium)).foregroundStyle(neutralLabelColor)
-                        .padding(.horizontal, 14).padding(.vertical, 8).contentShape(Capsule())
-                }
-                    .buttonStyle(.plain).activityLiquidGlass(in: Capsule(), showShadow: false)
-                    .accessibilityIdentifier("activity.resetFilters")
-            }
+        let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let kind: AppleActivityEmptyState.Kind = switch selectedTab {
+        case .all: .all
+        case .attention: .attention
+        case .background: .background
         }
-        .frame(maxWidth: .infinity).padding(.vertical, 36).padding(.horizontal, 20)
+        return AppleActivityEmptyState(
+            kind: searching ? .search : kind,
+            openAutomations: openAutomations,
+            reset: selectedTab != initialTab || searching ? {
+                selectedTab = initialTab
+                query = ""
+            } : nil
+        )
         #if os(macOS)
         .activityLiquidGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), showShadow: false)
         #endif
     }
+
     private func tabButton(_ tab: InboxTab, titleKey: LocalizedStringKey, badgeCount: Int) -> some View {
         let isSelected = selectedTab == tab
         return Button { selectedTab = tab } label: {
@@ -622,6 +696,7 @@ struct AppleActivityDetailView: View {
                         }.padding(.top, 8)
                     }
                     .font(.subheadline.weight(.medium)).foregroundStyle(.secondary).padding(14)
+                    .disclosureGroupStyle(AppleFullRowDisclosureStyle())
                     .activityLiquidGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous), showShadow: false)
                 } else if !reader.isLoading(entry) && reader.error(for: entry) == nil, !entry.conversation_id.isEmpty && canOpenSource(entry.conversation_id) {
                     openSourceButton(id: entry.conversation_id, titleKey: "activity.openSource")

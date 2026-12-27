@@ -63,7 +63,12 @@ interface CompiledLocaleBundle {
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const localesDir = resolve(currentDir, 'locales');
 const toolNamesPath = resolve(currentDir, '../../../../../shared/localization/tool-names.json');
-const sharedCatalogPaths = ['bot-editor.json', 'worker-pairing.json'].map(file => resolve(dirname(toolNamesPath), file));
+const relayCatalogPath = resolve(dirname(toolNamesPath), 'relay-pairing.json');
+const sharedCatalogPaths = [
+    resolve(dirname(toolNamesPath), 'bot-editor.json'),
+    resolve(dirname(toolNamesPath), 'worker-pairing.json'),
+    relayCatalogPath,
+];
 
 function isSupportedLocale(value: string): value is SupportedLocale {
     return (SUPPORTED_LOCALES as readonly string[]).includes(value);
@@ -89,7 +94,14 @@ function listLocaleFiles(): string[] {
 // Expose the ordered inputs to the source audit before Object.assign can hide
 // duplicate keys or fill gaps across otherwise incomplete catalogs.
 export async function loadLocaleCatalogs(cacheBust = 0): Promise<Record<string, unknown>[]> {
-    const catalogs: Record<string, unknown>[] = sharedCatalogPaths.map(path => JSON.parse(readFileSync(path, 'utf8')));
+    const catalogs: Record<string, unknown>[] = sharedCatalogPaths.map(path => {
+        const source: Record<string, Record<string, string>> = JSON.parse(readFileSync(path, 'utf8'));
+        if (path !== relayCatalogPath) return source;
+        // Keep the public settings.* keys while sharing the actual copy with Apple.
+        return Object.fromEntries(Object.entries(source).map(([locale, messages]) => [
+            locale, Object.fromEntries(Object.entries(messages).map(([key, message]) => ['settings.' + key, message])),
+        ]));
+    });
     for (const filePath of listLocaleFiles()) {
         const url = pathToFileURL(filePath).href + (cacheBust ? `?v=${cacheBust}` : '');
         const mod = (await import(url)) as Record<string, unknown>;

@@ -27,10 +27,19 @@ internal class ChatRunSession(
 ) {
     val lifetime = SupervisorJob(parentJob)
     val state = MutableStateFlow(initial)
-    val preparationBase = initial
+    private val initialState = initial
+    // A failed/abandoned preparation must not roll back separate queue mutations.
+    val preparationBase get() = initialState.copy(queuedMessages = state.value.queuedMessages)
     var dispatchStarted = false
     var hasCommittedTerminalSeal = false
     var successorCancellationRequested = false
+    var stopRequest: Job? = null
+    var steerRequest: Job? = null
+    var completedForQueue = false
+    // Intent from this screen only. Core still owns the order, contents and admission.
+    var queueWindow: Long? = null
+    val queuedHere = linkedSetOf<String>()
+    val queueMutations = kotlinx.coroutines.sync.Mutex()
     fun markTerminalCommitted() {
         hasCommittedTerminalSeal = true
         state.update { it.copy(executionTeardownPending = runtime.hasOutstandingGeneration()) }
@@ -69,7 +78,8 @@ internal class ChatRunSession(
     var loadingPresentation = false
     fun retainsLoadedPresentation(): Boolean {
         val snapshot = state.value
-        if (loadingPresentation || runtime.hasOutstandingGeneration() || directHistoryJob?.isActive == true || snapshot.permissionSaving) return true
+        if (loadingPresentation || runtime.hasOutstandingGeneration() || directHistoryJob?.isActive == true ||
+            stopRequest?.isActive == true || snapshot.permissionSaving) return true
         // The first frame restored from disk may still show an old in-progress
         // message. Rehydrate it unless an observer will deliver its next state.
         if (observer.isObserving) return snapshot.processingState.blocksInput
@@ -77,6 +87,7 @@ internal class ChatRunSession(
     }
     fun dispose() {
         retired = true
+        steerRequest?.cancel()
         directHistoryJob?.cancel()
         val hasGeneration = runtime.hasOutstandingGeneration()
         runtime.cancelGeneration()
@@ -119,6 +130,9 @@ internal class ChatRunRegistry(
     private val execution = ThreadLocal<ChatRunSession?>()
     val current: ChatRunSession? get() = execution.get()
     fun find(key: String): ChatRunSession? = sessions[key]?.takeUnless { it.retired }
+    fun sessionsForHost(address: String, pin: String): List<ChatRunSession> = sessions.values.filter {
+        !it.retired && it.configuration?.hostBaseUrl == address && it.configuration?.pinnedCertificateSha256 == pin
+    }
     fun permissionOwner(requestId: String): ChatRunSession? = sessions.values.filter {
         !it.retired && (it.state.value.agentPermissionRequest?.requestId == requestId ||
             it.permission.hasDeviceToolRequest(requestId) || it.permission.findHostRequest(requestId) != null)
@@ -156,6 +170,7 @@ internal class ChatRunRegistry(
         return !snapshot.processingState.blocksInput &&
             !session.runtime.hasOutstandingGeneration() &&
             session.directHistoryJob?.isActive != true &&
+            session.stopRequest?.isActive != true &&
             !snapshot.permissionSaving &&
             snapshot.agentPermissionRequest == null &&
             !session.loadingPresentation &&

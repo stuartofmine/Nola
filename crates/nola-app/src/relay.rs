@@ -11,9 +11,9 @@ pub mod qr;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
-use nola_store::{Store, Vault};
+use nola_store::{db::StoreSnapshot, Store, StoreError, StoreTx, Vault};
 use nola_types::{new_id, now_ms};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -69,7 +69,7 @@ pub struct RelayPairedDevice {
     pub last_seen_ms: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedRelayPairing {
     pub proto: u8,
     pub room_id: String,
@@ -122,7 +122,16 @@ pub fn save_relay_config(store: &Store, cfg: &RelayConfig) -> Result<(), String>
     store.set_kv(KV_RELAY_CONFIG, &val).map_err(|e| e.to_string())
 }
 
+// Status reads and the first invitation can race on a new installation. Use
+// the same identity for both, including while a new room is being installed.
+static IDENTITY_LOCK: Mutex<()> = Mutex::new(());
+
 pub fn load_or_create_desktop_identity(store: &Store) -> Result<RelayDesktopIdentity, String> {
+    let _guard = IDENTITY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    read_or_create_identity(store)
+}
+
+fn read_or_create_identity(store: &Store) -> Result<RelayDesktopIdentity, String> {
     if let Ok(vault) = Vault::open(resolve_vault_path_for_store(store)) {
         if let Ok(Some(raw)) = vault.get_secret(VAULT_RELAY_IDENTITY) {
             if let Ok(id) = serde_json::from_str::<RelayDesktopIdentity>(&raw) {
@@ -131,7 +140,7 @@ pub fn load_or_create_desktop_identity(store: &Store) -> Result<RelayDesktopIden
         }
         let generated = RelayDesktopIdentity::generate(1)?;
         let serialized = serde_json::to_string(&generated).map_err(|e| e.to_string())?;
-        let _ = vault.set_secret(VAULT_RELAY_IDENTITY, &serialized);
+        vault.set_secret(VAULT_RELAY_IDENTITY, &serialized).map_err(|e| e.to_string())?;
         return Ok(generated);
     }
     if let Ok(Some(v)) = store.get_kv(KV_RELAY_IDENTITY_FALLBACK) {
@@ -147,23 +156,54 @@ pub fn load_or_create_desktop_identity(store: &Store) -> Result<RelayDesktopIden
     Ok(generated)
 }
 
-pub fn rotate_desktop_identity(store: &Store) -> Result<RelayDesktopIdentity, String> {
-    let prev_epoch = load_or_create_desktop_identity(store)
-        .map(|i| i.epoch)
-        .unwrap_or(1);
-    let fresh = RelayDesktopIdentity::generate(prev_epoch.saturating_add(1))?;
-    if let Ok(vault) = Vault::open(resolve_vault_path_for_store(store)) {
-        let serialized = serde_json::to_string(&fresh).map_err(|e| e.to_string())?;
-        let _ = vault.set_secret(VAULT_RELAY_IDENTITY, &serialized);
-    } else {
-        let val = serde_json::to_value(&fresh).map_err(|e| e.to_string())?;
-        store
-            .set_kv(KV_RELAY_IDENTITY_FALLBACK, &val)
-            .map_err(|e| e.to_string())?;
+type DeviceMap = BTreeMap<String, RelayPairedDevice>;
+
+fn decode_devices(value: Option<Value>) -> Result<DeviceMap, StoreError> {
+    Ok(value.map(serde_json::from_value).transpose()?.unwrap_or_default())
+}
+
+pub(crate) fn worker_token_ids(view: &StoreSnapshot<'_>) -> Result<std::collections::BTreeSet<String>, StoreError> {
+    Ok(decode_devices(view.get_kv(KV_RELAY_DEVICES)?)?.into_values()
+        .filter_map(|d| d.worker_token_id).collect())
+}
+
+fn change_devices<T>(
+    store: &Store,
+    change: impl FnOnce(&StoreTx<'_>, &mut DeviceMap) -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    store.with_write_tx(|tx| {
+        let mut devices = decode_devices(tx.get_kv(KV_RELAY_DEVICES)?)?;
+        let result = change(tx, &mut devices)?;
+        tx.set_kv(KV_RELAY_DEVICES, &serde_json::to_value(&devices)?)?;
+        Ok(result)
+    })
+}
+
+fn revoke_worker_access(tx: &StoreTx<'_>, device: &RelayPairedDevice) -> Result<(), StoreError> {
+    if let Some(id) = &device.worker_token_id {
+        crate::verify_runtime::pairing::revoke_token(tx, id, true)?;
     }
-    // Clear paired devices on full room rotation.
-    let empty: BTreeMap<String, RelayPairedDevice> = BTreeMap::new();
-    let _ = save_paired_devices(store, &empty);
+    Ok(())
+}
+
+pub fn rotate_desktop_identity(store: &Store) -> Result<RelayDesktopIdentity, String> {
+    let _identity = IDENTITY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let prev_epoch = read_or_create_identity(store)?.epoch;
+    let fresh = RelayDesktopIdentity::generate(prev_epoch.saturating_add(1))?;
+    let vault = Vault::open(resolve_vault_path_for_store(store)).ok();
+    let _guard = crate::verify_runtime::verify_mutation_guard();
+    change_devices(store, |tx, devices| {
+        for device in devices.values() {
+            revoke_worker_access(tx, device)?;
+        }
+        if let Some(vault) = vault {
+            vault.set_secret(VAULT_RELAY_IDENTITY, &serde_json::to_string(&fresh)?)?;
+        } else {
+            tx.set_kv(KV_RELAY_IDENTITY_FALLBACK, &serde_json::to_value(&fresh)?)?;
+        }
+        devices.clear();
+        Ok(())
+    }).map_err(|e| e.to_string())?;
     Ok(fresh)
 }
 
@@ -222,15 +262,33 @@ pub fn build_worker_pairing_uri(
     )
 }
 
+fn validate_mobile_app_url(raw: &str) -> Result<(), String> {
+    let url = url::Url::parse(raw).map_err(|_| "invalid mobile app URL")?;
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if url.host_str().is_none()
+        || !(url.scheme() == "https" || (url.scheme() == "http" && local))
+        || !url.username().is_empty() || url.password().is_some()
+        || url.fragment().is_some() || url.query().is_some()
+        || raw.contains(['\\', ' ', '\n', '\r', '\t'])
+    {
+        return Err("mobile app URL must use HTTPS or loopback HTTP without credentials, query or fragment".into());
+    }
+    Ok(())
+}
+
 pub fn parse_relay_pairing_url(raw: &str) -> Result<ParsedRelayPairing, String> {
     let trimmed = raw.trim();
-    let (_, fragment) = trimmed
+    if trimmed.len() > 8192 {
+        return Err("relay pairing URL too long".into());
+    }
+    let (base, fragment) = trimmed
         .split_once('#')
         .ok_or_else(|| "relay pairing URL missing #fragment".to_string())?;
     let mut map = BTreeMap::new();
     for pair in fragment.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            map.insert(k.trim().to_string(), v.trim().to_string());
+        let (key, value) = pair.split_once('=').ok_or("invalid pairing parameter")?;
+        if key.is_empty() || map.insert(key, value.to_owned()).is_some() {
+            return Err("invalid or duplicate pairing parameter".into());
         }
     }
     let proto: u8 = map
@@ -251,6 +309,11 @@ pub fn parse_relay_pairing_url(raw: &str) -> Result<ParsedRelayPairing, String> 
         .ok_or_else(|| "missing cap_ticket (ct)".to_string())?;
     let now_sec = now_ms() / 1000;
     let payload = verify_cap_ticket(&room_id, &cap_ticket, now_sec)?;
+    match payload.role.as_str() {
+        "mobile" if !map.contains_key("wt") => validate_mobile_app_url(base)?,
+        "worker" if base == "nola-worker-relay://" && map.get("wt").is_some_and(|t| !t.is_empty()) => {}
+        _ => return Err("pairing link does not match its device role".into()),
+    }
 
     let pk_raw = base64url_decode(
         map.get("pk")
@@ -307,7 +370,8 @@ pub fn parse_relay_pairing_url(raw: &str) -> Result<ParsedRelayPairing, String> 
 pub fn cmd_relay_status(store: &Store, live_health: Option<Vec<Value>>) -> Result<Value, (&'static str, String)> {
     let cfg = load_relay_config(store);
     let id = load_or_create_desktop_identity(store).map_err(|e| ("internal_error", e))?;
-    let devices = load_paired_devices(store);
+    let devices = store.get_kv(KV_RELAY_DEVICES).and_then(decode_devices)
+        .map_err(|e| ("storage_error", e.to_string()))?;
     let device_list: Vec<Value> = devices
         .values()
         .filter(|d| !d.revoked)
@@ -357,9 +421,7 @@ pub fn cmd_relay_configure(store: &Store, args: &Value) -> Result<Value, (&'stat
     if let Some(app_url) = args.get("app_url").and_then(Value::as_str) {
         let trimmed = app_url.trim().trim_end_matches('/');
         if !trimmed.is_empty() {
-            if !trimmed.starts_with("https://") && !trimmed.starts_with("http://127.0.0.1") && !trimmed.starts_with("http://localhost") {
-                return Err(("invalid_params", "app_url must use https:// (or localhost/127.0.0.1 for local dev)".into()));
-            }
+            validate_mobile_app_url(trimmed).map_err(|e| ("invalid_params", e))?;
             cfg.app_url = trimmed.to_string();
         }
     }
@@ -378,8 +440,38 @@ pub fn cmd_relay_pair_create(store: &Store, args: &Value) -> Result<Value, (&'st
     if role != "mobile" && role != "worker" {
         return Err(("invalid_params", "role must be 'mobile' or 'worker'".into()));
     }
-    let cfg = load_relay_config(store);
-    let identity = load_or_create_desktop_identity(store).map_err(|e| ("internal_error", e))?;
+    // A delegated runner needs the direct TLS challenge and credential envelope.
+    // Reject unsupported scopes before enabling relay or creating any credentials.
+    let worker_model_source = match (role.as_str(), args.get("model_source")) {
+        ("worker", Some(source)) => match source.as_str().map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("host") => "host",
+            Some(s) if s.eq_ignore_ascii_case("worker") => "worker",
+            _ => return Err((
+                "invalid_params",
+                "Relay workers support host or worker models. Use direct TLS pairing for delegated models.".into(),
+            )),
+        },
+        _ => "host",
+    };
+    let mut cfg = load_relay_config(store);
+    let app_url = args
+        .get("app_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&cfg.app_url);
+
+    if role == "mobile" {
+        validate_mobile_app_url(app_url).map_err(|e| ("invalid_params", e))?;
+    }
+    let auto_enable = args.get("auto_enable").and_then(Value::as_bool).unwrap_or(true);
+    let mut auto_enabled = false;
+    if !cfg.enabled && auto_enable {
+        cfg.enabled = true;
+        auto_enabled = true;
+    }
+    let identity_guard = IDENTITY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let identity = read_or_create_identity(store).map_err(|e| ("internal_error", e))?;
     let kem_pk_b64 = identity
         .kem_public_key_b64()
         .map_err(|e| ("internal_error", e))?;
@@ -423,8 +515,10 @@ pub fn cmd_relay_pair_create(store: &Store, args: &Value) -> Result<Value, (&'st
     let cap_ticket = sign_cap_ticket(&identity, &ticket_payload).map_err(|e| ("internal_error", e))?;
 
     let mut worker_token_plain: Option<String> = None;
-    let mut worker_token_id: Option<String> = None;
+    let mut worker_record = None;
     let mut worker_node_id: Option<String> = None;
+    let mut worker_os_resolved: Option<String> = None;
+    let mut worker_caps_resolved: Vec<String> = Vec::new();
     if role == "worker" {
         let node_id = args
             .get("node_id")
@@ -437,13 +531,7 @@ pub fn cmd_relay_pair_create(store: &Store, args: &Value) -> Result<Value, (&'st
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(if cfg!(target_os = "macos") {
-                "macos"
-            } else if cfg!(target_os = "windows") {
-                "windows"
-            } else {
-                "linux"
-            });
+            .unwrap_or("auto");
         let allowed_caps: Vec<String> = args
             .get("allowed_caps")
             .and_then(Value::as_array)
@@ -454,16 +542,24 @@ pub fn cmd_relay_pair_create(store: &Store, args: &Value) -> Result<Value, (&'st
             })
             .filter(|v: &Vec<String>| !v.is_empty())
             .unwrap_or_else(|| vec!["default".to_string()]);
-        let (tok, rec) = crate::verify_runtime::issue_scoped_worker_token(store, node_id, os, allowed_caps, None)?;
+        // The v2 relay token format stores host as an absent secure_source.
+        let secure_source = (worker_model_source == "worker").then(|| "worker".to_string());
+        let (tok, rec) = crate::verify_runtime::prepare_scoped_worker_token(node_id, os, allowed_caps, secure_source)?;
         worker_token_plain = Some(tok);
-        worker_token_id = Some(rec.token_id);
-        worker_node_id = Some(rec.node_id);
+        worker_node_id = Some(rec.node_id.clone());
+        worker_os_resolved = Some(rec.os.clone());
+        worker_caps_resolved = rec.allowed_caps.clone();
+        worker_record = Some(rec);
     }
 
-    let mut devices = load_paired_devices(store);
-    devices.insert(
-        device_id.clone(),
-        RelayPairedDevice {
+    change_devices(store, |tx, devices| {
+        if auto_enabled {
+            tx.set_kv(KV_RELAY_CONFIG, &serde_json::to_value(&cfg)?)?;
+        }
+        if let Some(record) = &worker_record {
+            tx.put_module_record(crate::verify_runtime::KIND_VERIFY_WORKER_TOKEN, &record.token_id, record)?;
+        }
+        devices.insert(device_id.clone(), RelayPairedDevice {
             device_id: device_id.clone(),
             role: role.clone(),
             label: label.clone(),
@@ -472,20 +568,14 @@ pub fn cmd_relay_pair_create(store: &Store, args: &Value) -> Result<Value, (&'st
             created_at_ms: now_ms(),
             pair_psk_b64: pair_psk_b64.clone(),
             peer_kem_pk_b64: None,
-            worker_token_id,
+            worker_token_id: worker_record.map(|record| record.token_id),
             worker_node_id: worker_node_id.clone(),
             revoked: false,
             last_seen_ms: 0,
-        },
-    );
-    save_paired_devices(store, &devices).map_err(|e| ("storage_error", e))?;
-
-    let app_url = args
-        .get("app_url")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&cfg.app_url);
+        });
+        Ok(())
+    }).map_err(|e| ("storage_error", e.to_string()))?;
+    drop(identity_guard);
 
     let pairing_url = if role == "worker" {
         build_worker_pairing_uri(
@@ -521,13 +611,35 @@ pub fn cmd_relay_pair_create(store: &Store, args: &Value) -> Result<Value, (&'st
         "label": label,
         "expires_at_sec": exp_sec,
         "relays": cfg.relays,
+        "enabled": cfg.enabled,
+        "auto_enabled": auto_enabled,
         "pairing_url": pairing_url,
         "qr_svg": qr_svg,
         "qr_terminal": qr_terminal,
     });
     if let Some(node_id) = worker_node_id {
+        let escaped_posix = pairing_url.replace('\'', "'\\''");
+        let escaped_ps = pairing_url.replace('\'', "''");
+        let mut flags = format!("--model-source {worker_model_source}");
+        let mut ps_flags = flags.clone();
+        for cap in &worker_caps_resolved {
+            if cap.bytes().all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c)) {
+                flags.push_str(&format!(" --cap {cap}"));
+                ps_flags.push_str(&format!(" --cap {cap}"));
+            } else {
+                let posix = cap.replace('\'', "'\\''");
+                let ps = cap.replace(['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'], "''");
+                flags.push_str(&format!(" --cap '{posix}'"));
+                ps_flags.push_str(&format!(" --cap '{ps}'"));
+            }
+        }
         out["worker_node_id"] = json!(node_id);
-        out["worker_command"] = json!("nola worker --relay-stdin");
+        out["worker_os"] = json!(worker_os_resolved.unwrap_or_else(|| "auto".to_string()));
+        out["worker_caps"] = json!(worker_caps_resolved);
+        out["worker_model_source"] = json!(worker_model_source);
+        out["worker_command"] = json!(format!("nola worker --relay-stdin {flags}"));
+        out["worker_posix_command"] = json!(format!("printf '%s\\n' '{escaped_posix}' | nola worker --relay-stdin {flags}"));
+        out["worker_powershell_command"] = json!(format!("'{escaped_ps}' | nola worker --relay-stdin {ps_flags}"));
     }
     Ok(out)
 }
@@ -549,12 +661,16 @@ pub fn cmd_relay_pair_revoke(store: &Store, args: &Value) -> Result<Value, (&'st
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or(("invalid_params", "device_id or rotate_identity=true is required".to_string()))?;
-    let mut devices = load_paired_devices(store);
-    let Some(dev) = devices.get_mut(device_id) else {
+    let _guard = crate::verify_runtime::verify_mutation_guard();
+    let found = change_devices(store, |tx, devices| {
+        let Some(device) = devices.get_mut(device_id) else { return Ok(false); };
+        revoke_worker_access(tx, device)?;
+        device.revoked = true;
+        Ok(true)
+    }).map_err(|e| ("storage_error", e.to_string()))?;
+    if !found {
         return Err(("not_found", format!("unknown relay device '{device_id}'")));
-    };
-    dev.revoked = true;
-    save_paired_devices(store, &devices).map_err(|e| ("storage_error", e))?;
+    }
     Ok(json!({
         "ok": true,
         "revoked": true,
@@ -562,17 +678,34 @@ pub fn cmd_relay_pair_revoke(store: &Store, args: &Value) -> Result<Value, (&'st
     }))
 }
 
-static ACTIVE_CLIENT_TUNNELS: OnceLock<Mutex<BTreeMap<String, Arc<local_proxy::RelayClientTunnel>>>> =
-    OnceLock::new();
+// Multiple native profiles may share one process. Neither a room/device label
+// nor a saved command receipt is sufficient to claim another profile's proxy.
+struct ActiveClient {
+    owner: Option<PathBuf>,
+    tunnel: local_proxy::RelayClientTunnel,
+}
 
-fn client_tunnels() -> &'static Mutex<BTreeMap<String, Arc<local_proxy::RelayClientTunnel>>> {
-    ACTIVE_CLIENT_TUNNELS.get_or_init(|| Mutex::new(BTreeMap::new()))
+fn client_tunnels() -> &'static Mutex<BTreeMap<String, ActiveClient>> {
+    static CLIENTS: OnceLock<Mutex<BTreeMap<String, ActiveClient>>> = OnceLock::new();
+    CLIENTS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+pub(crate) fn client_tunnel_info(store: &Store, id: &str) -> Option<Value> {
+    let owner = crate::config::resolve_vault_path_for_store(store);
+    client_tunnels().lock().unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .filter(|client| client.owner.as_ref() == Some(&owner))
+        .map(|client| client.tunnel.info_json(id))
 }
 
 /// Canonical Core command: `relay_client_start`
 /// Starts an in-process loopback HTTP/SSE proxy backed by Rust Core `RelayClientTunnel`
 /// so native iOS, Android, macOS, and CLI clients connect via standard HTTP to `127.0.0.1:<port>`.
 pub fn cmd_relay_client_start(args: &Value) -> Result<Value, (&'static str, String)> {
+    start_client(None, args)
+}
+
+pub(crate) fn start_client(store: Option<&Store>, args: &Value) -> Result<Value, (&'static str, String)> {
     let pairing_url = args
         .get("pairing_url")
         .and_then(Value::as_str)
@@ -580,33 +713,68 @@ pub fn cmd_relay_client_start(args: &Value) -> Result<Value, (&'static str, Stri
         .filter(|s| !s.is_empty())
         .ok_or(("invalid_params", "pairing_url is required".to_string()))?;
     let parsed = parse_relay_pairing_url(pairing_url).map_err(|e| ("invalid_params", e))?;
-    let bind_port = args.get("port").and_then(Value::as_u64).unwrap_or(0) as u16;
-    let tunnel = local_proxy::RelayClientTunnel::start(parsed, bind_port)
-        .map_err(|e| ("relay_connect_failed", e))?;
+    if parsed.role != "mobile" {
+        return Err(("invalid_params", "mobile pairing required".into()));
+    }
+    let bind_port = u16::try_from(args.get("port").and_then(Value::as_u64).unwrap_or(0))
+        .map_err(|_| ("invalid_params", "invalid relay client port".to_string()))?;
+    let owner = store.map(crate::config::resolve_vault_path_for_store);
+    if bind_port == 0 {
+        let mut map = client_tunnels().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((id, client)) = map.iter().find(|(_, client)| {
+            client.owner == owner && client.tunnel.session.pairing == parsed
+        }) {
+            if client.tunnel.is_alive() {
+                return Ok(client.tunnel.info_json(id));
+            }
+            let stale = id.clone();
+            if let Some(client) = map.remove(&stale) {
+                client.tunnel.stop();
+            }
+        }
+    }
+    let tunnel = match store {
+        Some(store) => {
+            let vault = crate::config::open_vault_for_store(store).map_err(|e| ("storage_error", e))?;
+            local_proxy::RelayClientTunnel::start_in(parsed, bind_port, &vault)
+        }
+        None => local_proxy::RelayClientTunnel::start(parsed, bind_port),
+    }.map_err(|e| ("relay_connect_failed", e))?;
     let id = new_id();
     let info = tunnel.info_json(&id);
     client_tunnels()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(id, Arc::new(tunnel));
+        .insert(id, ActiveClient { owner, tunnel });
     Ok(info)
 }
 
 /// Canonical Core command: `relay_client_stop`
 pub fn cmd_relay_client_stop(args: &Value) -> Result<Value, (&'static str, String)> {
+    stop_client(None, args)
+}
+
+pub(crate) fn stop_client(store: Option<&Store>, args: &Value) -> Result<Value, (&'static str, String)> {
+    let owner = store.map(crate::config::resolve_vault_path_for_store);
     let mut map = client_tunnels().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(id) = args.get("tunnel_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        if let Some(tunnel) = map.remove(id) {
-            tunnel.stop();
-            return Ok(json!({ "ok": true, "stopped": true, "tunnel_id": id }));
+        if map.get(id).is_some_and(|client| client.owner == owner) {
+            if let Some(client) = map.remove(id) {
+                client.tunnel.stop();
+                return Ok(json!({ "ok": true, "stopped": true, "tunnel_id": id }));
+            }
         }
         return Err(("not_found", format!("unknown relay tunnel '{id}'")));
     }
-    let count = map.len();
-    for (_, tunnel) in std::mem::take(&mut *map) {
-        tunnel.stop();
-    }
-    Ok(json!({ "ok": true, "stopped_count": count }))
+    let before = map.len();
+    map.retain(|_, client| {
+        if client.owner != owner {
+            return true;
+        }
+        client.tunnel.stop();
+        false
+    });
+    Ok(json!({ "ok": true, "stopped_count": before - map.len() }))
 }
 
 pub fn default_tailcat_helper_path() -> Option<PathBuf> {

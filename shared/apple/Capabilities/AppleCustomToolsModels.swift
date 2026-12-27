@@ -221,8 +221,10 @@ struct AppleToolsetMembers: View {
         DisclosureGroup { TextField("tools.ui.search", text: $search); choices(directory?.builtin_tools, $builtins, isBuiltin: true) } label: {
             Text(String(format: String(localized: "tools.count.builtin"), builtins.count))
         }
+        .disclosureGroupStyle(AppleFullRowDisclosureStyle())
         if !servers.isEmpty || directory?.mcp_servers?.isEmpty == false {
             DisclosureGroup { choices(directory?.mcp_servers, $servers) } label: { Text(String(format: String(localized: "tools.count.mcp"), servers.count)) }
+                .disclosureGroupStyle(AppleFullRowDisclosureStyle())
         }
     }
     private func choices(_ values: [String]?, _ selection: Binding<Set<String>>, isBuiltin: Bool = false) -> some View {
@@ -255,6 +257,7 @@ struct AppleExpertToolsets: View {
             if let failure { Text(failure).foregroundStyle(.red) }
             Text("tools.ui.strict").font(.caption).foregroundStyle(.secondary)
         } label: { Text(String(localized: "tools.ui.sets") + " · " + String(selection.count)) }
+        .disclosureGroupStyle(AppleFullRowDisclosureStyle())
         .task { do { let fetch = load; options = try await Task.detached { try fetch().filter(\.enabled) }.value } catch { failure = error.localizedDescription } }
     }
 }

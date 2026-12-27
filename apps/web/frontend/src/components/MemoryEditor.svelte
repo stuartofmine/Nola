@@ -60,8 +60,10 @@
         <fieldset disabled={saving}>
             <label>{t($locale, 'memoryCenter.content')}<textarea bind:value={draft.content} rows="6" required maxlength="100000"></textarea></label>
             <label>{t($locale, 'memoryCenter.summary')}<textarea bind:value={draft.summary} rows="2"></textarea></label>
-            <label>{t($locale, 'memoryCenter.scope')}<select bind:value={draft.scope}>{#if !['global', 'workspace', 'conversation', 'turn'].includes(draft.scope)}<option value={draft.scope}>{draft.scope}</option>{/if}{#each ['global', 'workspace', 'conversation', 'turn'] as value}<option {value}>{t($locale, `memoryCenter.scope.${value}`)}</option>{/each}</select></label>
-            <label>{t($locale, 'memoryCenter.kind')}<select bind:value={draft.kind}>{#each memoryKinds as value}<option {value}>{t($locale, `memoryCenter.kind.${value}`)}</option>{/each}</select></label>
+            <div class="classification">
+                <label>{t($locale, 'memoryCenter.scope')}<select bind:value={draft.scope}>{#if !['global', 'workspace', 'conversation', 'turn'].includes(draft.scope)}<option value={draft.scope}>{draft.scope}</option>{/if}{#each ['global', 'workspace', 'conversation', 'turn'] as value}<option {value}>{t($locale, `memoryCenter.scope.${value}`)}</option>{/each}</select></label>
+                <label>{t($locale, 'memoryCenter.kind')}<select bind:value={draft.kind}>{#each memoryKinds as value}<option {value}>{t($locale, `memoryCenter.kind.${value}`)}</option>{/each}</select></label>
+            </div>
             <label>{t($locale, 'memoryCenter.tags')}<input bind:value={tags} /></label>
             {#if record && record.source && record.source !== 'user' && record.source !== 'manual'}
                 <p class="source-note muted">{t($locale, 'memoryCenter.source')}: {record.source}</p>
@@ -71,8 +73,17 @@
     </form>
 </dialog>
 <style>
-    dialog { max-width: 640px; } form, fieldset, label { display: grid; gap: 12px; min-width: 0; }
-    fieldset { padding: 0; border: 0; } textarea, input, select { width: 100%; min-width: 0; box-sizing: border-box; }
+    dialog { max-width: 640px; padding: 0; overflow: hidden; }
+    form { display: flex; flex-direction: column; gap: 12px; max-height: calc(100dvh - 34px); padding: clamp(14px, 3vw, 22px); }
+    h2 { margin: 0; }
+    fieldset, label, .classification { display: grid; gap: 12px; min-width: 0; }
+    fieldset { min-height: 0; margin: 0 -4px; padding: 4px; border: 0; overflow-y: auto; overscroll-behavior: contain; }
+    label { gap: 6px; }
+    .classification { grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr)); align-items: end; }
+    textarea, input, select { width: 100%; min-width: 0; box-sizing: border-box; }
     textarea { padding: 10px 12px; border: 1px solid var(--input-border); border-radius: var(--radius-control); background: var(--input-bg); color: inherit; font: inherit; resize: vertical; }
-    .actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; } button { min-height: 44px; } [role="alert"] { color: var(--danger); }
+    .actions { flex: none; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+    button { min-height: 44px; }
+    [role="alert"] { margin: 0; max-height: 22dvh; overflow-y: auto; color: var(--danger); overflow-wrap: anywhere; }
+    @media (max-height: 650px) { textarea[rows="6"] { height: 6rem; } }
 </style>

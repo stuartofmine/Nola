@@ -4,10 +4,8 @@
 
 package com.nola.ui.screen.chat
 
-import com.nola.ui.components.HostToolVisualKind
-import com.nola.ui.components.resolveHostToolVisualKind
-import com.nola.domain.model.HostAgentPermissionRequest
 import com.nola.domain.model.HostAgentToolEvent
+import com.nola.domain.projection.ConversationProjectionV1.ActivityState
 
 internal fun upsertHostToolEvent(
     events: List<HostAgentToolEvent>,
@@ -15,40 +13,24 @@ internal fun upsertHostToolEvent(
 ): List<HostAgentToolEvent> {
     val index = events.indexOfFirst { it.id == event.id }
     if (index < 0) return events + event
+    if (!events[index].hasUnfinishedStatus() && event.hasUnfinishedStatus()) return events
     return events.toMutableList().also { it[index] = event }
 }
 
-internal data class HostToolActivityPresentation(
-    val state: HostToolVisualKind,
-    val count: Int,
-)
+internal fun HostAgentToolEvent.hasUnfinishedStatus() = when (status.lowercase()) {
+    "running", "pending", "permission_required", "permissionrequired", "waiting_for_permission", "waiting_for_input" -> true
+    else -> false
+}
 
-internal fun hostToolActivityPresentation(
-    events: List<HostAgentToolEvent>
-): HostToolActivityPresentation {
-    val counts = events.groupingBy { resolveHostToolVisualKind(it.status, it.error) }.eachCount()
-    for (active in listOf(HostToolVisualKind.PermissionRequired, HostToolVisualKind.Running)) {
-        counts[active]?.let { return HostToolActivityPresentation(active, it) }
+// Permission prompts carry interaction IDs. Show the active prompt on the
+// header and reserve the call list for actual Core tool IDs.
+internal val ChatUiState.toolInteraction: ActivityState?
+    get() = when {
+        agentPermissionRequest?.capability == "user_question" ->
+            ActivityState.WaitingForInput
+        agentPermissionRequest != null || permissionRequest != null ->
+            ActivityState.WaitingForPermission
+        userQuestionQueue.isNotEmpty() ->
+            ActivityState.WaitingForInput
+        else -> null
     }
-    return HostToolActivityPresentation(counts.keys.singleOrNull() ?: HostToolVisualKind.Neutral, events.size)
-}
-
-internal fun transitionHostToolPermission(
-    events: List<HostAgentToolEvent>,
-    request: HostAgentPermissionRequest,
-    status: String,
-    failed: Boolean = false,
-): List<HostAgentToolEvent> {
-    val existing = events.firstOrNull { it.id == request.id }
-    val event = existing?.copy(status = status, error = failed) ?: HostAgentToolEvent(
-        id = request.id,
-        toolName = request.toolName,
-        args = request.args,
-        argsPreview = request.args.entries.joinToString(separator = "\n") { (key, value) ->
-            "$key: $value"
-        },
-        status = status,
-        error = failed,
-    )
-    return upsertHostToolEvent(events, event)
-}

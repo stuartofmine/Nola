@@ -2,8 +2,10 @@ export type CapabilityMode = 'skills' | 'mcp';
 export type Capability = Record<string, unknown> & { name?: string; display_name?: string; server_id?: string; revision?: number; enabled?: boolean };
 export type CapabilitySettings = { skills: Capability[]; mcp_servers: Capability[]; skill_settings_backup_key?: string | null };
 export type ExecutionBackendSummary = { id: string; display_name: string; capabilities: { supports_permission_bridge: boolean } };
+export type CapabilitySnapshot = CapabilitySettings & { execution_backends: ExecutionBackendSummary[] };
+
 /** Reject incomplete Host catalogs before publishing any part of the snapshot. */
-export function capabilitySnapshot(value: unknown): CapabilitySettings & { execution_backends: ExecutionBackendSummary[] } {
+export function capabilitySnapshot(value: unknown): CapabilitySnapshot {
     const object = (item: unknown): item is Record<string, unknown> => !!item && typeof item === 'object' && !Array.isArray(item);
     if (!object(value) || !Array.isArray(value.skills) || !value.skills.every(object)
         || !Array.isArray(value.mcp_servers) || !value.mcp_servers.every(object)
@@ -15,7 +17,14 @@ export function capabilitySnapshot(value: unknown): CapabilitySettings & { execu
         || (value.skill_settings_backup_key !== undefined && value.skill_settings_backup_key !== null && typeof value.skill_settings_backup_key !== 'string')) {
         throw new CapabilityValidationError('capability.loadFailed');
     }
-    return value as CapabilitySettings & { execution_backends: ExecutionBackendSummary[] };
+    // Hosts predating view=capabilities may return the full settings response.
+    const { skills, mcp_servers, skill_settings_backup_key, execution_backends } = value as CapabilitySnapshot;
+    return {
+        skills, mcp_servers, skill_settings_backup_key,
+        execution_backends: execution_backends.map(({ id, display_name, capabilities }) => ({
+            id, display_name, capabilities: { supports_permission_bridge: capabilities.supports_permission_bridge },
+        })),
+    };
 }
 export function builtin(item: Capability) { return item.built_in === true || item.source === 'built_in' || item.source === 'built-in' || item.builtin === true || item.isBuiltin === true || item.isBuiltIn === true || item.source === 'builtin'; }
 export function capabilityName(item: Capability, fallback = '') { return String(item.display_name || item.name || item.title || item.server_id || fallback); }
@@ -40,18 +49,28 @@ export function capabilityMutation(settings: CapabilitySettings, mode: Capabilit
         mcp_baseline: settings.mcp_servers.map(({ server_id, revision }) => ({ server_id, revision })),
     };
 }
+export type McpLaunch = { command: string | string[]; args?: string[]; cwd?: string };
+
+/** Accept a blank command while editing. Never discard unrecognized JSON fields. */
+export function parseMcpLaunch(text: string): McpLaunch | undefined {
+    const strings = (value: unknown): value is string[] =>
+        Array.isArray(value) && value.every(item => typeof item === 'string');
+    let launch: McpLaunch;
+    try { launch = JSON.parse(text); } catch { return; }
+    if (!launch || typeof launch !== 'object' || Object.keys(launch).some(key => !['command', 'args', 'cwd'].includes(key))) return;
+    if (typeof launch.command !== 'string' && !(strings(launch.command) && launch.command.length)) return;
+    if (launch.args !== undefined && (!strings(launch.args) || Array.isArray(launch.command))) return;
+    if (launch.cwd !== undefined && typeof launch.cwd !== 'string') return;
+    return launch;
+}
+
 export function updatedCapability(original: Capability, draft: ReturnType<typeof capabilityDraft>, mode: CapabilityMode): Capability {
     if (!draft.name.trim()) throw new CapabilityValidationError('capability.nameRequired');
     if (mode === 'mcp' && stdioMcp(original)) {
-        let launch: Record<string, unknown>;
-        try {
-            launch = JSON.parse(draft.primary);
-            const argv = Array.isArray(launch.command) ? launch.command : [launch.command];
-            if (!argv.length || !argv.every(value => typeof value === 'string') || !String(argv[0]).trim()
-                || (launch.args !== undefined && (!Array.isArray(launch.args) || !launch.args.every(value => typeof value === 'string') || Array.isArray(launch.command)))
-                || (launch.cwd !== undefined && typeof launch.cwd !== 'string')
-                || Object.keys(launch).some(key => !['command', 'args', 'cwd'].includes(key))) throw new Error();
-        } catch { throw new CapabilityValidationError('capability.invalidLaunch'); }
+        const launch = parseMcpLaunch(draft.primary);
+        if (!launch || !(Array.isArray(launch.command) ? launch.command[0] : launch.command).trim()) {
+            throw new CapabilityValidationError('capability.invalidLaunch');
+        }
         const result: Capability = { ...original, name: draft.name.trim(), display_name: draft.name.trim(), description: draft.description.trim(), enabled: draft.enabled, ...launch };
         if (launch.args === undefined) delete result.args;
         if (launch.cwd === undefined) delete result.cwd;

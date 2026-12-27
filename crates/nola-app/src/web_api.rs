@@ -801,8 +801,30 @@ fn session_header_json_inner(
         }).unwrap_or_default();
 
     let bot = crate::bot_conversation::BotIdentity::resolve(store, meta, &Value::Null);
+    let is_manual_title = matches!(meta.str_any(&["titleSource"]), Some("user" | "manual"));
+    let display_title = if !is_manual_title
+        && last_user_ms.is_some()
+        && bot.id.is_some()
+        && bot.name.as_deref().is_some_and(|bn| {
+            let t = s.title.trim();
+            let b = bn.trim();
+            !b.is_empty() && (t.eq_ignore_ascii_case(b) || t == b)
+        })
+    {
+        store
+            .first_user_value(&s.id, |_, payload| {
+                Some(nola_engine::conversation_title::message_title(payload))
+            })
+            .ok()
+            .flatten()
+            .flatten()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| s.title.clone())
+    } else {
+        s.title.clone()
+    };
     json!({
-        "conversationId": s.id, "id": s.id, "title": s.title, "preview": preview, "isPinned": is_pinned, "isArchived": is_archived, "is_archived": is_archived, "is_auto_archived": is_auto_archived,
+        "conversationId": s.id, "id": s.id, "title": display_title, "preview": preview, "isPinned": is_pinned, "isArchived": is_archived, "is_archived": is_archived, "is_auto_archived": is_auto_archived,
         "createdAt": ms_to_rfc3339(s.created_at_ms), "updatedAt": ms_to_rfc3339(s.updated_at_ms),
         "lastUserMessageAt": last_user_ms.map(ms_to_rfc3339), "selectedModelSource": s.model_connection.as_deref().unwrap_or(""),
         "selectedModelId": meta.str_non_empty(&["selectedModelId"]).or(s.model_id.as_deref()).unwrap_or(""),
@@ -826,56 +848,209 @@ pub fn canonical_model_provider_presets() -> Value {
         {
             "id": "openai",
             "title": "OpenAI",
+            "group": "global",
             "endpoint": "https://api.openai.com/v1",
             "wire": "responses",
+            "requires_api_key": true,
+            "supports_model_discovery": true,
             "default_model": "gpt-5.4",
             "suggested_models": ["gpt-5.4", "gpt-5.4-mini", "o3"]
         },
         {
             "id": "anthropic",
             "title": "Anthropic",
+            "group": "global",
             "endpoint": "https://api.anthropic.com/v1",
             "wire": "anthropic",
+            "requires_api_key": true,
+            "supports_model_discovery": true,
             "default_model": "claude-sonnet-4-5",
             "suggested_models": ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-3-5"]
         },
         {
             "id": "gemini",
             "title": "Google Gemini",
+            "group": "global",
             "endpoint": "https://generativelanguage.googleapis.com/v1beta",
             "wire": "gemini",
+            "requires_api_key": true,
+            "supports_model_discovery": true,
             "default_model": "gemini-2.5-pro",
             "suggested_models": ["gemini-2.5-pro", "gemini-2.5-flash"]
         },
         {
+            "id": "openrouter",
+            "title": "OpenRouter",
+            "group": "global",
+            "endpoint": "https://openrouter.ai/api/v1",
+            "wire": "chat_completions",
+            "requires_api_key": true,
+            "supports_model_discovery": true,
+            "default_model": "openai/gpt-5.4",
+            "suggested_models": ["openai/gpt-5.4", "anthropic/claude-sonnet-4.5", "google/gemini-2.5-pro"]
+        },
+        {
+            "id": "xai",
+            "title": "xAI Grok",
+            "group": "global",
+            "endpoint": "https://api.x.ai/v1",
+            "wire": "chat_completions",
+            "requires_api_key": true,
+            "supports_model_discovery": true,
+            "default_model": "grok-4",
+            "suggested_models": ["grok-4", "grok-3-mini"]
+        },
+        {
+            "id": "groq",
+            "title": "Groq",
+            "group": "global",
+            "endpoint": "https://api.groq.com/openai/v1",
+            "wire": "chat_completions",
+            "requires_api_key": true,
+            "supports_model_discovery": true,
+            "default_model": "llama-3.3-70b-versatile",
+            "suggested_models": ["llama-3.3-70b-versatile", "qwen/qwen3-32b"]
+        },
+        {
+            "id": "mistral",
+            "title": "Mistral",
+            "group": "global",
+            "endpoint": "https://api.mistral.ai/v1",
+            "wire": "chat_completions",
+            "requires_api_key": true,
+            "supports_model_discovery": true,
+            "default_model": "mistral-large-latest",
+            "suggested_models": ["mistral-large-latest", "magistral-medium-latest"]
+        },
+        {
+            "id": "together",
+            "title": "Together AI",
+            "group": "global",
+            "endpoint": "https://api.together.xyz/v1",
+            "wire": "chat_completions",
+            "requires_api_key": true,
+            "supports_model_discovery": true,
+            "default_model": "deepseek-ai/DeepSeek-R1",
+            "suggested_models": ["deepseek-ai/DeepSeek-R1", "Qwen/Qwen3-235B-A22B-Instruct-2507-tput"]
+        },
+        {
             "id": "deepseek",
             "title": "DeepSeek",
+            "group": "asia",
             "endpoint": "https://api.deepseek.com/v1",
             "wire": "chat_completions",
+            "requires_api_key": true,
+            "supports_model_discovery": true,
             "default_model": "deepseek-chat",
             "suggested_models": ["deepseek-chat", "deepseek-reasoner"]
         },
         {
-            "id": "openrouter",
-            "title": "OpenRouter",
-            "endpoint": "https://openrouter.ai/api/v1",
+            "id": "dashscope",
+            "title": "Alibaba Qwen",
+            "group": "asia",
+            "endpoint": "https://dashscope.aliyuncs.com/compatible-mode/v1",
             "wire": "chat_completions",
-            "default_model": "openai/gpt-5.4",
-            "suggested_models": ["openai/gpt-5.4", "anthropic/claude-sonnet-4.5"]
+            "requires_api_key": true,
+            "supports_model_discovery": true,
+            "default_model": "qwen3-max",
+            "suggested_models": ["qwen3-max", "qwen-plus", "qwq-plus"]
+        },
+        {
+            "id": "volcengine_ark",
+            "title": "Volcengine Ark",
+            "group": "asia",
+            "endpoint": "https://ark.cn-beijing.volces.com/api/v3",
+            "wire": "chat_completions",
+            "requires_api_key": true,
+            "supports_model_discovery": false,
+            "default_model": "doubao-seed-1-6-250615",
+            "suggested_models": ["doubao-seed-1-6-250615", "deepseek-r1-250528"]
+        },
+        {
+            "id": "zhipu_glm",
+            "title": "Zhipu GLM",
+            "group": "asia",
+            "endpoint": "https://open.bigmodel.cn/api/paas/v4",
+            "wire": "chat_completions",
+            "requires_api_key": true,
+            "supports_model_discovery": true,
+            "default_model": "glm-4.5",
+            "suggested_models": ["glm-4.5", "glm-4.5-air", "glm-4.5v"]
+        },
+        {
+            "id": "moonshot_kimi",
+            "title": "Moonshot Kimi",
+            "group": "asia",
+            "endpoint": "https://api.moonshot.cn/v1",
+            "wire": "chat_completions",
+            "requires_api_key": true,
+            "supports_model_discovery": true,
+            "default_model": "kimi-k2.5",
+            "suggested_models": ["kimi-k2.5", "kimi-k2-thinking"]
+        },
+        {
+            "id": "minimax",
+            "title": "MiniMax",
+            "group": "asia",
+            "endpoint": "https://api.minimaxi.com/v1",
+            "wire": "chat_completions",
+            "requires_api_key": true,
+            "supports_model_discovery": false,
+            "default_model": "MiniMax-M2",
+            "suggested_models": ["MiniMax-M2", "MiniMax-Text-01"]
+        },
+        {
+            "id": "siliconflow",
+            "title": "SiliconFlow",
+            "group": "asia",
+            "endpoint": "https://api.siliconflow.cn/v1",
+            "wire": "chat_completions",
+            "requires_api_key": true,
+            "supports_model_discovery": true,
+            "default_model": "deepseek-ai/DeepSeek-R1",
+            "suggested_models": ["deepseek-ai/DeepSeek-R1", "Qwen/Qwen3-235B-A22B"]
         },
         {
             "id": "ollama",
             "title": "Ollama",
+            "group": "local",
             "endpoint": "http://127.0.0.1:11434/v1",
             "wire": "chat_completions",
-            "default_model": "llama3.2",
-            "suggested_models": ["llama3.2", "qwen2.5-coder:14b"]
+            "requires_api_key": false,
+            "supports_model_discovery": true,
+            "default_model": "qwen3:14b",
+            "suggested_models": ["qwen3:14b", "llama3.2", "deepseek-r1:14b"]
+        },
+        {
+            "id": "lm_studio",
+            "title": "LM Studio",
+            "group": "local",
+            "endpoint": "http://127.0.0.1:1234/v1",
+            "wire": "chat_completions",
+            "requires_api_key": false,
+            "supports_model_discovery": true,
+            "default_model": "local-model",
+            "suggested_models": []
+        },
+        {
+            "id": "vllm",
+            "title": "vLLM / SGLang",
+            "group": "local",
+            "endpoint": "http://127.0.0.1:8000/v1",
+            "wire": "chat_completions",
+            "requires_api_key": false,
+            "supports_model_discovery": true,
+            "default_model": "default",
+            "suggested_models": []
         },
         {
             "id": "custom",
             "title": "Custom",
+            "group": "local",
             "endpoint": "",
             "wire": "chat_completions",
+            "requires_api_key": false,
+            "supports_model_discovery": true,
             "default_model": "",
             "suggested_models": []
         }
@@ -911,6 +1086,7 @@ impl<'a> TurnToolHistory<'a> {
                 call["status"] = json!(if failed { "failed" } else { "completed" });
                 call["ok"] = json!(!failed);
             }
+            if payload["cancelled"].as_bool() == Some(true) { call["cancelled"] = json!(true); }
             call["summary"] = payload["summary"].clone();
         }
     }
@@ -1477,11 +1653,12 @@ pub(crate) fn build_conversations_list_cached_bytes(
     ConversationsCache::read(CONVERSATIONS_CACHE.get_or_init(ConversationsCache::empty), key, || {
         let directory = if is_sessions { store.list_sessions(limit) } else { store.list_root_directory(limit) };
         let list = directory.map_err(|e| e.to_string())?;
-        let conversations = if header_only {
+        let mut conversations = if header_only {
             sessions_to_header_json(store, &list)
         } else {
             sessions_to_conversation_json(store, &list)
         };
+        crate::continuity::annotate_directory(store, &mut conversations);
         let payload = json!({"conversations": conversations, "sessions": list});
         serde_json::to_vec(&payload).map_err(|e| e.to_string())
     })
@@ -1495,23 +1672,63 @@ pub(crate) fn build_model_profiles_response_cached(store: &Store) -> Value {
 }
 
 
-pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Value {
+fn non_empty_host_env(key: &str) -> Option<String> {
+    std::env::var(key).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Both views project the same model selection, host identity, and connection report.
+/// A connection probe must not wait for CLI catalog probes, skill scans or hook loading.
+pub(crate) fn agent_model_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Value {
     let saved = store.kv_opt("agent_settings").unwrap_or_else(|| json!({}));
+    model_settings_fields(store, suite, &saved, &host_effective_default_workspace(store, suite))
+}
+
+fn model_settings_fields(
+    store: &Store, suite: &ModulesSuite, saved: &Value, default_workspace_dir: &Path,
+) -> Value {
     let host_id = ensure_host_id(store);
     let source_store_epoch = ensure_source_store_epoch(store);
-    let env_non_empty = |k| std::env::var(k).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let host_name = saved.str_non_empty(&["host_name"]).map(ToString::to_string)
-        .or_else(|| env_non_empty("HOSTNAME")).or_else(|| env_non_empty("COMPUTERNAME")).unwrap_or_else(|| "Nola Host".into());
+        .or_else(|| non_empty_host_env("HOSTNAME")).or_else(|| non_empty_host_env("COMPUTERNAME")).unwrap_or_else(|| "Nola Host".into());
     let allowed_dirs = saved.arr_any(&["allowed_dirs"]).cloned().unwrap_or_else(|| vec![json!(suite.workspace_root.display().to_string())]);
-    let skills = host_skills(store, suite);
-    let mcp_servers: Vec<_> = nola_modules::local_models_plugins::effective_mcp_records(store, &suite.workspace_root)
-        .unwrap_or_default().iter().map(project_store_mcp_server).collect();
     let worker_saved = store.kv_opt("messaging_channel_worker").unwrap_or_else(|| json!({}));
     let messaging_worker = messaging_worker_settings(&worker_saved);
     let messaging_channels = list_messaging_channels(store).unwrap_or_default();
 
     let cfg = load_active_config(store);
-    let model_profiles = projected_model_profiles(store, &cfg);
+    let mut model_profiles = projected_model_profiles(store, &cfg);
+    let running_local_ids: std::collections::HashSet<String> =
+        nola_modules::local_models_plugins::LocalModelProcessManager::global()
+            .list_running_models()
+            .into_iter()
+            .filter_map(|r| r.str_any(&["id"]).map(ToString::to_string))
+            .collect();
+    let mut first_running_local: Option<(String, String)> = None;
+    for lm in suite.list_records::<Value>("local_model").unwrap_or_default() {
+        let Some(id) = lm.str_non_empty(&["id"]).map(str::to_owned) else { continue };
+        let profile_id = format!("local:{id}");
+        if model_profiles.iter().any(|p| p.str_any(&["id", "profile_id"]) == Some(profile_id.as_str())) {
+            continue;
+        }
+        let is_running = running_local_ids.contains(&id);
+        let display_name = lm.str_non_empty(&["name"]).unwrap_or(&id).to_owned();
+        if is_running && first_running_local.is_none() {
+            first_running_local = Some((id.clone(), profile_id.clone()));
+        }
+        model_profiles.push(json!({
+            "id": profile_id,
+            "profile_id": profile_id,
+            "displayName": display_name,
+            "display_name": display_name,
+            "modelName": id,
+            "model_name": id,
+            "provider": "Local",
+            "source": "local",
+            "enabled": is_running,
+            "selected": false,
+            "revision": 1
+        }));
+    }
     let default_chat_model_resolution = match crate::config::resolve_model_route(&cfg) {
         Ok(route) => {
             let profile_id = model_profiles.iter().find(|p| p["endpoint"]["id"] == route.connection_id && p["modelName"] == route.model)
@@ -1520,15 +1737,56 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
             json!({"kind": "resolved", "origin": "default", "status": "resolved",
                 "connection_id": route.connection_id, "model_id": route.model, "profile_id": profile_id})
         }
-        Err(_) => json!({"kind": "no_automatic_candidate", "origin": "default", "status": "no_automatic_candidate",
-            "connection_id": null, "model_id": null, "profile_id": null}),
+        Err(_) => match first_running_local {
+            Some((model_id, profile_id)) => json!({"kind": "resolved", "origin": "default", "status": "resolved",
+                "connection_id": "local", "model_id": model_id, "profile_id": profile_id}),
+            None => json!({"kind": "no_automatic_candidate", "origin": "default", "status": "no_automatic_candidate",
+                "connection_id": null, "model_id": null, "profile_id": null}),
+        },
     };
-    let native_browser_token_configured = env_non_empty("NOLA_NATIVE_BROWSER_TOKEN").is_some()
-        || store.kv_str("native_browser_token").is_some_and(|s| !s.trim().is_empty());
-    let default_workspace_dir = host_effective_default_workspace(store, suite);
     let default_ws_str = default_workspace_dir.display().to_string();
     let shared_root_dirs: Vec<String> = host_shared_root_dirs(store, suite).into_iter().map(|p| p.display().to_string()).collect();
 
+    json!({
+        "source_store_epoch": source_store_epoch,
+        "host_identity": {"id": host_id, "name": host_name, "display_name": host_name,
+            "source_store_epoch": source_store_epoch, "permission_protocol_version": 1},
+        "permission_profile": normalize_permission_profile(saved.str_any(&["permission_profile"])),
+        "allowed_dirs": allowed_dirs, "shared_root_dirs": shared_root_dirs,
+        "default_workspace_dir": default_ws_str, "workspace_root": default_ws_str, "workspaceRoot": default_ws_str,
+        "is_scratch_workspace": is_scratch_workspace_path(default_workspace_dir),
+        "recent_workspaces": host_recent_workspaces(store, suite),
+        "messaging": {"worker": messaging_worker, "channels": messaging_channels, "management_path": "/settings?section=messaging"},
+        "model_profiles": model_profiles,
+        "default_chat_model_resolution": default_chat_model_resolution,
+        "default_chat_model_revision": 1
+    })
+}
+
+fn capability_settings_fields(store: &Store, suite: &ModulesSuite) -> Value {
+    let mcp_servers: Vec<_> = nola_modules::local_models_plugins::effective_mcp_records(store, &suite.workspace_root)
+        .unwrap_or_default().iter().map(project_store_mcp_server).collect();
+    json!({
+        "skills": host_skills(store, suite),
+        "mcp_servers": mcp_servers,
+        "skill_settings_backup_key": Value::Null,
+    })
+}
+
+/// A projection of the normal settings response for the skill and MCP editor.
+pub(crate) fn agent_capability_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Value {
+    let mut snapshot = capability_settings_fields(store, suite);
+    snapshot["execution_backends"] = Value::Array(crate::execution_backends::permission_bridge_catalog());
+    snapshot
+}
+
+pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Value {
+    let saved = store.kv_opt("agent_settings").unwrap_or_else(|| json!({}));
+    let default_workspace_dir = host_effective_default_workspace(store, suite);
+    let mut snapshot = model_settings_fields(store, suite, &saved, &default_workspace_dir);
+    let capabilities = capability_settings_fields(store, suite);
+    let native_browser_token_configured = non_empty_host_env("NOLA_NATIVE_BROWSER_TOKEN").is_some()
+        || store.kv_str("native_browser_token").is_some_and(|s| !s.trim().is_empty());
     let (hooks_enabled, plugin_hooks_enabled) = nola_modules::local_models_plugins::read_hooks_settings(store);
     let plugin_hook_files = nola_modules::local_models_plugins::enabled_plugin_hook_files(store, &default_workspace_dir);
     let hooks_count = nola_engine::hooks::HookRunner::load_with_options(
@@ -1542,34 +1800,26 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
     let external_agent_mcp_bridge_enabled =
         crate::execution_backends::read_external_agent_mcp_bridge_enabled(store);
 
-    json!({
-        "source_store_epoch": source_store_epoch,
-        "host_identity": {"id": host_id, "name": host_name, "display_name": host_name,
-            "source_store_epoch": source_store_epoch, "permission_protocol_version": 1},
-        "permission_profile": normalize_permission_profile(saved.str_any(&["permission_profile"])),
+    let extra = json!({
         "custom_system_prompt": saved.str_or(&["custom_system_prompt"], ""),
         "enable_local_dev_tools": saved.bool_any(&["enable_local_dev_tools"]).unwrap_or(true),
         "external_agent_mcp_bridge_enabled": external_agent_mcp_bridge_enabled,
         "hooks_enabled": hooks_enabled,
         "plugin_hooks_enabled": plugin_hooks_enabled,
         "hooks_count": hooks_count,
-        "allowed_dirs": allowed_dirs, "shared_root_dirs": shared_root_dirs,
-        "default_workspace_dir": default_ws_str, "workspace_root": default_ws_str, "workspaceRoot": default_ws_str,
-        "is_scratch_workspace": is_scratch_workspace_path(&default_workspace_dir),
-        "recent_workspaces": host_recent_workspaces(store, suite),
         "bash_prefixes": saved.arr_any(&["bash_prefixes"]).cloned().unwrap_or_default(),
         "auto_recall_memory": saved.bool_any(&["auto_recall_memory"]).unwrap_or(true),
-        "skills": skills, "uploaded_skills": skills,
+        "uploaded_skills": capabilities["skills"],
         "uploaded_documents": saved.arr_any(&["uploaded_documents"]).cloned().unwrap_or_default(),
-        "mcp_servers": mcp_servers,
-        "messaging": {"worker": messaging_worker, "channels": messaging_channels, "management_path": "/settings?section=messaging"},
         "computer_use": {"feature_enabled": false, "token_configured": false, "connected": false, "available": false},
         "native_browser": {"feature_enabled": true, "token_configured": native_browser_token_configured, "connected": false, "available": true},
-        "model_profiles": model_profiles,
-        "default_chat_model_resolution": default_chat_model_resolution,
-        "default_chat_model_revision": 1, "skill_settings_backup_key": Value::Null,
         "execution_backends": crate::execution_backends::inventory(false)
-    })
+    });
+    if let (Value::Object(fields), Value::Object(shared), Value::Object(more)) = (&mut snapshot, capabilities, extra) {
+        fields.extend(shared);
+        fields.extend(more);
+    }
+    snapshot
 }
 
 fn project_store_mcp_server(row: &nola_store::db::McpRecord) -> Value {

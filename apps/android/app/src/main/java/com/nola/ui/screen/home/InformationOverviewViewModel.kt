@@ -8,6 +8,7 @@ import com.nola.data.local.datastore.PreferenceDataStore
 import com.nola.data.local.datastore.SavedWebHostProfile
 import com.nola.data.repository.ConversationRepository
 import com.nola.domain.model.CustomDataSourceConfig
+import com.nola.domain.model.UnifiedDataSourceConnectionState
 import com.nola.domain.model.StructuredMemoryRecord
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -92,12 +93,8 @@ internal class InformationOverviewViewModel @Inject constructor(
                     val pairedHost = activeHostId?.let { id -> savedHosts.firstOrNull { it.id == id } }
                         ?: savedHosts.firstOrNull()
 
-                    val attentionCount = sources.count {
-                        it.enabled && (!it.lastError.isNullOrBlank() || it.lastSuccessfulReadAt == null)
-                    }
-                    val connectedCount = sources.count {
-                        it.enabled && it.lastError.isNullOrBlank() && (it.isUsable || it.lastSuccessfulReadAt != null)
-                    }
+                    val attentionCount = sources.count { it.needsAttention }
+                    val connectedCount = sources.count { it.connectionState == UnifiedDataSourceConnectionState.Ready }
 
                     val knowledgeItems = knowledgeConvs.map { conv ->
                         InformationKnowledgeSummary(

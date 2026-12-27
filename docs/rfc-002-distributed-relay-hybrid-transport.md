@@ -20,7 +20,7 @@
    - `crates/nola-app/src/verify_runtime.rs` 与 `crates/nola-app/src/cli/worker_cmd.rs` 已实现 8 位 SPAKE2 配对（`verify_runtime/pair_code.rs`）、Ed25519 挑战-响应、RFC 9180 HPKE 锁内存凭据委托（`verify_runtime/envelope.rs`）以及基于直连 HTTPS Pull（`/api/workers/*`）的任务租约与沙盒执行。
    - 当前尚未接入公网中继信令面，也尚未把 `nola-tailcat` 用于主控与远端 Worker 之间的 Git 快照/产物直连传输。
 3. **本 RFC 的演进目标**：
-   - 补齐**零配置公网穿透信令面**（3 台 Share-Nothing 无状态中继 + Cloudflare Pages 静态 PWA），让普通用户无需 VPN、无需公网 IP、无需账号即可扫码直连桌面宿主机，并让异构 Worker 在无直连私网条件下通过带外信令完成 `nola-tailcat` 的 `AllowClient` 握手与回退传输。
+   - 补齐**零配置公网穿透信令面**（3 台 Share-Nothing 无状态中继 + Cloudflare Pages 静态 PWA），让普通用户无需 VPN、无需公网 IP、无需账号即可扫码确认后经中继访问桌面宿主机，并让异构 Worker 在无直连私网条件下通过带外信令完成 `nola-tailcat` 的 `AllowClient` 握手与回退传输。
    - 所有会话阶段、实时流式状态、审批队列与控制面字段继续遵守 **Single Source of Truth in Rust Core**（`nola_engine::runtime` + `nola_app::runtime_state`），中继层仅作为端到端加密的传输管道。
 
 ---
@@ -31,7 +31,7 @@
 
 将 [RFC-001](rfc-001-heterogeneous-verify-runtime.md) 的私有网络方案升级为面向开源社区零配置公开发行的分布式混合传输架构：
 
-- **普通用户零门槛**：桌面端执行命令或打开界面生成二维码，手机浏览器（或 Nola iOS/Android 客户端）扫码即连，无需安装 VPN、无需注册账号、无需自购 VPS。
+- **普通用户零门槛**：桌面端执行命令或打开界面生成二维码，手机浏览器（或 Nola iOS/Android 客户端）扫码并核对邀请编号后确认连接，无需安装 VPN、无需注册账号、无需自购 VPS。
 - **无单点高可用（Share-Nothing）且防脑裂**：3 台独立跨云中继互不耦合，任意 2 台宕机（含单一云商区域级故障）仍自动存活；桌面端三路并发空闲驻留，彻底消除跨网不对称丢包场景下的双端“各自连到不同中继”脑裂问题。
 - **控制面与数据面物理分离**：轻量异步控制面走公网纯 Core NATS 中继（解决 NAT 穿透、弱网重连与状态快照追齐）；重型跨机 Git 快照与构建产物优先走内置 `nola-tailcat` P2P 直连（零中继流量），仅在 P2P 失败或 DERP 限速时按需懒上传至伴生加密 HTTP Blob 存储。
 - **零知识与 100% 无状态多租户硬隔离**：`room_id` 直接绑定桌面端 Ed25519 公钥，Auth Callout 凭离线签名角色票据无状态签发最小权限 JWT（无需服务端数据库或 TOFU 缓存）；所有业务载荷与附件均在客户端加密前压缩并执行端到端加密（E2EE），中继节点不可读取源码、日志、审批或截图。
@@ -121,6 +121,16 @@ Mac 主控向远端 Win11 / Linux Worker 派发编译或验证任务时，必须
    - **仅当** `5s` 内 `tailcat` 建连超时，或受对称 NAT 影响退回限速 DERP 且持续 `3s` 吞吐低于 `200 KB/s` 时，Worker 才向桌面端发送 E2EE `blob.request { run_id, blob_id }`。
    - Mac 收到 `blob.request` 后，用本次任务派生的一次性 `K_blob` 加密打包产物，执行 `PUT https://{active_relay}/blobs/{room_id}/{blob_id}` 懒上传（避免 P2P 成功时白白消耗中继带宽），再通知 Worker 凭 `blob_read_ticket` 执行 `GET` 拉取。
 
+#### 执行电脑的问答与主机模型调用
+
+`worker.pull` 使用与 [RFC-001](rfc-001-heterogeneous-verify-runtime.md) 一致的 `question_protocol` 可选协商。主机在 `job` 内确认版本后，Worker 可用 `worker.question` 提问及轮询。主机模型任务使用 `worker.model`，沿用直连的租约、模型选择和调用次数限制。两种 RPC 均沿用现有加密帧，无需升级中继服务器或更改手机协议。
+
+中继签发 Worker 邀请只支持 `model_source: "host"`（省略时默认）和 `"worker"`。签发前拒绝显式传入的空值、未知来源和 `"delegated"`。旧版已签发的主机模型和执行电脑模型邀请继续有效，连接时不能切换已授权的来源。委托主机凭据需要直连 TLS 配对，旧版中继委托邀请需撤销后重新直连配对。
+
+1. Worker 将请求发送至 `nola.r.{room_id}.results.{device_id}`，加密载荷含 `kind`、`req_id`、`worker_token`、`job_id` 及对应 HTTP 操作的请求字段。每次 RPC 都有独立的 `req_id`，同一问题的重试与轮询复用 `question_id`。
+2. 主机验证角色、设备、主题和已配对的令牌及节点归属，再将业务字段交给同一套 Core 作业接口。主机向 `nola.r.{room_id}.jobs.{device_id}` 发送带原 `req_id` 的加密 `worker.reply`。问题和答复不写入公共唤醒通知或手机重放缓冲区。
+3. Worker 等待模型时仍可续租。取消时本地代理及时移除等待中的请求，迟到响应被丢弃。主机根据真实租约终止已取消的工作。中继配对令牌只可用于对应的中继设备，不能当作直连授权。移动端本地代理及中继 HTTP 入口拒绝 Worker 专用路径。
+
 ### 3.3 带宽、压缩与移动端浏览器弱网优化
 
 - **协议版本门禁**：握手首帧与业务信封统一携带 `proto: 1`。后续发生破坏性协议升级时，Auth Callout 可在鉴权期直接返回结构化升级提示。
@@ -130,7 +140,7 @@ Mac 主控向远端 Win11 / Linux Worker 派发编译或验证任务时，必须
 - **截图强制 WebP 压缩**：Worker 抓屏通过非纯黑像素快检后，本地转为 WebP（质量 `75–80`），将 3–5 MB 原始 PNG 压至 `80–150 KB`，兼顾弱网秒开与带宽控制。
 - **流式日志 200ms 攒批**：桌面端对编译输出与 LLM 流式 delta 做 `150–200ms` 本地合并发帧，将入站小包 PPS 压低 5–10 倍。
 - **移动端浏览器专项加固**：
-  - **URL Fragment 即时清洗**：`app.nola.top` 读取 `#v=1&...` 配对参数写入本地会话存储后，立即调用 `history.replaceState(null, '', location.pathname)`，防止密参残留在浏览器历史记录或系统截图/分享中。
+  - **邀请先核对，确认后再保存**。浏览器读取邀请时立即用 `history.replaceState` 清除地址栏中的片段，过期或格式错误的邀请也要清除。新邀请仅在内存中等待核对。用户确认且主机返回已认证的中继会话后，才更新当前标签页的 `sessionStorage`。取消或连接失败保留此前的会话，断开时清除配对信息。
   - **WebCrypto X25519 兼容性回退**：Safari 17.4 之前的 iOS 系统不支持 `SubtleCrypto` 原生 X25519，前端在检测到不支持时自动回退至轻量化 `@noble/curves/ed25519`（X25519）实现，保持与桌面端完全一致的密钥派生结果。
   - **iOS 锁屏保活预期管理**：iOS Safari 与 PWA 在锁屏约 30 秒后会被系统冻结 WebSocket；本架构明确采用**锁屏静默断连 + 解锁秒级重连并触发 `mobile.hello(last_seq)` 快照追齐**策略；若后续需要后台审批提醒，仅通过零载荷 Web Push 唤醒页面，不向推送网关传递任何业务明文。
 - **传输层调优**：3 台 VPS 统一开启 Linux 内核 `BBR` 拥塞控制。
@@ -159,7 +169,8 @@ https://app.nola.top/#v=1&r={room_id}&ct={cap_ticket}&pk={desktop_kem_pk}&psk={p
 ```
 
 4. **抗中继 MITM 的会话密钥派生与帧加密**：
-   - 手机扫码后在本地生成 X25519 密钥对 `(peer_kem_sk, peer_kem_pk)`，经中继发送 `peer_kem_pk` 与自身 `device_id`。
+   - 手机和浏览器先检查邀请格式与用途。浏览器在解析前从地址栏清除邀请片段。原生客户端在用户确认后由 Rust Core 校验票据及有效期，再尝试连接。屏幕显示 `device_id` 末六位并转成大写，供用户与主机对照。此编号不参与认证，也不接受它作为协作节点的八位配对码。用户确认之前不得发出配对请求。
+   - 确认后，客户端在本地生成 X25519 密钥对 `(peer_kem_sk, peer_kem_pk)`，经中继发送 `peer_kem_pk` 与自身 `device_id`。桌面端验证首个消息帧后才绑定对端公钥。原生端按邀请将连接身份保存在安装实例的加密凭据库中，重启后沿用。浏览器在宿主机确认会话后才把连接写入当前标签页的会话存储。
    - 双方共同派生会话对称密钥：
      ```text
      shared_ecdh = X25519(my_kem_sk, peer_kem_pk)
@@ -401,7 +412,7 @@ done
 | --- | --- | --- |
 | **会话状态与审批队列** | `nola_engine::runtime`（`ConversationRuntime`、`InteractionHub`）与 `nola_app::runtime_state` | 中继层只透传 E2EE 加密后的标准 V2 `runtime-snapshot`、SSE 增量与 `InteractionHub` 决议，不做任何业务状态聚合 |
 | **补丁审计与派生门禁** | `nola_engine::audit_git_patch`、`SpawnGatekeeper`、`crates/nola-tools/src/runtime_manager.rs`（`RuntimeManager`） | Worker 返回的补丁与产物仍全部交由桌面端 Rust Core 审计、落盘至专用沙盒并按 [RFC-001](rfc-001-heterogeneous-verify-runtime.md) 走审批流 |
-| **异构 Worker 协议** | `crates/nola-app/src/verify_runtime.rs`、`crates/nola-app/src/cli/worker_cmd.rs` | 新增 `relay` 传输通道作为直连 HTTPS Pull 的公网补充；`lease_protocol: 2`、`runner_protocol: 2/3`、HPKE 委托与 Seatbelt/Bubblewrap/`srt-win` 隔离语义保持不变 |
+| **异构 Worker 协议** | `crates/nola-app/src/verify_runtime.rs`、`crates/nola-app/src/cli/worker_cmd.rs` | 中继支持主机和执行电脑模型，沿用租约与 Seatbelt/Bubblewrap/`srt-win` 隔离语义。HPKE 委托只支持直连 HTTPS 配对 |
 | **P2P 传输控制** | `transport/tailcat/transport.go`、`crates/nola-app/src/web_server/tailcat.rs`、`tailcat_client.rs` | 扩展短生命周期单流监听接口以支持按 `run_id` 动态注入单次 `AllowedClientKeys`（`nodekey:...`），不放松白名单与 `--tailcat-ingress` 约束 |
 | **Web / 移动端适配器** | `apps/web/frontend`、`shared/apple/`、`apps/android/` | 新增统一 `RelayTransport` 适配器对接 `app.nola.top` 与原生端，解码层继续复用四端契约锁步模型 |
 
@@ -435,3 +446,27 @@ done
    - 人为阻断 UDP/限速 DERP（< 200 KB/s 持续 3 秒），验证 Worker 自动触发 `blob.request`，Mac 懒上传加密包至 `/blobs/{room_id}/{blob_id}`，Worker 成功拉取并完成编译验证，6h TTL 或显式清理后文件自动回收。
 5. **移动端浏览器安全与弱网体验验证**：在真实 iOS Safari（含深/浅色模式与锁屏 60 秒后解锁场景）验证扫码后 URL `#fragment` 立即被清除、解锁后自动追齐快照与 WebP 缩略图、审批决议幂等落盘。
 6. **`1C1G` 兜底节点内存与限流压测**：在 RackNerd 1C1G 同规格环境模拟 500 并发连接 + 持续 200ms 攒批流式日志 + 单 IP 突发建连冲击，验证 `nats` 常驻内存稳定在 `< 350 MiB`、`nftables` 正确拦截超限连接且正常房间不受影响。
+
+### 7.4 本地验证从邀请到实际操作
+
+在仓库根目录构建真实服务、Web 和两个 Go 工具。脚本使用隔离数据库、临时工作区和回环中继。浏览器测试需要 Chrome，可用 Pillow 和 zxing-cpp 读取截图上的二维码。macOS 也可使用系统 Vision。手机测试需要 Cairo 与 CairoSVG 来渲染主机签发的二维码。
+
+```sh
+cargo build --locked -p nola-app --bin nola
+npm --prefix apps/web/frontend run build
+./transport/relay/build-relay.sh
+./transport/tailcat/build-helper.sh
+python3 scripts/real_relay_hybrid_e2e.py
+python3 scripts/real_ios_pairing_e2e.py --expired --appearance light
+python3 scripts/real_ios_pairing_e2e.py --from-mac --appearance dark
+python3 scripts/real_android_pairing_e2e.py
+python3 scripts/real_android_pairing_e2e.py --camera
+```
+
+- 浏览器测试在亮暗主题下从主机页面截图识码。取消时主机没有绑定设备，确认后手机布局中的浏览器能新建会话。脚本从主机 Core 快照读取同一份草稿，检查刷新、断开和撤销。
+- iOS 脚本创建一次性模拟器，从系统相册选图，验证误选协作码、核对、重启和移除。Android 脚本使用带历史会话夹具、相册为空的专用 API 35 AVD 的只读覆盖层，另用临时系统用户检查全新安装入口。手机端都要检查签发邀请的电脑是否收到对应设备的回执。
+- iOS 默认使用最新的已安装模拟器运行时。需要复测指定系统时可加 `--ios-version 26.5`。每次都创建独立的临时设备，避免把邀请导入日常使用的相册。
+- iOS 的 `--expired` 会额外等待一张真实的五分钟邀请自然过期，验证手机能区分过期、误扫协作码和有效的手机邀请。
+- iOS 的 `--from-mac` 会启动 Mac 连接页，用 Vision 解码亮暗主题的窗口，将暗色窗口原图导入一次性 iPhone 的相册。手机确认连接并重启后，由同一台 Mac 检查设备绑定回执并撤销。含有效邀请的窗口图片只经私有临时目录传递，不进入测试报告。已用 `-configuration Test` 构建时，可分别通过 `--xctestrun` 和 `--mac-xctestrun` 传入当前 iOS 和 Mac 的测试计划，复用对应产物。
+- Android 的 `--camera` 测试另需 `grpcio-tools` 和带 Toren1BD 虚拟场景的 Android SDK Emulator。测试将真实邀请放在模拟器的虚拟墙面，通过应用内 CameraX 识别，并核对确认前后主机上的设备状态。测试用完即撤销邀请。已构建本地中继时，`./scripts/run_real_e2e_suite.sh` 的 Mac 阶段会验证离线时不显示二维码，连通后用 Vision 识别亮暗主题下的窗口画面。
+- 本地结果只覆盖这些测试环境。正式验收还需在真实设备上用摄像头对准电脑屏幕扫描，使用已部署的静态站点和公网中继跨网连接，并完成 7.3 节的实机、故障和容量检查。记录结果时不要保留邀请二维码、链接、访问令牌或含凭据的系统相册截图。

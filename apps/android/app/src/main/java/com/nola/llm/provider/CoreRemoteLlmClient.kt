@@ -49,7 +49,7 @@ internal object CoreRemoteLlmClient {
         val budget = config.reasoningSelection?.takeIf { it.str("kind") == "budget" }?.int("tokens")
         val reasoningEffort = if (enableThinking && budget == null) {
             config.reasoningSelection?.str("value")
-                ?: if (config.executionCapabilities.reasoning) "medium" else null
+                ?.takeUnless { it.isBlank() || it.equals("automatic", ignoreCase = true) }
         } else {
             null
         }

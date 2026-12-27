@@ -35,11 +35,24 @@ pub(crate) fn register_mcp(
     let Ok(limits) = nola_store::conversation_access::bot_capabilities(&suite.store, session) else {
         return discovered;
     };
+    let skip_nola_self_bridge = session == "external_mcp_bridge";
     let enabled: Vec<_> = effective_mcp_servers(&suite.store, &suite.workspace_root)
         .unwrap_or_default()
         .into_iter()
         .filter(|server| server.enabled && limits.allows_mcp(&server.id))
         .filter(|server| !mobile || server.transport != nola_types::McpTransport::Stdio)
+        .filter(|server| {
+            if !skip_nola_self_bridge {
+                return true;
+            }
+            let is_self_cmd = server.id.eq_ignore_ascii_case("nola")
+                || server
+                    .args
+                    .last()
+                    .map(String::as_str)
+                    .is_some_and(|a| a == "mcp-serve");
+            !is_self_cmd
+        })
         .filter_map(|mut server| {
             nola_modules::local_models_plugins::bundle::resolve_server(&suite.store, &mut server, || crate::config::open_vault_for_store(&suite.store)).ok()?;
             Some(server)

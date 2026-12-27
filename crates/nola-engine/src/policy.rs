@@ -2824,6 +2824,9 @@ impl EffectivePolicy {
         }
 
         if self.profile != PermissionProfile::AllowAll {
+            if nola_types::conversation_access::history_target(tool_name, args).is_some() {
+                return decide(PermissionAction::Ask, "reading another conversation requires confirmation".into());
+            }
             if let Some(reason) = protected_meta_reason {
                 return decide(PermissionAction::Ask, format!("modifying protected workspace metadata '{reason}' requires approval"));
             }
@@ -3147,7 +3150,7 @@ fn is_workspace_auto_local_management_action(tool_name: &str, args: &Value) -> b
     match tool_name {
         "local_model_manage" => matches!(act, "start" | "stop" | "select" | "unload" | "refresh"),
         "memory_manage" | "memory" => matches!(act, "save" | "add" | "create" | "update" | "upsert" | "supersede" | "pin" | "unpin"),
-        "room_manage" => matches!(act, "create" | "update" | "add_member" | "remove_member" | "create_expert" | "update_expert" | "post_message"),
+        "room_manage" => matches!(act, "create" | "create_room" | "update" | "attach_conversation" | "join" | "rejoin" | "deactivate" | "add_member" | "remove_member" | "create_expert" | "update_expert" | "post_message"),
         "skill_manage" => matches!(act, "create" | "update" | "enable" | "disable" | "activate"),
         "plugin_manage" => matches!(act, "enable" | "disable" | "storage_set" | "storage_get" | "storage_delete"),
         "custom_tool_manage" | "toolset_manage" => matches!(act, "create" | "update" | "enable" | "disable" | "activate" | "deactivate"),
@@ -3518,6 +3521,15 @@ pub fn approval_target_key_for_workspace(
 ) -> String {
     let norm = |raw: &str| resolve_canonical_path(workspace_root, raw.trim()).display().to_string();
 
+    // Each dispatch or answer is a distinct disclosure. A grant for one
+    // question must never approve a different reply, recipient or bundle.
+    if let Some(id) = nola_types::conversation_access::history_target(tool_name, args) {
+        return format!("{tool_name}:{}", sha256_hex(id.as_bytes()));
+    }
+    if tool_name == "verify_work" {
+        let payload = serde_json::to_vec(args).unwrap_or_default();
+        return format!("verify_work:{}", sha256_hex(&payload));
+    }
     if tool_name == "set_workspace" {
         let _ = ["path", "workspace_root", "directory"]
             .into_iter()

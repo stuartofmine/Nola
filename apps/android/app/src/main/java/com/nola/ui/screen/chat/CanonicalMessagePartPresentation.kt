@@ -1,5 +1,9 @@
 package com.nola.ui.screen.chat
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.nola.domain.projection.ConversationProjectionV1
 import com.nola.domain.projection.sourceCardFacts
 
@@ -15,35 +19,44 @@ internal sealed interface CanonicalMessageBlock {
 }
 
 internal fun canonicalMessageBlocks(parts: List<ConversationProjectionV1.Part>): List<CanonicalMessageBlock> = buildList {
-    val activity = mutableListOf<ConversationProjectionV1.Part>()
-    fun flush() { if (activity.isNotEmpty()) { add(CanonicalMessageBlock.Activity(activity.toList())); activity.clear() } }
+    // Keep a single disclosure at the first activity. The relative order of the
+    // prose, attachments, sources and UI surfaces, and of the activities, is unchanged.
+    val activity = parts.filter { it is ConversationProjectionV1.Part.Reasoning || it is ConversationProjectionV1.Part.Tool }
     parts.forEach { part ->
-        // Empty stream placeholders and undisclosed text occupy no space between activities.
-        if (part is ConversationProjectionV1.Part.Text && part.disclosedMarkdown.isEmpty()) return@forEach
-        if (part is ConversationProjectionV1.Part.Reasoning || part is ConversationProjectionV1.Part.Tool) activity += part
-        else { flush(); add(CanonicalMessageBlock.Part(part)) }
+        when {
+            part === activity.firstOrNull() -> add(CanonicalMessageBlock.Activity(activity))
+            part is ConversationProjectionV1.Part.Reasoning || part is ConversationProjectionV1.Part.Tool -> Unit
+            part is ConversationProjectionV1.Part.Text && part.disclosedMarkdown.isEmpty() -> Unit
+            else -> add(CanonicalMessageBlock.Part(part))
+        }
     }
-    flush()
 }
 
-/** Ephemeral disclosure choices belong to a message owner, never a list position. */
-internal data class CanonicalActivityDisclosureChoices(
-    val detailsPartIds: Set<String> = emptySet(),
-    val expandedByPart: Map<String, Boolean> = emptyMap(),
+/** Only the user's choices are saved. Inputs, results and runtime state remain in Core. */
+data class CanonicalActivityDisclosureChoices(
+    val expanded: Boolean = false,
+    val detailsCallIds: Set<String> = emptySet(),
 ) {
-    fun expandedFor(parts: List<ConversationProjectionV1.Part>): Boolean? {
-        val choices = parts.mapNotNull { expandedByPart[it.partId] }
-        return when { false in choices -> false; true in choices -> true; else -> null }
-    }
+    // If a second call arrives, keep the first call that the user already opened visible.
+    fun toggle(singleCallId: String? = null) = copy(
+        expanded = !expanded,
+        detailsCallIds = if (!expanded && singleCallId != null) detailsCallIds + singleCallId else detailsCallIds,
+    )
 
-    fun expanded(parts: List<ConversationProjectionV1.Part>, value: Boolean) =
-        copy(expandedByPart = expandedByPart + parts.associate { it.partId to value })
-
-    fun details(parts: List<ConversationProjectionV1.Part>, partId: String, value: Boolean): CanonicalActivityDisclosureChoices {
-        val next = copy(detailsPartIds = if (value) detailsPartIds + partId else detailsPartIds - partId)
-        return if (value) next.expanded(parts, true) else next
-    }
+    fun details(callId: String, value: Boolean) =
+        copy(detailsCallIds = if (value) detailsCallIds + callId else detailsCallIds - callId)
 }
+
+private val activityChoicesSaver = listSaver<CanonicalActivityDisclosureChoices, String>(
+    save = { listOf(it.expanded.toString()) + it.detailsCallIds },
+    restore = { CanonicalActivityDisclosureChoices(it.first().toBoolean(), it.drop(1).toSet()) },
+)
+
+@Composable
+internal fun rememberActivityChoices(conversationId: String, messageId: String) =
+    rememberSaveable(conversationId, messageId, stateSaver = activityChoicesSaver) {
+        mutableStateOf(CanonicalActivityDisclosureChoices())
+    }
 
 /** Only display aliases collapse. Canonical Part ownership and pinpoint ranges remain intact. */
 internal fun canonicalBibliography(parts: List<ConversationProjectionV1.Part>) = parts.mapNotNull { part ->

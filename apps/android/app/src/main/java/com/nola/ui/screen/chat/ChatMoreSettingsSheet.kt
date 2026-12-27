@@ -104,7 +104,7 @@ fun ChatMoreSettingsScreen(
     onPermissionModeChange: suspend (AndroidAgentPermissionMode) -> Unit,
     onHybridDeviceToolsChange: (Boolean) -> Unit,
     onHybridDeviceCapabilityChange: (String, Boolean) -> Unit,
-    onForgetHostPairing: () -> Unit,
+    onForgetHostPairing: suspend (String) -> Unit,
     onAutoCompactPercentChange: suspend (Int) -> Unit,
     onResponseStyleChange: suspend (String?) -> Unit,
     onSaveParameters: suspend (ModelParameters) -> Unit,
@@ -143,10 +143,11 @@ fun ChatMoreSettingsScreen(
     var pendingDiscardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var statusMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
-    var showForgetPairingConfirmation by rememberSaveable { mutableStateOf(false) }
+    var showForgetPairingConfirmation by remember(conversationId, pairedHostIdentity) { mutableStateOf(false) }
+    var forgettingPairing by remember { mutableStateOf(false) }
     var showPersonalIntelligence by rememberSaveable { mutableStateOf(false) }
     val effectiveDirty = showModelParameters && parameterDirty
-    val anySaving = responseStyleSaving || parameterSaving || conversationLimitsSaving || permissionSaving || compactSaving
+    val anySaving = responseStyleSaving || parameterSaving || conversationLimitsSaving || permissionSaving || compactSaving || forgettingPairing
     val requestLeave: (() -> Unit) -> Unit = { action -> if (!anySaving) { if (effectiveDirty) pendingDiscardAction = action else action() } }
     val requestBack = { requestLeave(onBack) }
     LaunchedEffect(anySaving, effectiveDirty) { onDismissGuardStateChange(anySaving, effectiveDirty) }
@@ -158,6 +159,7 @@ fun ChatMoreSettingsScreen(
     val isWebHostModel = selectedModel?.source == ModelInfo.ModelSource.WebHost
     val noModelSelected = stringResource(R.string.chat_no_model_selected)
     val saveFailed = stringResource(R.string.chat_save_failed)
+    val hostRemoved = stringResource(R.string.host_roster_removed)
     val snackbarHostState = remember { SnackbarHostState() }
     val enabledSkillCount = uploadedSkills.count { it.enabled } + hostUploadedSkills.count { it.enabled }
     val enabledMcpCount = hostMcpServers.count { it.enabled }
@@ -297,11 +299,28 @@ fun ChatMoreSettingsScreen(
                                         Text(pairedHostIdentity.takeLast(12), style = MaterialTheme.typography.labelSmall,
                                             fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    TextButton(onClick = { showForgetPairingConfirmation = true }) {
+                                    TextButton(enabled = !anySaving, onClick = { showForgetPairingConfirmation = true }) {
                                         Text(stringResource(R.string.chat_host_pairing_forget), color = MaterialTheme.colorScheme.error)
                                     }
                                     if (showForgetPairingConfirmation) ForgetHostPairingDialog(
-                                        onConfirm = { showForgetPairingConfirmation = false; onForgetHostPairing() },
+                                        onConfirm = {
+                                            showForgetPairingConfirmation = false
+                                            if (!forgettingPairing) {
+                                                forgettingPairing = true
+                                                scope.launch {
+                                                    try {
+                                                        onForgetHostPairing(pairedHostIdentity)
+                                                        statusMessage = hostRemoved
+                                                    } catch (cancelled: CancellationException) {
+                                                        throw cancelled
+                                                    } catch (_: Exception) {
+                                                        errorMessage = saveFailed
+                                                    } finally {
+                                                        forgettingPairing = false
+                                                    }
+                                                }
+                                            }
+                                        },
                                         onDismiss = { showForgetPairingConfirmation = false },
                                     )
                                 }
@@ -370,7 +389,7 @@ fun ChatMoreSettingsScreen(
                             PermissionModeSelector(localPermissionMode, onSelected = { mode ->
                                 launchRollbackSave(permissionSaving, { permissionSaving = it }, localPermissionMode, mode, { localPermissionMode = it }, onPermissionModeChange)
                             }, enabled = !permissionSaving)
-                            if (isWebHostModel) {
+                            if (isWebHostModel && pairedHostIdentity.isNotBlank()) {
                                 NolaDivider()
                                 ToggleRow(stringResource(R.string.chat_hybrid_device_tools), localHybridDeviceTools) {
                                     localHybridDeviceTools = it; onHybridDeviceToolsChange(it)

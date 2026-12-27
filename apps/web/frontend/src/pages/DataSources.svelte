@@ -1,9 +1,10 @@
 <script module lang="ts">
     import type { DataSource, SourceUsage } from '../lib/dataSources';
-    import type { MemoryRecord } from '../lib/memoryCenter';
+    import type { CoreProfileItem, MemoryRecord } from '../lib/memoryCenter';
     import type { ChatConversation } from '../lib/chatConversations';
     let cachedSources: DataSource[] = [], cachedSourcesLoaded = false, cachedUsage: SourceUsage[] = [], cachedUsageLoaded = false;
     let cachedMemories: MemoryRecord[] = [], cachedMemoriesLoaded = false, cachedConversations: ChatConversation[] = [], cachedConversationsLoaded = false;
+    let cachedProfile: CoreProfileItem[] = [];
 </script>
 
 <script lang="ts">
@@ -32,13 +33,14 @@
     type InformationTab = 'overview' | 'knowledge' | 'sources' | 'memory' | 'usage';
     const desktopTabs: InformationTab[] = ['knowledge', 'sources', 'memory', 'usage'];
     const policyKeys: Record<string, string> = { defaultEnabled: 'default', conversationOptIn: 'opt_in', askWhenRelevant: 'ask', blocked: 'blocked' };
-    const locationPlaceholders: Record<string, string> = { http: 'https://example.com/data.json', rss: 'https://example.com/feed.xml', sqlite: '~/data/app.sqlite', git: '~/projects/my-repo', imap: 'imap.gmail.com:993', localFolder: '~/Documents/notes', directory: '~/Documents/notes' };
+    const locationPlaceholders: Record<string, string> = { http: 'https://example.com/data.json', rss: 'https://example.com/feed.xml', sqlite: 'data/app.sqlite', git: 'projects/my-repo', imap: 'imap.gmail.com:993', localFile: 'notes.json', localFolder: 'notes', directory: 'notes' };
     const locationHintKeys: Record<string, string> = { http: 'data_sources.form.http_hint', rss: 'data_sources.form.rss_hint', sqlite: 'data_sources.form.sqlite_hint', git: 'data_sources.form.git_hint', imap: 'data_sources.form.imap_hint' };
 
     let viewportWidth = $state(window.innerWidth);
     let confirmation: ConfirmationDialog, dialog: HTMLDialogElement;
     let sources = $state<DataSource[]>(cachedSources), usage = $state<SourceUsage[]>(cachedUsage);
-    let memories = $state<MemoryRecord[]>(cachedMemories), conversations = $state<ChatConversation[]>(cachedConversations);
+    let memories = $state.raw<MemoryRecord[]>(cachedMemories), conversations = $state<ChatConversation[]>(cachedConversations);
+    let profile = $state.raw<CoreProfileItem[]>(cachedProfile), memoriesFailed = $state(false), memoriesVersion = 0;
     let memoriesLoaded = $state(cachedMemoriesLoaded), conversationsLoaded = $state(cachedConversationsLoaded);
     let memoriesLoading = $state(false), conversationsLoading = $state(false);
     let hubQuery = $state(''), quickAddOpen = $state(false), addingMemory = $state(false);
@@ -117,9 +119,12 @@
     let sourcesError = $state<unknown>(), usageError = $state<unknown>(), formError = $state<unknown>();
     let notice = $state(''), operation = $state(''), confirming = $state(false), editorId = $state('');
     let existing = $state<DataSource>(), draft = $state(sourceDraft()), baseline = $state('');
+    let freshnessInput = $state<HTMLInputElement>();
+    const invalidFreshness = $derived(formError instanceof DataSourceError && formError.key === 'data_sources.error.invalid_freshness');
+    const localPath = $derived(['localFile', 'localFolder', 'directory', 'sqlite', 'git'].includes(draft.kind));
     let disposed = false, editorVersion = 0, sourcesVersion = 0, usageVersion = 0, editorOpener: HTMLElement | undefined;
     const sourceRead = latestRequest<DataSource[]>(), usageRead = latestRequest<SourceUsage[]>();
-    const memoryRead = latestRequest<MemoryRecord[]>(), conversationRead = latestRequest<ChatConversation[]>();
+    const memoryRead = latestRequest<{ records: MemoryRecord[]; profile?: CoreProfileItem[] }>(), conversationRead = latestRequest<ChatConversation[]>();
     const busy = $derived(!!operation || confirming);
     const dirty = $derived(!!editorId && JSON.stringify(draft) !== baseline);
 
@@ -208,13 +213,25 @@
         finally { if (!disposed && version === usageVersion) usageLoading = false; }
     }
     async function loadMemories() {
-        if (disposed || memoriesLoading) return;
+        if (disposed) return;
+        const version = ++memoriesVersion, includeProfile = memoryVisited;
         memoriesLoading = true;
         try {
-            const value = await memoryRead.run(async signal => memoryRecords(await api('/api/memory', { signal })));
-            if (value && !disposed) { memories = cachedMemories = value; memoriesLoaded = cachedMemoriesLoaded = true; }
-        } catch { /* keep cached state on overview */ }
-        finally { if (!disposed) memoriesLoading = false; }
+            const value = await memoryRead.run(async signal => {
+                const [response, core] = await Promise.all([
+                    api('/api/memory', { signal }),
+                    includeProfile ? api<{ items?: CoreProfileItem[] }>('/api/memory/core-profile', { signal }).catch(() => undefined) : undefined,
+                ]);
+                return { records: memoryRecords(response), profile: Array.isArray(core?.items) ? core.items : undefined };
+            });
+            if (value && !disposed) {
+                memories = cachedMemories = value.records;
+                if (value.profile) profile = cachedProfile = value.profile;
+                memoriesLoaded = cachedMemoriesLoaded = true;
+                memoriesFailed = includeProfile && !value.profile;
+            }
+        } catch { if (!disposed && version === memoriesVersion) memoriesFailed = true; }
+        finally { if (!disposed && version === memoriesVersion) memoriesLoading = false; }
     }
     async function loadConversations() {
         if (disposed || conversationsLoading) return;
@@ -260,6 +277,7 @@
     }
     function closeNow() {
         dialog.close(); editorId = ''; existing = undefined; formError = undefined; ++editorVersion;
+        draft = sourceDraft(); baseline = '';
         const opener = editorOpener; editorOpener = undefined;
         void tick().then(() => { if (!disposed && pageLocation.active() && opener?.isConnected) opener.focus(); });
     }
@@ -280,7 +298,14 @@
         if (!id) return;
         const revision = (source ?? existing)?.revision;
         let payload: Record<string, unknown> | undefined = revision ? { expected_revision: revision } : undefined;
-        if (kind === 'save') { try { payload = { ...payload, ...sourcePayload(draft), id }; } catch (cause) { formError = cause; return; } }
+        if (kind === 'save') {
+            try { payload = { ...payload, ...sourcePayload(draft), id }; }
+            catch (cause) {
+                notice = ''; formError = cause;
+                if (invalidFreshness) { freshnessInput?.focus(); freshnessInput?.select(); }
+                return;
+            }
+        }
         if (kind === 'delete') {
             const version = editorVersion; confirming = true;
             const approved = await confirmation.ask({ title: t($locale, 'data_sources.delete.title'), description: t($locale, 'data_sources.delete.body'), confirmLabel: t($locale, 'data_sources.action.delete'), destructive: true });
@@ -301,7 +326,13 @@
             else {
                 const saved = sourceReceipt(response, id); sources = replaceSource(sources, saved);
                 if (saved.lastError || saved.validationContract?.validationState === 'failed') {
-                    if (kind === 'save') existing = saved;
+                    if (kind === 'save') {
+                        // A failed probe can still commit a new revision. Reset from the host receipt, omitting secrets.
+                        existing = saved;
+                        // Keep the relative path the user can correct, not a clipped absolute directory.
+                        draft = { ...sourceDraft(saved), location: localPath ? draft.location.trim() : saved.location };
+                        baseline = JSON.stringify(draft);
+                    }
                     formError = new DataSourceError('data_sources.error.validationSaved');
                     if (kind === 'test') notice = 'data_sources.state.failed';
                     return;
@@ -539,7 +570,12 @@
             {/each}
         {/if}
     </div>
-    <div class="data-panel" id="data-panel-memory" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-memory" hidden={tab !== 'memory'}>{#if memoryVisited}<MemoryCenter />{/if}</div>
+    <div class="data-panel" id="data-panel-memory" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-memory" hidden={tab !== 'memory'}>
+        {#if memoryVisited}
+            <MemoryCenter records={memories} coreProfileItems={profile} loading={memoriesLoading} loaded={memoriesLoaded}
+                readFailed={memoriesFailed} load={loadMemories} ondeleted={id => { memories = cachedMemories = memories.filter(m => m.id !== id); }} />
+        {/if}
+    </div>
     <div class="card data-panel" id="data-panel-usage" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby={viewportWidth <= 760 ? 'data-usage-heading' : 'data-tab-usage'} hidden={tab !== 'usage'} aria-busy={usageLoading}>
         <div class="row between"><h2 id="data-usage-heading">{t($locale, 'data_sources.section.usage')}</h2><RefreshButton disabled={busy} loading={usageLoading} refresh={loadUsage} /></div>
         <p class="muted">{t($locale, 'data_sources.section.usage_hint')}</p>
@@ -552,28 +588,45 @@
     {#if editorId}<form onsubmit={e => { e.preventDefault(); void mutate('save'); }} aria-busy={!!operation}>
         <h2 id="source-editor-title">{t($locale, existing ? 'data_sources.modal.edit_title' : 'data_sources.modal.add_title')}</h2>
         <div class="source-fields">
-            {#if formError}<div class="error" role="alert">{#if notice}{t($locale, notice)} {/if}{message(formError)}</div>{/if}
-            {#if operation}<p role="status">{t($locale, operation === 'refresh' ? 'activity.refreshing' : operation === 'delete' ? 'data_sources.busy.delete' : 'data_sources.status.testing')}</p>{/if}
             <fieldset disabled={busy}>
                 <label>{t($locale, 'data_sources.form.name')}<input bind:value={draft.name} required autocomplete="off" /></label>
-                <div class="fields"><label>{t($locale, 'data_sources.form.kind')}<select bind:value={draft.kind}>{#if !sourceKinds.includes(draft.kind as typeof sourceKinds[number])}<option value={draft.kind} disabled>{draft.kind}</option>{/if}<option value="localFile">{t($locale, 'data_sources.kind.local')}</option><option value="localFolder">{t($locale, 'data_sources.kind.folder')}</option>{#if draft.kind === 'directory'}<option value="directory">{t($locale, 'data_sources.kind.folder')}</option>{/if}<option value="http">HTTP / HTTPS</option><option value="rss">{t($locale, 'data_sources.kind.rss')}</option><option value="sqlite">{t($locale, 'data_sources.kind.sqlite')}</option><option value="git">{t($locale, 'data_sources.kind.git')}</option><option value="imap">{t($locale, 'data_sources.kind.imap')}</option></select></label><label>{t($locale, 'data_sources.form.freshness')}<input type="text" inputmode="numeric" bind:value={draft.maximumAgeMinutes} required /></label></div>
+                <div class="fields"><label>{t($locale, 'data_sources.form.kind')}<select bind:value={draft.kind}>{#if !sourceKinds.includes(draft.kind as typeof sourceKinds[number])}<option value={draft.kind} disabled>{draft.kind}</option>{/if}<option value="localFile">{t($locale, 'data_sources.kind.local')}</option><option value="localFolder">{t($locale, 'data_sources.kind.folder')}</option>{#if draft.kind === 'directory'}<option value="directory">{t($locale, 'data_sources.kind.folder')}</option>{/if}<option value="http">HTTP / HTTPS</option><option value="rss">{t($locale, 'data_sources.kind.rss')}</option><option value="sqlite">{t($locale, 'data_sources.kind.sqlite')}</option><option value="git">{t($locale, 'data_sources.kind.git')}</option><option value="imap">{t($locale, 'data_sources.kind.imap')}</option></select></label><label>{t($locale, 'data_sources.form.freshness')}<input type="text" inputmode="numeric"
+                    bind:this={freshnessInput} bind:value={draft.maximumAgeMinutes} required
+                    aria-invalid={invalidFreshness} aria-describedby={invalidFreshness ? 'source-form-error' : undefined}
+                    oninput={() => { if (invalidFreshness) formError = undefined; }} /></label></div>
                 {#if draft.kind === 'imap'}
                     <div class="imap-presets"><span class="imap-presets-label">{t($locale, 'data_sources.form.imap_presets')}</span><div class="imap-preset-pills">{#each imapProviderPresets as preset}<button type="button" class="imap-preset-pill" class:active={draft.location.trim().toLowerCase() === preset.host} onclick={() => applyImapPreset(preset)}>{preset.label}</button>{/each}</div></div>
                 {/if}
-                <label>{t($locale, 'data_sources.form.location')}<input bind:value={draft.location} required autocomplete="off" spellcheck="false" placeholder={locationPlaceholders[draft.kind] ?? '~/Documents/notes.json'} /></label>
+                <label>{t($locale, 'data_sources.form.location')}<input bind:value={draft.location} required autocomplete="off" spellcheck="false" placeholder={locationPlaceholders[draft.kind] ?? ''} /></label>
                 {#if draft.kind === 'imap'}
                     <div class="fields"><label>{t($locale, 'data_sources.form.imap_username')}<input type="email" bind:value={draft.imapUsername} required autocomplete="off" placeholder="you@gmail.com" /></label><label>{t($locale, 'data_sources.form.imap_mailbox')}<input bind:value={draft.imapMailbox} autocomplete="off" placeholder="INBOX" /></label></div>
                     <label>{t($locale, 'data_sources.form.imap_password')}<input type="password" bind:value={draft.imapPassword} autocomplete="new-password" placeholder={existing?.metadata?.hasSecret ? t($locale, 'data_sources.form.imap_password_saved') : 'xxxx xxxx xxxx xxxx'} required={!existing?.metadata?.hasSecret} /></label>
                     <div class="imap-security-note" role="note"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="m9 12 2 2 4-4" /></svg><p>{t($locale, 'data_sources.form.imap_hint')}</p></div>
-                {:else}<p class="muted">{t($locale, locationHintKeys[draft.kind] ?? 'data_sources.form.local_hint')}</p>{/if}
+                {:else}
+                    <p class="source-guidance">
+                        {#if localPath}{t($locale, 'data_sources.form.local_hint')}{/if}
+                        {#if locationHintKeys[draft.kind]}{t($locale, locationHintKeys[draft.kind])}{/if}
+                    </p>
+                {/if}
                 <label>{t($locale, 'data_sources.form.policy')}<select bind:value={draft.accessPolicy}>{#if !Object.hasOwn(policyKeys, draft.accessPolicy)}<option value={draft.accessPolicy} disabled>{draft.accessPolicy}</option>{/if}{#each sourcePolicies as policy}<option value={policy}>{t($locale, policyKey(policy))}</option>{/each}</select></label>
-                {#if Object.hasOwn(policyKeys, draft.accessPolicy)}<p class="muted">{t($locale, policyKey(draft.accessPolicy, true))}</p>{/if}
+                {#if Object.hasOwn(policyKeys, draft.accessPolicy)}<p class="source-guidance">{t($locale, policyKey(draft.accessPolicy, true))}</p>{/if}
             </fieldset>
             {#if existing?.validationContract}
                 <section class="card"><h3>{t($locale, 'data_sources.contract.saved')}</h3><p>{t($locale, `data_sources.state.${sourceState(existing)}`)}</p><p>{existing.validationContract.redactedSample}</p><dl><dt>{t($locale, 'data_sources.contract.reader')}</dt><dd>{existing.validationContract.readerDescription}</dd><dt>{t($locale, 'data_sources.contract.fields')}</dt><dd>{existing.validationContract.schemaFields.join(', ') || '—'}</dd><dt>{t($locale, 'data_sources.contract.validated_at')}</dt><dd>{resultTime(existing.validationContract.validatedAt, $locale)}</dd></dl>{#if existing.lastError || existing.validationContract.errorMessage}<p class="error">{existing.lastError || existing.validationContract.errorMessage}</p>{/if}</section>
             {/if}
         </div>
-        <div class="actions">{#if existing}<button type="button" class="danger" disabled={busy} onclick={() => mutate('delete')}>{t($locale, 'data_sources.action.delete')}</button>{/if}<button type="button" disabled={busy} onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={busy}>{t($locale, 'data_sources.action.test_save')}</button></div>
+        <div class="source-footer">
+            {#if formError}
+                <div class="error" id="source-form-error" role="alert">{#if notice}{t($locale, notice)} {/if}{message(formError)}</div>
+            {:else if operation}
+                <p role="status">{t($locale, operation === 'refresh' ? 'activity.refreshing' : operation === 'delete' ? 'data_sources.busy.delete' : 'data_sources.status.testing')}</p>
+            {/if}
+            <div class="actions">
+                {#if existing}<button type="button" class="danger" disabled={busy} onclick={() => mutate('delete')}>{t($locale, 'data_sources.action.delete')}</button>{/if}
+                <button type="button" disabled={busy} onclick={() => close()}>{t($locale, existing && !dirty ? 'shell.dismiss' : 'shell.cancel')}</button>
+                <button class="primary" disabled={busy}>{t($locale, 'data_sources.action.test_save')}</button>
+            </div>
+        </div>
     </form>{/if}
 </dialog>
 <style>
@@ -583,8 +636,8 @@
     .data-tabs button[aria-selected='true'] { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
     .page-actions button { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: 13px; }
     .data-panel { display: grid; gap: 16px; min-width: 0; } .data-panel[hidden] { display: none; }
-    .data-panel.card { border-radius: 14px; border-color: var(--hairline); padding: 20px 22px; box-shadow: var(--dark-card-rim); }
-    .source { border-top: 1px solid var(--hairline); padding-top: 16px; display: grid; gap: 8px; overflow-wrap: anywhere; }
+    .data-panel.card { border-radius: var(--panel-radius); border: 0; padding: clamp(14px, 2vw, 22px); background: var(--surface); box-shadow: none; }
+    .source { border-top: 1px solid var(--row-divider); padding-top: 16px; display: grid; gap: 8px; overflow-wrap: anywhere; }
     .source:first-of-type { border-top: 0; padding-top: 6px; }
     .source .muted { font-variant-numeric: tabular-nums; }
     .location, dd { overflow-wrap: anywhere; } form, fieldset { display: grid; gap: 16px; } fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
@@ -593,164 +646,158 @@
     dialog form { --inset: clamp(16px, 4vw, 24px); max-height: calc(100dvh - 36px); grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); gap: 0; }
     dialog form > h2 { padding: 16px var(--inset); border-bottom: 1px solid var(--hairline); margin: 0; }
     .source-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; overflow: auto; overscroll-behavior: contain; padding: 18px var(--inset); overflow-wrap: anywhere; }
-    dialog form > .actions { padding: 12px var(--inset); border-top: 1px solid var(--hairline); } dialog form > .actions .danger { margin-inline-end: auto; }
+    .source-guidance { color: var(--content); font-size: 14px; line-height: 1.5; }
+    .source-footer { display: grid; gap: 10px; padding: 12px var(--inset); border-top: 1px solid var(--row-divider); }
+    .source-footer .danger { margin-inline-end: auto; }
+    .source-footer > :is([role="alert"], [role="status"]) { max-height: 20dvh; overflow: auto; overflow-wrap: anywhere; font-size: 14px; line-height: 1.45; }
     p { margin: 0; } .source h2 { font-size: 16px; } .hosted-in-workspace { padding-top: 16px; gap: 16px; }
     .source-empty { display: grid; justify-items: center; gap: 10px; padding: clamp(40px, 8vh, 80px) 20px; text-align: center; }
     .source-empty h2 { font-size: 15px; font-weight: 600; color: var(--content); margin: 2px 0 0; }
-    .source-empty .muted { max-width: 460px; margin: 0; font-size: 13px; line-height: 1.65; text-wrap: balance; }
+    .source-empty .muted { max-width: 460px; margin: 0; color: var(--content); font-size: 14px; line-height: 1.65; text-wrap: balance; }
     .sources-panel { gap: 10px; } .sources-panel > .muted { margin: 0; font-size: 13px; }
     .data-panel.card > .row.between h2 { font-size: 14.5px; font-weight: 600; letter-spacing: -0.01em; }
     .data-panel.card > .row.between :global(button) { min-height: 30px; padding: 4px 12px; font-size: 12.5px; font-weight: 500; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--muted); transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
     @media (hover: hover) { .data-panel.card > .row.between :global(button:hover:not(:disabled)) { background: var(--btn-ghost-hover-fill); border-color: transparent; color: var(--content); } }
     .data-toolbar { padding-bottom: 4px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
-    .imap-presets { display: grid; gap: 8px; } .imap-presets-label { font-size: 12.5px; color: var(--muted); font-weight: 500; }
+    .imap-presets { display: grid; gap: 8px; } .imap-presets-label { font-size: 14px; color: var(--content); font-weight: 500; }
     .imap-preset-pills { display: flex; flex-wrap: wrap; gap: 8px; }
     .imap-preset-pill { min-height: 32px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface); color: var(--content); font-size: 13px; font-weight: 500; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
     .imap-preset-pill:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: var(--glass-rim); }
     .imap-preset-pill.active { background: var(--accent-subtle); border-color: var(--accent); color: var(--accent); font-weight: 600; }
-    .imap-security-note { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--hairline); background: var(--panel); color: var(--muted); font-size: 13px; line-height: 1.5; }
+    .imap-security-note { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: var(--field-radius); background: var(--glass-track-bg); color: var(--content); font-size: 14px; line-height: 1.5; }
     .imap-security-note svg { flex: none; margin-top: 2px; color: var(--success); }
     .information-back { padding: 4px 16px 0; } .information-back button { display: flex; gap: 8px; align-items: center; min-height: 44px; padding: 4px; background: transparent; border: 0; }
     .info-hub-nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; background: transparent; border: 0; border-radius: 0; overflow: visible; }
     .hub-quick-add { position: relative; }
-    .hub-circle-btn { width: 40px; height: 40px; min-width: 40px; min-height: 40px; padding: 0; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.88); border: 1px solid rgba(24, 24, 27, 0.09); color: #18181B; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05); }
-    .hub-quick-menu { position: absolute; inset-inline-end: 0; top: calc(100% + 8px); z-index: 40; min-width: 184px; padding: 6px; border-radius: 14px; display: grid; gap: 2px; background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border: 1px solid rgba(24, 24, 27, 0.10); box-shadow: 0 10px 30px -8px rgba(0, 0, 0, 0.18); }
-    .hub-quick-menu button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 8px 12px; border: 0; border-radius: 10px; background: transparent; color: #18181B; font-size: 14px; font-weight: 500; text-align: start; box-shadow: none; }
-    .hub-quick-menu button:active:not(:disabled) { background: rgba(24, 24, 27, 0.06); }
-    .hub-search-pill { display: flex; align-items: center; gap: 8px; height: 42px; padding: 0 14px; border-radius: 999px; background: rgba(255, 255, 255, 0.86); border: 1px solid rgba(24, 24, 27, 0.08); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03); }
-    .hub-search-icon { display: inline-flex; color: #71717A; flex: none; }
-    .hub-search-pill input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 0; height: 100%; font-size: 14px; color: #18181B; box-shadow: none; }
+    .page-actions .hub-circle-btn {
+        display: inline-grid;
+        place-items: center;
+        width: 44px;
+        min-height: 44px;
+        padding: 0;
+        border-radius: 50%;
+    }
+    .hub-quick-menu {
+        position: absolute;
+        inset-inline-end: 0;
+        top: calc(100% + 8px);
+        z-index: 40;
+        width: max-content;
+        min-width: 184px;
+        max-width: calc(100vw - 40px);
+        padding: 6px;
+        border-radius: var(--panel-radius);
+        background: var(--surface-elevated);
+        border: 1px solid var(--row-divider);
+        box-shadow: var(--shadow-float);
+    }
+    .hub-quick-menu button {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        min-height: 44px;
+        padding: 8px 12px;
+        border: 0;
+        border-radius: var(--field-radius);
+        background: transparent;
+        font-size: 14px;
+        text-align: start;
+        overflow-wrap: anywhere;
+        box-shadow: none;
+    }
+    .hub-search-pill {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 44px;
+        padding-inline: 14px 4px;
+        border-radius: var(--field-radius);
+        background: var(--group-bg);
+    }
+    .hub-search-pill:focus-within { outline: 2px solid var(--info); outline-offset: 1px; }
+    .hub-search-icon { display: inline-flex; color: var(--muted); flex: none; }
+    .hub-search-pill input {
+        flex: 1;
+        min-width: 0;
+        min-height: 44px;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: var(--content);
+        font-size: 16px;
+    }
     .hub-search-pill input:focus { outline: none; box-shadow: none; }
-    .hub-search-pill input::placeholder { color: #71717A; }
-    .hub-search-clear { width: 26px; height: 26px; min-width: 26px; min-height: 26px; padding: 0; border: 0; border-radius: 999px; background: rgba(24, 24, 27, 0.07); color: #52525B; display: inline-flex; align-items: center; justify-content: center; flex: none; }
-    .hub-glass-card { background: rgba(255, 255, 255, 0.88); border: 1px solid rgba(24, 24, 27, 0.08); border-radius: 20px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.9); min-width: 0; overflow: hidden; }
-    .hub-hero-card { padding: 14px; display: grid; gap: 10px; }
-    .hub-hero-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 2px 4px; color: #18181B; min-width: 0; overflow: hidden; }
-    .hub-hero-title { display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: #18181B; }
-    .hub-hero-title strong { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .hub-hero-title :global(.prototype-icon) { color: #52525B; }
-    .hub-hero-count { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: #71717A; white-space: nowrap; flex: none; font-variant-numeric: tabular-nums; }
-    .hub-host-inset { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 14px; background: rgba(24, 24, 27, 0.035); border: 1px solid rgba(24, 24, 27, 0.06); color: #18181B; min-width: 0; overflow: hidden; transition: transform 140ms var(--motion-spring); }
-    .hub-host-inset:active { transform: scale(0.985); }
-    .hub-host-icon { color: #52525B; display: inline-flex; flex: none; }
+    .hub-search-pill input::-webkit-search-cancel-button { display: none; }
+    .hub-search-clear {
+        display: inline-grid;
+        place-items: center;
+        flex: none;
+        width: 44px;
+        min-height: 44px;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        background: transparent;
+        color: var(--muted);
+        box-shadow: none;
+    }
+    .hub-glass-card { background: var(--surface); border-radius: var(--panel-radius); min-width: 0; }
+    .hub-hero-card, .hub-result-group { display: grid; grid-template-columns: minmax(0, 1fr); padding: 4px 16px; }
+    .hub-hero-head, .hub-recent-head, .hub-counter-foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        min-width: 0;
+    }
+    .hub-hero-head { min-height: 44px; padding-block: 6px; flex-wrap: wrap; }
+    .hub-hero-title, .hub-host-name, .hub-counter-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .hub-hero-title strong { font-size: 15px; font-weight: 600; }
+    .hub-hero-count, .hub-recent-all { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
+    .hub-hero-count { font-variant-numeric: tabular-nums; margin-inline-start: auto; }
+    .hub-hero-title :global(.prototype-icon), .hub-host-icon, .hub-counter-head { color: var(--muted); }
+    .hub-host-inset, .hub-source-row, .hub-recent-row { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 48px; }
+    .hub-host-inset { padding-block: 12px; }
+    .hub-host-icon { display: inline-flex; flex: none; }
     .hub-host-copy { flex: 1; min-width: 0; display: grid; gap: 2px; }
-    .hub-host-name { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-    .hub-host-name strong { font-size: 14.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .hub-host-copy small { font-size: 12.5px; color: #71717A; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .hub-source-list { display: grid; border-radius: 14px; background: rgba(24, 24, 27, 0.025); border: 1px solid rgba(24, 24, 27, 0.055); overflow: hidden; }
-    .hub-source-row { position: relative; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; color: #18181B; min-width: 0; overflow: hidden; }
-    .hub-source-row + .hub-source-row::before { content: ''; position: absolute; inset: 0 12px auto 12px; height: 1px; background: rgba(24, 24, 27, 0.06); }
-    .hub-source-empty-row { border-radius: 14px; background: rgba(24, 24, 27, 0.025); border: 1px solid rgba(24, 24, 27, 0.055); }
-    .hub-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #A1A1AA; }
-    .hub-dot.is-ok { background: #16A34A; }
-    .hub-dot.is-warn { background: #D97706; }
-    .hub-row-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .hub-row-meta { flex: none; font-size: 12.5px; color: #71717A; white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .hub-row-meta.is-warn { color: #B45309; font-weight: 550; }
-    .hub-chevron { flex: none; color: #A1A1AA; font-size: 16px; line-height: 1; }
+    .hub-host-name strong { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+    .hub-host-copy small { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+    .hub-host-inset, .hub-source-row { border-top: 1px solid var(--row-divider); }
+    .hub-source-row { padding-block: 8px; }
+    .hub-source-list { min-width: 0; }
+    .hub-source-empty-row .hub-row-name { color: var(--content); }
+    .hub-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--muted); }
+    .hub-dot.is-ok { background: var(--success); }
+    .hub-dot.is-warn { background: var(--warning); }
+    .hub-row-name, .hub-recent-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hub-row-meta, .hub-recent-time { max-width: 42%; font-size: 13px; color: var(--muted); text-align: end; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .hub-row-meta.is-warn { color: var(--warning); font-weight: 550; }
+    .hub-chevron { flex: none; color: var(--muted); font-size: 16px; line-height: 1; }
     .hub-counters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-    .hub-counter-card { display: grid; gap: 14px; padding: 14px 16px; color: #18181B; transition: transform 140ms var(--motion-spring); }
-    .hub-counter-card:active { transform: scale(0.985); }
-    .hub-counter-head { display: flex; align-items: center; gap: 7px; min-width: 0; color: #52525B; font-size: 13.5px; font-weight: 550; }
-    .hub-counter-head span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #18181B; }
-    .hub-counter-foot { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-    .hub-counter-num { font-size: 28px; line-height: 1.1; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: #18181B; }
-    .hub-recent-section { display: grid; gap: 8px; }
-    .hub-recent-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px; }
-    .hub-recent-head h2 { font-size: 13px; font-weight: 600; color: #71717A; margin: 0; }
-    .hub-recent-all { display: inline-flex; align-items: center; gap: 3px; font-size: 13px; color: #71717A; white-space: nowrap; }
-    .hub-recent-row { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 0 14px; border-radius: 16px; color: #18181B; transition: transform 140ms var(--motion-spring); }
-    .hub-recent-row:active { transform: scale(0.985); }
-    .hub-tag { flex: none; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 600; background: rgba(24, 24, 27, 0.065); color: #52525B; white-space: nowrap; }
-    .hub-recent-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .hub-recent-time { flex: none; font-size: 12px; color: #71717A; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .hub-counter-card { display: grid; align-content: space-between; gap: 14px; padding: 14px 16px; }
+    .hub-counter-head { font-size: 14px; font-weight: 550; }
+    .hub-counter-head span { color: var(--content); overflow-wrap: anywhere; }
+    .hub-counter-num { font-size: 28px; line-height: 1.1; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+    .hub-recent-section { display: grid; gap: 4px; }
+    .hub-recent-head h2, .hub-group-label { font-size: 14px; font-weight: 600; color: var(--content); margin: 0; }
+    .hub-recent-all { min-height: 44px; }
+    .hub-recent-row { padding: 8px 14px; }
+    .hub-tag { max-width: 35%; padding: 2px 7px; border-radius: 6px; font-size: 12px; font-weight: 550; background: var(--choice-bg); overflow-wrap: anywhere; }
     .hub-search-results { display: grid; gap: 12px; }
-    .hub-result-group { padding: 12px; display: grid; gap: 8px; }
-    .hub-group-label { font-size: 12.5px; font-weight: 600; color: #71717A; padding: 0 4px; margin: 0; }
+    .hub-group-label { padding-block: 10px; }
     .hub-search-empty { padding: 28px 16px; text-align: center; }
-    :global(:root[data-appearance='dark']) .hub-circle-btn,
-    :global(:root[data-appearance='dark']) .hub-search-pill { background: linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.025) 100%); border-color: rgba(255, 255, 255, 0.10); color: #F4F4F5; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08); }
-    :global(:root[data-appearance='dark']) .hub-quick-menu { background: rgba(20, 20, 23, 0.96); border-color: rgba(255, 255, 255, 0.11); box-shadow: 0 14px 36px -8px rgba(0, 0, 0, 0.65); }
-    :global(:root[data-appearance='dark']) .hub-quick-menu button { color: #F4F4F5; }
-    :global(:root[data-appearance='dark']) .hub-quick-menu button:active:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
-    :global(:root[data-appearance='dark']) .hub-search-pill input { color: #F4F4F5; }
-    :global(:root[data-appearance='dark']) .hub-search-pill input::placeholder,
-    :global(:root[data-appearance='dark']) .hub-search-icon { color: #A1A1AA; }
-    :global(:root[data-appearance='dark']) .hub-search-clear { background: rgba(255, 255, 255, 0.10); color: #D4D4D8; }
-    :global(:root[data-appearance='dark']) .hub-glass-card { background: linear-gradient(180deg, rgba(255, 255, 255, 0.052) 0%, rgba(255, 255, 255, 0.022) 100%); border-color: rgba(255, 255, 255, 0.09); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08); }
-    :global(:root[data-appearance='dark']) .hub-hero-head,
-    :global(:root[data-appearance='dark']) .hub-hero-title,
-    :global(:root[data-appearance='dark']) .hub-host-inset,
-    :global(:root[data-appearance='dark']) .hub-source-row,
-    :global(:root[data-appearance='dark']) .hub-counter-card,
-    :global(:root[data-appearance='dark']) .hub-counter-head span,
-    :global(:root[data-appearance='dark']) .hub-counter-num,
-    :global(:root[data-appearance='dark']) .hub-recent-row { color: #F4F4F5; }
-    :global(:root[data-appearance='dark']) .hub-hero-title :global(.prototype-icon),
-    :global(:root[data-appearance='dark']) .hub-host-icon,
-    :global(:root[data-appearance='dark']) .hub-counter-head { color: #A1A1AA; }
-    :global(:root[data-appearance='dark']) .hub-hero-count,
-    :global(:root[data-appearance='dark']) .hub-host-copy small,
-    :global(:root[data-appearance='dark']) .hub-row-meta,
-    :global(:root[data-appearance='dark']) .hub-recent-head h2,
-    :global(:root[data-appearance='dark']) .hub-recent-all,
-    :global(:root[data-appearance='dark']) .hub-recent-time,
-    :global(:root[data-appearance='dark']) .hub-group-label { color: #A1A1AA; }
-    :global(:root[data-appearance='dark']) .hub-chevron { color: #71717A; }
-    :global(:root[data-appearance='dark']) .hub-host-inset { background: rgba(255, 255, 255, 0.04); border-color: rgba(255, 255, 255, 0.07); }
-    :global(:root[data-appearance='dark']) .hub-source-list,
-    :global(:root[data-appearance='dark']) .hub-source-empty-row { background: rgba(255, 255, 255, 0.028); border-color: rgba(255, 255, 255, 0.065); }
-    :global(:root[data-appearance='dark']) .hub-source-row + .hub-source-row::before { background: rgba(255, 255, 255, 0.06); }
-    :global(:root[data-appearance='dark']) .hub-dot.is-ok { background: #30D158; }
-    :global(:root[data-appearance='dark']) .hub-dot.is-warn { background: #F59E0B; }
-    :global(:root[data-appearance='dark']) .hub-row-meta.is-warn { color: #FBBF24; }
-    :global(:root[data-appearance='dark']) .hub-tag { background: rgba(255, 255, 255, 0.08); color: #D4D4D8; }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .hub-circle-btn,
-        :global(:root:not([data-appearance='light'])) .hub-search-pill { background: linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.025) 100%); border-color: rgba(255, 255, 255, 0.10); color: #F4F4F5; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08); }
-        :global(:root:not([data-appearance='light'])) .hub-quick-menu { background: rgba(20, 20, 23, 0.96); border-color: rgba(255, 255, 255, 0.11); box-shadow: 0 14px 36px -8px rgba(0, 0, 0, 0.65); }
-        :global(:root:not([data-appearance='light'])) .hub-quick-menu button { color: #F4F4F5; }
-        :global(:root:not([data-appearance='light'])) .hub-quick-menu button:active:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
-        :global(:root:not([data-appearance='light'])) .hub-search-pill input { color: #F4F4F5; }
-        :global(:root:not([data-appearance='light'])) .hub-search-pill input::placeholder,
-        :global(:root:not([data-appearance='light'])) .hub-search-icon { color: #A1A1AA; }
-        :global(:root:not([data-appearance='light'])) .hub-search-clear { background: rgba(255, 255, 255, 0.10); color: #D4D4D8; }
-        :global(:root:not([data-appearance='light'])) .hub-glass-card { background: linear-gradient(180deg, rgba(255, 255, 255, 0.052) 0%, rgba(255, 255, 255, 0.022) 100%); border-color: rgba(255, 255, 255, 0.09); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08); }
-        :global(:root:not([data-appearance='light'])) .hub-hero-head,
-        :global(:root:not([data-appearance='light'])) .hub-hero-title,
-        :global(:root:not([data-appearance='light'])) .hub-host-inset,
-        :global(:root:not([data-appearance='light'])) .hub-source-row,
-        :global(:root:not([data-appearance='light'])) .hub-counter-card,
-        :global(:root:not([data-appearance='light'])) .hub-counter-head span,
-        :global(:root:not([data-appearance='light'])) .hub-counter-num,
-        :global(:root:not([data-appearance='light'])) .hub-recent-row { color: #F4F4F5; }
-        :global(:root:not([data-appearance='light'])) .hub-hero-title :global(.prototype-icon),
-        :global(:root:not([data-appearance='light'])) .hub-host-icon,
-        :global(:root:not([data-appearance='light'])) .hub-counter-head { color: #A1A1AA; }
-        :global(:root:not([data-appearance='light'])) .hub-hero-count,
-        :global(:root:not([data-appearance='light'])) .hub-host-copy small,
-        :global(:root:not([data-appearance='light'])) .hub-row-meta,
-        :global(:root:not([data-appearance='light'])) .hub-recent-head h2,
-        :global(:root:not([data-appearance='light'])) .hub-recent-all,
-        :global(:root:not([data-appearance='light'])) .hub-recent-time,
-        :global(:root:not([data-appearance='light'])) .hub-group-label { color: #A1A1AA; }
-        :global(:root:not([data-appearance='light'])) .hub-chevron { color: #71717A; }
-        :global(:root:not([data-appearance='light'])) .hub-host-inset { background: rgba(255, 255, 255, 0.04); border-color: rgba(255, 255, 255, 0.07); }
-        :global(:root:not([data-appearance='light'])) .hub-source-list,
-        :global(:root:not([data-appearance='light'])) .hub-source-empty-row { background: rgba(255, 255, 255, 0.028); border-color: rgba(255, 255, 255, 0.065); }
-        :global(:root:not([data-appearance='light'])) .hub-source-row + .hub-source-row::before { background: rgba(255, 255, 255, 0.06); }
-        :global(:root:not([data-appearance='light'])) .hub-dot.is-ok { background: #30D158; }
-        :global(:root:not([data-appearance='light'])) .hub-dot.is-warn { background: #F59E0B; }
-        :global(:root:not([data-appearance='light'])) .hub-row-meta.is-warn { color: #FBBF24; }
-        :global(:root:not([data-appearance='light'])) .hub-tag { background: rgba(255, 255, 255, 0.08); color: #D4D4D8; }
+    .info-hub-nav a:active { background: var(--row-selected); }
+    @media (hover: hover) {
+        .info-hub-nav a:hover, .hub-quick-menu button:hover:not(:disabled) { background: var(--row-hover); }
     }
     .source-heading { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-    .source-copy { flex: 1 1 180px; min-width: 0; } .source-copy h2 { font-size: 14px; } .source-copy .location { font-size: 12px; overflow-wrap: anywhere; }
+    .source-copy { flex: 1 1 180px; min-width: 0; } .source-copy h2 { font-size: 15px; margin: 0; } .source-copy .location { font-size: 12px; overflow-wrap: anywhere; }
     .source-icon { width: 34px; height: 34px; border-radius: 10px; background: var(--surface-subtle); display: grid; place-items: center; color: var(--muted); }
     .source-state { font-size: 12px; font-weight: 550; color: var(--muted); }
-    .sources-panel .source { padding-block: 16px 6px; gap: 6px; } .sources-panel .source > p { font-size: 13px; }
-    .sources-panel .source .actions { gap: 6px; } .sources-panel .source .actions button { font-size: 13px; border-radius: 8px; }
-    @media (min-width: 761px) { .sources-panel .source > p { margin-inline-start: 44px; } .source-heading { align-items: flex-start; } }
+    .sources-panel .source { padding-block: 16px 6px; gap: 8px; } .sources-panel .source > p { font-size: 13px; }
+    .sources-panel .source .actions { gap: 6px; margin-top: 4px; flex-wrap: wrap; justify-content: flex-start; } .sources-panel .source .actions button { font-size: 13px; border-radius: 8px; }
+    @media (min-width: 761px) { .sources-panel .source > p { margin-inline-start: 44px; } .source-heading { align-items: flex-start; } .sources-panel .source .actions { margin-inline-start: 44px; } }
     @media (max-width: 760px) {
         .data-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; -webkit-overflow-scrolling: touch; }
         .data-tabs::-webkit-scrollbar { display: none; } .data-tabs button { flex: 0 0 auto; white-space: nowrap; }
@@ -758,5 +805,5 @@
         .page-header.mobile-overview p { font-size: 15px; line-height: 24px; margin-top: 6px; } .content.mobile-overview { padding: 0 16px 28px; gap: 14px; }
     }
     @media (max-width: 480px) { dialog dl { grid-template-columns: minmax(0, 1fr); gap: 4px 0; } dialog dl dd + dt { margin-top: 8px; } }
-    @media (pointer: coarse), (max-width: 760px) { .imap-preset-pill { min-height: 44px; } }
+    @media (pointer: coarse), (max-width: 760px) { .imap-preset-pill, .page-actions button, .data-panel.card > .row.between :global(button) { min-height: 44px; } }
 </style>

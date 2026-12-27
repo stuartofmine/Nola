@@ -919,16 +919,7 @@
         font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px;
     }
     .pill-toggle.active,
-    .diff-tool-btn.active { background: var(--accent-subtle); border-color: var(--outline); color: var(--content); font-weight: 600; }
-    :global(:root[data-appearance='dark']) .collapsible-drawer.verify-drawer {
-        background: rgba(14, 19, 32, 0.78);
-        border-color: rgba(129, 140, 248, 0.22);
-    }
-    :global(:root[data-appearance='dark']) .pill-toggle.active {
-        background: rgba(59, 130, 246, 0.22);
-        border-color: rgba(96, 165, 250, 0.55);
-        color: #dbeafe;
-    }
+    .diff-tool-btn.active { background: var(--row-selected); border-color: var(--outline); color: var(--content); font-weight: 600; }
     .pill-count {
         display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px;
         padding: 0 5px; border-radius: 999px; background: var(--surface-subtle); border: 1px solid var(--hairline);

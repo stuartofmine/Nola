@@ -8,7 +8,7 @@
 
 <svelte:head>
     {#if pageLocation.active()}
-        <title>{t($locale, 'botEditor.title')} — Nola</title>
+        <title>{t($locale, 'shell.nav.bots')} — Nola</title>
     {/if}
 </svelte:head>
 

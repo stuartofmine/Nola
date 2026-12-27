@@ -54,6 +54,10 @@ nonisolated struct AppleWorkerInvitation: Identifiable, Sendable {
     let code: String
     let fingerprint: String
     let deadline: Date
+
+    var localOnly: Bool {
+        address.hasPrefix("127.") || address.hasPrefix("[::1]:") || address.hasPrefix("0.0.0.0:") || address.hasPrefix("[::]:")
+    }
 }
 
 nonisolated enum AppleWorkerPairingAPI {
@@ -140,14 +144,54 @@ nonisolated enum AppleWorkerPairingAPI {
     }
 }
 
+nonisolated struct AppleRelayDevice: Decodable, Equatable, Identifiable, Sendable {
+    let device_id: String
+    let role: String
+    let label: String
+    let bound: Bool
+    let worker_node_id: String?
+    let exp_sec: TimeInterval
+    var id: String { device_id }
+    var expired: Bool { exp_sec <= Date.now.timeIntervalSince1970 }
+
+    var shortMobileID: String? {
+        guard role == "mobile", label == "mobile-" + device_id.dropFirst(4) else { return nil }
+        return String(device_id.suffix(6)).uppercased()
+    }
+}
+
+nonisolated struct AppleWorkerRelayInvitation: Equatable, Sendable {
+    let deviceID: String
+    let nodeID: String
+    let os: String
+    let posixCommand: String
+    let powershellCommand: String
+    let deadline: Date
+    let target: AppleWorkerTarget
+}
+
 @MainActor
 @Observable
 final class AppleWorkerPairing {
     private let client: AppleRemoteHostEndpoint
     private var generation = 0
     private(set) var entries: [AppleWorkerAccess] = []
+    private var relayNames: Set<String> = []
+    private enum Receipt {
+        case lan(tokenID: String)
+        case relay(deviceID: String, name: String)
+    }
+    private var receipt: Receipt?
     private(set) var invitation: AppleWorkerInvitation?
-    private(set) var connectedName = ""
+    private(set) var relayInvitation: AppleWorkerRelayInvitation?
+    var connectedName: String {
+        switch receipt {
+        case .lan(let id):
+            return readFailed ? "" : entries.first { $0.id == id && $0.bound }?.node_id ?? ""
+        case .relay(_, let name): return name
+        case nil: return ""
+        }
+    }
     private(set) var expired = false
     private(set) var mutating = false
     private(set) var checking = false
@@ -166,7 +210,11 @@ final class AppleWorkerPairing {
         if value.name.isEmpty {
             if let invitation, invitation.target.os == value.os { value.name = invitation.target.name }
             else {
-                let taken = Set(entries.map(\.node_id))
+                if let relayInvitation, relayInvitation.target.os == value.os {
+                    value.name = relayInvitation.target.name
+                    return value
+                }
+                let taken = Set(entries.map(\.node_id)).union(relayNames)
                 var n = 1
                 while taken.contains("\(value.os)-\(n)") { n += 1 }
                 value.name = "\(value.os)-\(n)"
@@ -178,6 +226,12 @@ final class AppleWorkerPairing {
     var nameInUse: Bool {
         let name = target.name
         return entries.contains { $0.bound && $0.node_id == name }
+            || (relayNames.contains(name) && relayInvitation?.nodeID != name)
+    }
+
+    func canShareLAN(_ tokenID: String) -> Bool {
+        guard !readFailed, let invitation, invitation.id == tokenID, invitation.deadline > .now else { return false }
+        return entries.contains { $0.id == tokenID && !$0.bound }
     }
 
     func refresh() async {
@@ -191,10 +245,13 @@ final class AppleWorkerPairing {
             if entries != next { entries = next }
             loaded = true
             readFailed = false
+            if case .lan(let id) = receipt, !next.contains(where: { $0.id == id && $0.bound }) {
+                receipt = nil
+            }
             if let invitation {
                 let match = entries.first { $0.id == invitation.id }
                 if match?.bound == true {
-                    connectedName = invitation.target.name
+                    receipt = .lan(tokenID: invitation.id)
                     if target == invitation.target { draft.name = "" }
                     self.invitation = nil
                 } else if match == nil || invitation.deadline <= .now {
@@ -217,9 +274,91 @@ final class AppleWorkerPairing {
                 entries.removeAll { $0.id == previous || $0.id == invite.id }
                 entries.insert(invite.access, at: 0)
                 invitation = invite
-                connectedName = ""
+                receipt = nil
                 expired = false
             }
+        }
+    }
+
+    func issueRelay() async {
+        guard !mutating, !nameInUse else { return }
+        let request = target
+        await change {
+            struct RelayPairReply: Decodable, Sendable {
+                let ok: Bool
+                let role: String
+                let device_id: String
+                let worker_node_id: String
+                let worker_os: String
+                let worker_model_source: String
+                let worker_caps: [String]
+                let worker_posix_command: String
+                let worker_powershell_command: String
+                let expires_at_sec: TimeInterval
+            }
+            let payload: [String: Any] = [
+                "role": "worker",
+                "os": request.os,
+                "label": request.name,
+                "node_id": request.name,
+                "allowed_caps": [request.capability],
+                "model_source": request.modelSource,
+                "auto_enable": true,
+            ]
+            let reply = try await AppleRemoteHostHTTP.sendDecodable(
+                RelayPairReply.self,
+                endpoint: client,
+                url: client.url(path: "relay/pairings", useMobilePrefix: false),
+                method: "POST",
+                timeout: 15,
+                jsonBody: payload,
+                encryptBody: true
+            )
+            let deadline = Date(timeIntervalSince1970: reply.expires_at_sec)
+            guard reply.ok, reply.role == "worker", !reply.device_id.isEmpty,
+                  reply.worker_node_id == request.name, reply.worker_os == request.os,
+                  reply.worker_model_source == request.modelSource,
+                  reply.worker_caps == [request.capability],
+                  !reply.worker_posix_command.isEmpty, !reply.worker_powershell_command.isEmpty,
+                  deadline > .now else { throw URLError(.badServerResponse) }
+            let created = AppleWorkerRelayInvitation(
+                deviceID: reply.device_id, nodeID: reply.worker_node_id, os: reply.worker_os,
+                posixCommand: reply.worker_posix_command, powershellCommand: reply.worker_powershell_command,
+                deadline: deadline, target: request
+            )
+            return { [self] in
+                relayInvitation = created
+                receipt = nil
+                expired = false
+            }
+        }
+    }
+
+    /// Only the host can confirm pairing. A missing or expired invitation is
+    /// never a successful connection, even if another device has the same name.
+    func applyRelayDevices(_ devices: [AppleRelayDevice]) {
+        let workers = devices.filter { $0.role == "worker" && !$0.expired }
+        let names = Set(workers.compactMap(\.worker_node_id))
+        if names != relayNames { relayNames = names }
+        if case .relay(let id, _) = receipt, !workers.contains(where: { $0.id == id && $0.bound }) {
+            receipt = nil
+        }
+        guard let invite = relayInvitation else { return }
+        let row = workers.first { $0.id == invite.deviceID }
+        guard row?.bound != false else { return }
+        if let row {
+            receipt = .relay(deviceID: row.id, name: invite.target.name)
+            if draft.name == invite.target.name { draft.name = "" }
+        } else {
+            expired = true
+        }
+        relayInvitation = nil
+    }
+
+    func forgetRelay(_ deviceID: String? = nil) {
+        if deviceID == nil || relayInvitation?.deviceID == deviceID { relayInvitation = nil }
+        if case .relay(let id, _) = receipt, deviceID == nil || deviceID == id {
+            receipt = nil
         }
     }
 
@@ -231,7 +370,7 @@ final class AppleWorkerPairing {
             return { [self] in
                 entries.removeAll { $0.id == entry.id }
                 if invitation?.id == entry.id { invitation = nil }
-                if connectedName == entry.node_id { connectedName = "" }
+                if case .lan(let id) = receipt, id == entry.id { receipt = nil }
             }
         }
     }
@@ -259,7 +398,8 @@ final class AppleWorkerPairing {
         checking = false
         mutating = false
         invitation = nil
-        connectedName = ""
+        relayInvitation = nil
+        receipt = nil
         expired = false
     }
 }

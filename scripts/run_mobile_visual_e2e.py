@@ -44,7 +44,7 @@ def run(cmd, cwd=ROOT, check=True, capture=True, timeout=300, env=None):
 
 
 @contextmanager
-def disposable_android(avd: str, *, port_offset: int = 0):
+def disposable_android(avd: str, *, port_offset: int = 0, camera=None):
     """Every operation targets our process's temporary overlay, including when other devices are present."""
     port = int(os.getenv("NOLA_E2E_EMULATOR_PORT", "5582")) + port_offset
     serial = f"emulator-{port}"
@@ -54,7 +54,8 @@ def disposable_android(avd: str, *, port_offset: int = 0):
     print(f"  Booting temporary {avd} on {serial}...")
     emulator = subprocess.Popen(
         [EMULATOR, "-avd", avd, "-port", str(port), "-read-only", "-no-snapshot", "-no-window",
-         "-no-audio", "-no-boot-anim", "-gpu", "swiftshader_indirect", "-skin", "1080x2400"],
+         "-no-audio", "-no-boot-anim", "-gpu", "swiftshader_indirect", "-skin", "1080x2400",
+         *(camera.emulator_args if camera else [])],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
@@ -74,6 +75,8 @@ def disposable_android(avd: str, *, port_offset: int = 0):
         run([*adb, "shell", "wm", "density", "420"])
         for scale in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             run([*adb, "shell", "settings", "put", "global", scale, "0"])
+        if camera:
+            camera.aim(emulator.pid, avd, port)
         yield adb
     finally:
         if emulator.poll() is None:
@@ -101,19 +104,25 @@ def adb_screencap(adb, dest: Path):
 
 def adb_dump_xml(adb):
     for attempt in range(4):
-        result = run([*adb, "shell", "uiautomator", "dump", "/sdcard/nola_ui.xml"], check=False, timeout=20)
-        if result.returncode == 0 and "dumped to" in result.stdout:
-            return run([*adb, "shell", "cat", "/sdcard/nola_ui.xml"]).stdout
+        try:
+            result = run([*adb, "shell", "uiautomator", "dump", "/sdcard/nola_ui.xml"], check=False, timeout=20)
+            if result.returncode == 0 and "dumped to" in result.stdout:
+                return run([*adb, "shell", "cat", "/sdcard/nola_ui.xml"], timeout=20).stdout
+            failure = result.stdout.strip()
+        except subprocess.TimeoutExpired:
+            # A newly booted device can stall during the first accessibility snapshot.
+            # Only use a file produced by a completed dump, never a previous screen.
+            failure = "UI Automator timed out"
         if attempt < 3:
             time.sleep(0.5)
-    raise RuntimeError(f"Android view hierarchy unavailable: {result.stdout.strip()}")
+    raise RuntimeError(f"Android view hierarchy unavailable: {failure}")
 
 
-def adb_tap_matching(adb, xml_text, keywords, fallback_xy=None):
+def adb_tap_matching(adb, xml_text, keywords, fallback_xy=None, *, exact=False):
     for node in ET.fromstring(xml_text).iter("node"):
         text = (node.attrib.get("text", "") or "").strip().lower()
         desc = (node.attrib.get("content-desc", "") or "").strip().lower()
-        if any(k == text or k in desc for k in keywords):
+        if text in keywords or desc in keywords or (not exact and any(k in desc for k in keywords)):
             b = parse_bounds(node.attrib.get("bounds", ""))
             if b:
                 cx, cy = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
@@ -123,6 +132,42 @@ def adb_tap_matching(adb, xml_text, keywords, fallback_xy=None):
         run([*adb, "shell", "input", "tap", str(fallback_xy[0]), str(fallback_xy[1])])
         return True
     return False
+
+
+def check_android_pairing_sheet(adb, out_dir: Path, mode: str):
+    # Match the translated controls in the running APK rather than a retired help prompt.
+    res = ROOT / "apps/android/app/src/main/res"
+    catalogs = [
+        {item.attrib["name"]: item.text for item in ET.parse(res / name / "strings.xml").findall("string")}
+        for name in ("values", "values-zh")
+    ]
+
+    def labels(xml):
+        return {node.get("text") or node.get("content-desc") for node in ET.fromstring(xml).iter("node")
+                if node.get("package") == "com.nola"}
+
+    entry = ("models_host_direction", "models_web_host_setup_start", "models_host_scan",
+             "models_host_photo", "models_web_host_paste_setup", "models_web_host_setup_title")
+    deadline = time.monotonic() + 25
+    while time.monotonic() < deadline:
+        sheet = adb_dump_xml(adb)
+        visible = labels(sheet)
+        copy = next((d for d in catalogs if all(d[key] in visible for key in entry)), None)
+        if copy is not None:
+            break
+        time.sleep(0.25)
+    else:
+        raise RuntimeError("The phone control direction, desktop instructions or pairing actions are missing")
+    fields = (copy["models_host_url"], copy["models_access_token"])
+    if any(label in visible for label in fields):
+        raise RuntimeError("Manual credentials were requested before choosing the connection method")
+    adb_screencap(adb, out_dir / f"android_connect_host_{mode}.png")
+    if not adb_tap_matching(adb, sheet, (copy["models_web_host_setup_title"].lower(),), exact=True):
+        raise RuntimeError("Could not open manual connection")
+    details = adb_dump_xml(adb)
+    if not set(fields).issubset(labels(details)):
+        raise RuntimeError("Manual connection is missing the host address or token field")
+    adb_screencap(adb, out_dir / f"android_connect_manual_{mode}.png")
 
 
 def assert_android_composer_width(xml_text, screen_width=1080):
@@ -177,17 +222,24 @@ def run_android_visual_e2e(out_dir: Path, avd: str):
                 run([*adb, "shell", "cmd", "uimode", "night", night_val], check=False)
                 run([*adb, "shell", "am", "force-stop", "com.nola"], check=False)
                 run([*adb, "shell", "am", "start", "-n", "com.nola/.MainActivity"])
-                # Wait for the conversations search field before capturing a cold launch.
+                # A fresh profile has no search field. Require the empty message
+                # and a real new-chat action, or the populated list's search bar.
                 deadline = time.monotonic() + 30
                 while time.monotonic() < deadline:
                     time.sleep(1)
                     list_xml = adb_dump_xml(adb)
-                    if any(node.get("package") == "com.nola" and node.get("class") == "android.widget.EditText"
-                           and (bounds := parse_bounds(node.get("bounds"))) and bounds[1] < 1000
-                           for node in ET.fromstring(list_xml).iter("node")):
+                    nodes = [node for node in ET.fromstring(list_xml).iter("node")
+                             if node.get("package") == "com.nola" and node.get("enabled") == "true"]
+                    has_search = any(node.get("class") == "android.widget.EditText"
+                                     and (bounds := parse_bounds(node.get("bounds"))) and bounds[1] < 1000
+                                     for node in nodes)
+                    labels = {node.get("text") for node in nodes}
+                    has_empty_action = bool(labels & {"Start a new chat to begin", "新建对话即可开始"}
+                                            and labels & {"New Chat", "新建对话"})
+                    if has_search or has_empty_action:
                         break
                 else:
-                    raise RuntimeError(f"Conversations search field did not appear in {mode} mode")
+                    raise RuntimeError(f"Neither a conversation list nor a new-chat empty state appeared in {mode} mode")
                 adb_screencap(adb, out_dir / f"android_conversations_{mode}.png")
 
                 # 2. Activity tab
@@ -196,7 +248,8 @@ def run_android_visual_e2e(out_dir: Path, avd: str):
                 adb_screencap(adb, out_dir / f"android_activity_{mode}.png")
 
                 for tab, labels in (("running", ("running", "运行中")), ("automation", ("automation", "自动化")), ("all", ("all", "全部"))):
-                    if not adb_tap_matching(adb, adb_dump_xml(adb), labels):
+                    # The calendar button named “Automations” opens a different page.
+                    if not adb_tap_matching(adb, adb_dump_xml(adb), labels, exact=True):
                         raise RuntimeError(f"Missing Android activity filter {tab}")
                     current = ET.fromstring(adb_dump_xml(adb))
                     if not any(node.get("selected") == "true" and any(
@@ -205,6 +258,16 @@ def run_android_visual_e2e(out_dir: Path, avd: str):
                         raise RuntimeError(f"Activity filter {tab} did not activate on first tap")
                     if tab == "automation":
                         adb_screencap(adb, out_dir / f"android_automation_filter_{mode}.png")
+
+                activity_xml = adb_dump_xml(adb)
+                if not adb_tap_matching(adb, activity_xml, ("view automations", "查看自动化"), exact=True):
+                    raise RuntimeError("Missing Android activity guide to automations")
+                plans_xml = adb_dump_xml(adb)
+                if not any(label in plans_xml.lower() for label in ("new scheduled action", "new automation", "新建定时动作", "新建自动化")):
+                    raise RuntimeError("Android activity guide did not open automations")
+                adb_screencap(adb, out_dir / f"android_plans_{mode}.png")
+                run([*adb, "shell", "input", "keyevent", "KEYCODE_BACK"])
+                list_xml = adb_dump_xml(adb)
 
                 # 3. Library tab
                 adb_tap_matching(adb, list_xml, ("library", "资料", "资料库"), fallback_xy=(675, 2240))
@@ -226,6 +289,24 @@ def run_android_visual_e2e(out_dir: Path, avd: str):
                 chat_xml = adb_dump_xml(adb)
                 assert_android_composer_width(chat_xml, screen_width=1080)
                 adb_screencap(adb, out_dir / f"android_chat_{mode}.png")
+                if not adb_tap_matching(adb, chat_xml, ("connect to nola on your computer", "连接电脑上的 nola")):
+                    raise RuntimeError("Missing direct host pairing entry in a new conversation")
+                check_android_pairing_sheet(adb, out_dir, mode)
+                run([*adb, "shell", "input", "keyevent", "KEYCODE_BACK"])
+                if not adb_tap_matching(adb, adb_dump_xml(adb), ("add a model", "添加模型")):
+                    raise RuntimeError("Could not open model setup from an empty conversation")
+                editor = adb_dump_xml(adb)
+                adb_screencap(adb, out_dir / f"android_model_setup_{mode}.png")
+                if not adb_tap_matching(adb, editor, ("choose a provider", "选择服务商")):
+                    raise RuntimeError("Missing provider selector in the model editor")
+                choices = adb_dump_xml(adb)
+                adb_screencap(adb, out_dir / f"android_model_choices_{mode}.png")
+                if not adb_tap_matching(adb, choices, ("openai",)):
+                    raise RuntimeError("Core provider list did not expose OpenAI")
+                selected = adb_dump_xml(adb)
+                adb_screencap(adb, out_dir / f"android_model_key_{mode}.png")
+                if "https://api.openai.com/v1" not in selected:
+                    raise RuntimeError("The selected provider did not populate its endpoint")
         finally:
             run([*adb, "shell", "pkill", "-INT", "screenrecord"], check=False)
             time.sleep(2)

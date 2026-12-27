@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onDestroy, onMount } from 'svelte';
+    import { onDestroy, onMount, tick } from 'svelte';
     import { api as webApi, ApiError, errorMessage } from '../lib/api';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { expertAccentPalette, expertBubbleColor, expertBubbleColors } from '../lib/expertBubbleColors';
@@ -7,6 +7,7 @@
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { navigateWorkspace } from '../lib/workspaceNavigation';
     import { workspacePageApi, workspaceDialog, workspacePageLocation } from '../lib/workspacePageLocation';
+    import PrototypeIcon from './PrototypeIcon.svelte';
     import BotCapabilities, { type Capabilities } from './BotCapabilities.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
 
@@ -62,6 +63,8 @@
     let conversationCount = $state(0);
     let activeTab = $state<ActiveTab>('overview');
     let creating = $state(false);
+    let nameInput: HTMLInputElement | undefined = $state();
+    const firstBot = $derived(!bots.length && !selectedBot && !creating);
     let loading = $state(true);
     let selecting = $state(false);
     let saving = $state(false);
@@ -299,6 +302,8 @@
         creating = true;
         notice = '';
         error = '';
+        await tick();
+        nameInput?.focus();
     }
 
     function clampCropOffsets(zoom: number, x: number, y: number): { x: number; y: number } {
@@ -608,13 +613,17 @@
 <ConfirmationDialog bind:this={confirmation} />
 
 <div class="bot-mgr">
-    <header class="bot-header">
+    <header class="bot-header" class:first-bot={firstBot}>
         <div class="bot-title-group">
-            {#if pageLocation.key}
+            {#if firstBot}
+                <span class="bot-start-icon" aria-hidden="true"><PrototypeIcon name="person" size={24} /></span>
+                <h2>{t($locale, 'shell.nav.bots')}</h2>
+                <p class="bot-subtitle">{t($locale, 'botEditor.summary')}</p>
+            {:else if pageLocation.key}
                 <span class="bot-muted">{t($locale, 'botEditor.botCount', { n: bots.length })}</span>
             {:else}
                 <div class="bot-title-line">
-                    <h2>{t($locale, 'botEditor.title')}</h2>
+                    <h2>{t($locale, 'shell.nav.bots')}</h2>
                     <span class="bot-count-badge">{bots.length}</span>
                 </div>
                 <p class="bot-subtitle">
@@ -623,9 +632,14 @@
             {/if}
         </div>
         <div class="bot-header-actions">
-            <button type="button" class="primary compact-btn" onclick={startCreate} disabled={saving || loading || creating}>
-                + {t($locale, 'botEditor.newBot')}
-            </button>
+            {#if firstBot && loading}
+                <span class="bot-muted" role="status">{t($locale, 'botEditor.loading')}</span>
+            {:else if !creating}
+                <button type="button" class="primary compact-btn" onclick={startCreate} disabled={saving || loading}>
+                    <PrototypeIcon name="plus" size={15} />
+                    {t($locale, 'botEditor.newBot')}
+                </button>
+            {/if}
             <button type="button" class="compact-btn" onclick={() => void loadBots()} disabled={loading || saving || selecting}>
                 {t($locale, 'rooms.refresh')}
             </button>
@@ -635,8 +649,8 @@
     {#if notice}<p class="bot-notice" role="status">{notice}</p>{/if}
     {#if error}<p class="bot-error" role="alert">{error}</p>{/if}
 
-    <div class="bot-layout">
-        <aside class="bot-sidebar">
+    <div class="bot-layout" hidden={firstBot} class:single={!bots.length}>
+        <aside class="bot-sidebar" hidden={!bots.length}>
             {#if bots.length > 0}
                 <input
                     type="search"
@@ -650,6 +664,7 @@
                         type="button"
                         class="bot-filter-pill"
                         class:active={filterMobileOnly}
+                        aria-pressed={filterMobileOnly}
                         onclick={() => (filterMobileOnly = !filterMobileOnly)}
                     >
                         {t($locale, 'botEditor.mobileEnabled')}
@@ -659,6 +674,7 @@
                             type="button"
                             class="bot-filter-pill"
                             class:active={filterTag === tag}
+                            aria-pressed={filterTag === tag}
                             onclick={() => (filterTag = filterTag === tag ? '' : tag)}
                         >
                             #{tag}
@@ -666,20 +682,14 @@
                     {/each}
                 </div>
             {/if}
-            {#if loading && bots.length === 0}
-                <p class="bot-muted">{t($locale, 'botEditor.loading')}</p>
-            {:else if visibleBots.length === 0 && !creating}
+            {#if !visibleBots.length && bots.length}
                 <div class="bot-empty">
-                    <p class="bot-muted">
-                        {bots.length === 0
-                            ? (t($locale, 'botEditor.emptyNoBots'))
-                            : (t($locale, 'botEditor.emptyFiltered'))}
-                    </p>
-                    {#if bots.length === 0}
-                        <button type="button" class="primary compact-btn" onclick={startCreate} disabled={saving || loading || creating}>
-                            {t($locale, 'botEditor.create')}
-                        </button>
-                    {/if}
+                    <p role="status">{t($locale, 'botEditor.emptyFiltered')}</p>
+                    <button type="button" class="compact-btn" onclick={() => {
+                        searchQuery = '';
+                        filterMobileOnly = false;
+                        filterTag = '';
+                    }}>{t($locale, 'activity.clear_filters')}</button>
                 </div>
             {:else}
                 <ul class="bot-list">
@@ -689,7 +699,7 @@
                             <button
                                 type="button"
                                 class="bot-item"
-                                class:selected={!creating && selectedBot?.id === bot.id}
+                                aria-current={!creating && selectedBot?.id === bot.id}
                                 style:--bot-accent={accent}
                                 disabled={loading || saving} onclick={() => void selectBot(bot.id)}
                             >
@@ -772,7 +782,7 @@
                     <form class="bot-form" onsubmit={e => { e.preventDefault(); void saveBot(); }}>
                         <label class="bot-field">
                             <span>{t($locale, 'botEditor.botName')}</span>
-                            <input type="text" bind:value={formName} required maxlength="80" placeholder={t($locale, 'botEditor.botNamePlaceholder')} disabled={saving} />
+                            <input type="text" bind:this={nameInput} bind:value={formName} required maxlength="80" placeholder={t($locale, 'botEditor.botNamePlaceholder')} disabled={saving} />
                         </label>
                         <label class="bot-field">
                             <span>{t($locale, 'botEditor.botRole')}</span>
@@ -817,7 +827,7 @@
                             <BotCapabilities bind:value={formCapabilities} botId={selectedBot?.id} {saving} />
                         {/key}
                         <details class="bot-advanced" bind:open={advancedOpen}>
-                            <summary class="bot-advanced-summary">
+                            <summary class="disclosure-toggle bot-advanced-summary">
                                 <span>{t($locale, 'botEditor.advancedSettings')}</span>
                                 {#if advancedSummary}
                                     <small class="bot-advanced-meta">{advancedSummary}</small>
@@ -861,8 +871,14 @@
                                             <option value="">Nola ({t($locale, 'remote.default_active')})</option>
                                             <option value="codex">Codex</option>
                                             <option value="claude_code">Claude Code</option>
-                                            <option value="antigravity">Antigravity</option>
+                                            <option value="antigravity">Antigravity CLI</option>
                                             <option value="opencode">OpenCode</option>
+                                            <option value="dsh">DeepSeek Harness</option>
+                                            <option value="cursor_agent">Cursor Agent</option>
+                                            <option value="kimi_code">Kimi Code</option>
+                                            <option value="qwen_code">Qwen Code</option>
+                                            <option value="copilot_cli">GitHub Copilot CLI</option>
+                                            <option value="goose">Goose</option>
                                         </select>
                                     </label>
                                     <label class="bot-field">
@@ -970,7 +986,7 @@
                         {/if}
                     </div>
                 {/if}
-            {:else}
+            {:else if bots.length && !loading && !error}
                 <div class="bot-empty">
                     <p class="bot-muted">{t($locale, 'botEditor.selectPrompt')}</p>
                 </div>
@@ -1055,42 +1071,90 @@
     .bot-title-line { display: flex; align-items: center; gap: 8px; }
     .bot-title-group h2 { margin: 0; font-size: var(--text-title, 18px); letter-spacing: -0.02em; }
     .bot-subtitle { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); }
-    .bot-count-badge { padding: 2px 10px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--canvas); color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
-    .bot-header-actions { display: flex; gap: 8px; }
-    .bot-advanced { border: 1px solid var(--glass-rim); border-radius: 14px; background: var(--canvas); overflow: hidden; }
-    .bot-advanced-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; font-size: 12.5px; font-weight: 600; color: var(--content); cursor: pointer; user-select: none; }
+    .bot-count-badge { font-size: 13px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .bot-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .bot-header-actions .primary { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+    .bot-header.first-bot {
+        align-self: center;
+        width: min(100%, 520px);
+        flex-direction: column;
+        text-align: center;
+        gap: 18px;
+        padding-block: clamp(32px, 12dvh, 108px) 16px;
+    }
+    .first-bot .bot-title-group { justify-items: center; gap: 8px; }
+    .first-bot .bot-subtitle { margin: 0; text-wrap: pretty; color: var(--content); font-size: 1rem; }
+    .first-bot .bot-header-actions { justify-content: center; }
+    .bot-start-icon {
+        display: grid;
+        place-items: center;
+        width: 48px;
+        height: 48px;
+        background: var(--group-bg);
+        border-radius: var(--panel-radius);
+        color: var(--content);
+    }
+    .bot-layout.single { grid-template-columns: minmax(0, 1fr); max-width: 880px; width: 100%; margin-inline: auto; }
+    .bot-layout[hidden], .bot-sidebar[hidden] { display: none; }
+    .bot-advanced { border: 0; border-radius: var(--field-radius); background: var(--glass-track-bg); }
+    .bot-advanced-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 10px 14px; font-size: 14px; font-weight: 600; cursor: pointer; user-select: none; overflow-wrap: anywhere; }
     .bot-advanced-meta { font-size: 11.5px; font-weight: 450; color: var(--muted); }
     .bot-advanced-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 14px 14px; }
-    .bot-enabled-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--content); cursor: pointer; padding-top: 2px; }
+    .bot-enabled-row { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--content); cursor: pointer; min-height: var(--control-hit-size); }
     .bot-notice, .bot-error { margin: 0; padding: 10px 14px; border-radius: 12px; font-size: 12.5px; }
-    .bot-notice { border: 1px solid var(--glass-rim); background: var(--canvas); color: var(--content); }
+    .bot-notice { background: var(--group-bg); color: var(--content); }
     .bot-error { border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger); }
     .bot-layout { display: grid; grid-template-columns: minmax(220px, 270px) minmax(0, 1fr); gap: 16px; align-items: start; }
     .bot-sidebar { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-    .bot-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-    .bot-item { box-sizing: border-box; width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid transparent; background: var(--surface); color: var(--content); text-align: left; cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; }
-    .bot-item:hover { border-color: color-mix(in srgb, var(--bot-accent, var(--primary)) 40%, var(--glass-rim)); }
-    .bot-item.selected { border-color: color-mix(in srgb, var(--bot-accent, var(--primary)) 55%, var(--glass-rim)); background: color-mix(in srgb, var(--bot-accent, var(--primary)) 8%, var(--surface)); }
+    .bot-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+    .bot-item {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 12px;
+        border-radius: var(--field-radius);
+        border: 0;
+        background: transparent;
+        box-shadow: none;
+        color: var(--content);
+        text-align: start;
+        transition: background-color var(--motion-fast) ease;
+    }
+    .bot-item:hover:not(:disabled) { background: var(--row-hover); }
+    .bot-item[aria-current=true], .bot-item[aria-current=true]:hover:not(:disabled) { background: var(--row-selected); }
+    .bot-item[aria-current=true] strong { font-weight: 650; }
+    .bot-item[aria-current=true]::after {
+        content: '';
+        width: 5px;
+        height: 10px;
+        margin-inline-start: auto;
+        flex: none;
+        border: solid currentColor;
+        border-width: 0 1.75px 1.75px 0;
+        transform: rotate(45deg);
+    }
     .bot-avatar { width: 32px; height: 32px; flex: none; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 650; color: var(--bot-accent, var(--primary)); background: color-mix(in srgb, var(--bot-accent, var(--primary)) 14%, transparent); border: 1px solid color-mix(in srgb, var(--bot-accent, var(--primary)) 30%, transparent); overflow: hidden; }
     .bot-avatar.lg { width: 42px; height: 42px; border-radius: 50%; font-size: 16px; }
     .bot-avatar-img { width: 100%; height: 100%; object-fit: cover; display: block; }
-    .bot-avatar-upload-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .bot-avatar-upload-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
     .bot-item-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-    .bot-item-copy strong { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .bot-item-copy small { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .bot-detail { display: flex; flex-direction: column; gap: 14px; padding: 16px; border-radius: var(--radius-card, 16px); border: 1px solid var(--glass-rim); background: var(--surface); min-width: 0; }
+    .bot-item-copy strong { font-size: 14px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bot-item-copy small { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bot-detail { display: flex; flex-direction: column; gap: 16px; padding: 18px; border-radius: var(--panel-radius); background: var(--surface); min-width: 0; }
     .bot-detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
     .bot-detail-title { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 180px; }
     .bot-detail-title h3 { overflow-wrap: anywhere; margin: 0; font-size: 16px; }
     .bot-ws-path { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .bot-tabs { display: inline-flex; flex-wrap: wrap; align-self: flex-start; gap: 3px; padding: 3px; border-radius: 10px; background: var(--glass-track-bg); box-shadow: inset 0 0 0 1px var(--glass-track-border); }
-    .bot-tab { padding: 5px 12px; border-radius: 7px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 12px; font-weight: 550; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
-    .bot-tab.active { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
+    .bot-tabs { display: inline-flex; max-width: 100%; flex-wrap: wrap; align-self: flex-start; gap: 2px; padding: 3px; border-radius: var(--field-radius); background: var(--canvas); }
+    .bot-tab { padding: 5px 12px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; box-shadow: none; }
+    .bot-tab.active, .bot-tab.active:hover:not(:disabled) { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
     .bot-form { display: flex; flex-direction: column; gap: 12px; }
     .bot-form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
-    .bot-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
-    .bot-field span { font-weight: 600; color: var(--muted); }
-    .bot-field :is(input, select) { width: 100%; padding: 8px 12px; border-radius: var(--radius-control, 10px); border: 1px solid var(--input-border); background: var(--input-bg); color: var(--content); font-size: 12.5px; box-sizing: border-box; }
+    .bot-field { min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+    .bot-field > span { font-weight: 550; color: var(--content); }
+    .bot-field :is(input, select) { min-width: 0; width: 100%; padding: 8px 12px; border-radius: var(--field-radius); border: 1px solid var(--input-border); background-color: var(--input-bg); color: var(--content); font-size: 14px; }
+    .bot-field select { padding-inline-end: 32px; }
     .bot-swatches { display: flex; flex-wrap: wrap; gap: 2px; }
     .bot-swatches .bot-swatch {
         display: grid; place-items: center; place-content: center; padding: 0; border: 0;
@@ -1106,46 +1170,47 @@
         content: ''; grid-area: 1 / 1; width: 5px; height: 10px; transform: translateY(-1px) rotate(45deg);
         border: solid #fff; border-width: 0 2px 2px 0; filter: drop-shadow(0 1px 1px rgb(0 0 0 / .4));
     }
-    .bot-form-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
+    .bot-form-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding-top: 6px; }
     .bot-doc-editor { display: flex; flex-direction: column; gap: 10px; }
     .bot-doc-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-    .bot-doc-hint { font-size: 12px; color: var(--muted); }
+    .bot-doc-hint { font-size: 14px; color: var(--content); line-height: 1.5; max-width: 65ch; }
     .bot-doc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .bot-dirty-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); font-weight: 600; }
     .bot-md-area { width: 100%; min-height: 320px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--input-border); background: var(--input-bg); color: var(--content); font-family: var(--font-mono, ui-monospace, monospace); font-size: 12.5px; line-height: 1.55; resize: vertical; box-sizing: border-box; }
-    .bot-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 28px 16px; border: 1px dashed var(--glass-rim); border-radius: 14px; text-align: center; }
-    .bot-search { width: 100%; padding: 7px 12px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--surface); color: var(--content); font-size: 12px; box-sizing: border-box; }
+    .bot-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 28px 16px; text-align: center; }
+    .bot-search { width: 100%; padding: 8px 12px; border-radius: var(--field-radius); border: 1px solid var(--input-border); background: var(--input-bg); color: var(--content); font-size: 14px; }
     .bot-detail-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .bot-scope-badge { padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600; background: var(--canvas); color: var(--muted); border: 1px solid var(--border); }
-    .bot-scope-badge.mobile { background: color-mix(in srgb, var(--success) 15%, transparent); color: var(--success); border-color: color-mix(in srgb, var(--success) 34%, transparent); }
-    .bot-meta-pill { padding: 2px 8px; border-radius: 999px; font-size: 10.5px; color: var(--muted); background: var(--canvas); border: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+    .bot-scope-badge { padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 550; color: var(--muted); background: var(--choice-bg); }
+    .bot-scope-badge.mobile { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); }
+    .bot-meta-pill { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
     .tab-dirty-dot { display: inline-block; width: 6px; height: 6px; border-radius: 999px; background: var(--warning); margin-inline-start: 5px; vertical-align: middle; }
     .bot-doc-stats { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
     .bot-recent-chats { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--hairline); }
     .bot-recent-chats h4 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--muted); text-wrap: balance; }
     .bot-recent-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 6px; }
-    .bot-recent-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--glass-rim); background: var(--canvas); color: var(--content); font-size: 12px; text-align: left; cursor: pointer; }
-    .bot-recent-item:hover { border-color: var(--primary); }
+    .bot-recent-item { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 0; box-shadow: none; border-radius: var(--field-radius); background: var(--glass-track-bg); color: var(--content); font-size: 13px; text-align: start; overflow-wrap: anywhere; }
+    .bot-recent-item:hover:not(:disabled) { background: var(--row-hover); }
     .bot-recent-arrow { color: var(--muted); }
     .bot-filters { display: flex; flex-wrap: wrap; gap: 5px; }
-    .bot-filter-pill { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--canvas); color: var(--muted); font-size: 11px; cursor: pointer; }
-    .bot-filter-pill.active { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); font-weight: 600; }
+    .bot-filter-pill { max-width: 100%; padding: 4px 10px; border-radius: 999px; border: 1px solid transparent; background: var(--choice-bg); box-shadow: none; color: var(--content); font-size: 13px; overflow-wrap: anywhere; }
+    .bot-filter-pill.active, .bot-filter-pill.active:hover:not(:disabled) { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); font-weight: 600; }
     .bot-item-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
     .bot-mobile-badge { padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 600; background: color-mix(in srgb, var(--success) 15%, transparent); color: var(--success); flex: none; }
     .bot-item-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
-    .bot-tag-chip { font-size: 10px; color: var(--muted); background: var(--canvas); padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); }
+    .bot-tag-chip { max-width: 100%; overflow-wrap: anywhere; font-size: 11px; color: var(--muted); }
     .bot-tags-editor { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-radius: var(--radius-control, 10px); border: 1px solid var(--input-border); background: var(--input-bg); }
-    .bot-tag-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: var(--accent-subtle); color: var(--content); font-size: 11.5px; font-weight: 550; }
-    .bot-tag-remove { display: inline-grid; place-items: center; width: 18px; height: 18px; min-width: 18px; min-height: 18px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer; padding: 0; line-height: 1; }
+    .bot-tag-pill { display: inline-flex; max-width: 100%; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: var(--choice-bg); color: var(--content); font-size: 13px; overflow-wrap: anywhere; }
+    .bot-tag-remove { display: inline-grid; place-items: center; width: 24px; height: 24px; min-width: 24px; min-height: 24px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); box-shadow: none; padding: 0; line-height: 1; }
     .bot-tag-remove:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
+    .bot-tags-editor:focus-within { outline: 2px solid var(--info); outline-offset: 1px; }
     .bot-tag-input { border: 0 !important; background: transparent !important; padding: 2px 4px !important; flex: 1; min-width: 110px; outline: none; }
-    .bot-mobile-toggle-card { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--glass-rim); background: var(--canvas); cursor: pointer; }
+    .bot-mobile-toggle-card { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: var(--field-radius); background: var(--glass-track-bg); cursor: pointer; }
     .bot-mobile-toggle-card input { margin-top: 2px; }
     .bot-mobile-toggle-copy { display: flex; flex-direction: column; gap: 2px; }
-    .bot-mobile-toggle-copy strong { font-size: 12.5px; color: var(--content); }
-    .bot-mobile-toggle-copy small { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
-    .bot-muted { margin: 0; font-size: 12.5px; color: var(--muted); }
-    .compact-btn { min-height: 30px; padding: 4px 12px; font-size: 12px; border-radius: 999px; }
+    .bot-mobile-toggle-copy strong { font-size: 14px; font-weight: 550; color: var(--content); }
+    .bot-mobile-toggle-copy small { font-size: 13px; color: var(--muted); line-height: 1.5; }
+    .bot-muted { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
+    .compact-btn { min-height: 32px; padding: 5px 12px; font-size: 13px; border-radius: 8px; }
     .bot-crop-modal { width: min(340px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); padding: 0; border: 0; border-radius: 18px; margin: auto; color: inherit; background: var(--surface); }
     .bot-crop-modal::backdrop { background: rgba(0, 0, 0, 0.55); }
     .bot-crop-dialog { width: min(100%, 340px); border-radius: 18px; border: 1px solid var(--glass-rim); background: var(--surface); padding: 16px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35); }
@@ -1168,15 +1233,17 @@
         .bot-list { max-height: 26dvh; overflow-y: auto; overscroll-behavior: contain; }
         .bot-detail { padding: 14px; gap: 12px; }
         .bot-detail-title { min-width: min(135px, 100%); }
-        .bot-header-actions { flex-wrap: wrap; }
-        .bot-tabs { gap: 4px; }
-        .bot-tab { flex: 1 0 auto; padding-inline: 6px; min-height: 36px; }
-        .bot-doc-actions button, .bot-form-actions button, .bot-header-actions button { min-height: 36px; }
+        .bot-tabs { width: 100%; gap: 2px; }
+        .bot-tab { flex: 1 0 auto; padding-inline: 6px; }
+        .bot-doc-actions button, .bot-form-actions button, .bot-header-actions button, .bot-tab, .compact-btn, .bot-filter-pill { min-height: 44px; }
+        .bot-search, .bot-field :is(input, select), .bot-md-area { font-size: 16px; }
         .bot-swatches { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); max-width: 390px; }
         .bot-swatches .bot-swatch { width: 44px; height: 44px; justify-self: center; }
         .bot-form-row { grid-template-columns: minmax(0, 1fr); }
     }
     @container bots (max-width: 400px) {
+        .bot-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .bot-tab { min-width: 0; overflow-wrap: anywhere; }
         .bot-swatches { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     }
 </style>

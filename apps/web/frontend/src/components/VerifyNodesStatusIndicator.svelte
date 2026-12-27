@@ -1,13 +1,17 @@
 <script lang="ts">
     import { tick } from 'svelte';
-    import { verifyNodes, refreshVerifyNodes, watchVerifyNodes, verifyOsName } from '../lib/verifyNodes';
+    import { isLoopbackHostname } from '../lib/login';
+    import { isRelayTransportActive } from '../lib/relayTransport';
+    import { verifyNodes, refreshVerifyNodes, watchVerifyNodes, verifyOsName, deviceHasActivity } from '../lib/verifyNodes';
     import { locale, t } from '../lib/i18n';
     import { workspaceNavigationEvent } from '../lib/workspaceNavigation';
 
     let {
         conversationId = null,
+        conversationActive = false,
     }: {
         conversationId?: string | null;
+        conversationActive?: boolean;
     } = $props();
 
     const host = $derived($verifyNodes.host);
@@ -17,7 +21,12 @@
         ? t($locale, 'verifyRuntime.unavailable')
         : host ? t($locale, 'verifyRuntime.onlineCount', {count: host.online_nodes, total: host.total_nodes})
             : t($locale, 'remote.loading'));
-    const label = $derived(t($locale, 'verifyRuntime.title') + ' · ' + status);
+    const active = $derived(!unavailable && (conversationActive || deviceHasActivity(host)));
+    const sharing = $derived(!unavailable && !!host && (host.sharing ?? host.online_nodes > 0));
+    const activity = $derived(active ? t($locale, 'verifyRuntime.activity') : sharing
+        ? t($locale, isRelayTransportActive() || !isLoopbackHostname()
+            ? 'verifyRuntime.sharedHost' : 'verifyRuntime.sharing') : '');
+    const label = $derived([t($locale, 'verifyRuntime.title'), activity, status].filter(Boolean).join(' · '));
     let open = $state(false);
     let rootEl = $state<HTMLDivElement>();
     let button = $state<HTMLButtonElement>();
@@ -35,9 +44,11 @@
 
     function openVerifyWorkbench() {
         open = false;
-        const target = conversationId
-            ? `/workspace-review?conversation=${encodeURIComponent(conversationId)}&verify=1`
-            : '/workspace-review?verify=1';
+        const target = host && host.total_nodes > 0
+            ? (conversationId
+                ? `/workspace-review?conversation=${encodeURIComponent(conversationId)}&verify=1`
+                : '/workspace-review?verify=1')
+            : '/connections?section=sharing&target=worker';
         window.dispatchEvent(new CustomEvent(workspaceNavigationEvent, { detail: target, cancelable: true }));
     }
 
@@ -95,14 +106,16 @@
         type="button"
         class="nodes-trigger"
         bind:this={button}
-        class:is-invoked={host?.invoked}
+        class:is-invoked={active}
+        class:is-sharing={sharing}
+        data-device-state={unavailable ? 'unavailable' : active ? 'active' : sharing ? 'shared' : 'idle'}
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={label}
         title={label}
         onclick={(e) => { e.stopPropagation(); open = !open; }}
     >
-        <span class="host-badge" class:invoked={host?.invoked} aria-hidden="true">
+        <span class="host-badge" class:invoked={active} aria-hidden="true">
             <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55">
                 <rect x="6.5" y="2" width="7" height="5.5" rx="1.5" />
                 <path d="M10 7.5v3M4.5 13v-2.5h11V13" stroke-linejoin="round" />
@@ -136,7 +149,7 @@
             <div class="pop-header">
                 <strong>{t($locale, 'verifyRuntime.title')}</strong>
                 <button type="button" class="pop-link" onclick={openVerifyWorkbench}>
-                    {t($locale, 'verifyRuntime.openVerifyPanel')}
+                    {t($locale, host && host.total_nodes > 0 ? 'verifyRuntime.openVerifyPanel' : 'verifyRuntime.deviceSetup')}
                 </button>
             </div>
 
@@ -150,9 +163,9 @@
             {:else if !host}
                 <p class="pop-empty" role="status">{status}</p>
             {:else}
-            <div class="pop-row pop-host-row" class:row-invoked={host.invoked}>
+            <div class="pop-row pop-host-row" class:row-invoked={active}>
                 <div class="pop-row-left">
-                    <span class="pop-os-icon" class:icon-invoked={host.invoked}>
+                    <span class="pop-os-icon" class:icon-invoked={active}>
                         {@render osGlyph(host.os, 15)}
                     </span>
                     <div class="pop-row-text">
@@ -160,8 +173,11 @@
                         <span class="pop-sub">{verifyOsName(host.os)}</span>
                     </div>
                 </div>
-                <span class="pop-state-badge" class:badge-invoked={host.invoked} class:badge-online={!host.invoked}>
-                    {#if host.invoked}
+                <span class="pop-state-badge" class:badge-invoked={active} class:badge-online={!active}>
+                    {#if active && !host.invoked}
+                        <span class="pulse-ring"></span>
+                        {t($locale, 'verifyRuntime.activity')}
+                    {:else if host.invoked}
                         <span class="pulse-ring"></span>
                         {t($locale, 'verifyRuntime.hostInvoked')} · {host.active_runs}
                     {:else}
@@ -242,10 +258,8 @@
         padding: 0 9px;
         border-radius: 999px;
         border: 1px solid var(--glass-rim);
-        background: color-mix(in srgb, var(--glass-bg) 78%, transparent);
-        backdrop-filter: blur(20px) saturate(180%);
-        -webkit-backdrop-filter: blur(20px) saturate(180%);
-        box-shadow: var(--glass-pill-shadow), var(--glass-inset-highlight);
+        background: var(--control-bg);
+        box-shadow: var(--control-shadow);
         color: var(--content);
         cursor: pointer;
         -webkit-tap-highlight-color: transparent;
@@ -255,15 +269,19 @@
         transform: scale(0.96);
     }
     .nodes-trigger:hover {
-        background: var(--glass-bg);
-        border-color: var(--outline, var(--glass-rim));
+        background: var(--control-hover-bg);
+        border-color: var(--control-hover-border);
     }
-    .nodes-trigger.is-invoked {
-        border-color: rgba(245, 158, 11, 0.45);
-        background: color-mix(in srgb, var(--glass-bg) 74%, rgba(245, 158, 11, 0.18));
-        box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.16), 0 4px 14px -4px rgba(245, 158, 11, 0.25), var(--glass-inset-highlight);
+    .nodes-trigger.is-sharing, .nodes-trigger.is-invoked {
+        border-color: color-mix(in srgb, var(--info) 30%, transparent);
+        background: color-mix(in srgb, var(--info) 10%, var(--surface));
+        color: color-mix(in srgb, var(--info) 92%, var(--content));
     }
-
+    .nodes-trigger.is-sharing .host-badge, .nodes-trigger.is-invoked .host-badge { color: inherit; }
+    .pop-row.row-invoked {
+        border-color: color-mix(in srgb, var(--info) 36%, transparent);
+        background: color-mix(in srgb, var(--info) 9%, var(--surface));
+    }
     .host-badge {
         position: relative;
         display: inline-flex;
@@ -273,7 +291,18 @@
         height: 20px;
         color: var(--content);
     }
-    .host-badge.invoked { color: #d97706; }
+    .host-badge.invoked::after {
+        content: '';
+        position: absolute;
+        inset: -3px;
+        border: 1.7px solid currentColor;
+        border-inline-end-color: transparent;
+        border-radius: 50%;
+        pointer-events: none;
+        /* This rotation reports live activity, including during a long quiet command. */
+        animation: device-busy 1.15s linear infinite !important;
+    }
+    @keyframes device-busy { to { transform: rotate(360deg); } }
     .badge-count {
         font-size: 12px;
         font-weight: 600;
@@ -297,9 +326,7 @@
         padding: 12px;
         border-radius: 16px;
         border: 1px solid var(--glass-rim);
-        background: rgba(255, 255, 255, 0.84);
-        backdrop-filter: blur(32px) saturate(190%);
-        -webkit-backdrop-filter: blur(32px) saturate(190%);
+        background: var(--dialog-bg);
         color: var(--content);
         box-shadow: var(--shadow-float);
         display: flex;
@@ -317,7 +344,8 @@
     .pop-link {
         border: 0;
         background: transparent;
-        color: #2563eb;
+        color: color-mix(in srgb, var(--info) 80%, var(--content));
+        box-shadow: none;
         font-size: 12px;
         font-weight: 500;
         cursor: pointer;
@@ -349,14 +377,9 @@
         padding: 8px 10px;
         border-radius: 11px;
         border: 1px solid var(--glass-rim);
-        background: rgba(255, 255, 255, 0.58);
-        box-shadow: var(--glass-inset-highlight);
+        background: var(--group-bg);
     }
-    .pop-row.row-invoked {
-        border-color: rgba(245, 158, 11, 0.42);
-        background: rgba(254, 243, 199, 0.58);
-    }
-    .pop-row.row-offline { opacity: 0.6; }
+    .pop-row.row-offline .pop-name { color: var(--muted); }
 
     .pop-row-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
     .pop-os-icon {
@@ -371,7 +394,7 @@
         color: var(--content);
         flex: none;
     }
-    .pop-os-icon.icon-invoked { color: #d97706; border-color: rgba(245, 158, 11, 0.45); }
+    .pop-os-icon.icon-invoked { color: var(--info); border-color: color-mix(in srgb, var(--info) 34%, transparent); }
 
     .pop-row-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .pop-name { font-size: 12.5px; font-weight: 600; color: var(--content); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -398,17 +421,17 @@
         white-space: nowrap;
         flex: none;
     }
-    .badge-invoked { background: rgba(245, 158, 11, 0.16); color: #b45309; }
-    .badge-online { background: rgba(16, 185, 129, 0.14); color: #047857; }
-    .badge-offline { background: rgba(100, 116, 139, 0.14); color: var(--muted); }
+    .badge-invoked { background: color-mix(in srgb, var(--info) 10%, transparent); color: color-mix(in srgb, var(--info) 74%, var(--content)); }
+    .badge-online { background: color-mix(in srgb, var(--success) 10%, transparent); color: color-mix(in srgb, var(--success) 78%, var(--content)); }
+    .badge-offline { background: var(--row-selected); color: var(--content-muted); }
 
-    .solid-dot { width: 6px; height: 6px; border-radius: 50%; background: #10b981; }
+    .solid-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--success); }
     .hollow-dot { width: 6px; height: 6px; border-radius: 50%; border: 1.5px solid var(--muted); }
     .pulse-ring {
         width: 6px;
         height: 6px;
         border-radius: 50%;
-        background: #f59e0b;
+        background: var(--info);
         animation: nola-node-pulse 1.2s ease-in-out infinite;
     }
 
@@ -435,7 +458,7 @@
             position: fixed;
             inset: 0;
             z-index: 980;
-            background: rgba(15, 23, 42, 0.26);
+            background: var(--dialog-scrim);
         }
         .nodes-popover {
             position: fixed;
@@ -450,10 +473,7 @@
             padding: 10px 16px 18px;
             border-radius: 26px;
             border: 1px solid var(--glass-rim);
-            background: rgba(255, 255, 255, 0.84);
-            backdrop-filter: blur(36px) saturate(195%);
-            -webkit-backdrop-filter: blur(36px) saturate(195%);
-            box-shadow: 0 20px 52px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+            box-shadow: var(--dialog-shadow);
             gap: 12px;
             animation: nola-sheet-rise 220ms cubic-bezier(0.22, 1, 0.36, 1);
         }
@@ -473,75 +493,5 @@
         .pop-sub { overflow-wrap: anywhere; font-size: 12px; }
         .pop-active-cmd { max-width: 210px; font-size: 11.5px; }
         .pop-state-badge { padding: 4px 10px; font-size: 11.5px; }
-    }
-
-    :global(:root[data-appearance='dark']) .nodes-trigger {
-        background: rgba(18, 23, 36, 0.78);
-        border-color: rgba(148, 179, 255, 0.22);
-    }
-    :global(:root[data-appearance='dark']) .nodes-popover {
-        background: rgba(15, 19, 30, 0.86);
-        border-color: rgba(148, 179, 255, 0.22);
-        box-shadow: 0 22px 56px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(191, 219, 254, 0.16);
-    }
-    :global(:root[data-appearance='dark']) .pop-row {
-        background: rgba(30, 41, 66, 0.42);
-        border-color: rgba(148, 179, 255, 0.16);
-    }
-    :global(:root[data-appearance='dark']) .pop-row.row-invoked {
-        background: rgba(245, 158, 11, 0.14);
-        border-color: rgba(251, 191, 36, 0.42);
-    }
-    :global(:root[data-appearance='dark']) .pop-os-icon {
-        background: rgba(30, 41, 66, 0.72);
-        border-color: rgba(148, 179, 255, 0.22);
-        color: #a5b4fc;
-    }
-    :global(:root[data-appearance='dark']) .pop-os-icon.os-windows { color: #38bdf8; border-color: rgba(56, 189, 248, 0.34); background: rgba(14, 165, 233, 0.14); }
-    :global(:root[data-appearance='dark']) .pop-os-icon.os-linux { color: #34d399; border-color: rgba(52, 211, 153, 0.34); background: rgba(16, 185, 129, 0.14); }
-    :global(:root[data-appearance='dark']) .pop-os-icon.os-macos { color: #a5b4fc; border-color: rgba(129, 140, 248, 0.34); background: rgba(99, 102, 241, 0.14); }
-    :global(:root[data-appearance='dark']) .host-badge.invoked,
-    :global(:root[data-appearance='dark']) .pop-os-icon.icon-invoked { color: #fbbf24; border-color: rgba(251, 191, 36, 0.48); background: rgba(245, 158, 11, 0.16); }
-    :global(:root[data-appearance='dark']) .pop-link { color: #60a5fa; }
-    :global(:root[data-appearance='dark']) .badge-invoked { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
-    :global(:root[data-appearance='dark']) .badge-online { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
-    :global(:root[data-appearance='dark']) .sheet-grabber { background: rgba(148, 179, 255, 0.32); }
-
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .nodes-trigger {
-            background: rgba(18, 23, 36, 0.78);
-            border-color: rgba(148, 179, 255, 0.22);
-        }
-        :global(:root:not([data-appearance='light'])) .nodes-popover {
-            background: rgba(15, 19, 30, 0.86);
-            border-color: rgba(148, 179, 255, 0.22);
-            box-shadow: 0 22px 56px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(191, 219, 254, 0.16);
-        }
-        :global(:root:not([data-appearance='light'])) .pop-row {
-            background: rgba(30, 41, 66, 0.42);
-            border-color: rgba(148, 179, 255, 0.16);
-        }
-        :global(:root:not([data-appearance='light'])) .pop-row.row-invoked {
-            background: rgba(245, 158, 11, 0.14);
-            border-color: rgba(251, 191, 36, 0.42);
-        }
-        :global(:root:not([data-appearance='light'])) .pop-os-icon {
-            background: rgba(30, 41, 66, 0.72);
-            border-color: rgba(148, 179, 255, 0.22);
-            color: #a5b4fc;
-        }
-        :global(:root:not([data-appearance='light'])) .pop-os-icon.os-windows { color: #38bdf8; border-color: rgba(56, 189, 248, 0.34); background: rgba(14, 165, 233, 0.14); }
-        :global(:root:not([data-appearance='light'])) .pop-os-icon.os-linux { color: #34d399; border-color: rgba(52, 211, 153, 0.34); background: rgba(16, 185, 129, 0.14); }
-        :global(:root:not([data-appearance='light'])) .pop-os-icon.os-macos { color: #a5b4fc; border-color: rgba(129, 140, 248, 0.34); background: rgba(99, 102, 241, 0.14); }
-        :global(:root:not([data-appearance='light'])) .host-badge.invoked,
-        :global(:root:not([data-appearance='light'])) .pop-os-icon.icon-invoked { color: #fbbf24; border-color: rgba(251, 191, 36, 0.48); background: rgba(245, 158, 11, 0.16); }
-        :global(:root:not([data-appearance='light'])) .pop-link { color: #60a5fa; }
-        :global(:root:not([data-appearance='light'])) .badge-invoked { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
-        :global(:root:not([data-appearance='light'])) .badge-online { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
-        :global(:root:not([data-appearance='light'])) .sheet-grabber { background: rgba(148, 179, 255, 0.32); }
-    }
-    @media (prefers-reduced-motion: reduce) {
-        .nodes-trigger { transition: none; }
-        .nodes-popover, .pulse-ring { animation: none; }
     }
 </style>

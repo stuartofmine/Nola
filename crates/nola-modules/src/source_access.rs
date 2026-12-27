@@ -141,17 +141,17 @@ impl<'a> SourceAccess<'a> {
             .or_else(|| record.get("accessPolicy"))
             .map(|v| v.as_str().unwrap_or("blocked"))
             .unwrap_or("read_only");
+        // A source's default switch can be turned off independently of its
+        // configured access policy. Only explicit per-conversation consent can
+        // then select it, never an implicit grant in a fresh automation run.
+        let default_enabled = record.get("default_enabled")
+            .or_else(|| record.get("enabled"))
+            .and_then(Value::as_bool);
         let policy = match policy {
-            "read_only"
-                if record
-                    .get("default_enabled")
-                    .or_else(|| record.get("enabled"))
-                    .and_then(Value::as_bool)
-                    == Some(true) =>
-            {
-                "defaultEnabled"
-            }
+            "read_only" if default_enabled == Some(true) => "defaultEnabled",
             "read_only" => "conversationOptIn",
+            "default_enabled" | "defaultEnabled" | "DefaultEnabled" | "default"
+                if default_enabled == Some(false) => "conversationOptIn",
             p => p,
         };
         let mut current = source_policy_gate(policy, None).err();
