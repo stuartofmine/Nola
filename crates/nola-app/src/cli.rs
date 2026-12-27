@@ -796,7 +796,7 @@ const CLI_USAGE: &str = "Nola v2 — Local-First Personal AI Assistant\n\n\
          Cross-Network & Heterogeneous Verify:\n  \
            nola web [--host 127.0.0.1] [--port 5001] [--web-root <dir>] [--json]\n  \
            nola server [--host 127.0.0.1] [--port 5001] [--json]\n  \
-           nola relay [status | enable [--relays <urls>] | disable | pair [--role mobile|worker] [--os auto|windows|macos|linux] | revoke <id>|--rotate-room | connect --stdin]\n  \
+           nola relay [status | account <challenge> | enable [--relays <urls>] | disable | pair [--role mobile|worker] [--os auto|windows|macos|linux] | revoke <id>|--rotate-room | connect --stdin]\n  \
            nola verify [nodes | runs | show <run_id> | cancel <run_id> | pair [--relay|--lan] [--os auto|windows|macos|linux] [--cap default|gui|headless]] [--json]\n  \
            nola worker [--relay-stdin | --pair <ip:port> | --host <url> --token <nola_wrk_...>] [--cap <cap>] [--slots <n>] [--model-source host|worker|delegated] [--share-bot <id>]...\n\n\
          Platform & Extensions:\n  \

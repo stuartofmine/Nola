@@ -1,7 +1,9 @@
 {
     "zh-Hans": {
+        "connections.share.linkAccount": "登录并绑定官方中继",
+        "connections.share.accountLinked": "已绑定官方中继",
         "relay.title": "分布式零配置中继",
-        "relay.subtitle": "无需 VPN 或账号。桌面端并发驻留 3 台无状态中继，手机扫码即连，业务全程端到端加密。",
+        "relay.subtitle": "中继可让其他设备通过互联网连接这台电脑。局域网直连和自建中继无需登录官方账号。",
         "relay.enable": "启用分布式中继",
         "relay.roomId": "房间标识",
         "continuity.takeOver": "接管会话",
@@ -272,8 +274,10 @@
         "continuity.discardAndRelease": "放弃并归还"
     },
     "zh-Hant": {
+        "connections.share.linkAccount": "登入並綁定官方中繼",
+        "connections.share.accountLinked": "已綁定官方中繼",
         "relay.title": "分散式零設定中繼",
-        "relay.subtitle": "無須 VPN 或帳號。桌面端同時駐留 3 台無狀態中繼，手機掃碼即連，資料全程端對端加密。",
+        "relay.subtitle": "中繼可讓其他裝置透過網際網路連接這台電腦。區域網路直連和自架中繼無需登入官方帳號。",
         "relay.enable": "啟用分散式中繼",
         "relay.roomId": "房間識別碼",
         "continuity.takeOver": "接手對話",
@@ -544,8 +548,10 @@
         "continuity.discardAndRelease": "放棄並歸還"
     },
     "en": {
+        "connections.share.linkAccount": "Sign in to link this host to Nola Relay",
+        "connections.share.accountLinked": "Linked to Nola Relay",
         "relay.title": "Distributed Zero-Config Relay",
-        "relay.subtitle": "No VPN or account required. Desktop connects to 3 stateless relays concurrently; scan QR on mobile for end-to-end encrypted access.",
+        "relay.subtitle": "A relay lets other devices reach this computer over the internet. LAN connections and self-hosted relays do not require a Nola account.",
         "relay.enable": "Enable distributed relay",
         "relay.roomId": "Room ID",
         "continuity.takeOver": "Take over chat",
@@ -816,8 +822,10 @@
         "continuity.discardAndRelease": "Discard and return"
     },
     "ja": {
+        "connections.share.linkAccount": "ログインして公式リレーに接続",
+        "connections.share.accountLinked": "公式リレーに登録済み",
         "relay.title": "分散型ゼロ設定リレー",
-        "relay.subtitle": "VPN やアカウント不要。デスクトップが 3 台のステートレス中継へ同時接続し、モバイルから QR 読み取りで E2EE 接続できます。",
+        "relay.subtitle": "中継を使うと、ほかの端末からインターネット経由でこのコンピュータに接続できます。LAN 接続と自前の中継では Nola へのログインは不要です。",
         "relay.enable": "分散リレーを有効にする",
         "relay.roomId": "ルーム ID",
         "continuity.takeOver": "チャットを引き継ぐ",
@@ -1088,8 +1096,10 @@
         "continuity.discardAndRelease": "破棄して返す"
     },
     "ko": {
+        "connections.share.linkAccount": "로그인하고 공식 릴레이에 연결",
+        "connections.share.accountLinked": "공식 릴레이에 연결됨",
         "relay.title": "분산형 무설정 릴레이",
-        "relay.subtitle": "VPN이나 계정이 필요 없습니다. 데스크톱이 3개의 무상태 릴레이에 동시 연결되며 모바일 QR 스캔으로 종단간 암호화 연결을 제공합니다.",
+        "relay.subtitle": "릴레이를 사용하면 다른 기기에서 인터넷으로 이 컴퓨터에 연결할 수 있습니다. LAN 연결과 자체 호스팅 릴레이에는 Nola 계정이 필요하지 않습니다.",
         "relay.enable": "분산 릴레이 사용",
         "relay.roomId": "룸 ID",
         "continuity.takeOver": "대화 이어받기",
@@ -1360,8 +1370,10 @@
         "continuity.discardAndRelease": "삭제하고 반환"
     },
     "de": {
+        "connections.share.linkAccount": "Anmelden und mit Nola Relay verknüpfen",
+        "connections.share.accountLinked": "Mit Nola Relay verknüpft",
         "relay.title": "Verteiltes Zero-Config-Relay",
-        "relay.subtitle": "Kein VPN oder Konto nötig. Der Desktop verbindet sich gleichzeitig mit 3 zustandslosen Relays; mobil per QR-Code Ende-zu-Ende-verschlüsselt verbinden.",
+        "relay.subtitle": "Über ein Relay erreichen andere Geräte diesen Computer über das Internet. Für LAN und eigene Relays ist kein Nola-Konto nötig.",
         "relay.enable": "Verteiltes Relay aktivieren",
         "relay.roomId": "Raum-ID",
         "continuity.takeOver": "Chat übernehmen",
@@ -1632,8 +1644,10 @@
         "continuity.discardAndRelease": "Verwerfen und zurückgeben"
     },
     "es": {
+        "connections.share.linkAccount": "Iniciar sesión y vincular a Nola Relay",
+        "connections.share.accountLinked": "Vinculado a Nola Relay",
         "relay.title": "Relay distribuido sin configuración",
-        "relay.subtitle": "Sin VPN ni cuenta. El escritorio se conecta a 3 relays sin estado a la vez; escanea el QR en el móvil con cifrado de extremo a extremo.",
+        "relay.subtitle": "Un relé permite conectar otros dispositivos a este equipo por Internet. La red local y los relés propios no requieren una cuenta de Nola.",
         "relay.enable": "Activar relay distribuido",
         "relay.roomId": "ID de sala",
         "continuity.takeOver": "Continuar aquí",
@@ -1904,8 +1918,10 @@
         "continuity.discardAndRelease": "Descartar y devolver"
     },
     "fr": {
+        "connections.share.linkAccount": "Se connecter et associer à Nola Relay",
+        "connections.share.accountLinked": "Associé à Nola Relay",
         "relay.title": "Relais distribué sans configuration",
-        "relay.subtitle": "Sans VPN ni compte. Le bureau maintient 3 relais sans état en parallèle ; scannez le QR sur mobile pour un accès chiffré de bout en bout.",
+        "relay.subtitle": "Un relais permet à d’autres appareils de se connecter à cet ordinateur via Internet. Le réseau local et les relais auto-hébergés ne nécessitent pas de compte Nola.",
         "relay.enable": "Activer le relais distribué",
         "relay.roomId": "Identifiant de salon",
         "continuity.takeOver": "Reprendre",
@@ -2176,8 +2192,10 @@
         "continuity.discardAndRelease": "Supprimer et rendre"
     },
     "ru": {
+        "connections.share.linkAccount": "Войти и привязать к Nola Relay",
+        "connections.share.accountLinked": "Привязано к Nola Relay",
         "relay.title": "Распределённый ретранслятор без настройки",
-        "relay.subtitle": "Без VPN и учётной записи. Десктоп одновременно держит 3 независимых узла; сканируйте QR на телефоне для сквозного шифрования.",
+        "relay.subtitle": "Ретранслятор позволяет другим устройствам подключаться к этому компьютеру через интернет. Для локальной сети и собственного ретранслятора аккаунт Nola не нужен.",
         "relay.enable": "Включить распределённый ретранслятор",
         "relay.roomId": "ID комнаты",
         "continuity.takeOver": "Перенять чат",

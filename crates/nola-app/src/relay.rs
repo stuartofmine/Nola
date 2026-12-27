@@ -3,6 +3,7 @@
 //! Single Source of Truth in Rust Core for relay identity, role-bound pairing tickets,
 //! multi-homed desktop relay bridging, and ordered client/worker relay failover.
 
+mod blocks;
 pub mod crypto;
 pub mod desktop_bridge;
 pub mod local_proxy;
@@ -361,6 +362,19 @@ pub fn parse_relay_pairing_url(raw: &str) -> Result<ParsedRelayPairing, String> 
         worker_token: map.get("wt").cloned().filter(|s| !s.is_empty()),
         probe_interval_ms,
     })
+}
+
+// This proof authorizes account enrollment only. Never sign caller-supplied
+// bytes or include pairing material. The account service enforces one use.
+pub(crate) fn account_link_proof(store: &Store) -> Result<Value, String> {
+    let identity = load_or_create_desktop_identity(store)?;
+    let room = identity.room_id.as_str();
+    let expires = now_ms() / 1000 + 300;
+    let nonce = base64url_encode(&random_bytes::<32>()?);
+    let payload = format!("nola-account-link-v2\naccount.nola.top\n{room}\n{expires}\n{nonce}");
+    let signature = identity.sign_keypair()?.sign(payload.as_bytes());
+    let signature = base64url_encode(signature.as_ref());
+    Ok(json!({"proof": format!("{room}.{expires}.{nonce}.{signature}")}))
 }
 
 /// Canonical Core command: `relay_status`

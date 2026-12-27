@@ -151,6 +151,7 @@ pub struct RelayPeerSession {
     active_relay_idx: Arc<AtomicUsize>,
     connected: Arc<AtomicBool>,
     tx_seq: Arc<AtomicU64>,
+    response_cache: Mutex<super::blocks::Cache>,
     last_snapshot: Arc<Mutex<Option<Value>>>,
     dispatch_notify: Arc<Mutex<Option<mpsc::Sender<Value>>>>,
 }
@@ -253,6 +254,7 @@ impl RelayPeerSession {
             active_relay_idx,
             connected,
             tx_seq,
+            response_cache: Mutex::default(),
             last_snapshot,
             dispatch_notify,
         });
@@ -955,7 +957,11 @@ fn handle_proxy_http(
     } else {
         format!("nola.r.{}.cmd", session.pairing.room_id)
     };
-    let payload = json!({
+    let cacheable = !wants_stream && path.len() <= 2048 && super::blocks::eligible(&path)
+        && (method == "GET" || (method == "POST" && body.len() <= 2048
+            && serde_json::from_slice::<Value>(&body).ok().is_some_and(|v| v["operation"] == "history")));
+    let base = cacheable.then(|| session.response_cache.lock().unwrap_or_else(|e| e.into_inner()).get(&path)).flatten();
+    let mut payload = json!({
         "kind": "http.request",
         "method": method,
         "path": path,
@@ -964,6 +970,9 @@ fn handle_proxy_http(
         "stream": wants_stream,
     });
 
+    if let Some(previous) = &base {
+        payload["blocks_v1"] = json!(previous.tags());
+    }
     let crypto_token = has_mobile_crypto.then_some(expected_token);
     if wants_stream {
         match session.request_stream(subject, payload, Duration::from_secs(30)) {
@@ -1004,6 +1013,17 @@ fn handle_proxy_http(
                 .as_str()
                 .and_then(|s| BASE64_STD.decode(s).ok())
                 .unwrap_or_default();
+            let data = if let Some(patch) = val.get("blocks_v1") {
+                let Some(full) = base.and_then(|prev| prev.restore(patch, &data)) else {
+                    session.response_cache.lock().unwrap_or_else(|e| e.into_inner()).insert(path, &[]);
+                    let _ = req.respond(Response::empty(StatusCode(502)));
+                    return;
+                };
+                full
+            } else { data };
+            if cacheable && status == 200 {
+                session.response_cache.lock().unwrap_or_else(|e| e.into_inner()).insert(path, &data);
+            }
             respond_regular(req, status, &val["headers"], data, crypto_token);
         }
         Err(e) => {

@@ -19,6 +19,30 @@ pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) 
     let rest = if args.is_empty() { &[][..] } else { &args[1..] };
 
     match sub {
+        // Account enrollment proves possession of the host's existing key.
+        // No pairing ticket, device secret or account token is exported.
+        "account" => {
+            use crate::relay::crypto::{base64url_decode, base64url_encode};
+            let mut positional = rest.iter().filter(|v| v.as_str() != "--json");
+            let challenge = positional.next().ok_or("relay_account_challenge_required")?;
+            if positional.next().is_some()
+                || challenge.len() != 43
+                || !base64url_decode(challenge).is_ok_and(|bytes| bytes.len() == 32)
+            {
+                return Err("relay_account_invalid_challenge".into());
+            }
+            let identity = crate::relay::load_or_create_desktop_identity(store)?;
+            let room = identity.room_id.as_str();
+            let message = format!("nola-account-bind-v1\naccount.nola.top\n{room}\n{challenge}");
+            let signature = identity.sign_keypair()?.sign(message.as_bytes());
+            let proof = format!("{room}.{challenge}.{}", base64url_encode(signature.as_ref()));
+            if json_mode || rest.iter().any(|v| v == "--json") {
+                println!("{}", json!({"room_id": room, "proof": proof}));
+            } else {
+                println!("{proof}");
+            }
+            Ok(0)
+        }
         "status" => {
             let val = cmd_relay_status(store, None).map_err(|(_, m)| m)?;
             if json_mode || rest.iter().any(|a| a == "--json") {
@@ -236,7 +260,7 @@ pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) 
             Ok(0)
         }
         other => Err(format!(
-            "unknown relay subcommand '{other}' (expected status|enable|disable|pair|revoke|connect)"
+            "unknown relay subcommand '{other}' (expected status|account|enable|disable|pair|revoke|connect)"
         )),
     }
 }

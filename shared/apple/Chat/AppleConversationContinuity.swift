@@ -184,7 +184,7 @@ nonisolated struct AppleHostConversationClient: Sendable {
     }
 
     func history(before: Int64? = nil) async throws -> AppleHostMessageWindow {
-        var query = [URLQueryItem(name: "window_only", value: "true"), URLQueryItem(name: "limit", value: "48")]
+        var query = [URLQueryItem(name: "window_only", value: "true"), URLQueryItem(name: "limit", value: before == nil ? "30" : "48")]
         if let before { query.append(.init(name: "before_ordinal", value: String(before))) }
         let data = try await read(request("messages", query: query), limit: 16 << 20)
         let value = try AppleJSONCodec.decoder.decode(AppleHostMessageWindow.self, from: data)

@@ -923,6 +923,15 @@ impl DesktopRelayBridge {
 
         let mut body = Vec::new();
         let _ = resp.take(MAX_HTTP_RESPONSE_BYTES as u64).read_to_end(&mut body);
+        if status == 200 && super::blocks::eligible(path) {
+            if let Some((patch, changed)) = super::blocks::encode(&payload["blocks_v1"], &body) {
+                let _ = self.send_encrypted_to_peer(gen, peer_id, &state_subject, &json!({
+                    "kind": "http.response", "req_id": req_id, "status": status,
+                    "headers": resp_headers, "blocks_v1": patch, "body_b64": BASE64_STD.encode(changed),
+                }), false);
+                return;
+            }
+        }
         if body.len() <= MAX_HTTP_CHUNK_BYTES {
             let _ = self.send_encrypted_to_peer(
                 gen,
