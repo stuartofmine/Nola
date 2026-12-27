@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // RFC-002 Static PWA RelayTransport Adapter (app.nola.top):
 // - Immediately scrubs #fragment pairing secrets via history.replaceState
 // - Ordered single-relay failover (r1 -> r2 -> r3, 3s timeout + 0-500ms jitter)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Paired mobile/remote host protocol helpers, task cancellation/guidance, resources, and tool plans.
 
 use std::collections::VecDeque;

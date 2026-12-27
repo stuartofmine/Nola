@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Agent rooms, peer directory, role templates, expert templates, and room routing reconciliation.
 
 use nola_modules::rooms_peers::built_in_role_templates;

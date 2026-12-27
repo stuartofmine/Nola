@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Hosts source-scoped model libraries with a consistent list/detail workspace.
 

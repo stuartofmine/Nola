@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Real macOS production UI E2E suite driving the configured model and capturing PNG evidence across all core macOS views.
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 import { autoArchiveDefault, autoArchiveMax, autoCompactDefault, autoCompactMin, autoCompactMax } from './corePresentationPolicy';
 import type { V2ReasoningEffort } from './v2Chat';
 

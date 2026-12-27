@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Full interactive crossterm terminal UI for Nola v2 with:
 //! - Fullscreen alternate-screen scrollable viewport (with automatic non-TTY line fallback)
 //! - Non-blocking background `AgentEngine` worker + per-turn model and reasoning settings,

@@ -8,7 +8,7 @@
 *Un único núcleo autoritativo en Rust que impulsa macOS, iOS, Android, Windows, Linux, Web, CLI y TUI de forma nativa.*
 
 <p>
-  <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Licencia Apache-2.0" /></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="Licencia AGPL-3.0-only" /></a>
   <a href="https://github.com/stuartofmine/Nola/releases"><img src="https://img.shields.io/github/v/release/stuartofmine/Nola?display_name=tag&label=Release" alt="Última versión" /></a>
   <img src="https://img.shields.io/badge/Core-Rust%208--Crate%20v2-orange?logo=rust" alt="Núcleo Rust 8-Crate v2" />
   <img src="https://img.shields.io/badge/Storage-SQLite%20WAL%20%2B%20FTS5-0f766e?logo=sqlite" alt="SQLite WAL + FTS5" />
@@ -215,4 +215,4 @@ node --test apps/web/tests/real_browser_e2e.mjs
 
 ## Documentación y licencia
 
-[Guía de usuario (EN)](../guide/README.en.md) · [Arquitectura](../architecture/README.en.md) · [Guías por plataforma](../platforms/README.md) · [Diseño](../design/README.md) · [Versiones](../../release/README.md) · [Contribuir](../../CONTRIBUTING.md) · [Seguridad](../../SECURITY.md) · [Apache-2.0](../../LICENSE)
+[Guía de usuario (EN)](../guide/README.en.md) · [Arquitectura](../architecture/README.en.md) · [Guías por plataforma](../platforms/README.md) · [Diseño](../design/README.md) · [Versiones](../../release/README.md) · [Contribuir](../../CONTRIBUTING.md) · [Seguridad](../../SECURITY.md) · [AGPL-3.0-only](../../LICENSE)

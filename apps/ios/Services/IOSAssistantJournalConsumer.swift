@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Transport catchup only: Application owns authenticity, journals and terminal facts.
 import Foundation
 

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Exercise real Unix daemon writes during Codex and OpenCode takeover and after terminal cleanup."""
 from concurrent.futures import ThreadPoolExecutor
 import json

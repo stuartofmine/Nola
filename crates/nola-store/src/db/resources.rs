@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Scoped reads of v2 conversation attachments. The composite key is only a
 //! lookup hint because both components may contain a colon.
 use super::*;

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Live iOS Simulator XCUITest driving unsupported-DB diagnostics and real LAN model chat + all 4 root tabs with PNG evidence.
 

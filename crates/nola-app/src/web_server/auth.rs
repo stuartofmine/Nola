@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Authentication, CSRF same-origin enforcement, mobile HMAC & AES-256-GCM crypto, handoffs, and OAuth PKCE.
 
 use crate::json_args::JsonValueExt;

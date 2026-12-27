@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Domain CLI subcommand handlers: MCP, skills, memory, goals, sessions, modules, rooms, scheduler, update, wiki.
 
 use crate::json_args::JsonValueExt;

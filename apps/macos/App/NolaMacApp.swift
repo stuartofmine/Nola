@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Defines the native macOS application lifecycle, windows, menus, and global settings.
 

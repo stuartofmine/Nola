@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Scheduled Automations & External Messaging Channels module
 //! (Slack, Discord, Telegram, WeCom/WeChat, Feishu/Lark, DingTalk with HMAC-SHA256 signing,
 //! WhatsApp Cloud API, Email webhook/relay, inbound AgentEngine turn execution, and background

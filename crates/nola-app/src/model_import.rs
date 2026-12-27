@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Unified external model configuration import (JSONC / TOML parsing, credential lookup,
 //! and candidate extraction shared across CLI and macOS bridge).
 

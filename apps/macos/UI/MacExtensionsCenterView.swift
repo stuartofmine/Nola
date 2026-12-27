@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Presents built-in, workspace, and connected-host Skills, MCP, agents, commands, and plugins.
 

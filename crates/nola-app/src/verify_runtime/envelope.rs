@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Runner protocol 3. Pinned TLS authenticates the sender. HPKE limits decryption
 //! to the job-specific recipient, even after transport buffers are decoded.
 use super::*;

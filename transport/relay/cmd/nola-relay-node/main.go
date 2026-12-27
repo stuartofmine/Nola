@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // All-in-one real NATS 2.10 + Auth Callout + Encrypted Blob Store + HTTP/WS reverse proxy node.
 // Parses a real nats-server.conf (or generates an equivalent config from flags) so local
 // multi-node E2E tests exercise the exact official nats-server v2.10 broker & JWT v2 callout.

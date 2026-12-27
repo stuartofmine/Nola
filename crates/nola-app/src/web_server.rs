@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Full-Capability Secure HTTP + SSE WebHost (`tiny_http`) for Web, iOS, macOS, Android & Windows clients:
 //! - Strict same-origin CSRF (`Origin == Host` + `Sec-Fetch-Site != cross-site`)
 //! - O(1) bounded replay-nonce cache

@@ -8,7 +8,7 @@
 *One authoritative Rust core powering native macOS, iOS, Android, Windows, Linux, Web, CLI & TUI.*
 
 <p>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Apache-2.0 License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="AGPL-3.0-only License" /></a>
   <a href="https://github.com/stuartofmine/Nola/releases"><img src="https://img.shields.io/github/v/release/stuartofmine/Nola?display_name=tag&label=Release" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Core-Rust%208--Crate%20v2-orange?logo=rust" alt="Rust 8-Crate v2 Core" />
   <img src="https://img.shields.io/badge/Storage-SQLite%20WAL%20%2B%20FTS5-0f766e?logo=sqlite" alt="SQLite WAL + FTS5" />
@@ -373,6 +373,6 @@ node --test apps/web/tests/real_browser_e2e.mjs
 - [User Guide (English)](docs/guide/README.en.md) · [使用指南（简体中文）](docs/guide/README.md)
 - [Architecture Overview](docs/architecture/README.en.md) · [RFC-001 Heterogeneous Runtime](docs/rfc-001-heterogeneous-verify-runtime.md) · [RFC-002 Distributed E2EE Relay](docs/rfc-002-distributed-relay-hybrid-transport.md)
 - [Platform Guides](docs/platforms/README.md) · [Design System](docs/design/README.md) · [Validation Scope](docs/quality/VALIDATION_SCOPE.md) · [Releases](release/README.md)
-- [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Apache-2.0 License](LICENSE)
+- [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [AGPL-3.0-only License](LICENSE) · [License scope and exceptions](LICENSING.md)
 
 > **Compatibility Baseline (`2.0.0`)**: Nola's supported baseline is the 8-crate Rust workspace, unified `nola` binary, and SQLite `user_version = 2`. Application release numbers evolve independently. Nola explicitly rejects unknown or legacy v1 database formats and never silently deletes or rewrites user data. See [VERSION_COMPATIBILITY.en.md](docs/architecture/总体设计/VERSION_COMPATIBILITY.en.md).

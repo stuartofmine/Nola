@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Definition mutations shared by the Host, daemon and native command bridge.
 use crate::json_args::{pick_val, JsonValueExt, StorageErrExt};
 use nola_modules::automations_messaging::write_automation_grants;

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Self-contained ISO/IEC 18004 Byte-Mode QR Code Encoder (ECC Level L, Versions 1..=20)
 //! rendering crisp theme-adaptive SVG (`qr_svg`) and compact Unicode half-block terminal art.
 

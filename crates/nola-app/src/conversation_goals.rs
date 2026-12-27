@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Conversation goals are owned by a session. The worker's durable record
 //! supplies execution state. The binding holds the user's control revision.
 use crate::json_args::JsonValueExt;

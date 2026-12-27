@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 
 package com.nola.core

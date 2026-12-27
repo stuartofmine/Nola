@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 "Prompt Library" = "提示詞庫";
 "Create reusable instructions without adding controls to the composer." = "建立可復用的指令，無需在輸入欄增加控件。";
 "Import Template" = "導入模板";

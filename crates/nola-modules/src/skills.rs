@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Skills discovery (`SKILL.md` + optional `NOLA_MANIFEST.json`), persistent enable/disable
 //! state (`kv` `skill_disabled:{name}`), GitHub skill package preparation, and `skill_load`.
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Canonical model catalog and connection snapshots for native, CLI and Web clients.
 use crate::json_args::{JsonValueExt, StorageErrExt};
 use nola_store::{Store, StoreError};

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Unified live canonical assistant journal publisher shared by both
 //! CLI/macOS Host (`cli.rs`) and Paired HTTP/SSE Host (`web_server/paired.rs`).
 //!

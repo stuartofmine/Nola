@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Authoritative conversation-level model selection & local runtime resolution
 //! shared across WebHost SSE, Daemon, and CLI.
 

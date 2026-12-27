@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Private stdio adapter, not a daemon or a replacement Nola execution Host.
 package main
 

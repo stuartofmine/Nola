@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Inline, conversation-owned recovery. Opening the screen never authorizes retry.
 import SwiftUI
 

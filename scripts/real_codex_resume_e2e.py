@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Opt-in, billable Nola Web → codex exec → Nola TUI /resume regression.
 
 Requires Python 3.10+, a POSIX PTY, git, pgrep, a built nola, a current Codex CLI

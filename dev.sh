@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # File Overview:
 # - Purpose: Builds the local Svelte client and Rust Host, then serves Web.
 # - Interfaces: WEB_HOST, WEB_PORT, and CLI Web arguments.

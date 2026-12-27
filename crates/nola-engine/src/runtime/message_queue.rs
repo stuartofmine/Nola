@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The same FIFO and admission rules apply to a standalone in-memory runtime
 //! and to the transactional queue shared by the app's host and native runners.
 use super::{now_ms, QueuedMessageItem};

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Read-only presentation of committed journal content; never an execution grant.
 import Foundation
 

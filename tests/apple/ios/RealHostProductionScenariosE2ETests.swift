@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Production-grade, real-life complex chaos E2E suite on iOS Simulator against a live
 //   compiled Rust `nola server` over real loopback URLSession HTTP/SSE (zero mocked HTTP layers).

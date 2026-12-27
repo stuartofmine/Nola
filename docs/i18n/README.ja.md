@@ -8,7 +8,7 @@
 *単一の権威ある Rust コアで macOS・iOS・Android・Windows・Linux・Web・CLI・TUI をネイティブ駆動。*
 
 <p>
-  <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Apache-2.0 License" /></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="AGPL-3.0-only License" /></a>
   <a href="https://github.com/stuartofmine/Nola/releases"><img src="https://img.shields.io/github/v/release/stuartofmine/Nola?display_name=tag&label=Release" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Core-Rust%208--Crate%20v2-orange?logo=rust" alt="Rust 8-Crate v2 Core" />
   <img src="https://img.shields.io/badge/Storage-SQLite%20WAL%20%2B%20FTS5-0f766e?logo=sqlite" alt="SQLite WAL + FTS5" />
@@ -216,4 +216,4 @@ node --test apps/web/tests/real_browser_e2e.mjs
 
 ## ドキュメント ＆ ライセンス
 
-[ユーザーガイド (EN)](../guide/README.en.md) · [アーキテクチャ](../architecture/README.en.md) · [プラットフォームガイド](../platforms/README.md) · [デザイン](../design/README.md) · [リリース](../../release/README.md) · [コントリビューション](../../CONTRIBUTING.md) · [セキュリティ](../../SECURITY.md) · [Apache-2.0](../../LICENSE)
+[ユーザーガイド (EN)](../guide/README.en.md) · [アーキテクチャ](../architecture/README.en.md) · [プラットフォームガイド](../platforms/README.md) · [デザイン](../design/README.md) · [リリース](../../release/README.md) · [コントリビューション](../../CONTRIBUTING.md) · [セキュリティ](../../SECURITY.md) · [AGPL-3.0-only](../../LICENSE)

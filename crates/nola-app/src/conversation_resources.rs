@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! A single v2 attachment record for native commands and the HTTP host.
 //! Transport encodings never determine the digest or size of binary content.
 use base64::{engine::general_purpose, Engine as _};

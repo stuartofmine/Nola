@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Shared tool domain enforcement for interactive turns and unattended jobs.
 use nola_engine::EffectivePolicy;
 use nola_store::Store;

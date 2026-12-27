@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! One memory editor for Web, native commands and CLI. Revisions are assigned by Core.
 use crate::json_args::{pick_str_non_empty, pick_val, JsonValueExt, StorageErrExt};
 use crate::web_api::ms_to_rfc3339;

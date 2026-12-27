@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Shared software-update orchestration and payload formatting used across
 //! WebHost HTTP (`/api/software-update*`), C-ABI FFI (`nola_core_software_update_json`),
 //! and CLI (`nola update ...`).

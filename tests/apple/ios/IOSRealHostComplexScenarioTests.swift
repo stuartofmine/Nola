@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Real-scenario, zero-mock iOS Simulator E2E tests against a LIVE `nola web` Host + REAL complex
 // binary fixtures (real macOS-generated `image/heic` photo, strict vision API rejecting HEIC,
 // real cautious-mode tool approval emitting `permission_resolved`, real `runtime-state` sync,

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Local Models hardware probe, engine runtime process manager, recommendations,
 //! and Harness Plugins / Desktop Plugin Pages catalog.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env ruby
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Synchronize Mac source localization keys without pretending that untranslated
 # English fallbacks are finished translations.
 

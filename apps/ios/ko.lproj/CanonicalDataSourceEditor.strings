@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 "editor.edit" = "데이터 소스 편집";
 "editor.add" = "데이터 소스 추가";
 "editor.validate" = "소스 검증";

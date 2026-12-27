@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Installed declarations and grants. Never resolve credentials from a live manifest.
 use super::*;
 use crate::tool_policy::KV_APPLIED_CONFIG;

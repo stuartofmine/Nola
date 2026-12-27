@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Client-side paired submissions. The receipt must match the frozen request and
 //! its admission before the conversation can acquire a remote source.
 use super::canonical_json_value;

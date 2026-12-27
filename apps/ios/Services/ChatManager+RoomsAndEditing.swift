@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Expert room message dispatch, remote room execution/recovery, and edited message resend for ChatManager.
 //

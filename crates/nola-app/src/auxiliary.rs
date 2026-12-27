@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Shared physical attempt contract for native and hosted auxiliary operations.
 use serde_json::{json, Value};
 

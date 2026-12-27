@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Structured LLM request, response, continuation, and protocol types.
 //!
 //! Compile-time KV-cache invariant:

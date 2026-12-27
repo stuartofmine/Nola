@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! RFC-001 Core Verification Gatekeeper, Monotonic Capability Attenuation,
 //! Cross-Platform Path Preflight, Clean Subprocess Environment, and Git Patch Secondary Audit.
 

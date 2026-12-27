@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Unified CLI command router supporting headless JSON/text runs, macOS `nola run`,
 //! config validation/apply, redacted model management & probing, MCP, skills, plugins,
 //! sessions, TUI, WebHost, and UDS daemon.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The worker emits stable codes. The caller chooses the locale for every turn.
 pub(crate) fn message(locale: &str, code: &str) -> &'static str {
     let lang = match locale {

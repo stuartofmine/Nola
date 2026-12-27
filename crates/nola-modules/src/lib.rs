@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! All Nola v2 business modules implemented once cleanly on top of `nola-store`
 //! (`module_records` + FTS5 `memory_items`) and exposed both as Rust services
 //! (for CLI/Web/Daemon) and as `ToolTier::Deferred` tools in `ToolRegistry`.

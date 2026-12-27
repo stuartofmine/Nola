@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `nola relay` CLI subcommand for RFC-002 Distributed Relay management, QR pairing & loopback tunnel.
 
 use std::io::{BufRead, BufReader, Read};

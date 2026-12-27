@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Invitations are held by the visible pairing sheet. The host owns enrollment,
 // expiry and revocation. Neither the pairing code nor a worker token is saved here.
 

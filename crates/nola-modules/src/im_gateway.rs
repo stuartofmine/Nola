@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Native IM Gateway for Nola v2 (no public IP / webhook required):
 //! - Access control & one-time pairing codes (`deny-by-default` DM guard)
 //! - Telegram Bot API long-polling (`getUpdates`) with throttled streaming `editMessageText`

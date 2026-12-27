@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 import { resolveLocale, t } from './i18n.ts';
 export type LocalEngine = 'llama.cpp' | 'vllm';
 export type EngineVariant = {

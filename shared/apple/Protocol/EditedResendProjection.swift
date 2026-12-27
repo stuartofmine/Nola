@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Prepared is not sent. These model-only witnesses never authorize old effects.
 import Foundation
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 /// A malformed error cannot prove that a pending command reached a terminal outcome.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! OpenAI Responses wire adapter (`responses`).
 //! Shared by `SiwcResponsesAdapter` with clean continuation replay and strict media limits.
 

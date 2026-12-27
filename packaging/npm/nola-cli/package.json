@@ -2,7 +2,7 @@
   "name": "nola-cli",
   "version": "0.1.7",
   "description": "Local-first personal AI assistant CLI, TUI, and Web host",
-  "license": "Apache-2.0",
+  "license": "AGPL-3.0-only",
   "homepage": "https://github.com/stuartofmine/Nola",
   "repository": {
     "type": "git",

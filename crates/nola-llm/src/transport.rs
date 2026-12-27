@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Cancellable HTTP waits behind the synchronous provider adapter API.
 
 use std::future::Future;

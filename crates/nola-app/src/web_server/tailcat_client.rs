@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! CLI-owned optional remote Web transport. No local Agent/Core authority,
 //! credential storage, browser auth substitution or business request replay.
 use serde_json::{json, Value};

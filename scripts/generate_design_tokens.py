@@ -215,7 +215,7 @@ def render_apple(buttons: dict, motion: dict) -> str:
             f"    )"
         )
 
-    return f"""// SPDX-License-Identifier: Apache-2.0
+    return f"""// SPDX-License-Identifier: AGPL-3.0-only
 // GENERATED FROM shared/design-tokens/tokens.json — DO NOT EDIT BY HAND.
 // Regenerate via: python3 scripts/generate_design_tokens.py
 
@@ -327,7 +327,7 @@ def render_android(buttons: dict, motion: dict) -> str:
             f"    )"
         )
 
-    return f"""// SPDX-License-Identifier: Apache-2.0
+    return f"""// SPDX-License-Identifier: AGPL-3.0-only
 // GENERATED FROM shared/design-tokens/tokens.json — DO NOT EDIT BY HAND.
 // Regenerate via: python3 scripts/generate_design_tokens.py
 

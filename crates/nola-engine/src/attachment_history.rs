@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Private checkpoint data. Never serialize extracted bodies into provider history.
 use nola_tools::ToolContext;
 use nola_types::{sha256_hex, HistoryMessage};

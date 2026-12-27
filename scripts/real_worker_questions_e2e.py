@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Run real worker questions against an isolated MCP coordinator and Web Host.
 
 --openai explicitly enables billable OpenAI requests via the host only. It

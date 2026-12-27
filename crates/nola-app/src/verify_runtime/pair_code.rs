@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! One pending invitation per listener. The bootstrap transport is untrusted:
 //! only a SPAKE2 exchange authenticates the certificate and redemption secret.
 use super::*;

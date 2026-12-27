@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Unified local-first chat attachment extraction and storage pipeline for macOS and iOS.
 
 import CryptoKit

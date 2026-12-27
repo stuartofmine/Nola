@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Exercise the installed release through Windows UI Automation with a fresh user profile.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient

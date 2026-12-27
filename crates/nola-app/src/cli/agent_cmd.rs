@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `nola agent` (aliases `nola room`, `nola orch`) CLI subcommand for Multi-Agent inspection & control.
 
 use std::path::Path;

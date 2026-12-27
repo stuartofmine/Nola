@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Per-conversation handoff, plain text projection and ephemeral side questions.
 //! The lease lives in SQLite v2 KV so a GUI, a daemon and an embedded host can
 //! see the same owner. The volatile credential never enters the event journal.

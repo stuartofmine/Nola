@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Exhaustive real-state, all-pages macOS functional & UI workflow test suite covering
 //   Capabilities (Skills, MCP, Extensions/Plugins), Automation Center & Activity, Memory & Data Sources

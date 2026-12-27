@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Typed macOS boundary for Core's managed-resource access ABI.
 // - Boundary: This contract governs metadata/content visibility and editing only; it never authorizes execution.

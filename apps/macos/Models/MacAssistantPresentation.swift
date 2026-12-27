@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Models persistent assistant traces and assembles raw model deltas into stable semantic reveal nodes.
 

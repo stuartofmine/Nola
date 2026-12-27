@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Typed iOS adapter for canonical Application data types and background Memory Worker execution.
 
 import Foundation

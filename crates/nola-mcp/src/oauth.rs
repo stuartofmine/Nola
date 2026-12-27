@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! MCP OAuth 2.1 PKCE, RFC 9728/8414 metadata discovery, RFC 7591 dynamic client
 //! registration, interactive loopback authorization-code flow, and single-flight
 //! token refresh wired directly to `nola-store::Vault`.

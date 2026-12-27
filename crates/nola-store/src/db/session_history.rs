@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Transactional session branching, rewinding and idempotent resend preparation.
 
 use super::{query_json_opt, upsert_kv_raw, Store, StoreError};

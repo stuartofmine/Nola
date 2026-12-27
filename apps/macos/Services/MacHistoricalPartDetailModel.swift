@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Read-only, view-local historical details. No canonical or live stream mutation.
 import Foundation
 import Observation

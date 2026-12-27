@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Started only by scripts/real-model-acceptance.py with an isolated Host/relay.
 const assert = require('node:assert/strict');
 const { readFileSync, writeFileSync } = require('node:fs');

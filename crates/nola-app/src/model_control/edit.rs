@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Commit a single manual model edit and its projections together. Unrelated
 //! account credentials and product settings stay with their current owners.
 

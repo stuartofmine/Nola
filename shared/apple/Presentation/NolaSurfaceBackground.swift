@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
 
 /// Opaque semantic surfaces. Ordinary content has no bevel or elevation;

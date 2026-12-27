@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Autonomous Goal Execution Worker (`GoalWorker`):
 //! Durable lease acquisition/renewal, exponential retry backoff (`30s * 2^attempt`, capped at 30m),
 //! `needs_user` pause/resume transitions, and autonomous background polling via

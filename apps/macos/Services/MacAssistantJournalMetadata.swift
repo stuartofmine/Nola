@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Public presentation facts only. References are resolved through the owning
 // committed Part; neither permission display nor a URI authorizes execution.
 import Foundation

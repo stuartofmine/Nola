@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Shared MCP editor and revision checks for native and HTTP commands.
 use crate::json_args::{pick_str_non_empty, JsonValueExt, StorageErrExt};
 use nola_modules::{

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! 3-tier isolated workspace provider for high-concurrency multi-agent clusters:
 //! Tier 1 (`LayerFs`), Tier 2 (`CowReflink`), Tier 3 (`GitWorktree` with per-repo `repo_git_lock`).
 

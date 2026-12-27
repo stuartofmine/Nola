@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Durable transport intent for explicitly confirmed, local user recovery only.
 import Foundation
 import CryptoKit

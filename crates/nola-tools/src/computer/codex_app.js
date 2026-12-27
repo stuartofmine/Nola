@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Executed only in the signed, app-only MCP. No file, network or browser APIs.
 // The Rust side sends a narrow JSON value, never source code from tool arguments.
 await (async () => {

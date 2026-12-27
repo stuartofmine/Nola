@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! CLI handlers for `nola channel ...` (Telegram, Feishu/Lark WebSocket, WeChat iLink).
 
 use std::sync::atomic::{AtomicBool, Ordering};

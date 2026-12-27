@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Adapter for Anthropic sandbox-runtime's native srt-win CLI.
 //! Provisioning requires a local administrator; the worker never requests elevation.
 use super::*;

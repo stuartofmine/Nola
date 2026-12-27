@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Native binary document readers for `read_file` and attachment parsing:
 //! magic-byte sniffing, DOCX/PPTX/PPT/ODT/RTF/DOC, spreadsheets (XLSX/XLS/ODS),
 //! PDFs (`lopdf` + `PDFKit`/`pdftotext` + `pdftoppm`/`gs`/`fitz`), audio, and images.

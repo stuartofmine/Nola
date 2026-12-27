@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Pending human-in-the-loop approvals, questions, device-tool callbacks, and streaming channel reader.
 
 use crate::json_args::JsonValueExt;

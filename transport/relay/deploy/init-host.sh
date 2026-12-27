@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # One-time host hardening for each stateless relay VPS (BBR + nftables port 443 guardrails).
 set -euo pipefail
 

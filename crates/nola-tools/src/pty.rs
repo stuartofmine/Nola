@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Native interactive PTY sessions (`pty_exec`: `exec`, `write`, `read`, `screenshot`, `resize`,
 //! `list`, `close`) backed by POSIX `openpty` + `vt100` terminal screen emulation.
 //! Maintains a bounded (2 MiB) append-only output log for non-destructive offset-based reading.

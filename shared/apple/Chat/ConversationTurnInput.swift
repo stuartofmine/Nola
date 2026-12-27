@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Shared Apple-client submission contract. No platform UI or provider dependencies.
 
 nonisolated struct ConversationTurnInput: Sendable {

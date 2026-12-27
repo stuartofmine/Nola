@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Three-Tier Context Compaction Engine:
 //! - Tier 1 (Zero-Cost Micro-Compaction):
 //!   1A) Prunes stale `Assistant.reasoning` beyond the last 2 assistant turns + deduplicates

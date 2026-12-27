@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Live SSE chat turn execution, paired-host turn streaming, hybrid device-tool bridging,
 //! and cancellation-safe turn lifecycle guards.
 

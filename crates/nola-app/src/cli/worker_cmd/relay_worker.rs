@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! RFC-002 Hybrid Relay Transport for `nola worker`:
 //! - Ordered single-relay failover (`r1 -> r2 -> r3`) with E2EE over `nola.r.{room_id}.results.{device_id}`
 //! - 2-phase `AllowClient` `nola-tailcat` direct Git bundle streaming (5s timeout, 3s < 200 KB/s watchdog)

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Serializes top-level xcodebuild test runs while preserving Xcode's internal
 # parallel workers. Only an explicit iOS Simulator invocation manages clones;
 # macOS owns the lock/tmp lifecycle without contacting Simulator tooling.

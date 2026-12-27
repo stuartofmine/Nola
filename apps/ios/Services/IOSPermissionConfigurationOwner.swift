@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Permission ownership is canonical Run/admission data, never UI activity.
 import Foundation
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Read-only result feedback remains attached to its canonical assistant on reopen.
 import SwiftUI
 

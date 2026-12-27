@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Canonical, current-schema chat preferences shared by the iOS UI and runtime.
 
 import Foundation

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Build the optional nola-tailcat stdio helper for the current platform and
 # print its canonical path and SHA-256 digest for --tailcat-helper configuration.
 set -euo pipefail

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Core-owned Bot bindings, live presentation and turn diagnostics.
 use crate::json_args::{JsonValueExt, StorageErrExt};
 use crate::runtime_state::resolve_canonical_session_id;

@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Shared, process-scoped Rust cache selection. No setup, global configuration,
 # target adoption, installation, or build retry is performed here.
 # NOLA_RUST_BUILD_CACHE: auto (default), off, mbx/required, sccache (strict).

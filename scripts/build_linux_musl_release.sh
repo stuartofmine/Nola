@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Build a fully statically linked Linux musl `nola` CLI release archive inside Alpine Docker
 # so it runs in any container image (glibc or musl, including Alpine/Debian/Ubuntu sandboxes).
 #

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Per-turn, read-only iPhone data sources. Never cache a conversation's grants.
 
 import Foundation

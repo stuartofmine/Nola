@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Bounded QuickJS (`rquickjs`) sandboxed JavaScript evaluator (`code_exec`):
 //! - 5s CPU interrupt timeout, 16 MiB RAM cap, 512 KiB stack cap
 //! - Exposes frozen global `ALL_TOOLS` array and `tools.<name>(args)` Proxy backed by

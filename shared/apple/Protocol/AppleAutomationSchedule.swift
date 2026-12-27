@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 /// Pure Core planning. No history lookup, authorization or task submission during previews.

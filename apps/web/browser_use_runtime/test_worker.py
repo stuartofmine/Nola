@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Ownership and failure semantics without a browser, model or dependency import."""
 import types
 import unittest

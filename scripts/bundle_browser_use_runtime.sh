@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Build a relocatable Browser Use execution runtime; no credentials or model setup.
 set -euo pipefail
 SOURCE="${NOLA_BROWSER_USE_SOURCE:-$(cd "$(dirname "$0")/.." && pwd)/apps/web/browser_use_runtime}"

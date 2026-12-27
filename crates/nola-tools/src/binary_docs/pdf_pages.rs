@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The initial PDF read and device-assisted recovery use the same page order,
 //! character budget and completeness rules. Never infer page boundaries from prose.
 use super::{truncate_text, DocumentExtraction, MAX_DOCUMENT_CHARS, MAX_PDF_ATTACHMENT_PAGES};

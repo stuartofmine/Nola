@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 /// Core atomically checks the observed execution owner and configuration revision.

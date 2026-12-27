@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Reconstruct only model credentials from current trusted profiles, never old execution policy.
 import Foundation
 

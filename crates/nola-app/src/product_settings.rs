@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Product settings and their existing execution/Host projections. All writers
 //! update the same revision and projections in one SQLite transaction.
 

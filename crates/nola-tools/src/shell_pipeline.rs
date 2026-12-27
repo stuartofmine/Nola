@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Unified `ShellExecutionPipeline` (`bash` + `bash_control`):
 //! capability-probed OS sandbox, foreground execution with timeout + process-group termination,
 //! background job management (`status`/`wait`/`wait_any`/`stop`), `output_artifacts` receipts,

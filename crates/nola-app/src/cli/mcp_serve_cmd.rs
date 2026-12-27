@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Local MCP stdio server (`nola mcp-serve`) exposing Nola's product-level tools,
 //! user-configured third-party/plugin MCP servers, browser bridge, multi-node
 //! orchestration, image generation, and macOS Calendar/Reminders/Notes tools to

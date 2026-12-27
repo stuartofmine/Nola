@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! A tool-free, bounded model call. No turn admission, persisted prompt,
 //! continuation, draft patch, agent wake-up or mutation receipt.
 use super::*;

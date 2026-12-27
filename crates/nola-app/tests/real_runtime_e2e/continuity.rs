@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Real HTTP Host, daemon and native clients sharing an isolated v2 store.
 use super::{isolated_conversation_web, openai_e2e_config, ChildGuard};
 use nola_store::Store;

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Native model profiles. Web endpoint drafts have a different owner and schema.
 use super::connections::{build_connection_snapshot, configured_connection_record, normalize_chatgpt_connection_name, normalize_wire_protocol};
 use crate::json_args::{pick_i64, pick_str_non_empty, JsonValueExt, StorageErrExt};

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Ordered Single-Relay Client & Worker Connector (`r1 -> r2 -> r3`, 3s timeout + 0–500ms jitter +
 //! 5-min higher-priority failback probe) + Local Loopback HTTP/SSE Proxy for CLI, iOS, Android & macOS.
 

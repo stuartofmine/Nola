@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Keeps the framework's public ABI anchored to the Rust archive.
 
 #include "nola_core.h"

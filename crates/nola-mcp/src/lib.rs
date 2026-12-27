@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Unified MCP client manager supporting Stdio, Streamable HTTP, and SSE transports,
 //! resources, prompts, pagination, list_changed invalidation, progress/cancellation,
 //! plus OAuth 2.1 PKCE/DCR token lifecycle wired to `nola-store::Vault`.

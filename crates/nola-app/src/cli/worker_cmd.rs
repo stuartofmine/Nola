@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `nola worker` CLI subcommand — RFC-001 Heterogeneous Verification Worker:
 //! Pulls jobs from `nola server` over authenticated HTTPS, isolates each slot under
 //! `<work-dir>/slots/slot-<id>/<attempt>/repo`, scrubs subprocess secrets via `clean_subprocess_env`,

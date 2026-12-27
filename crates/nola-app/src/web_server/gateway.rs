@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Messaging channel gateway routing, worker reconciliation, and webhook secret normalization.
 
 use crate::json_args::JsonValueExt;

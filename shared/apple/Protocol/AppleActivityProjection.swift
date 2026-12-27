@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Core history metadata shared by both Apple clients; no execution authority.
 import Foundation
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Durable receipt of a remote turn. An incomplete journal cannot release the
 //! foreground run. Duplicate pages and commits never append a second message.
 use super::{canonical_json_value, projection, run_journal};

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Owns the app-scoped Nola Server process used when this Mac is shared as a Host.
 // - Boundary: Conversation workers remain isolated; this service owns only the persistent control plane.

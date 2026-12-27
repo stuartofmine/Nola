@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Software Update manifest checker with mandatory Ed25519 signature verification,
 //! lifetime/compatibility/downgrade gates, target detection, safe package downloader,
 //! and SHA-256 + exact-size verification.

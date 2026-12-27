@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Presentation-only activity groups. The canonical sequence is never rewritten.
 import SwiftUI
 

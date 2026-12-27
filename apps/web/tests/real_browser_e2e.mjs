@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Real-browser Chrome CDP end-to-end test suite against a live `nola web` binary.
 // Zero mocks: verifies every primary Web/Windows page and interactive workflow in real
 // Headless Chrome with zero uncaught runtime exceptions and zero HTTP 5xx responses:

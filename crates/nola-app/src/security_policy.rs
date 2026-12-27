@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Unified SecurityPolicy single source of truth (`schema_version = 1`) persisted in SQLite KV
 //! (`security_policy_v1`) and synchronized with `agent_settings`, `assistant_memory_default`,
 //! `assistant_retrieval_default`, `permission_rules`, `data_source` records, and runtime PII redaction.

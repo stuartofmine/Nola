@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Local service configuration lives in the user vault. The service manager only sees
 //! the binary, a fixed subcommand and the home directory. No shell evaluates a pairing.
 use super::*;

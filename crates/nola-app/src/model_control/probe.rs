@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! One explicitly confirmed generation against an existing catalog entry.
 use super::endpoint::{resolve, Scope};
 use crate::json_args::JsonValueExt;

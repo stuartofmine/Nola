@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Thin iOS adapter for the canonical Application command boundary.
 
 import Foundation

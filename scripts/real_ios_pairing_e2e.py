@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Pair a disposable iPhone with a real local Nola host through Photos.
 
 Use the same Nola, relay and web builds as real_relay_hybrid_e2e.py, plus

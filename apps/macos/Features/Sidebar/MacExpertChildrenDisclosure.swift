@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
 
 /// Child lists are queried only after expansion; each request is bound to its parent.

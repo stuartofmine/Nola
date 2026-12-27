@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Shared macOS/iOS native Bonjour (`_nola._tcp`) LAN Host discovery browser.
 // - Security: Discovery pre-fills host identity and origin only; never reads or trusts auth tokens from mDNS TXT records.

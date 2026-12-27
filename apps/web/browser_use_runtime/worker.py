@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Fixed browser operations, one Browser Use process per owned conversation.
 
 No Agent, model, cloud browser, arbitrary Python or model-supplied JavaScript.

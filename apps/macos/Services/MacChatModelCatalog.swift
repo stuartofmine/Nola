@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Presentation facts for the Host-owned chat model resolver; no selection policy.
 import Foundation
 

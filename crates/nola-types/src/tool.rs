@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Strongly-typed tool contracts:
 //! - `ToolModelPayload`: makes silent `outcome.text` loss unrepresentable.
 //! - `VersionTransition`: makes missing `before_version`/`after_version` unrepresentable.

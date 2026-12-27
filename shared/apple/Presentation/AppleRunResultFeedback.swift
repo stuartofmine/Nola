@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Presentation derives from a canonical result, never transport completion text.
 import Foundation
 

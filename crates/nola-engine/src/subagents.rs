@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Real Subagent & Expert Delegation Runtime (`SubagentManager`):
 //! child `AgentEngine` executions (foreground/background), Condvar-signaled parallel `wait`,
 //! isolated Git worktrees/CoW/LayerFS, stall watchdog, orphan reconciliation, reactive parent inbox,

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 "reasoning.effort.title" = "思考強度";
 "reasoning.effort.automatic" = "使用服務商預設值";
 "reasoning.effort.none" = "無";

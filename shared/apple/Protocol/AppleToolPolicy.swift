@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Typed Swift binding for the shared Core tool-policy ABI v1.
 // - Security: Core owns tool metadata and returns an identity-bound, expiring plan receipt.

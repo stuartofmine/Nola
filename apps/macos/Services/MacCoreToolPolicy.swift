@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Creates identity-bound Core v2 tool plans for this local macOS Host.
 // - Remote catalogs are issued by the execution Host through MacRemoteHostService.

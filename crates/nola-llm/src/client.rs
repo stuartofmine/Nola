@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Blocking HTTP client with retries, multi-endpoint fallback routing,
 //! interruptible cancellation, 1-shot transactional `REPETITIVE_REASONING`
 //! resample, streaming SSE, and optional audit request logging.

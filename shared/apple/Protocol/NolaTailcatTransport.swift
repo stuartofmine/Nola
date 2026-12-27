@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Optional ephemeral network transport. Logical Host identity and credential
 // storage are never replaced by a temporary loopback port.
 import Foundation

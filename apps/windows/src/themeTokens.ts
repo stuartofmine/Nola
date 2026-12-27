@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Canonical Liquid Obsidian & Porcelain surface tokens synchronized with shared/design-tokens/tokens.json.
 
 export interface DesktopThemeTokens {

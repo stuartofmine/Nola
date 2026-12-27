@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Display-only GUI fixture: no model, Run, permission or tool is executed.
 #if DEBUG
 import Combine

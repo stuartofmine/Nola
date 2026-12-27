@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Explicit machine policy, never called implicitly by a build. mbx does not
 # permit storage/GC settings in a repository-owned .mbx.toml.
 set -eu

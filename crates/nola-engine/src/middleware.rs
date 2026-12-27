@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Single 6-Stage `ToolExecutionMiddleware`:
 //! 1. Normalize tool call & lookup `ToolSpec`
 //! 2. Evaluate `EffectivePolicy` (Plan Mode + Durable Grants + Ask / Allow / Deny)

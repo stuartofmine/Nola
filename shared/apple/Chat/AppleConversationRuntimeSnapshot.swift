@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Shared Swift representation of Rust `nola_engine::ConversationSnapshot` and
 // `ConversationControlState` (`schema_version = 1`) for macOS and iOS thin clients.
 

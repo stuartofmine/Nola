@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // User-only A08 commands. These fences never enter model context or diagnostics.
 import Foundation
 

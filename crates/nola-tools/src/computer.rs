@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Desktop automation via the macOS Python helper or the native Windows worker:
 //! - Persistent warm `--serve` NDJSON worker process (eliminates per-call Python cold-start!)
 //! - Strongly-typed top-level schema (plus backwards-compatible `params`/`args` object merge)

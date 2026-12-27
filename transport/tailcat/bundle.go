@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Short-lived per-run_id Git bundle streaming over tailcat for RFC-002 hybrid data plane.
 // Strictly enforces non-empty AllowedClientKeys and one-time Bearer stream token without
 // ever exposing the host's loopback WebServer port.

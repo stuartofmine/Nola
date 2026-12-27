@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Package relay implements the 100% stateless NATS Auth Callout service and
 // companion encrypted ephemeral HTTP Blob Store defined in RFC-002.
 package relay

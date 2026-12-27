@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Browser Use owns admitted input; Playwright supplies snapshots and the preview.
 'use strict';
 const childProcess = require('node:child_process');

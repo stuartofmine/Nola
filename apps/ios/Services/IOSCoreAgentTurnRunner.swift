@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Thin iOS bridge onto Rust Core's unified `AgentEngine` multi-step turn pump (`nola_core_agent_turn_*`).
 
 import Foundation

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Source submissions, assistant turn/host request journal, terminal seals, and delivery ownership.
 
 use crate::json_args::{JsonValueExt, KvExt, StorageErrExt};

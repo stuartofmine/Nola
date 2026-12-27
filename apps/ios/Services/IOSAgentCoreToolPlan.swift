@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Binds installed iOS handlers and live platform state to a Core v2 plan receipt.
 // - Security: Untrusted host events never select capability, permission, authorization, or route.

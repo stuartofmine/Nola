@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Run two real llama.cpp endpoints and a real Nola host/worker. Pass a local GGUF path."""
 import base64
 import contextlib

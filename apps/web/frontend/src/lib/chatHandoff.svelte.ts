@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 import { api, ApiError, registerChatHandoff, type ChatHandoffScope } from './api';
 import { conversationUrl, handoffStatus, type HandoffStatus } from './chatConversations';
 import { relayTransportRevision } from './relayTransport';

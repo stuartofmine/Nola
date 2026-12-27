@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Real-environment end-to-end tests for the compiled `nola` binary, Seatbelt sandbox,
 //! external agent discovery under macOS GUI isolation, eager web tools, and non-blocking
 //! model catalog lookups.

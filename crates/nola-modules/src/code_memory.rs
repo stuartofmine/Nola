@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Native Rust Tree-sitter AST Code-Memory Engine backed by SQLite
 //! (`code_files`, `code_symbols`, `code_symbols_fts`, `code_edges`).
 

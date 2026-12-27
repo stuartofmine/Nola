@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // RFC-002 WebCrypto E2EE primitives with pure-TS RFC 7748 X25519 fallback for pre-Safari 17.4 iOS.
 
 export const RELAY_PROTO_VERSION = 1;

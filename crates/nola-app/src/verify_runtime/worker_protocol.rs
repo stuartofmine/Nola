@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Job-scoped RPCs shared by the authenticated Worker HTTP and relay transports.
 //! The transport never chooses a conversation or resolves a user interaction.
 

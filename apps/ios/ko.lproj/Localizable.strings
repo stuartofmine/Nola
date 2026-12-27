@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 "room.title" = "에이전트 대화";
 "room.members" = "참여자";
 "room.remove" = "제거";

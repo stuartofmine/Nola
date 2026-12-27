@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Crate-internal shared wire request, JSON extraction, response finalization,
 //! and SSE streaming accumulation helpers used across all 5 provider adapters.
 

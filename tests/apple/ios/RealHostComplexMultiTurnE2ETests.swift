@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
 // - Purpose: Real, zero-mock-HTTP, 7-turn end-to-end test between the iOS Swift client
 //   (WebAgentProvider + IOSApplicationRuntime + LocalConversationStore + IOSAssistantJournalConsumer)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 import { api } from './api';
 import { autoArchiveMax, autoCompactMin, autoCompactMax } from './corePresentationPolicy';
 import { readWebPreferences, writeWebPreferences, type WebAssistantPreferences } from './webPreferences';
