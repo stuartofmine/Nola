@@ -149,12 +149,32 @@ protocol AppleHandoffActions: AnyObject {
             try await refresh(attempt, history: true)
             guard generation == attempt else { return }
             polling = Task { [weak self] in
+                var idleSeconds = 4
                 while !Task.isCancelled {
-                    let delay = self?.busy == true ? 850 : 4_000
-                    do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                    // Keep lease renewal independent. Recheck locally during idle backoff
+                    // so a new submission resumes live updates within one second.
+                    if self?.busy == true {
+                        do { try await Task.sleep(for: .milliseconds(850)) } catch { return }
+                    } else {
+                        for _ in 0..<idleSeconds {
+                            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                            guard self?.generation == attempt else { return }
+                            if self?.busy == true { break }
+                        }
+                    }
                     guard let self, self.generation == attempt else { return }
-                    do { try await self.refresh(attempt) }
-                    catch { self.report(error, attempt: attempt, fallback: "loadFailed") }
+                    let revision = self.snapshot?.revision
+                    do {
+                        try await self.refresh(attempt)
+                        let quiet = !self.busy && self.snapshot?.revision == revision
+                            && self.snapshot?.pendingInteractions.isEmpty == true
+                            && self.snapshot?.queuedMessages.isEmpty == true
+                            && self.snapshot?.backgroundTasks.isEmpty == true
+                        idleSeconds = quiet ? min(16, idleSeconds * 2) : 4
+                    } catch {
+                        idleSeconds = 4
+                        self.report(error, attempt: attempt, fallback: "loadFailed")
+                    }
                 }
             }
         } catch {

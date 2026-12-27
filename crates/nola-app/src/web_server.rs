@@ -1067,6 +1067,20 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
             }
         }
+        // Local browser handoff only. Never allow a paired phone, remote
+        // workstation or proxy to obtain the host's enrollment capability.
+        (Method::Post, "/api/relay/account-link") => {
+            if is_relay_ingress || tailcat.ingress || !is_loopback_host_header
+                || !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback())
+            {
+                reply_err(req, 403, "relay_admin_local_only", crypto_tok);
+            } else {
+                match crate::relay::account_link_proof(&store) {
+                    Ok(value) => reply_ok(req, &value, crypto_tok),
+                    Err(_) => reply_err(req, 500, "internal_error", crypto_tok),
+                }
+            }
+        }
         (Method::Post, "/api/relay/config") => {
             if is_relay_ingress {
                 reply_err(req, 403, "relay_admin_local_only", crypto_tok);
@@ -2752,6 +2766,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 return reply_ok(req, &handle_task_guidance_http(&store, host_id, &conv_id, &body, receipt_only), crypto_tok);
             }
             if is_messages_read_post_with_accept(&body, accepts_sse) {
+                // Paired clients rendering history do not consume the raw event journal.
+                if body.get("messages_only").and_then(Value::as_bool) == Some(true) {
+                    let inner = json!({
+                        "conversationId": conv_id, "hasMore": false,
+                        "messages": crate::web_api::reconstruct_v2_messages_only(&store, &conv_id)
+                    });
+                    return reply_ok(req, &wrap_paired_result(&store, host_id, &body, inner), crypto_tok);
+                }
                 let (messages, events) = reconstruct_v2_messages(&store, &conv_id);
                 let latest_seq = events.last().and_then(|e| e.i64_any(&["seq"])).unwrap_or(0);
                 let inner = json!({

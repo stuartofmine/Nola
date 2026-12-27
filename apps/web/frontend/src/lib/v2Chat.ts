@@ -1,3 +1,4 @@
+import { isRelayTransportActive } from './relayTransport';
 import { conversationResourceUrl, parseConversationResource, MAX_PDF_BYTES } from './chatResources';
 import { get } from 'svelte/store';
 import { t, locale } from './i18n';
@@ -675,6 +676,7 @@ export async function loadV2MessagesWithUsage(
     id: string, signal?: AbortSignal, options: { beforeOrdinal?: number; fromOrdinal?: number; preview?: boolean } = {},
 ): Promise<{ messages: V2Message[]; beforeOrdinal: number | null; eventSequence: number | null; usage: V2TokenUsage; contextBreakdown?: V2ContextBreakdown | null }> {
     const query = new URLSearchParams({ [options.preview ? 'preview_only' : 'window_only']: 'true' });
+    if (!options.preview && options.beforeOrdinal == null && options.fromOrdinal == null && isRelayTransportActive()) query.set('limit', '30');
     if (options.beforeOrdinal != null) query.set('before_ordinal', String(options.beforeOrdinal));
     if (options.fromOrdinal != null) query.set('from_ordinal', String(options.fromOrdinal));
     const res = await api<{ messages?: unknown[]; beforeOrdinal?: number; eventSequence?: number; usage?: { context_breakdown?: unknown } }>(`${conversationUrl(id)}/messages?${query}`, { signal });

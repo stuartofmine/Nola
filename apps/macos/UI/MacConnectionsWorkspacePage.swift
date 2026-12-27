@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import AppKit
+import AuthenticationServices
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 
@@ -168,6 +169,35 @@ final class MacConnectionSharing {
         catch { actionFailed = true }
         busy = false
         await refresh(includeWorker: mobile == nil)
+    }
+
+    private nonisolated struct AccountLink: Decodable, Sendable { let proof: String }
+
+    func linkAccount(_ session: WebAuthenticationSession) async {
+        guard ready, let room = status?.room_id, let port = info.origin.port,
+              let local = URL(string: "http://127.0.0.1:\(port)") else { return }
+        await change {
+            let host = AppleRemoteHostEndpoint(baseURL: local, token: info.accessToken, clientName: "NolaMac", useMobilePrefix: false)
+            let link = try await AppleRemoteHostHTTP.sendDecodable(
+                AccountLink.self, endpoint: host, url: host.url(path: "relay/account-link"),
+                method: "POST", timeout: 10, jsonBody: [:], encryptBody: true
+            )
+            let parts = link.proof.split(separator: ".")
+            guard parts.count == 4, parts.first == Substring(room),
+                  let url = URL(string: "https://account.nola.top/#mac=" + link.proof) else {
+                throw URLError(.badServerResponse)
+            }
+            do {
+                let result = try await session.authenticate(using: url, callback: .customScheme("nola-account"), additionalHeaderFields: [:])
+                if result.host == "cancel" { return }
+                guard result.host == "linked", result.path == "/" + String(parts[2]), status?.room_id == room else {
+                    throw URLError(.badServerResponse)
+                }
+                noticeKey = "connections.share.accountLinked"
+            } catch ASWebAuthenticationSessionError.canceledLogin {
+                return
+            }
+        }
     }
 
     func createMobile() async {
@@ -666,6 +696,7 @@ struct MacConnectionsWorkspacePage: View {
     private let onOpenHostChats: ((String) -> Void)?
 
     @Environment(\.locale) private var locale
+    @Environment(\.webAuthenticationSession) private var accountSession
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(MacManagedNolaServer.enabledKey) private var managedServerEnabled = false
     @AppStorage(MacManagedNolaServer.permissionProfileKey) private var managedServerPermissionProfile = MacPermissionMode.workspaceAuto.permissionProfile
@@ -1183,6 +1214,24 @@ struct MacConnectionsWorkspacePage: View {
         .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
         let forWorker = activeSection == .workerPairing
+        if !forWorker, let status = sharing.status, isOfficialRelays(status.relays) {
+            HStack {
+                if sharing.noticeKey == "connections.share.accountLinked" {
+                    Label(relayLabel("connections.share.accountLinked"), systemImage: "checkmark.circle")
+                } else {
+                    Button {
+                        Task { await sharing.linkAccount(accountSession) }
+                    } label: {
+                        Label(relayLabel("connections.share.linkAccount"), systemImage: "person.crop.circle.badge.plus")
+                    }
+                    .disabled(!sharing.ready)
+                    .accessibilityIdentifier("connections.account.link")
+                }
+                Text(verbatim: String(status.room_id.prefix(8)))
+                    .font(codeFont)
+            }
+            .font(bodyFont)
+        }
         if sharing.noticeKey == "connections.share.addressChanged" {
             Label(relayLabel("connections.share.addressChanged"), systemImage: "arrow.triangle.2.circlepath")
                 .font(bodyFont)
@@ -1808,7 +1857,7 @@ struct MacConnectionsWorkspacePage: View {
                 MacServerWorkspaceSettings(info: info, embedded: true).id(info.hostID)
                 Divider()
                 if let relayStatus {
-                    if let key = sharing?.noticeKey, key != "connections.share.addressChanged" {
+                    if let key = sharing?.noticeKey, key != "connections.share.addressChanged", key != "connections.share.accountLinked" {
                         Label(relayLabel(key), systemImage: "checkmark.circle").font(bodyFont)
                     }
                     Toggle(isOn: Binding(

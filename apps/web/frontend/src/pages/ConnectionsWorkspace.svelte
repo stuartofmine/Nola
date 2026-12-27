@@ -8,7 +8,7 @@
     import { copyTextToClipboard } from '../lib/clipboard';
     import { workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
     import { settingsSession, logoutConfirmed, type SettingsSession } from '../lib/settingsSession';
-    import { disconnectRelayTransport, isRelayInvitationFragment, isRelayTransportActive } from '../lib/relayTransport';
+    import { DEFAULT_PUBLIC_RELAYS, disconnectRelayTransport, isRelayInvitationFragment, isRelayTransportActive } from '../lib/relayTransport';
     import { pollWhileVisible, type VisiblePoll } from '../lib/visiblePoll';
     import { refreshVerifyNodes, verifyOsName, type WorkerPairing } from '../lib/verifyNodes';
     import {
@@ -232,7 +232,7 @@
     }
 
     function officialRelay(host: string) {
-        return /^wss:\/\/r[123]\.relay\.nola\.top\/ws$/.test(host);
+        return DEFAULT_PUBLIC_RELAYS.includes(host);
     }
 
     function applyRelayStatus(next: RelayStatus) {
@@ -334,6 +334,25 @@
         const timer = setTimeout(expireInvites, Math.min(maxWait, Math.max(0, delay)));
         return () => clearTimeout(timer);
     });
+
+    function linkAccount() {
+        if (!status || busy || !manageable || !page.active()) return;
+        const room = status.room_id;
+        const popup = window.open('about:blank', '_blank');
+        if (popup) popup.opener = null;
+        void change('account', async () => {
+            try {
+                const {proof} = await api<{proof: string}>('/api/relay/account-link', {method: 'POST', body: '{}', cache: 'no-store'});
+                if (!proof.startsWith(room + '.') || !alive || room !== status?.room_id) throw new Error();
+                const target = 'https://account.nola.top/#' + (popup ? 'web' : 'tab') + '=' + encodeURIComponent(proof);
+                if (popup) popup.location.replace(target);
+                else window.location.assign(target);
+            } catch (error) {
+                popup?.close();
+                throw error;
+            }
+        });
+    }
 
     async function change(key: string, operation: () => Promise<void>) {
         if (busy || !manageable || !page.active()) return;
@@ -814,6 +833,15 @@
         </section>
     {:else}
         {@render mobilePanel()}
+    {/if}
+    {#if !worker && manageable && status && !relayFailed && status.relays.every(officialRelay)
+        && isLoopbackHostname(window.location.hostname) && session?.transportIngress !== 'tailcat'}
+        <div class="row">
+            <button type="button" disabled={!!busy} onclick={linkAccount} data-testid="link-relay-account">
+                {t($locale, 'settings.connections.share.linkAccount')}
+            </button>
+            <code>{status.room_id.slice(0, 8)}</code>
+        </div>
     {/if}
     {#if failure}
         <div class="error row" role="alert">

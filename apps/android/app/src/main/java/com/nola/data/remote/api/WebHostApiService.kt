@@ -302,7 +302,7 @@ class WebHostApiService @Inject constructor(
         } else null
         val progress = getV2Json(hostBaseUrl, token, "$path/progress", pinnedCertificateSha256)
         val history = postV2Json(hostBaseUrl, token, "$path/messages",
-            buildJsonObject { put("operation", "history"); put("expected_host_id", expectedHostId) }, pinnedCertificateSha256)
+            buildJsonObject { put("operation", "history"); put("messages_only", true); put("expected_host_id", expectedHostId) }, pinnedCertificateSha256)
         val backend = configuration?.nonBlankString("executionBackend", "execution_backend")
         return decodeWebHostChatHistory(localId, remoteId, expectedHostId, progress, history).copy(
             executionBackend = if (backend == "nola-v2") "nola" else backend,

@@ -23,7 +23,7 @@ import {
     type RelayX25519Keypair,
 } from './relayCrypto';
 
-const DEFAULT_PUBLIC_RELAYS = [
+export const DEFAULT_PUBLIC_RELAYS = [
     'wss://r1.relay.nola.top:8443/ws',
     'wss://r2.relay.nola.top/ws',
     'wss://r3.relay.nola.top:8443/ws',
@@ -142,7 +142,40 @@ function parsePairingFromHash(hash: string): PersistedRelayPairing | null {
     };
 }
 
+// blocks_v1 mirrors nola-app/relay/blocks.rs. Keep the exact base pinned per
+// request: concurrent responses may finish in a different order.
+const blockSize = 8192;
+const maxBase = 4 << 20;
+type RelayBase = { bytes: Uint8Array; tags: string[] };
+async function blockTag(bytes: Uint8Array) {
+    return base64StdEncode(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as BufferSource)));
+}
+async function restoreBlocks(base: RelayBase | undefined, patch: Record<string, unknown>, data: Uint8Array) {
+    const size = Number(patch.size);
+    const mask = patch.reuse;
+    if (!base || !Number.isSafeInteger(size) || size < 1024 || size > maxBase ||
+        typeof mask !== 'string' || mask.length !== Math.ceil(size / blockSize) || /[^01]/.test(mask)) {
+        throw new Error('Invalid relay block response');
+    }
+    const bytes = new Uint8Array(size);
+    let cursor = 0;
+    for (let i = 0; i < mask.length; i++) {
+        const pos = i * blockSize;
+        const length = Math.min(blockSize, size - pos);
+        const reuse = mask[i] === '1';
+        const start = reuse ? pos : cursor;
+        const part = (reuse ? base.bytes : data).subarray(start, start + length);
+        if (part.length !== length) throw new Error('Incomplete relay response');
+        bytes.set(part, pos);
+        if (!reuse) cursor += length;
+    }
+    if (cursor !== data.length || await blockTag(bytes) !== patch.digest) throw new Error('Invalid relay digest');
+    return bytes;
+}
+
 interface PendingRequest {
+    cacheKey?: string;
+    base?: RelayBase;
     kind: 'unary' | 'stream';
     resolve: (res: Response) => void;
     reject: (err: Error) => void;
@@ -170,6 +203,26 @@ class WebRelayClient {
     private connectPromise?: Promise<void>;
     private cancelHandshake?: () => void;
     private pending = new Map<string, PendingRequest>();
+    private bases = new Map<string, RelayBase>();
+
+    private async remember(key: string, bytes: Uint8Array) {
+        if (bytes.length < 1024 || bytes.length > maxBase || !globalThis.crypto?.subtle) return;
+        const tags: Promise<string>[] = [];
+        for (let pos = 0; pos < bytes.length; pos += blockSize) {
+            tags.push(blockTag(bytes.subarray(pos, pos + blockSize)));
+        }
+        const hashes = await Promise.all(tags);
+        if (this.disposed) return;
+        this.bases.delete(key);
+        let total = bytes.length;
+        for (const item of this.bases.values()) total += item.bytes.length;
+        for (const [old, item] of this.bases) {
+            if (total <= 2 * maxBase && this.bases.size < 6) break;
+            this.bases.delete(old);
+            total -= item.bytes.length;
+        }
+        this.bases.set(key, { bytes, tags: hashes });
+    }
     private inboundChain: Promise<void> = Promise.resolve();
     private outboundChain: Promise<void> = Promise.resolve();
     private probeTimer?: ReturnType<typeof setInterval>;
@@ -571,6 +624,13 @@ class WebRelayClient {
                 }
                 const status = entry.chunkStatus ?? Number(msg.status ?? 200);
                 const headers = new Headers(entry.chunkHeaders ?? (msg.headers as Record<string, string>));
+                if (msg.blocks_v1 != null) {
+                    if (entry.cacheKey) this.bases.delete(entry.cacheKey);
+                    body = await restoreBlocks(entry.base, msg.blocks_v1 as Record<string, unknown>, body);
+                }
+                if (status === 200 && entry.cacheKey) {
+                    void this.remember(entry.cacheKey, body).catch(() => { /* Cache is optional. */ });
+                }
                 const empty = status === 204 || status === 205 || status === 304;
                 entry.resolve(new Response(empty ? null : body as BodyInit, { status, headers }));
                 this.finishRequest(reqId);
@@ -623,11 +683,15 @@ class WebRelayClient {
             : `nola.r.${this.pairing.roomId}.cmd`;
         const reqId = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
 
+        const cacheKey = !wantsStream && method === 'GET' && path.length <= 2048 &&
+            /^\/api\/chat\/conversations\/[^/]+\/(messages|runtime-snapshot)(?:\?|$)/.test(path) ? path : undefined;
+        const base = cacheKey ? this.bases.get(cacheKey) : undefined;
         return new Promise<Response>((resolve, reject) => {
             const onAbort = () => this.cancelRequest(reqId, new DOMException('The operation was aborted.', 'AbortError'));
             const timer = setTimeout(() => this.cancelRequest(reqId, new RelayUnavailableError(`Relay request timeout: ${method} ${path}`)),
                 wantsStream ? 30_000 : 60_000);
             this.pending.set(reqId, {
+                cacheKey, base,
                 kind: wantsStream ? 'stream' : 'unary',
                 resolve,
                 reject,
@@ -646,6 +710,7 @@ class WebRelayClient {
                 path,
                 headers,
                 body_b64: bodyB64,
+                blocks_v1: base?.tags,
                 stream: wantsStream,
             }).catch(err => {
                 this.finishRequest(reqId, err instanceof Error ? err : new Error(String(err)));
@@ -655,6 +720,7 @@ class WebRelayClient {
 
     dispose() {
         this.disposed = true;
+        this.bases.clear();
         this.cancelHandshake?.();
         this.cancelHandshake = undefined;
         const socket = this.ws;
