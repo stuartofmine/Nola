@@ -107,17 +107,8 @@ struct ConversationComposerDraftStore {
             persist(selected)
         }
     }
-    /// Keep partial command names in memory too, so typing the final
-    /// character does not replace the main draft with a "/bt" prefix.
     static func isTemporaryQuestion(_ text: String) -> Bool {
-        let value = text.drop(while: \.isWhitespace)
-        guard value.first == "/" else { return false }
-        let command = "/" + ComposerCommand.btw.rawValue
-        let name = value.prefix { !$0.isWhitespace }
-        if name.utf8.count < command.utf8.count {
-            return name.endIndex == value.endIndex && command.hasPrefix(name.lowercased())
-        }
-        return name.utf8.count == command.utf8.count && name.lowercased() == command
+        ComposerCommand.isTemporaryQuestion(text)
     }
     nonisolated struct TextSubmissionTicket: Equatable, Sendable {
         let owner: Owner

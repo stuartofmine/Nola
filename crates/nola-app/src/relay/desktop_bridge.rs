@@ -368,13 +368,7 @@ impl DesktopRelayBridge {
                         }
                         match client.poll_event() {
                             Ok(Some(NatsEvent::Msg { subject, payload })) => {
-                                let bridge = Arc::clone(self);
-                                let gen_clone = Arc::clone(&gen);
-                                let _ = std::thread::Builder::new()
-                                    .name("nola-relay-dispatch".into())
-                                    .spawn(move || {
-                                        bridge.handle_inbound_msg(idx, &gen_clone, &subject, &payload);
-                                    });
+                                self.handle_inbound_msg(idx, &gen, &subject, &payload);
                             }
                             Ok(Some(NatsEvent::Pong)) => {
                                 if let Ok(mut h) = gen.health.lock() {
@@ -594,39 +588,53 @@ impl DesktopRelayBridge {
         let Ok(frame) = serde_json::from_slice::<RelayEncryptedFrame>(raw) else {
             return;
         };
+        // Admit frames in socket order. A later timestamp-based sequence can
+        // otherwise overtake an earlier request while it reads the pairing
+        // store, pushing the earlier request outside the receive window.
         let (sender_id, sender, session_key, payload) =
             match self.resolve_and_open_frame(relay_idx, gen, subject, &frame) {
                 Ok(v) => v,
                 Err(_) => return,
             };
 
-        let room = &gen.identity.room_id;
-        let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
-        if let RelaySender::Worker(worker) = sender {
-            self.handle_worker_message(relay_idx, gen, &sender_id, &session_key, worker, &payload);
-        } else {
-            let is_approve_subject = subject == format!("nola.r.{room}.approve");
-            match kind {
-                "mobile.hello" => {
-                    self.handle_mobile_hello(gen, &sender_id, &payload);
+        // Keep long-lived streams and worker jobs off the socket reader.
+        let is_approve_subject = subject == format!("nola.r.{}.approve", gen.identity.room_id);
+        let bridge = Arc::clone(self);
+        let gen = Arc::clone(gen);
+        if let Err(err) = std::thread::Builder::new()
+            .name("nola-relay-dispatch".into())
+            .spawn(move || {
+                if gen.stop.load(Ordering::Acquire) {
+                    return;
                 }
-                "http.request" => {
-                    self.handle_mobile_http_request(gen, &sender_id, is_approve_subject, &payload);
+                if let RelaySender::Worker(worker) = sender {
+                    bridge.handle_worker_message(
+                        relay_idx, &gen, &sender_id, &session_key, worker, &payload,
+                    );
+                    return;
                 }
-                "http.abort" => {
-                    if let Some(req_id) = payload.get("req_id").and_then(Value::as_str) {
-                        if let Some(flag) = self
-                            .active_streams
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove(&(sender_id.clone(), req_id.to_owned()))
-                        {
-                            flag.store(true, Ordering::SeqCst);
+                match payload.get("kind").and_then(Value::as_str) {
+                    Some("mobile.hello") => bridge.handle_mobile_hello(&gen, &sender_id, &payload),
+                    Some("http.request") => {
+                        bridge.handle_mobile_http_request(&gen, &sender_id, is_approve_subject, &payload);
+                    }
+                    Some("http.abort") => {
+                        if let Some(req_id) = payload.get("req_id").and_then(Value::as_str) {
+                            if let Some(flag) = bridge
+                                .active_streams
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&(sender_id, req_id.to_owned()))
+                            {
+                                flag.store(true, Ordering::SeqCst);
+                            }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
-            }
+            })
+        {
+            eprintln!("nola-relay-dispatch: {err}");
         }
     }
 
@@ -1002,6 +1010,7 @@ impl DesktopRelayBridge {
                     payload["model_source"].as_str(),
                     task_scope,
                     payload["question_protocol"] == 1,
+                    payload["assignment_protocol"] == 1,
                 )
                 .map(|job| verify_runtime::model::pull_payload(&self.ctx.store, job))
                 .map_err(|(c, m)| format!("{c}: {m}"))
@@ -1015,7 +1024,7 @@ impl DesktopRelayBridge {
                 let lease_id = payload["lease_id"].as_str();
                 let progress = payload["progress"].as_str().map(ToString::to_string);
                 verify_runtime::renew_worker_job(&self.ctx.store, &worker, lease_id, job_id, progress)
-                    .map(|(job, cancel)| json!({ "ok": true, "job": job, "cancel": cancel }))
+                    .map(|(job, cancel)| json!({ "ok": true, "job": job.receipt(), "cancel": cancel }))
                     .map_err(|(c, m)| format!("{c}: {m}"))
             }
             "worker.upload_blob" => {
@@ -1058,7 +1067,7 @@ impl DesktopRelayBridge {
                     exit_code,
                     summary,
                 )
-                .map(|(job, run)| json!({ "ok": true, "job": job, "run": run }))
+                .map(|(job, run)| json!({ "ok": true, "job": job.receipt(), "run": run }))
                 .map_err(|(c, m)| format!("{c}: {m}"))
             }
             "worker.claim_bundle" => {
@@ -1152,12 +1161,9 @@ impl DesktopRelayBridge {
             }
         }
 
-        let sanitized_run: String = run_id
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c } else { '_' })
-            .take(48)
-            .collect();
-        let blob_id = format!("b_{sanitized_run}_e{epoch}");
+        // Each download deletes its object. Parallel slots and different peers in
+        // the same run must never overwrite or delete one another's ciphertext.
+        let blob_id = format!("b_{}", hex::encode(random_bytes::<16>()?));
         data_sources.push(json!({
             "type": "relay_blob_lazy",
             "blob_id": blob_id,

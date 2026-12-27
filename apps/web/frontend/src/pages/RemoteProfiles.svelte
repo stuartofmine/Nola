@@ -8,7 +8,7 @@
     import { dismissibleDisclosure } from '../lib/dismissibleDisclosure';
     import { credentialPath, credentialRequest, credentialSnapshot, type EndpointCredential } from '../lib/endpointCredentials';
     import { locale, t } from '../lib/i18n';
-    import { protocolTitle, type EndpointDraft } from '../lib/modelEndpoints';
+    import { endpointAddress, endpointLabel, protocolTitle, type EndpointDraft } from '../lib/modelEndpoints';
     import { importExecutionCapabilities, executionParameterValidationError, groupedProfiles, parameterChanges, reasoningDraft, reasoningChanges, metadataDraft, metadataChanges, reasoningOptions, reasoningValidationError, reasoningExecutionValidationError, type RemoteProfile } from '../lib/modelProfiles';
     import { ModelValidationError, modelValidationText, type ModelValidationIssue } from '../lib/modelValidation';
     import { catalogDraftDirty, catalogDraftValidationError, catalogReplacement, copyRemoteCatalog, discoveredModelsForEndpoint, endpointDiscoveryMatchesSaved, primaryChatModelId, stageCatalogDelete, stageCatalogMove, stageEndpoint, stageModel, type DiscoveredModelCatalog } from '../lib/remoteCatalogDraft';
@@ -58,10 +58,12 @@
     $effect(() => { const incoming = profiles; if (!catalogDirty) { savedCatalog = copyRemoteCatalog(incoming); draftCatalog = copyRemoteCatalog(incoming); } });
 
     const splitCatalog = $derived(catalogWidth >= 800);
-    const groups = $derived(groupedProfiles(draftCatalog));
+    const groups = $derived(groupedProfiles(draftCatalog).map(group => ({
+        ...group, address: endpointAddress(group.endpoint.baseURL), label: endpointLabel(group.endpoint.name),
+    })));
     const filteredGroups = $derived.by(() => {
         const q = endpointQuery.trim().toLowerCase();
-        return !q ? groups : groups.filter(g => (g.endpoint.name || '').toLowerCase().includes(q) || (g.endpoint.baseURL || '').toLowerCase().includes(q) || g.models.some(m => (m.displayName || m.modelName || '').toLowerCase().includes(q)));
+        return !q ? groups : groups.filter(g => (g.label || '').toLowerCase().includes(q) || g.address.toLowerCase().includes(q) || g.models.some(m => (m.displayName || m.modelName || '').toLowerCase().includes(q)));
     });
     const primaryModelId = $derived(primaryChatModelId(draftCatalog));
     const selectedGroup = $derived(filteredGroups.find(g => g.endpoint.id === focusedEndpoint) ?? filteredGroups.find(g => g.models.some(m => m.id === primaryModelId)) ?? filteredGroups[0]);
@@ -259,8 +261,8 @@
             {#if splitCatalog}
                 {#each filteredGroups as group (group.endpoint.id)}
                     <button type="button" class="endpoint-choice" aria-pressed={selectedGroup === group} onclick={() => (focusedEndpoint = group.endpoint.id)}>
-                        <span class="endpoint-monogram" aria-hidden="true">{(group.endpoint.name || group.endpoint.baseURL || 'A').slice(0, 1).toUpperCase()}</span>
-                        <span class="endpoint-summary-copy"><strong>{group.endpoint.name || group.endpoint.baseURL}</strong><small>{protocolTitle(group.endpoint.wireProtocol)} · {group.models.filter(m => m.enabled).length}/{group.models.length}</small></span>
+                        <span class="endpoint-monogram" aria-hidden="true">{(group.label || group.address || 'A').slice(0, 1).toUpperCase()}</span>
+                        <span class="endpoint-summary-copy"><strong>{group.label || group.address}</strong><small>{protocolTitle(group.endpoint.wireProtocol)} · {group.models.filter(m => m.enabled).length}/{group.models.length}</small></span>
                     </button>
                 {/each}
             {/if}
@@ -274,27 +276,41 @@
         {@const hasEditable = group.models.some(m => m.provider === 'openai-compatible')}
         <details class="endpoint-card mac-endpoint-card" open={expandedEndpoints[group.endpoint.id] ?? (splitCatalog || filteredGroups.length === 1)} ontoggle={e => { expandedEndpoints = { ...expandedEndpoints, [group.endpoint.id]: e.currentTarget.open }; }}>
             <summary class="endpoint-summary mac-endpoint-summary">
-                <span class="endpoint-monogram" aria-hidden="true">{(group.endpoint.name || group.endpoint.baseURL || 'A').slice(0, 1).toUpperCase()}</span>
-                <span class="endpoint-summary-copy"><strong>{group.endpoint.name || group.endpoint.baseURL}</strong>{#if group.endpoint.baseURL}<small class="muted">{group.endpoint.baseURL}</small>{/if}</span>
+                <span class="endpoint-monogram" aria-hidden="true">{(group.label || group.address || 'A').slice(0, 1).toUpperCase()}</span>
+                <span class="endpoint-summary-copy"><strong>{group.label || t($locale, 'credential.endpoint')}</strong>{#if group.address}<small dir="ltr" class="muted">{group.address}</small>{/if}</span>
                 <span class="endpoint-summary-meta"><span class="endpoint-pill">{protocolTitle(group.endpoint.wireProtocol)}</span><span class="endpoint-pill" class:active={group.endpoint.enabled && enabledCount > 0}>{enabledCount}/{group.models.length}</span></span>
             </summary>
             <header class="row between endpoint-head">
                 <PluginOrigin id={group.endpoint.id}/>
                 {#if hasEditable}<label class="inline-toggle"><input type="checkbox" role="switch" checked={group.endpoint.enabled} disabled={busy} aria-label={t($locale, 'remote.enable_endpoint')} onchange={e => setEndpointEnabled(group.endpoint.id, e.currentTarget.checked)} />{t($locale, 'remote.enable_endpoint')}</label>{/if}
                 <div class="actions wide-actions">
-                    <button type="button" aria-label={t($locale, 'remote.credentials')} disabled={busy || credentialsBlocked} title={credentialsBlocked ? t($locale, 'remote.credentials_save_first') : undefined} onclick={() => credentialEditor.open(group.endpoint.id, group.endpoint.name || '')}>{t($locale, 'remote.credentials')}</button>
-                    <button type="button" data-testid="model-edit-address" aria-label={t($locale, 'remote.edit_endpoint')} disabled={busy || !group.endpoint.id} onclick={() => editEndpoint(group.endpoint.id)}>{t($locale, 'remote.edit_endpoint')}</button>
+                    <button type="button" class="endpoint-credentials" aria-label={t($locale, 'remote.credentials')}
+                        disabled={busy || credentialsBlocked} title={credentialsBlocked ? t($locale, 'remote.credentials_save_first') : undefined}
+                        onclick={() => credentialEditor.open(group.endpoint.id, group.endpoint.name || '')}>
+                        {t($locale, 'remote.credentials')}
+                    </button>
+                    <button type="button" class="endpoint-edit" data-testid="model-edit-address" aria-label={t($locale, 'remote.edit_endpoint')}
+                        disabled={busy || !group.endpoint.id} onclick={() => editEndpoint(group.endpoint.id)}>
+                        <span class="edit-full">{t($locale, 'remote.edit_endpoint')}</span>
+                        <span class="edit-short">{t($locale, 'remote.edit_short')}</span>
+                    </button>
                 </div>
-                <details class="compact-actions" class:sortable={hasEditable} use:dismissibleDisclosure><summary>{t($locale, 'remote.more_actions')}</summary><div class="compact-menu" popover="manual" use:anchoredPopover>
-                    <button class="compact-only" type="button" aria-label={t($locale, 'remote.edit_endpoint')} disabled={busy || !group.endpoint.id} onclick={e => { closeMenu(e.currentTarget); editEndpoint(group.endpoint.id); }}>{t($locale, 'remote.edit_endpoint')}</button>
-                    <button class="compact-only" type="button" aria-label={t($locale, 'remote.credentials')} disabled={busy || credentialsBlocked} title={credentialsBlocked ? t($locale, 'remote.credentials_save_first') : undefined} onclick={e => { closeMenu(e.currentTarget); credentialEditor.open(group.endpoint.id, group.endpoint.name || ''); }}>{t($locale, 'remote.credentials')}</button>
-                    {#if hasEditable}
-                        {@const position = editableGroups.findIndex(i => i.endpoint.id === group.endpoint.id)}
-                        <button type="button" aria-label={t($locale, 'remote.move_up')} disabled={busy || position <= 0} onclick={e => { closeMenu(e.currentTarget); void mutateCatalog('move_endpoint', group.endpoint.id, group.endpoint.name, -1); }}>{t($locale, 'remote.move_up')}</button>
-                        <button type="button" aria-label={t($locale, 'remote.move_down')} disabled={busy || position >= editableGroups.length - 1} onclick={e => { closeMenu(e.currentTarget); void mutateCatalog('move_endpoint', group.endpoint.id, group.endpoint.name, 1); }}>{t($locale, 'remote.move_down')}</button>
-                        <button type="button" class="danger" aria-label={t($locale, 'remote.delete_endpoint')} disabled={busy} onclick={e => { closeMenu(e.currentTarget); void mutateCatalog('delete_endpoint', group.endpoint.id, group.endpoint.name); }}>{t($locale, 'remote.delete_endpoint')}</button>
-                    {/if}
-                </div></details>
+                <details class="compact-actions" class:sortable={hasEditable} use:dismissibleDisclosure>
+                    <summary>{t($locale, 'remote.more_actions')}</summary>
+                    <div class="compact-menu" popover="manual" use:anchoredPopover>
+                        <button class="compact-only" type="button" aria-label={t($locale, 'remote.credentials')}
+                            disabled={busy || credentialsBlocked} title={credentialsBlocked ? t($locale, 'remote.credentials_save_first') : undefined}
+                            onclick={e => { closeMenu(e.currentTarget); credentialEditor.open(group.endpoint.id, group.endpoint.name || ''); }}>
+                            {t($locale, 'remote.credentials')}
+                        </button>
+                        {#if hasEditable}
+                            {@const position = editableGroups.findIndex(i => i.endpoint.id === group.endpoint.id)}
+                            <button type="button" aria-label={t($locale, 'remote.move_up')} disabled={busy || position <= 0} onclick={e => { closeMenu(e.currentTarget); void mutateCatalog('move_endpoint', group.endpoint.id, group.endpoint.name, -1); }}>{t($locale, 'remote.move_up')}</button>
+                            <button type="button" aria-label={t($locale, 'remote.move_down')} disabled={busy || position >= editableGroups.length - 1} onclick={e => { closeMenu(e.currentTarget); void mutateCatalog('move_endpoint', group.endpoint.id, group.endpoint.name, 1); }}>{t($locale, 'remote.move_down')}</button>
+                            <button type="button" class="danger" aria-label={t($locale, 'remote.delete_endpoint')} disabled={busy} onclick={e => { closeMenu(e.currentTarget); void mutateCatalog('delete_endpoint', group.endpoint.id, group.endpoint.name); }}>{t($locale, 'remote.delete_endpoint')}</button>
+                        {/if}
+                    </div>
+                </details>
             </header>
             {#if credentialsBlocked}<p class="muted credentials-hint">{t($locale, 'remote.credentials_save_first')}</p>{/if}
             <div class="model-toolbar row between"><h3>{t($locale, 'remote.models')} <span class="muted">{group.models.length}</span></h3>
@@ -501,7 +517,20 @@
     .compact-menu button, .discovered-list button { text-align: start; overflow-wrap: anywhere; } .discovered { position: relative; }
     .wide-actions { margin-inline-start: auto; align-items: center; }
     @container (width > 650px) { .compact-menu .compact-only { display: none; } }
-    @container (max-width: 650px) { .wide-actions { display: none; } .compact-actions { display: block; } }
+    .edit-short { display: none; }
+    @container (max-width: 650px) {
+        .model .wide-actions, .endpoint-credentials, .edit-full { display: none; }
+        .edit-short { display: inline; }
+        .compact-actions { display: block; }
+        .endpoint-head { column-gap: 6px; }
+        .endpoint-head .wide-actions .endpoint-edit, .compact-actions summary {
+            min-height: 44px; padding: 6px 12px; font-size: .9375rem;
+            display: inline-flex; align-items: center; justify-content: center;
+            color: var(--content); background: var(--control-bg); box-shadow: none;
+            border: 1px solid var(--control-border); border-radius: 12px;
+        }
+        .endpoint-head .wide-actions .endpoint-edit:active, .compact-actions summary:active { background: var(--row-selected); }
+    }
     textarea { font: inherit; color: inherit; background: var(--input-bg); border: 1px solid var(--input-border); border-radius: var(--radius-control); padding: 10px 12px; resize: vertical; }
     dialog { max-width: 760px; overflow: hidden; padding: 24px 28px 18px; }
     dialog form { display: flex; flex-direction: column; gap: 12px; max-height: calc(100dvh - 80px); }
@@ -538,6 +567,12 @@
         font-weight: 600; font-size: var(--text-panel); background: var(--row-selected); color: var(--content); flex: none;
     }
     .endpoint-summary-copy { display: grid; gap: 2px; min-width: 0; flex: 1; } .endpoint-summary-copy strong { font-size: .9375rem; } .endpoint-summary-copy small { font-size: .75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    @media (max-width: 760px) {
+        .endpoint-card[open] .endpoint-summary-copy small {
+            white-space: normal; overflow-wrap: anywhere; text-overflow: clip;
+            line-height: 1.45; font-size: var(--text-panel); color: var(--content);
+        }
+    }
     .endpoint-summary-meta { display: inline-flex; align-items: center; gap: 6px; flex: none; }
     .endpoint-pill { padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--canvas); color: var(--muted); font-size: 11.5px; font-weight: 500; white-space: nowrap; }
     .endpoint-pill.active { border-color: transparent; background: var(--row-selected); color: var(--content); font-weight: 600; }

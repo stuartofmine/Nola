@@ -66,14 +66,10 @@ fn invalid() -> Failure {
     )
 }
 
-fn model_job(job: &VerifyJobRecord) -> bool {
-    job.mode == VerifyTaskMode::AgentLoop && job.command.is_none() && !job.goal.trim().is_empty()
-}
-
 /// Only verify_work owns a coordinator. Standalone checks requested from a
 /// management screen must not start a paid chat or wait for a nonexistent turn.
 pub(super) fn open(tx: &StoreTx<'_>, job: &VerifyJobRecord) -> Result<(), StoreError> {
-    if model_job(job) {
+    if job.uses_model() {
         tx.put_module_record(KIND, &job.job_id, &Mailbox::default())?;
     }
     Ok(())
@@ -85,7 +81,7 @@ pub(super) fn on_claim(
     supports_questions: bool,
 ) -> Result<(), StoreError> {
     job.question_protocol = 0;
-    if !model_job(job)
+    if !job.uses_model()
         || tx
             .get_module_record::<Mailbox>(KIND, &job.job_id)?
             .is_none()
@@ -103,7 +99,7 @@ pub(super) fn on_claim(
 }
 
 pub(super) fn close(tx: &StoreTx<'_>, job: &VerifyJobRecord) -> Result<(), StoreError> {
-    if model_job(job) {
+    if job.uses_model() {
         tx.delete_module_record(KIND, &job.job_id)?;
     }
     Ok(())
@@ -115,13 +111,17 @@ pub(super) fn project(
     jobs: &mut [VerifyJobRecord],
 ) -> Result<(), StoreError> {
     let now = now_ms();
-    for job in jobs
-        .iter_mut()
-        .filter(|j| j.question_protocol == 1 && j.status == "running")
-    {
-        if let Some(mailbox) = view.get_module_record::<Mailbox>(KIND, &job.job_id)? {
-            job.waiting_for_coordinator = mailbox.current(job, now) && mailbox.pending().is_some();
-            job.updated_at_ms = job.updated_at_ms.max(mailbox.changed_at_ms);
+    for job in jobs {
+        if job.question_protocol == 1 && job.status == "running" {
+            if let Some(mailbox) = view.get_module_record::<Mailbox>(KIND, &job.job_id)? {
+                job.waiting_for_coordinator = mailbox.current(job, now) && mailbox.pending().is_some();
+                job.updated_at_ms = job.updated_at_ms.max(mailbox.changed_at_ms);
+            }
+        }
+        if let Some(a) = &mut job.assignment {
+            a.for_display();
+            job.claimed_token_id = None;
+            job.lease_id = None;
         }
     }
     Ok(())
@@ -137,7 +137,7 @@ fn live(
     let Some(mailbox) = view.get_module_record::<Mailbox>(KIND, id)? else {
         return Ok(None);
     };
-    if !model_job(&job) || !mailbox.current(&job, now_ms()) {
+    if !job.uses_model() || !mailbox.current(&job, now_ms()) {
         return Ok(None);
     }
     let Some(run) = view
@@ -398,7 +398,7 @@ struct Watch {
     owner: VerifyRunRecord,
     jobs: Vec<String>,
     // Only host-generated IDs may enter a reminder. Never copy Worker text.
-    read: Option<(String, String)>,
+    read: std::sync::OnceLock<(String, String)>,
 }
 
 enum Signal {
@@ -410,19 +410,20 @@ enum Signal {
 
 impl Watch {
     fn new(store: &Store, report: &Report) -> Self {
+        let read = std::sync::OnceLock::new();
+        if let Some(q) = &report.question {
+            if let (Some(id), Some(job)) = (q["question_id"].as_str(), q["job_id"].as_str()) {
+                let _ = read.set((id.to_owned(), job.to_owned()));
+            }
+        }
         Self {
             store: store.clone(),
             owner: report.run.clone(),
-            read: report.question.as_ref().and_then(|q| {
-                Some((
-                    q["question_id"].as_str()?.to_owned(),
-                    q["job_id"].as_str()?.to_owned(),
-                ))
-            }),
+            read,
             jobs: report
                 .jobs
                 .iter()
-                .filter(|j| model_job(j) && matches!(j.status.as_str(), "running" | "queued"))
+                .filter(|j| j.uses_model() && matches!(j.status.as_str(), "running" | "queued"))
                 .map(|j| j.job_id.clone())
                 .collect(),
         }
@@ -477,7 +478,7 @@ impl TurnActivity for Watch {
             Ok(Signal::Waiting) => return Activity::Waiting,
             Ok(Signal::Retired) => return Activity::Finished,
             Ok(Signal::Question(key)) => {
-                if let Some((_, job)) = self.read.as_ref().filter(|(q, _)| *q == key) {
+                if let Some((_, job)) = self.read.get().filter(|(q, _)| *q == key) {
                     // The model saw this request but tried to end the turn.
                     // Allow one recovery. A normal chat reply never reaches a Worker.
                     let reply = json!({"action":"answer","run_id":id,"job_id":job,"question_id":key});
@@ -489,7 +490,7 @@ impl TurnActivity for Watch {
                 }
             }
             Ok(Signal::Terminal) => (format!("{id}:{}:done", self.owner.epoch), format!(
-                "The paired batch ended. Read its actual receipts with verify_work(action=status, run_id={id}) before reporting the outcome.")),
+                "The paired batch ended. Read all its receipts in one verify_work call with {{\"action\":\"status\",\"run_id\":\"{id}\"}}. Report results. Do not redispatch or answer.")),
             Err(_) => (format!("{id}:{}:error", self.owner.epoch), format!(
                 "Could not check the paired batch. Retry verify_work(action=status, run_id={id}).")),
         };
@@ -500,6 +501,44 @@ impl TurnActivity for Watch {
                 text,
             },
         }
+    }
+
+    fn settle(
+        &self, key: &str, tool: &str, payload: &mut nola_types::ToolModelPayload,
+    ) -> Option<nola_types::RuntimeReminder> {
+        let nola_types::ToolModelPayload::Structured { model_data, .. } = payload else {
+            return None;
+        };
+        if tool != "verify_work"
+            || model_data["run_id"] != self.owner.run_id
+            || model_data["epoch"] != self.owner.epoch
+            || model_data["batch_finished"] != false
+        {
+            return None;
+        }
+        let report = report(&self.store, &self.owner).ok()?;
+        let text = if report.run.phase != "VERIFYING" {
+            if key != format!("{}:{}:done", self.owner.run_id, self.owner.epoch) {
+                return None;
+            }
+            "The current verify_work result is final. Use completed jobs[].summary as the answers, preserving exact returned values. Names identify the senders. Report any missing or truncated results. Do not poll or dispatch again."
+        } else {
+            // Bind all three IDs to the same live question. A worker may have
+            // expired between notification and read. Never attach a replacement.
+            let question = report.question.as_ref()?;
+            if question["question_id"] != key || question["run_id"] != self.owner.run_id {
+                return None;
+            }
+            let job = question["job_id"].as_str()?;
+            self.read.set((key.to_owned(), job.to_owned())).ok()?;
+            "The latest verify_work result has a pending_question. Follow next_action using its exact IDs. Answer only from approved facts or ask the user for a missing decision."
+        };
+        let mut result = super::coordination::receipt(report);
+        if let Some(answer) = model_data.get("answered_question_id") {
+            result["answered_question_id"] = answer.clone();
+        }
+        *model_data = result;
+        Some(nola_types::RuntimeReminder { tag: "verification_update".into(), text: text.into() })
     }
 
     fn cancel(&self) {
@@ -523,15 +562,18 @@ pub(super) fn track(ctx: &nola_tools::ToolContext, store: &Store, report: &Repor
         return;
     };
     let run = &report.run;
+    // The run ID can survive repairs and retries. Never adopt a later batch
+    // or lose cancellation authority for an earlier one by reading status.
+    let key = format!("{}:{}", run.run_id, run.epoch);
     if run.phase != "VERIFYING" {
-        activities.finish(&run.run_id);
-    } else if matches!(action, "dispatch" | "repair" | "answer") {
+        activities.finish(&key);
+    } else if matches!(action, "dispatch" | "repair") {
         let watch = Watch::new(store, report);
-        if !watch.jobs.is_empty() {
-            activities.watch(run.run_id.clone(), std::sync::Arc::new(watch), report.question.is_none());
-        }
-    } else if report.question.is_some() {
-        activities.refresh(&run.run_id, std::sync::Arc::new(Watch::new(store, report)));
+        // All batches submitted by this turn need completion receipts and
+        // cancellation. Only model jobs additionally require a mailbox.
+        activities.watch(key, std::sync::Arc::new(watch), report.question.is_none());
+    } else if action == "answer" || report.question.is_some() {
+        activities.refresh_owned(&key, std::sync::Arc::new(Watch::new(store, report)), report.question.is_none());
     }
 }
 

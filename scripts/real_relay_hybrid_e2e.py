@@ -772,9 +772,113 @@ def verify_qr_workflow(cdp_port, web_origin, pwa_origin, web_token):
         expected = http_json(f"{web_origin}/api/web/session", headers=headers)[1]["hostId"]
         assert actual == expected, "the scanned link must lead to the issuing host"
         assert client.eval("!location.hash && !document.querySelector('[data-testid=create-mobile]')")
+        entry = "[data-testid=connection-computer-chats]"
+        rendered(client, entry, "computer chats on the paired phone")
+        assert client.eval("""(() => {
+            const button = document.querySelector('[data-testid=connection-computer-chats]');
+            const rect = button.getBoundingClientRect();
+            const bottom = document.querySelector('.mobile-primary-navigation').getBoundingClientRect().top;
+            return !!document.querySelector('[data-mobile-root=connections][aria-current=page]') &&
+                !!document.querySelector('[data-mobile-section=computer][aria-current=page]') &&
+                rect.height >= 44 && rect.top >= 0 && rect.bottom <= bottom &&
+                button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        })()"""), "Computer chats must be reachable on the paired phone without scrolling"
+        # Use the phone's own appearance button so that the preference, icon
+        # and CSS palette change together. Check the card on the first paint
+        # as well as at rest. Its press feedback used to fade across themes.
         for name in ("light", "dark"):
-            theme(client, name)
+            assert client.eval("""(async requested => {
+                const root = document.documentElement;
+                const toggle = document.querySelector('[data-testid=mobile-appearance]');
+                const entry = document.querySelector('[data-testid=connection-computer-chats]');
+                if (!toggle || !entry) return false;
+                const frame = () => new Promise(r => requestAnimationFrame(r));
+                for (let i = 0; i < 2; ++i) {
+                    toggle.click();
+                    await frame();
+                    if (getComputedStyle(root).colorScheme === requested) break;
+                }
+                const palette = () => {
+                    const style = getComputedStyle(entry);
+                    return [style.backgroundColor, style.color].join('/');
+                };
+                const firstPaint = palette();
+                await Promise.allSettled(document.getAnimations().filter(animation =>
+                    animation instanceof CSSTransition).map(animation => animation.finished));
+                await frame();
+                return root.dataset.appearance === requested && firstPaint === palette();
+            })(""" + json.dumps(name) + ")"), "Connection colors must switch together"
             client.screenshot(EVIDENCE_DIR / f"relay_pwa_{name}.png")
+
+        # This runs on the already paired, API-less PWA. Check the issuing
+        # computer's lease independently, without reading any browser key.
+        handoff = f"{web_origin}/api/chat/conversations/{conversation}/handoff"
+        def taken():
+            status, value = http_json(handoff, headers=headers)
+            assert status == 200 and value["conversation_id"] == conversation
+            return value["active"]
+
+        client.call("Page.bringToFront")
+        wait_for(lambda: client.eval("!document.hidden"), desc="phone visible during handoff")
+        # Exercise both phone entry points in the same relay session. The
+        # second acquisition also overlaps reads from the freshly opened list.
+        for launcher in (entry, ".page-list [data-testid=computer-chats]"):
+            client.eval(f"document.querySelector({json.dumps(launcher)}).click()")
+            row = f'[data-testid=handoff-picker][open] [data-handoff-id={json.dumps(conversation)}]:enabled'
+            rendered(client, row, "paired phone can choose the actual computer chat")
+            client.eval(f"document.querySelector({json.dumps(row)}).click()")
+            rendered(client, "[data-testid=handoff-review]", "explicit handoff confirmation")
+            assert not taken(), "Review alone must not lock the issuing computer"
+            client.eval("""(() => {
+                const lock = '.topbar-lock, [data-testid=handoff-lock]';
+                window.__unexpectedHandoffLock = false;
+                window.__handoffMonitor = new MutationObserver(() => {
+                    if (document.querySelector(lock)) window.__unexpectedHandoffLock = true;
+                });
+                window.__handoffMonitor.observe(document.body, { childList: true, subtree: true });
+                document.querySelector('[data-testid=handoff-picker] footer .primary').click();
+            })()""")
+            release = "[data-testid=handoff-action][aria-pressed=true]:enabled"
+            try:
+                rendered(client, release, "phone holds the requested conversation")
+            except AssertionError:
+                # Only public UI state and booleans. Never dump the URL, transport
+                # requests, session storage, response payloads or conversation.
+                state = client.eval("""(() => {
+                    const has = selector => !!document.querySelector(selector);
+                    const picker = document.querySelector('[data-testid=handoff-picker][open]');
+                    const button = document.querySelector('[data-testid=handoff-action]');
+                    return {
+                        hidden: document.hidden, chat: location.pathname === '/chat',
+                        selected: new URL(location.href).searchParams.has('conversation'),
+                        picker: !!picker, busy: picker?.getAttribute('aria-busy') === 'true',
+                        review: has('[data-testid=handoff-review]'), alert: has('[role=alert]'),
+                        locked: has('[data-testid=handoff-lock]'), loading: has('[data-testid=handoff-loading]'),
+                        composer: has('#chat-composer:enabled'),
+                        toolbar: !!button, pressed: button?.getAttribute('aria-pressed') === 'true',
+                        enabled: !!button && !button.disabled,
+                        safe: !location.hash && !!picker &&
+                            !has('[data-testid=invitation-review], input[type=password], img, canvas') &&
+                            !/(?:https?:|nola[-:]|token|bearer|[A-Za-z0-9_+-]{36,})/i.test(document.body.innerText),
+                    };
+                })()""")
+                state["host_active"] = taken()
+                if state.pop("safe", False):
+                    client.screenshot(EVIDENCE_DIR / "relay_pwa_handoff_error.png")
+                print("[FAIL] Phone handoff state", json.dumps(state, sort_keys=True))
+                raise
+            wait_for(lambda: client.eval("document.querySelector('#chat-composer')?.value") == draft,
+                     timeout=15, desc="existing Core draft restored through the phone lease")
+            assert client.eval("window.__handoffMonitor.disconnect(); !window.__unexpectedHandoffLock"), (
+                "Restoring the owner's draft must not show another device's lock"
+            )
+            assert taken(), "The issuing computer must see the phone's lease"
+            client.eval(f"document.querySelector({json.dumps(release)}).click()")
+            rendered(client, ".page-list [data-testid=computer-chats]", "return to the phone chat list")
+            wait_for(lambda: not taken(), timeout=15, desc="lease returned to the issuing computer")
+        client.eval("document.querySelector('[data-mobile-root=connections]').click()")
+        rendered(client, "[data-testid=current-connection] button.danger", "return to the paired connection")
+        print("[PASS] Paired phone could select, confirm and return the issuing computer's chat")
 
         client.eval("document.querySelector('[data-testid=current-connection] button.danger').click()")
         rendered(client, '[data-testid=invitation-review] h1[role=status]', "close relay session")
@@ -1162,13 +1266,79 @@ def main():
             assert "ui_capture.webp" in artifact_names, f"expected ui_capture.webp in {artifact_names.keys()}"
             assert artifact_names["ui_capture.webp"]["content_type"] == "image/webp"
             assert artifact_names["ui_capture.webp"]["bytes"] <= 150 * 1024, f"webp too large: {artifact_names['ui_capture.webp']}"
-            # Verify ephemeral encrypted blob was cleaned up on relay after download (zero leftover ciphertext on disk)
+            # The helper above may succeed via P2P. Exercise two real fallback
+            # downloads of the same epoch with an unavailable helper as well.
+            parallel_id = "e2e-relay-parallel"
+            work_dir = root / "parallel-worker"
+            _, parallel_pair = http_json(
+                f"{web_origin}/api/relay/pairings",
+                body={"role": "worker", "node_id": parallel_id, "os": "macos", "allowed_caps": ["default"]},
+                method="POST", headers=auth_hdr,
+            )
+            worker_proc = subprocess.Popen(
+                [
+                    str(NOLA_BIN), "worker", "--relay-stdin", "--slots", "2", "--tasks", "commands",
+                    "--tailcat-helper", str(root / "absent-helper"), "--work-dir", str(work_dir),
+                    "--poll-ms", "200",
+                ],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=env,
+            )
+            worker_proc.stdin.write(parallel_pair["pairing_url"] + "\n")
+            worker_proc.stdin.close()
+
+            def parallel_node():
+                nodes = http_json(f"{web_origin}/api/verify/nodes", headers=auth_hdr)[1]["nodes"]
+                return next((n for n in nodes if n["node_id"] == parallel_id and n["online"]), {})
+
+            wait_for(lambda: parallel_node().get("max_slots") == 2, timeout=12, desc="two relay slots registered")
+            markers = {"relay-work-a", "relay-work-b"}
+            _, parallel_run = http_json(
+                f"{web_origin}/api/verify/runs",
+                body={
+                    "repo_root": str(repo), "conversation_id": "relay-e2e-parallel",
+                    "specs": [{
+                        "mode": "deterministic_job", "access": "read_only", "target_os": "macos",
+                        "subtask_id": marker,
+                        "command": f'cat hello.txt && echo {marker} && : > "$HOME/{marker}" && sleep 4',
+                    } for marker in sorted(markers)],
+                },
+                method="POST", headers=auth_hdr,
+            )
+            parallel_run_id = parallel_run["run"]["run_id"]
+
+            def both_runners_active():
+                node = parallel_node()
+                active = [j for j in node.get("active_jobs", []) if j["run_id"] == parallel_run_id]
+                # A lease alone does not show that both sandboxed commands ran together.
+                return (node.get("busy_slots") == 2 and {j["slot_id"] for j in active} == {0, 1}
+                        and {j["subtask_id"] for j in active} == markers
+                        and all(any(work_dir.glob(f'slots/slot-{j["slot_id"]}/*/home/{j["subtask_id"]}'))
+                                for j in active))
+
+            wait_for(both_runners_active, timeout=18, desc="two concurrent sandboxed relay commands")
+
+            def finished_parallel_run():
+                result = http_json(f"{web_origin}/api/verify/runs/{parallel_run_id}", headers=auth_hdr)[1]
+                return result if result["run"]["phase"] != "VERIFYING" else None
+
+            completed = wait_for(finished_parallel_run, timeout=15, desc="parallel worker receipts")
+            assert completed["run"]["phase"] == "AWAITING_APPROVAL"
+            assert len(completed["jobs"]) == 2 and {j["slot_id"] for j in completed["jobs"]} == {0, 1}
+            for result in completed["jobs"]:
+                assert result["claimed_by_node_id"] == parallel_id and result["status"] == "completed"
+                assert result["exit_code"] == 0 and result["summary"].splitlines() == ["hello-rfc002", result["subtask_id"]]
+                assert {a["name"] for a in result["artifacts"]} == {f'macos-{result["slot_id"]}.log'}
+            wait_for(lambda: parallel_node().get("busy_slots") == 0, timeout=8, desc="both relay slots released")
+            worker_proc.terminate()
+            worker_proc.wait(timeout=10)
+            assert not list(work_dir.glob("slots/slot-*/nola-attempt-*")), "relay runner scratch retained"
+            # Relay objects are stored under their opaque ids without a required extension.
             leftover_blobs = [
                 p for d in (r1.blob_dir, r2.blob_dir, r3.blob_dir)
-                if d.is_dir() for p in d.rglob("*.enc") if p.is_file()
+                for p in (d / room_id).glob("*") if p.is_file()
             ]
             assert len(leftover_blobs) == 0, f"expected ephemeral encrypted blob to be deleted after worker download, found {leftover_blobs}"
-            print(f"[PASS] DoD 4: Relay worker lazy encrypted HTTP Blob fallback (NOLABLOB AEAD verified & cleaned), black-frame rejection & WebP ({artifact_names['ui_capture.webp']['bytes']} B) verified")
+            print(f"[PASS] DoD 4: Parallel relay slots, encrypted blob cleanup, black-frame rejection & WebP ({artifact_names['ui_capture.webp']['bytes']} B) verified")
 
             # =========================================================================
             # DoD 5: Real Chrome Static PWA E2E + #fragment Scrubbing + Pre-Safari 17.4 Fallback + Light/Dark Visuals

@@ -98,6 +98,8 @@ pub(crate) struct LiveJournalPublisher {
     attempt_parts: Vec<(String, u64, bool)>,
     active_text_part: Option<(String, u64, String)>,
     active_reasoning_part: Option<(String, u64, String)>,
+    pending_text_indent: String,
+    pending_reasoning_indent: String,
     last_published_text_part_id: Option<String>,
     published_any_reasoning_part: bool,
     published_any_text_part: bool,
@@ -132,6 +134,8 @@ impl LiveJournalPublisher {
             attempt_parts: Vec::new(),
             active_text_part: None,
             active_reasoning_part: None,
+            pending_text_indent: String::new(),
+            pending_reasoning_indent: String::new(),
             last_published_text_part_id: None,
             published_any_reasoning_part: false,
             published_any_text_part: false,
@@ -183,6 +187,19 @@ impl LiveJournalPublisher {
         })
     }
 
+    /// "through" is a cumulative cursor. Sealing a part and opening its
+    /// successor in the same event should wake readers once, after both
+    /// commits. Readers still fetch every revision in order from the journal.
+    fn notify_through(&self, frames: &mut Vec<Value>, cursor: Value) {
+        if let Some(frame) = frames.last_mut() {
+            if !cursor.is_null() && !frame["through"].is_null() {
+                frame["through"] = cursor;
+                return;
+            }
+        }
+        frames.push(self.committed_frame(cursor));
+    }
+
     pub(crate) fn terminal_frame(&self, seal: &Value) -> Option<Value> {
         if self.source_host_id.is_empty() {
             return None;
@@ -200,6 +217,23 @@ impl LiveJournalPublisher {
     /// return any `assistant_journal_committed_v1` notification frames to emit.
     pub(crate) fn on_agent_event(&mut self, store: &Store, ev: &AgentEvent) -> Vec<Value> {
         let mut frames = Vec::new();
+        // An empty/whitespace-only first chunk is not a phase change. Keep
+        // indentation for the first real line without sealing the other part.
+        match ev {
+            AgentEvent::TextDelta { delta } if self.active_text_part.is_none() && delta.trim().is_empty() => {
+                self.pending_text_indent.push_str(delta);
+                return frames;
+            }
+            AgentEvent::ReasoningDelta { delta } if self.active_reasoning_part.is_none() && delta.trim().is_empty() => {
+                self.pending_reasoning_indent.push_str(delta);
+                return frames;
+            }
+            AgentEvent::StreamReset | AgentEvent::ToolStarted { .. } | AgentEvent::ToolFinished { .. } => {
+                self.pending_text_indent.clear();
+                self.pending_reasoning_indent.clear();
+            }
+            _ => {}
+        }
         let assistant_id = self.assistant_id();
         match ev {
             AgentEvent::StreamReset => {
@@ -207,7 +241,9 @@ impl LiveJournalPublisher {
                     store, &mut self.run_state, &self.attempt_parts, None,
                 ) {
                     Ok(cursors) => {
-                        frames.extend(cursors.into_iter().map(|cursor| self.committed_frame(cursor)));
+                        if let Some(cursor) = cursors.into_iter().last() {
+                            self.notify_through(&mut frames, cursor);
+                        }
                     }
                     Err(error) => eprintln!("Failed to reset assistant journal: {error}"),
                 }
@@ -215,7 +251,7 @@ impl LiveJournalPublisher {
                 self.active_text_part = None;
                 self.active_reasoning_part = None;
             }
-            AgentEvent::ReasoningDelta { delta } => {
+            AgentEvent::ReasoningDelta { delta } if !delta.is_empty() => {
                 if let Some((t_pid, t_ord, t_text)) = self.active_text_part.take() {
                     let cursor = publish_journal_part(
                         store,
@@ -227,52 +263,50 @@ impl LiveJournalPublisher {
                         &[("markdown", t_text)],
                     );
                     self.last_published_text_part_id = Some(t_pid);
-                    frames.push(self.committed_frame(cursor));
+                    self.notify_through(&mut frames, cursor);
                 }
-                if !delta.is_empty() {
-                    let is_first = self.active_reasoning_part.is_none();
-                    if is_first {
-                        let pid = if self.reasoning_seq == 0 && self.next_ordinal > 0 {
-                            format!("{assistant_id}:reasoning")
-                        } else {
-                            format!("{assistant_id}:reasoning:{}", self.reasoning_seq)
-                        };
-                        self.reasoning_seq += 1;
-                        let ord = self.alloc_ordinal();
-                        self.attempt_parts.push((pid.clone(), ord, true));
-                        self.active_reasoning_part = Some((pid, ord, String::new()));
-                    }
-                    {
-                        let (_, _, text) = self.active_reasoning_part.as_mut().unwrap();
-                        text.push_str(delta);
-                    }
-                    self.published_any_reasoning_part = true;
-                    if is_first || self.last_reasoning_publish.elapsed() >= self.reasoning_throttle
-                    {
-                        let (r_pid, r_ord, r_text_snapshot) = {
-                            let (pid, ord, text) = self.active_reasoning_part.as_ref().unwrap();
-                            (pid.clone(), *ord, text.clone())
-                        };
-                        self.last_reasoning_publish = Instant::now();
-                        let r_title = nola_engine::runtime::extract_reasoning_headline(&r_text_snapshot)
-                            .unwrap_or_else(|| "Thinking".to_string());
-                        let cursor = publish_journal_part(
-                            store,
-                            &mut self.run_state,
-                            &r_pid,
-                            r_ord,
-                            "reasoning",
-                            json!({
-                                "state": "running",
-                                "title": {"kind": "inline", "value": r_title}
-                            }),
-                            &[("reasoning_summary", r_text_snapshot)],
-                        );
-                        frames.push(self.committed_frame(cursor));
-                    }
+                let is_first = self.active_reasoning_part.is_none();
+                if is_first {
+                    let pid = if self.reasoning_seq == 0 && self.next_ordinal > 0 {
+                        format!("{assistant_id}:reasoning")
+                    } else {
+                        format!("{assistant_id}:reasoning:{}", self.reasoning_seq)
+                    };
+                    self.reasoning_seq += 1;
+                    let ord = self.alloc_ordinal();
+                    self.attempt_parts.push((pid.clone(), ord, true));
+                    self.active_reasoning_part = Some((pid, ord, std::mem::take(&mut self.pending_reasoning_indent)));
+                }
+                {
+                    let (_, _, text) = self.active_reasoning_part.as_mut().unwrap();
+                    text.push_str(delta);
+                }
+                self.published_any_reasoning_part = true;
+                if is_first || self.last_reasoning_publish.elapsed() >= self.reasoning_throttle
+                {
+                    let (r_pid, r_ord, r_text_snapshot) = {
+                        let (pid, ord, text) = self.active_reasoning_part.as_ref().unwrap();
+                        (pid.clone(), *ord, text.clone())
+                    };
+                    self.last_reasoning_publish = Instant::now();
+                    let r_title = nola_engine::runtime::extract_reasoning_headline(&r_text_snapshot)
+                        .unwrap_or_else(|| "Thinking".to_string());
+                    let cursor = publish_journal_part(
+                        store,
+                        &mut self.run_state,
+                        &r_pid,
+                        r_ord,
+                        "reasoning",
+                        json!({
+                            "state": "running",
+                            "title": {"kind": "inline", "value": r_title}
+                        }),
+                        &[("reasoning_summary", r_text_snapshot)],
+                    );
+                    self.notify_through(&mut frames, cursor);
                 }
             }
-            AgentEvent::TextDelta { delta } => {
+            AgentEvent::TextDelta { delta } if !delta.is_empty() => {
                 if let Some((r_pid, r_ord, r_text)) = self.active_reasoning_part.take() {
                     let r_title = nola_engine::runtime::extract_reasoning_headline(&r_text)
                         .unwrap_or_else(|| "Thinking".to_string());
@@ -288,44 +322,42 @@ impl LiveJournalPublisher {
                         }),
                         &[("reasoning_summary", r_text)],
                     );
-                    frames.push(self.committed_frame(cursor));
+                    self.notify_through(&mut frames, cursor);
                 }
-                if !delta.is_empty() {
-                    let is_first = self.active_text_part.is_none();
-                    if is_first {
-                        let pid = if self.text_seq == 0 {
-                            format!("{assistant_id}:text")
-                        } else {
-                            format!("{assistant_id}:text:{}", self.text_seq)
-                        };
-                        self.text_seq += 1;
-                        let ord = self.alloc_ordinal();
-                        self.attempt_parts.push((pid.clone(), ord, false));
-                        self.active_text_part = Some((pid, ord, String::new()));
-                    }
-                    {
-                        let (_, _, text) = self.active_text_part.as_mut().unwrap();
-                        text.push_str(delta);
-                    }
-                    self.published_any_text_part = true;
-                    if is_first || self.last_text_publish.elapsed() >= self.text_throttle {
-                        let (t_pid, t_ord, t_text_snapshot) = {
-                            let (pid, ord, text) = self.active_text_part.as_ref().unwrap();
-                            (pid.clone(), *ord, text.clone())
-                        };
-                        self.last_published_text_part_id = Some(t_pid.clone());
-                        self.last_text_publish = Instant::now();
-                        let cursor = publish_journal_part(
-                            store,
-                            &mut self.run_state,
-                            &t_pid,
-                            t_ord,
-                            "text",
-                            json!({"visibility": "public", "is_final": false}),
-                            &[("markdown", t_text_snapshot)],
-                        );
-                        frames.push(self.committed_frame(cursor));
-                    }
+                let is_first = self.active_text_part.is_none();
+                if is_first {
+                    let pid = if self.text_seq == 0 {
+                        format!("{assistant_id}:text")
+                    } else {
+                        format!("{assistant_id}:text:{}", self.text_seq)
+                    };
+                    self.text_seq += 1;
+                    let ord = self.alloc_ordinal();
+                    self.attempt_parts.push((pid.clone(), ord, false));
+                    self.active_text_part = Some((pid, ord, std::mem::take(&mut self.pending_text_indent)));
+                }
+                {
+                    let (_, _, text) = self.active_text_part.as_mut().unwrap();
+                    text.push_str(delta);
+                }
+                self.published_any_text_part = true;
+                if is_first || self.last_text_publish.elapsed() >= self.text_throttle {
+                    let (t_pid, t_ord, t_text_snapshot) = {
+                        let (pid, ord, text) = self.active_text_part.as_ref().unwrap();
+                        (pid.clone(), *ord, text.clone())
+                    };
+                    self.last_published_text_part_id = Some(t_pid.clone());
+                    self.last_text_publish = Instant::now();
+                    let cursor = publish_journal_part(
+                        store,
+                        &mut self.run_state,
+                        &t_pid,
+                        t_ord,
+                        "text",
+                        json!({"visibility": "public", "is_final": false}),
+                        &[("markdown", t_text_snapshot)],
+                    );
+                    self.notify_through(&mut frames, cursor);
                 }
             }
             AgentEvent::ToolStarted {
@@ -349,7 +381,7 @@ impl LiveJournalPublisher {
                         &[("markdown", t_text)],
                     );
                     self.last_published_text_part_id = Some(t_pid);
-                    frames.push(self.committed_frame(cursor));
+                    self.notify_through(&mut frames, cursor);
                 }
                 if let Some((r_pid, r_ord, r_text)) = self.active_reasoning_part.take() {
                     let r_title = nola_engine::runtime::extract_reasoning_headline(&r_text)
@@ -366,7 +398,7 @@ impl LiveJournalPublisher {
                         }),
                         &[("reasoning_summary", r_text)],
                     );
-                    frames.push(self.committed_frame(cursor));
+                    self.notify_through(&mut frames, cursor);
                 }
                 if name == "bash" {
                     if let Some(ref ws) = self.workspace {
@@ -377,7 +409,7 @@ impl LiveJournalPublisher {
                 let tool = LiveTool::new(self.alloc_ordinal(), name, arguments.clone());
                 let cursor = tool.publish(store, &mut self.run_state, call_id, "running", vec![], vec![], None);
                 self.open_tools.insert(call_id.clone(), tool);
-                frames.push(self.committed_frame(cursor));
+                self.notify_through(&mut frames, cursor);
             }
             AgentEvent::ToolFinished {
                 call_id,
@@ -471,7 +503,7 @@ impl LiveJournalPublisher {
                     store, &mut self.run_state, call_id, state,
                     affected_resources, artifacts_vec, Some((summary, *is_error)),
                 );
-                frames.push(self.committed_frame(cursor));
+                self.notify_through(&mut frames, cursor);
             }
             AgentEvent::Compacted {
                 tokens_before,
@@ -517,7 +549,7 @@ impl LiveJournalPublisher {
                         }),
                         &[("reasoning_summary", r_text)],
                     );
-                    frames.push(self.committed_frame(cursor));
+                    self.notify_through(&mut frames, cursor);
                 }
                 if let Some((t_pid, t_ord, t_text)) = self.active_text_part.take() {
                     let cursor = publish_journal_part(
@@ -530,7 +562,7 @@ impl LiveJournalPublisher {
                         &[("markdown", t_text)],
                     );
                     self.last_published_text_part_id = Some(t_pid);
-                    frames.push(self.committed_frame(cursor));
+                    self.notify_through(&mut frames, cursor);
                 }
                 let ord = self.alloc_ordinal();
                 self.ui_surface_ordinals.insert(part_id.clone(), ord);
@@ -552,7 +584,7 @@ impl LiveJournalPublisher {
             }),
             &[],
         );
-        frames.push(self.committed_frame(ui_cursor));
+        self.notify_through(&mut frames, ui_cursor);
         frames
     }
 

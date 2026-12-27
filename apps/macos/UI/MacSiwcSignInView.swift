@@ -149,6 +149,19 @@ import AppKit
     }
 }
 
+struct MacChatGPTSignInButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(String(localized: "Sign in with ChatGPT", table: "ModelCenter"), systemImage: "person.crop.circle")
+                .labelStyle(.titleAndIcon)
+                .font(.body.weight(.medium))
+        }
+        .buttonStyle(MacActionButtonStyle())
+    }
+}
+
 struct MacSiwcSignInView: View {
     let application: MacApplicationPort
     var saved: ((String) -> Void)?
@@ -271,18 +284,19 @@ struct MacSiwcSignInView: View {
     }
     @ViewBuilder private var primaryAction: some View {
         if model.flow == nil, !model.running, model.error == nil {
-            Button(String(localized: "Sign in with ChatGPT", table: "ModelCenter")) {
+            MacChatGPTSignInButton {
                 let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
                 model.begin(application: application, name: label.isEmpty ? "ChatGPT" : label)
-            }.buttonStyle(.nolaProminent).keyboardShortcut(.defaultAction)
-                .accessibilityIdentifier("mac-chatgpt-sign-in")
+            }
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("mac-chatgpt-sign-in")
         } else if model.flow?.phase == "committed", !model.needsReauthorization {
             Button(String(localized: "Choose models", table: "ModelCenter")) { model.chooseModels() }
                 .buttonStyle(.nolaProminent).keyboardShortcut(.defaultAction).disabled(model.running)
                 .accessibilityIdentifier("mac-chatgpt-choose-models")
         } else if !model.running, (model.flow?.phase == "failed" || model.retrySignInAllowed), model.flow?.private_session_may_be_retained != true {
             Button(String(localized: "Try sign-in again", table: "ModelCenter")) { model.restart(application: application, name: name) }
-                .buttonStyle(.nolaProminent)
+                .buttonStyle(MacActionButtonStyle())
         } else if !model.running, model.error != nil || model.flow?.private_session_may_be_retained == true {
             Button(String(localized: "Check accounts", table: "ModelCenter")) { showAccounts?(); model.close(); dismiss() }
                 .buttonStyle(.nolaProminent)

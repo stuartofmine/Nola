@@ -19,12 +19,12 @@
     --rail: #EFEFF2; --panel: #EFEFF2; --border: #E5E5EA; --outline: #71717A;
     --content: #111113; --muted: #45454E; --ink-muted: #565660;
     --primary: #18181B; --on-primary: #FFFFFF; --accent: #18181B; --on-accent: #FFFFFF; --accent-subtle: #E8E8ED;
-    --user-bubble: #18181B; --user-bubble-border: #18181B;
+    --user-bubble: #E8E8ED; --user-bubble-border: #E5E5EA;
     --danger: #B82525; --success: #166E43; --warning: #94540A; --info: #2563EB;
     --hairline: rgb(0 0 0 / .08); --glass-rim: rgb(0 0 0 / .10);
     --glass-bg: rgb(255 255 255 / .80); --glass-specular-top: rgb(255 255 255 / .9); --glass-specular-bottom: rgb(0 0 0 / .08);
     --glass-track-bg: rgb(0 0 0 / .04); --glass-pill-bg: var(--surface);
-    --user-bubble-ink: #FFFFFF; --group-bg: #EDEDF0;
+    --user-bubble-ink: #18181B; --group-bg: #EDEDF0;
     --input-bg: var(--surface); --input-border: rgb(0 0 0 / .13);
     --control-bg: var(--surface); --control-hover-bg: var(--btn-secondary-hover-fill); --control-active-bg: var(--accent-subtle);
     --row-hover: rgb(0 0 0 / .04); --composer-pill-bg: rgb(0 0 0 / .05); --composer-pill-hover-bg: rgb(0 0 0 / .09);
@@ -304,8 +304,55 @@ dialog:not([open]):not(:has(> *)), dialog:not([open]):not(:has(> *))::backdrop {
 [popover][data-placement="top"] { transform: translateY(-4px) scale(0.975); transform-origin: bottom right; }
 [popover]:popover-open { opacity: 1; transform: translateY(0) scale(1); will-change: transform, opacity; backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter); }
 @starting-style { [popover]:popover-open { opacity: 0; transform: translateY(4px) scale(0.975); } [popover][data-placement="top"]:popover-open { opacity: 0; transform: translateY(-4px) scale(0.975); } }
+/* Share one delay across route chunks and their first data reads. Fast
+   responses never flash a status line. Errors and actions stay immediate. */
+.initial-load-status { animation: pageLoadStatus var(--motion-fast) ease-out var(--motion-base) backwards; }
+@keyframes pageLoadStatus {
+    from { visibility: hidden; opacity: 0; }
+    to { visibility: visible; opacity: 1; }
+}
 .page-transition-shell { min-width: 0; animation: pageShellArrive 140ms ease-out; }
 @keyframes pageShellArrive { from { opacity: 0.78; } to { opacity: 1; } }
+@media (max-width: 760px) {
+    .with-mobile-navigation {
+        --mobile-heading-top: 4px;
+        --mobile-heading-bottom: 12px;
+    }
+    .with-mobile-navigation:has(.mobile-root-heading) { --group-bg: var(--surface); }
+    .page-header.mobile-root-heading {
+        min-height: calc(44px + var(--mobile-heading-top) + var(--mobile-heading-bottom));
+        padding: var(--mobile-heading-top) var(--mobile-gutter) var(--mobile-heading-bottom);
+        flex-wrap: nowrap; gap: 8px;
+    }
+    .with-mobile-navigation .mobile-root-heading h1 {
+        font-size: 1.375rem; line-height: 1.25; font-weight: 650; min-width: 0; overflow-wrap: anywhere;
+    }
+    /* Only the pane changes. Avoid fading its header, the indicator and
+       the pane together, which makes the whole screen pulse on fast taps. */
+    .page-transition-shell:has(.connection-subnav, .mobile-sections) { animation: none; }
+    .mobile-sections + .management-content { animation: connectionPaneIn var(--motion-base) ease-out; }
+    /* Connections and provider tabs share a measured, sliding underline. */
+    .with-mobile-navigation .connection-subnav:is(.tabs, .segments) {
+        position: relative; display: grid;
+        grid-template-columns: repeat(var(--section-count), minmax(0, 1fr));
+    }
+    .connection-subnav::after {
+        content: ''; position: absolute; inset-inline-start: 0; inset-block-end: -1px;
+        width: calc(100% / var(--section-count)); height: 2px; pointer-events: none;
+        background: var(--content); border-radius: 2px;
+        transform: translateX(calc(100% * var(--active-section))) scaleX(.68);
+        transition: transform var(--motion-slow) cubic-bezier(.22, 1, .36, 1);
+    }
+    .connection-subnav:dir(rtl)::after { transform: translateX(calc(-100% * var(--active-section))) scaleX(.68); }
+    .connection-subnav button { transition: color var(--motion-base) ease; -webkit-tap-highlight-color: transparent; }
+}
+@media (min-width: 520px) and (max-width: 760px) and (max-height: 460px) {
+    .with-mobile-navigation { --mobile-heading-top: 2px; --mobile-heading-bottom: 6px; }
+}
+@keyframes connectionPaneIn {
+    from { opacity: .55; transform: translateY(.28rem); }
+    to { opacity: 1; transform: translateY(0); }
+}
 dialog form { display: grid; gap: 20px; }
 /* Interactive A2UI surfaces use the same control colors. */
 .nola-generative-surface button.a2ui-button:not(.primary):not(.borderless) { background: var(--choice-bg); border-color: var(--choice-border); border-radius: 12px; }

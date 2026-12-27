@@ -32,6 +32,7 @@
         type V2WorkspaceCheckpoint,
     } from '../lib/v2Chat';
     import { verifyOsName, verifyCapabilityName } from '../lib/verifyNodes';
+    import VerifyAssignmentDetails from './VerifyAssignmentDetails.svelte';
     import {
         buildDonutModel,
         classifyCacheHitRate,
@@ -297,7 +298,8 @@
 
     const realSubagentTasks = $derived.by(() =>
         displayedTasks.filter(task => (task.kind ?? '').toLowerCase() !== 'todo').map(task =>
-            task.verifyCheckNumber ? { ...task, title: t($locale, 'verifyRuntime.numberedCheck', { number: task.verifyCheckNumber }) } : task),
+            task.verifyCheckNumber && !task.assignment?.name
+                ? { ...task, title: t($locale, 'verifyRuntime.numberedCheck', { number: task.verifyCheckNumber }) } : task),
     );
     const activeSubagentTasks = $derived.by(() =>
         realSubagentTasks.filter(isActiveBackgroundTask),
@@ -1021,16 +1023,20 @@
 {#snippet taskMetaBadges(task: V2SubagentTask, showAgent = true)}
     {@const targetBadge = formatTaskExecutionTarget(task)}
     {@const remote = verificationRun(task)}
+    {#if remote || task.assignment}
+        <VerifyAssignmentDetails assignment={task.assignment} checkNumber={task.verifyCheckNumber}
+            claimedByNodeId={task.claimedByNodeId} modelSource={task.modelSource} />
+    {/if}
     {#if remote && task.agent}
         {@const [os, ...cap] = task.agent.split(':')}
         <span class="focus-agent-pill">{verifyOsName(os, $locale)}{cap.length ? ' · ' + verifyCapabilityName(cap.join(':'), $locale) : ''}</span>
-    {:else if showAgent && task.agent}
+    {:else if showAgent && !task.assignment && task.agent}
         <span class="focus-agent-pill">@{task.agent}</span>
     {/if}
     {#if targetBadge}
         <span class="task-meta-badge task-target-badge" title={targetBadge}>{targetBadge}</span>
     {/if}
-    {#if task.activeTool}
+    {#if task.activeTool && !(remote && (task.claimedByNodeId || task.assignment))}
         <span class="task-meta-badge task-tool-badge" title={task.activeTool}>{remote ? task.activeTool : localizedToolName($locale, task.activeTool)}</span>
     {/if}
     {#if !remote && typeof task.steps === 'number' && task.steps > 0}
@@ -1073,7 +1079,8 @@
         <div class="focus-eyebrow-row">
             <span class="focus-dot" class:live={!idle && (streaming || activeSubagentTasks.length > 0)}></span>
             <span class="focus-eyebrow">
-                {t($locale, idle ? 'chatInspector.focusMainSession' : focusedTask ? 'chatInspector.focusSubagent' : activePlanStep ? 'chatInspector.focusPlanStep' : 'chatInspector.focusMainSession')}
+                {t($locale, idle ? 'chatInspector.focusMainSession' : focusedTask && verificationRun(focusedTask)
+                    ? 'verifyRuntime.title' : focusedTask ? 'chatInspector.focusSubagent' : activePlanStep ? 'chatInspector.focusPlanStep' : 'chatInspector.focusMainSession')}
             </span>
             <span class="status-pill" data-status={status}>
                 {status === 'idle' ? t($locale, 'chatInspector.statusIdle') : localizeTaskStatus(status, $locale, focusedTask?.waitingForCoordinator)}
@@ -1083,7 +1090,7 @@
         {#if idle}
             <p class="focus-sub">{t($locale, 'chatInspector.noConversationSelected')}</p>
         {:else}
-            {#if focusedTask && (focusedTask.agent || formatTaskExecutionTarget(focusedTask) || focusedTask.activeTool || focusedTask.branch || (typeof focusedTask.steps === 'number' && focusedTask.steps > 0) || selectedFocusTaskId)}
+            {#if focusedTask && (focusedTask.assignment || focusedTask.claimedByNodeId || focusedTask.agent || formatTaskExecutionTarget(focusedTask) || focusedTask.activeTool || focusedTask.branch || (typeof focusedTask.steps === 'number' && focusedTask.steps > 0) || selectedFocusTaskId)}
                 <div class="focus-meta-row">
                     {@render taskMetaBadges(focusedTask)}
                     {#if selectedFocusTaskId}
@@ -1144,18 +1151,19 @@
                         {@const isFocused = focusedTask?.id === item.id}
                         {@const detail = taskDetail(item)}
                         <li class="delegation-branch" style:margin-inline-start={depth * 10 + 'px'}>
-                            <div class="delegation-node" class:focused={isFocused} data-status={item.status}>
+                            <div class="delegation-node" class:assigned={!!item.assignment} class:focused={isFocused} data-status={item.status}>
                                 <button type="button" class="focus-task" aria-pressed={isFocused}
                                     onclick={() => (selectedFocusTaskId = isFocused ? null : item.id)}>
-                                    <span class="node-avatar" aria-hidden="true">{Array.from(item.agent || item.title || 'S')[0].toUpperCase()}</span>
+                                    <span class="node-avatar" aria-hidden="true">{Array.from(item.assignment?.name || item.agent || item.title || 'S')[0].toUpperCase()}</span>
                                     <span class="task-copy">
                                         <span class="task-title-row">
-                                            <span class="task-label">{item.title}</span>
+                                            <span class="task-label" class:assigned={!!item.assignment}>{item.title}</span>
                                             <span class="status-pill" data-status={item.status}>{localizeTaskStatus(item.status, $locale, item.waitingForCoordinator)}</span>
                                         </span>
                                         <span class="node-meta-row">
                                             {@render taskMetaBadges(item)}
-                                            <span class="node-edge-tag">{parent ? t($locale, 'chatInspector.taskParent', { name: parent }) : t($locale, 'chatInspector.delegatedFromMain')}</span>
+                                            <span class="node-edge-tag">{parent ? t($locale, 'chatInspector.taskParent', { name: parent })
+                                                : t($locale, verificationRun(item) ? 'verifyRuntime.title' : 'chatInspector.delegatedFromMain')}</span>
                                         </span>
                                         {#if detail}
                                             <small class="inspector-muted">{detail.slice(0, 140)}</small>
@@ -1930,6 +1938,7 @@
     .task-run-btn { max-width: 46%; white-space: normal; overflow-wrap: anywhere; }
     .task-copy { gap: 2px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
     .task-label { font-family: var(--font-code, monospace); font-size: 12px; }
+    .task-label.assigned { font: inherit; font-size: 13px; font-weight: 600; }
 
     /* Diff & checkpoints */
     .diff-file-list { gap: 0; border-radius: var(--panel-radius); padding-inline: 12px; }
@@ -2042,6 +2051,9 @@
     .delegation-branch { position: relative; }
     .delegation-branch::before { content: ''; position: absolute; left: -14px; top: 17px; width: 14px; height: 1.5px; background: var(--border); }
     .delegation-node { display: flex; align-items: flex-start; gap: 9px; padding: 12px 14px; border-radius: 16px; cursor: pointer; transition: border-color 140ms ease, background 140ms ease; }
+    .delegation-node.assigned { flex-wrap: wrap; }
+    .delegation-node.assigned .focus-task { flex-basis: 168px; }
+    .delegation-node.assigned .task-run-btn { max-width: 100%; }
     .delegation-node:hover { border-color: color-mix(in srgb, var(--action) 45%, var(--glass-rim)); }
     .delegation-node.focused { border-color: var(--action); background: color-mix(in srgb, var(--action) 6%, var(--surface)); }
     .focus-task {

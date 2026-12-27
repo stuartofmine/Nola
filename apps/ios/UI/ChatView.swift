@@ -7,6 +7,7 @@
 //   - none
 //
 import SwiftUI
+import os
 
 import UniformTypeIdentifiers
 import Combine
@@ -384,14 +385,17 @@ struct ChatView: View {
     @State private var showsBotSettingsSheet = false
 
     init(readingPositions: ChatReadingPositions? = nil,
+         openingRequest: IOSOpeningHistory.Request? = nil,
          expertHistoryContinuation: IOSExpertHistoryContinuation? = nil,
          onBack: @escaping () -> Void) {
         self.onBack = onBack
         self.readingPositions = readingPositions
+        self.openingRequest = openingRequest
         self.expertHistoryContinuation = expertHistoryContinuation
     }
 
     var readingPositions: ChatReadingPositions? = nil
+    private let openingRequest: IOSOpeningHistory.Request?
     var expertHistoryContinuation: IOSExpertHistoryContinuation? = nil
     // Reading dismiss here repeatedly invalidates the entire destination during
     // a compact navigation transition on iOS 26. Let the path owner pop it.
@@ -405,8 +409,6 @@ struct ChatView: View {
     @State private var messages: [ChatMessage] = []
     @State private var taskResultDestination: AppleTaskChildDestination?
     @State private var openingHistory: Task<Void, Never>?
-    @State private var showHydrationSpinner = false
-    @State private var hydrationSpinnerTask: Task<Void, Never>?
     @State private var conversationLoadRecovery = ChatConversationLoadRecovery()
     @State private var composerDrafts = ConversationComposerDraftStore(repository: FileConversationDraftRepository.application())
     private var inputText: String {
@@ -981,6 +983,9 @@ struct ChatView: View {
                 )
             )
             .environmentObject(container)
+            .task(id: container.chatManager.currentConversationId) {
+                await refreshContextUsage(includeBreakdown: false)
+            }
     }
 
     private func observeOnMain<P: Publisher>(_ publisher: P, _ handler: @escaping (P.Output) -> Void) where P.Failure == Never {
@@ -1074,19 +1079,28 @@ struct ChatView: View {
         enableRetrieval = mgr.enableRetrieval
         observeOnMain(mgr.$enableRetrieval) { if enableRetrieval != $0 { enableRetrieval = $0 } }
 
+        func presentConversation(_ convId: UUID?) {
+            hostPermissionSubmissionError = mgr.hostPermissionSubmissionError
+            activeResponseConversationID = convId.flatMap { responseAssistantIDs[$0] == nil ? nil : $0 }
+            activeAssistantMessageID = convId.flatMap { responseAssistantIDs[$0] }
+            openHistory(for: convId)
+            currentContextUsage = nil
+            loadConversationState(for: convId, opening: true)
+        }
+
+        // The initial draft is already selected. Consume the prefetched page in
+        // this appearance pass instead of re-reading the draft after first paint.
+        // Subsequent @Published changes still need to wait for willSet to finish.
         convObserver = mgr.$currentConversationId
             .removeDuplicates()
+            .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { convId in
                 guard convId == mgr.currentConversationId else { return }
-                hostPermissionSubmissionError = mgr.hostPermissionSubmissionError
                 composerDrafts.select(convId)
-                activeResponseConversationID = convId.flatMap { responseAssistantIDs[$0] == nil ? nil : $0 }
-                activeAssistantMessageID = convId.flatMap { responseAssistantIDs[$0] }
-                openHistory(for: convId)
-                currentContextUsage = nil
-                loadConversationState(for: convId, opening: true)
+                presentConversation(convId)
             }
+        presentConversation(mgr.currentConversationId)
     }
 
     private var hasActiveModalPresentation: Bool {
@@ -1351,7 +1365,7 @@ struct ChatView: View {
                 catch { attachmentImportMessage = error.localizedDescription; return }
                 selectChatModel(model)
             }
-            .background { ChatNavigationGestureBridge().frame(width: 0, height: 0) }
+            .background { ChatNavigationGestureBridge(hidesTabBarOnPush: true).frame(width: 0, height: 0) }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(true)
@@ -1458,9 +1472,6 @@ struct ChatView: View {
                 convObserver?.cancel()
                 openingHistory?.cancel()
                 openingHistory = nil
-                hydrationSpinnerTask?.cancel()
-                hydrationSpinnerTask = nil
-                showHydrationSpinner = false
                 for observer in responseStateObservers.values { observer.cancel() }
                 responseStateObservers.removeAll()
                 hostSkillsFetchTask?.cancel()
@@ -1506,10 +1517,7 @@ struct ChatView: View {
             .sheet(item: $activeSheet, onDismiss: handleActiveSheetDismissed) { sheet in
                 activeSheetContent(sheet)
             }
-            .task(id: container.chatManager.currentConversationId) {
-                await refreshContextUsage()
-                reloadActiveBotIdentity()
-            }
+            .task(id: container.chatManager.currentConversationId) { reloadActiveBotIdentity() }
             .sheet(isPresented: $showsBotSettingsSheet, onDismiss: { reloadActiveBotIdentity() }) {
                 if let bot = activeBotIdentity {
                     IOSBotSettingsEditorSheet(botID: bot.id) {
@@ -1778,7 +1786,6 @@ struct ChatView: View {
                 isHydrating: container.chatManager.currentConversationId != nil
                     && conversationLoadRecovery.confirmedConversationID != container.chatManager.currentConversationId
                     && messages.isEmpty,
-                showsHydrationProgress: showHydrationSpinner,
                 activeAssistantMessageID: activeAssistantMessageID,
                 retrievalInProgress: container.chatManager.retrievalInProgress,
                 hasModels: !availableModels.isEmpty,
@@ -2406,7 +2413,7 @@ struct ChatView: View {
             embeddedInNavigationStack: embeddedInNavigationStack
         )
         .environmentObject(container)
-        .task(id: container.chatManager.currentConversationId) { await refreshContextUsage() }
+        .task(id: container.chatManager.currentConversationId) { await refreshContextUsage(includeBreakdown: true) }
         .onAppear { contextEditorVisible = true }
         .onDisappear { contextEditorVisible = false }
     }
@@ -4007,20 +4014,13 @@ struct ChatView: View {
                     metadata: execution.latestResponseMeta
                 )
                 applyCommittedAssistantProjection(execution.committedAssistantProjection)
-                // Clear active streaming state immediately so post-stream actions
-                // (Copy / Quote / Regenerate) appear without waiting for contextUsage.
+                // Expose post-stream actions before refreshing any open inspector.
                 if responseAssistantIDs[conversationId] == assistantMessageId {
                     responseAssistantIDs[conversationId] = nil
                 }
                 if activeAssistantMessageID == assistantMessageId {
                     activeAssistantMessageID = nil
                     activeResponseConversationID = nil
-                }
-                if container.chatManager.currentConversationId == conversationId {
-                    let usage = await execution.contextUsage(for: conversationId)
-                    if container.chatManager.currentConversationId == conversationId {
-                        currentContextUsage = usage
-                    }
                 }
 
                 loadConversationState(for: container.chatManager.currentConversationId)
@@ -4342,42 +4342,34 @@ struct ChatView: View {
     // depend on the updated message identities before returning.
     private func openHistory(for owner: UUID?) {
         openingHistory?.cancel()
-        hydrationSpinnerTask?.cancel()
-        hydrationSpinnerTask = nil
-        showHydrationSpinner = false
         guard let owner, container.conversationStore is LocalConversationStore else {
             loadMessages(for: owner)
             return
         }
         if conversationLoadRecovery.confirmedConversationID != owner {
+            // Once the rows are replaced the previous owner is no longer
+            // confirmed, even if we switch back before this read completes.
+            conversationLoadRecovery.retire()
+            historySequence = nil
             historyBeforeOrdinal = nil
             hasMoreHistory = false
-            if let pending = submittedTurns[owner], !pending.isEmpty {
-                messages = pending
-            } else {
-                hydrationSpinnerTask = Task { @MainActor in
-                    do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-                    guard !Task.isCancelled,
-                          container.chatManager.currentConversationId == owner,
-                          conversationLoadRecovery.confirmedConversationID != owner else { return }
-                    messages = submittedTurns[owner] ?? []
-                    currentConversationTitle = L10n.chatConversationDefaultTitle
-                    showHydrationSpinner = true
-                }
-            }
+            currentConversationTitle = L10n.chatConversationDefaultTitle
+            messages = submittedTurns[owner] ?? []
         }
-        let runtime = container.applicationRuntime
-        openingHistory = Task { @MainActor in
-            guard !Task.isCancelled else { return }
-            let result: Result<IOSOpeningHistory, Error>
-            do { result = .success(try await IOSOpeningHistory.read(owner: owner, runtime: runtime)) }
-            catch { result = .failure(error) }
+        let worker = openingRequest?.take(for: owner, revision: container.chatManager.runtimeSnapshot(for: owner)?.revision)
+            ?? IOSOpeningHistory.start(owner: owner, runtime: container.applicationRuntime)
+        let apply: @MainActor @Sendable () async -> Void = {
+            let result = await withTaskCancellationHandler(operation: { await worker.result }, onCancel: { worker.cancel() })
             guard !Task.isCancelled, container.chatManager.currentConversationId == owner else { return }
             openingHistory = nil
-            hydrationSpinnerTask?.cancel()
-            hydrationSpinnerTask = nil
-            showHydrationSpinner = false
             loadMessages(for: owner, openedWindow: result)
+        }
+        // An already finished read can render in the first layout pass. A slow
+        // read always suspends without blocking navigation or the main thread.
+        if #available(iOS 26, *) {
+            openingHistory = Task.immediate(operation: apply)
+        } else {
+            openingHistory = Task(operation: apply)
         }
     }
 
@@ -4406,9 +4398,6 @@ struct ChatView: View {
         guard convId == container.chatManager.currentConversationId else { return }
         openingHistory?.cancel()
         openingHistory = nil
-        hydrationSpinnerTask?.cancel()
-        hydrationSpinnerTask = nil
-        showHydrationSpinner = false
         container.logger.log(.debug, "ChatView", "Loading conversation presentation", metadata: [
             "conversationId": convId?.uuidString ?? "none",
             "visibleCount": String(messages.count),
@@ -4456,6 +4445,9 @@ struct ChatView: View {
                     fallback: L10n.chatConversationDefaultTitle
                 )
                 let presented = ready?.messages ?? IOSConversationProjectionPresenter.messages(from: projection)
+                if let ready {
+                    IOSOpeningHistory.log.debug("Applying page after \(String(describing: ready.started.duration(to: .now)), privacy: .public)")
+                }
                 messages = ChatSubmissionPresentationPolicy.merging(
                     persisted: presented, submitted: submittedTurns[id] ?? []
                 )
@@ -4598,9 +4590,14 @@ struct ChatView: View {
 
     // Computing the detailed token breakdown reads every message. Only the
     // context and execution sheets display it, so keep it off the push path.
-    private func refreshContextUsage() async {
-        guard let owner = container.chatManager.currentConversationId else { return }
-        let usage = await container.chatManager.contextUsage(for: owner)
+    private func refreshContextUsage(includeBreakdown: Bool) async {
+        guard !Task.isCancelled, let owner = container.chatManager.currentConversationId else { return }
+        let usage: ConversationContextUsage?
+        if includeBreakdown {
+            usage = await container.chatManager.contextUsage(for: owner)
+        } else {
+            usage = container.chatManager.committedContextUsage(for: owner)
+        }
         guard !Task.isCancelled, owner == container.chatManager.currentConversationId else { return }
         currentContextUsage = usage
     }
@@ -4715,9 +4712,11 @@ struct ChatView: View {
         }
         guard !opening else { return }
         Task { @MainActor in
-            let usage = await container.chatManager.contextUsage(for: convId)
+            guard container.chatManager.currentConversationId == convId else { return }
+            if isShowingContextSheet || isShowingMoreSettingsSheet {
+                await refreshContextUsage(includeBreakdown: isShowingContextSheet)
+            }
             guard !Task.isCancelled, container.chatManager.currentConversationId == convId else { return }
-            currentContextUsage = usage
             if !isShowingContextSheet, let refreshed = container.chatManager.conversation(for: convId) {
                 currentSessionMemory = refreshed.sessionMemory
                 currentKnowledgePoints = refreshed.knowledgePoints

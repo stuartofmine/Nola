@@ -22,6 +22,70 @@ pub enum VerifyTaskMode {
     AgentLoop,
 }
 
+impl VerifyTaskMode {
+    /// A repair can be performed by a sandboxed command or by a model.
+    /// The mode alone therefore cannot select a model slot or charge a call.
+    /// Existing v2 manual patch leases supply neither command nor goal.
+    pub fn uses_model(self, command: Option<&str>, goal: &str) -> bool {
+        self == Self::AgentLoop && command.is_none() && !goal.trim().is_empty()
+    }
+}
+
+/// Independent calls emitted together by a provider represent a single fan-out.
+/// Resolve them before policy and admission so the permission prompt, snapshot,
+/// budget and commit all cover exactly the same checks. A retry of an existing
+/// run keeps its own epoch and can never be folded into a fresh run.
+pub(crate) fn parallel_dispatch(
+    calls: &[nola_types::ModelToolCall],
+) -> Option<Result<nola_types::ModelToolCall, &'static str>> {
+    if calls.len() < 2 || !calls.iter().all(|call| {
+        call.name == "verify_work" && call.arguments["action"] == "dispatch"
+            && call.arguments.get("run_id").is_none()
+    }) {
+        return None;
+    }
+    let mut checks = Vec::new();
+    for call in calls {
+        let Some(items) = call.arguments["checks"].as_array() else {
+            return Some(Err("Dispatch the entire batch with one non-empty checks array."));
+        };
+        if items.is_empty() || checks.len() + items.len() > 16 {
+            return Some(Err("Send 1 to 16 checks in one batch. No tasks were started."));
+        }
+        if call.arguments.as_object().is_none_or(|args| args.len() != 2) {
+            return Some(Err("Use only action and checks. Put all constraints inside each check."));
+        }
+        checks.extend(items.iter().cloned());
+    }
+    Some(Ok(nola_types::ModelToolCall {
+        call_id: calls[0].call_id.clone(),
+        name: calls[0].name.clone(),
+        arguments: serde_json::json!({"action":"dispatch", "checks": checks}),
+    }))
+}
+
+/// Presentation-safe identity. A target identifies a constraint on the claim;
+/// only the lease records which worker actually executed the task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerAssignment {
+    pub kind: AssignmentKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_node_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssignmentKind {
+    Bot,
+    Role,
+    NodeBot,
+    Node,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerifyAccessMode {
@@ -301,10 +365,8 @@ impl SpawnGatekeeper {
         }
         let estimated_cost: f64 = specs
             .iter()
-            .map(|s| match s.mode {
-                VerifyTaskMode::AgentLoop => 0.03,
-                VerifyTaskMode::DeterministicJob => 0.0,
-            })
+            .filter(|s| s.mode.uses_model(s.command.as_deref(), &s.goal))
+            .map(|_| 0.03)
             .sum();
         if estimated_cost > cluster.remaining_budget_usd {
             return Err(format!(
@@ -327,6 +389,9 @@ impl SpawnGatekeeper {
                 s.command.as_deref().is_none_or(|c| matches!(c.trim(), "" | "true"))) {
                 return Err("Verification requires a read-only job with an explicit command".into());
             }
+            if s.command.as_deref().is_some_and(|c| c.trim().is_empty()) {
+                return Err("An empty worker command cannot be executed".into());
+            }
             if s.subtask_id.trim().is_empty() {
                 return Err("subtask_id must be non-empty".into());
             }
@@ -336,7 +401,8 @@ impl SpawnGatekeeper {
                     s.target_os.trim().to_ascii_lowercase(),
                     s.target_cap.trim().to_ascii_lowercase()
                 );
-                if !cluster.online_caps.contains(&cap_key) {
+                let all = format!("{}:*", s.target_os.trim().to_ascii_lowercase());
+                if !cluster.online_caps.contains(&cap_key) && !cluster.online_caps.contains(&all) {
                     return Err(format!(
                         "required capability '{cap_key}' is currently offline"
                     ));

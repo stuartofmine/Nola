@@ -166,13 +166,19 @@ pub(crate) fn revoke_token(tx: &StoreTx<'_>, id: &str, relay: bool) -> Result<bo
     }
 
     // A revoked runner cannot send a completion or acknowledge cancellation.
-    // Retire its leases without replaying side effects on another worker.
+    // A queued task pinned to this exact registration also has no future
+    // claimant. Keep unpinned work and new pairings under the same name.
+    let registration = sha256_hex(id.as_bytes());
     let now = now_ms();
     let mut affected = BTreeSet::new();
     for mut job in tx.list_module_records_matching::<VerifyJobRecord>(
-        KIND_VERIFY_JOB, "$.status", &["running"],
+        KIND_VERIFY_JOB, "$.status", &["running", "queued"],
     )? {
-        if job.claimed_token_id.as_deref() != Some(id) { continue; }
+        if job.claimed_token_id.as_deref() != Some(id)
+            && !job.assignment.as_ref().is_some_and(|a| a.pinned_to(&token.node_id, &registration))
+        {
+            continue;
+        }
         cancel_active_job(&mut job, now);
         questions::close(tx, &job)?;
         tx.put_module_record(KIND_VERIFY_JOB, &job.job_id, &job)?;

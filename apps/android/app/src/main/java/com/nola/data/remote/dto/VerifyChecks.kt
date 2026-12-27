@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.nola.data.remote.dto
 
+import com.nola.core.TaskAssignment
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.util.UUID
@@ -71,6 +72,8 @@ internal data class VerifyRunSummary(
         val summary: String? = null,
         @SerialName("waiting_for_coordinator") val waitingForCoordinator: Boolean = false,
         @SerialName("verify_check_number") val verifyCheckNumber: Int? = null,
+        val assignment: TaskAssignment? = null,
+        @SerialName("model_source") val modelSource: String? = null,
     )
 }
 

@@ -242,22 +242,22 @@ def run(root, stack, gguf, *, relay=False, openai_key=None):
         assert not request(path)["task_projection"]["tasks"][q["job_id"]].get("waiting_for_coordinator")
         tool("answer", True, **fields, answer="late")
         assert api_key not in json.dumps(finished)
+        # Interrupt an in-flight question both during worker polling and
+        # while a single host model RPC is holding the pending request.
+        run_id = tool("dispatch", checks=[check])["run_id"]
+        worker = spawn(cmd, source + ".log", variables, invitation=invitation)
+        q = tool("wait", run_id=run_id, timeout_sec=25)["pending_question"]
+        cancelled = tool("cancel", run_id=run_id)
+        assert cancelled["phase"] == "CANCELLED" and "pending_question" not in cancelled
+        assert cancelled["jobs"][0]["status"] == "cancelled"
+        assert not cancelled["jobs"][0].get("waiting_for_coordinator")
+        tool("answer", True, run_id=run_id, job_id=q["job_id"], question_id=q["question_id"], answer="late")
+        assert worker.wait(15) == 0, "A confirmed cancellation must stop the worker cleanly"
+        settled = tool("status", run_id=run_id)
+        assert settled["phase"] == "CANCELLED" and settled["jobs"][0]["status"] == "cancelled"
         if relay:
-            # Interrupt an in-flight question both during worker polling and
-            # while a single host model RPC is holding the pending request.
-            run_id = tool("dispatch", checks=[check])["run_id"]
-            worker = spawn(cmd, source + ".log", variables, invitation=invitation)
-            q = tool("wait", run_id=run_id, timeout_sec=25)["pending_question"]
-            cancelled = tool("cancel", run_id=run_id)
-            assert cancelled["phase"] == "CANCELLED" and "pending_question" not in cancelled
-            assert cancelled["jobs"][0]["status"] == "cancelled"
-            assert not cancelled["jobs"][0].get("waiting_for_coordinator")
-            tool("answer", True, run_id=run_id, job_id=q["job_id"], question_id=q["question_id"], answer="late")
-            if worker.wait(15) != 0:
-                assert "stale_lease" in (root / (source + ".log")).read_text()
-            assert tool("status", run_id=run_id)["phase"] == "CANCELLED"
             request(f"relay/pairings/{registration['device_id']}/revoke", {})
-            print(source, "relay cancellation OK", flush=True)
+        print(source, "relay" if relay else "direct", "cancellation OK", flush=True)
         print(source, "question, resume and late-answer rejection OK", flush=True)
 
 

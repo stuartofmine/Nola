@@ -8,6 +8,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -31,6 +33,7 @@ import com.nola.ui.screen.chat.ChatTranscriptMessageIds
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -43,6 +46,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -96,6 +100,7 @@ import com.nola.domain.model.StructuredMemoryRecord
 import com.nola.domain.projection.ConversationProjectionV1
 import com.nola.ui.components.StreamingMarkdownPresentedTextKey
 import com.nola.ui.components.ThinkingBlock
+import com.nola.ui.components.ThinkingBodyVisibleCharactersKey
 import com.nola.ui.screen.chat.AndroidChatAttachment
 import com.nola.ui.screen.chat.AndroidInlinePreviewRequest
 import com.nola.ui.screen.chat.CHAT_STREAMING_MARKDOWN_TEST_TAG
@@ -129,6 +134,7 @@ import kotlinx.serialization.json.put
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -219,8 +225,8 @@ class RealModelE2EAndroidTest {
         waitForWorkspaceReady()
 
         // 1. Models screen: confirm real LAN model is visible & active -> android-01-models.png
-        selectTab(R.string.tab_settings)
-        composeRule.onNodeWithText(context.getString(R.string.models_title)).performProductScrollTo().performProductClick()
+        selectTab(R.string.tab_connections)
+        composeRule.onNodeWithTag("connections.section.0").performProductClick().assertIsSelected()
         composeRule.waitUntil(15_000) {
             composeRule.onAllNodesWithTag("models.refresh", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
@@ -242,10 +248,7 @@ class RealModelE2EAndroidTest {
         }
         captureScreenshot("android-01-models.png")
 
-        // On phones the Models detail screen covers the primary navigation.
-        if (composeRule.onAllNodes(primaryNavigation).fetchSemanticsNodes().isEmpty()) {
-            composeRule.onNodeWithContentDescription(context.getString(R.string.common_back)).performProductClick()
-        }
+        composeRule.onNode(primaryNavigation).assertIsDisplayed()
 
         // Verify a fresh calculation, a context-dependent follow-up, and a rewind to the original user turn.
         selectTab(R.string.tab_chat)
@@ -447,14 +450,15 @@ class RealModelE2EAndroidTest {
         requireIsolatedProductTestUser(context)
         waitForWorkspaceReady()
         // 3. Activity tab -> android-03-activity.png
-        selectTab(R.string.tab_activity)
+        selectTab(R.string.tab_workbench)
+        composeRule.onNodeWithTag("workbench.activity").assertIsSelected()
         val automationFilter = composeRule.onNodeWithText(context.getString(R.string.activity_tab_automation))
         automationFilter.performProductClick().assertIsSelected()
         composeRule.onNodeWithText(context.getString(R.string.activity_all)).performProductClick().assertIsSelected()
         captureScreenshot("android-03-activity.png")
 
         // 4. Information / Library tab (Sources, Memory) -> android-04-information.png
-        selectTab(R.string.tab_information)
+        composeRule.onNodeWithTag("workbench.library").performProductClick().assertIsSelected()
         composeRule.waitUntil(15_000) {
             composeRule.onAllNodes(hasTestTag("information.overview") or hasTestTag("data.workspace"))
                 .fetchSemanticsNodes().isNotEmpty()
@@ -717,6 +721,11 @@ class RealModelE2EAndroidTest {
             assertEquals(AndroidAgentPermissionMode.Cautious, runtime.conversationPermissionMode(owner))
             val settings = Json.parseToJsonElement(requireNotNull(runtime.loadConversationSettingsJson(owner))).jsonObject
             assertEquals(JsonPrimitive("cautious"), settings["permissionModeRawValue"])
+            composeRule.waitUntil(5_000) {
+                composeRule.onAllNodesWithTag("chat.tool.activity").fetchSemanticsNodes().size +
+                    composeRule.onAllNodesWithTag("chat.reply.activity").fetchSemanticsNodes().size == 1 &&
+                    composeRule.onAllNodesWithText(context.getString(R.string.chat_thinking)).fetchSemanticsNodes().isEmpty()
+            }
             captureScreenshot("android-direct-approval.png")
             composeRule.onNode(approve).performProductClick()
             awaitRealReply("SOURCE_reviewed")
@@ -725,6 +734,8 @@ class RealModelE2EAndroidTest {
             val summary = hasTestTag("chat.tool.activity")
             composeRule.waitUntil(15_000) { composeRule.onAllNodes(summary).fetchSemanticsNodes().size == 1 }
             composeRule.onNode(summary).assertIsDisplayed()
+            composeRule.onNodeWithTag("chat.reply.activity").assertDoesNotExist()
+            composeRule.onNodeWithText(context.getString(R.string.chat_thinking)).assertDoesNotExist()
             captureScreenshot("android-tool-activity.png")
             composeRule.onNode(summary).performProductClick()
             if (InstrumentationRegistry.getArguments().getString("testToolCancellation") == "true") {
@@ -1008,6 +1019,575 @@ class RealModelE2EAndroidTest {
         send(if (includeHealth) "[E2E_ANDROID_HEALTH]" else "[E2E_ANDROID_READ]", "SOURCE_android")
         setSources(false)
         send("[E2E_SOURCE_OFF]", "SOURCE_off")
+    }
+
+    /** Real worker publication → Host API → Compose task card → scoped cancellation. */
+    @Test
+    fun assignedBotOnPairedDevice() {
+        val args = InstrumentationRegistry.getArguments()
+        val id = args.getString("assignedRun")
+        assumeTrue("Requires real_bot_delegation_e2e.py --android-avd", !id.isNullOrBlank())
+        requireIsolatedProductTestUser(context)
+        val origin = requireNotNull(args.getString("testHostUrl"))
+        require(origin.matches(Regex("""http://127\.0\.0\.1:[0-9]{1,5}""")))
+        val owner = "external_mcp_bridge"
+        val token = File(context.filesDir, "nola-host-e2e-token").let { file ->
+            try { file.readText().trim() } finally { file.delete() }
+        }
+        val client = com.nola.di.NetworkModule.provideKtorClient()
+        try {
+            val api = com.nola.data.remote.api.WebHostApiService(
+                client, com.nola.di.NetworkModule.provideSseClient(client),
+                com.nola.data.remote.api.WebHostHttpClientFactory(client),
+            )
+            fun fetch() = runBlocking {
+                api.verifyRuns(origin, token, "", owner).single { it.run.id == id }
+            }
+            val initial = fetch()
+            assertTrue(initial.run.snapshotOid.isBlank())
+            val job = initial.jobs.single { it.epoch == initial.run.epoch }
+            assertEquals("node_bot", job.assignment?.kind)
+            assertEquals("review-device", job.assignment?.targetNodeId)
+            assertEquals("Analyst", job.assignment?.displayName)
+            assertTrue(job.claimedByNodeId == null && job.status == "queued")
+            var dark by mutableStateOf(false)
+            var current by mutableStateOf(initial)
+            var cancelRequested = false
+            composeRule.activityRule.scenario.onActivity { activity ->
+                activity.setContent {
+                    NolaTheme(darkTheme = dark) {
+                        androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
+                            Column(Modifier.statusBarsPadding().padding(16.dp)) {
+                                com.nola.ui.screen.chat.VerifyRunCard(current, fresh = true, canDecide = true) { run, decision ->
+                                    check(decision == null && run == initial.run)
+                                    cancelRequested = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (scheme in listOf("light", "dark")) {
+                composeRule.runOnIdle { dark = scheme == "dark" }
+                composeRule.onNodeWithText("Analyst", substring = true).assertIsDisplayed()
+                composeRule.onNodeWithText("review-device", substring = true).assertIsDisplayed()
+                val repeated = " · " + context.getString(R.string.chat_task_status_queued)
+                composeRule.onNodeWithText(repeated, substring = true).assertDoesNotExist()
+                composeRule.onNodeWithTag("worker.task.approve").assertDoesNotExist()
+                captureScreenshot("android-assigned-bot-$scheme.png")
+            }
+            composeRule.onNodeWithTag("worker.task.cancelRun").performProductClick()
+            composeRule.runOnIdle { assertTrue(cancelRequested) }
+            runBlocking { api.cancelVerifyRun(origin, token, "", owner, initial.run) }
+            val cancelled = fetch()
+            assertEquals("CANCELLED", cancelled.run.phase)
+            composeRule.runOnIdle { current = cancelled }
+            composeRule.onNodeWithTag("worker.task.cancelRun").assertDoesNotExist()
+            composeRule.onNodeWithText("Analyst", substring = true).assertIsDisplayed()
+        } finally {
+            client.close()
+        }
+    }
+
+    /** Real navigation and Core storage, with a fresh owned emulator and no external provider calls. */
+    @Test
+    fun connectionProviderEditorFromNavigation() {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue("Requires a disposable AVD", !args.getString("isolatedAvdRunId").isNullOrBlank())
+        require(args.getString("isolatedUserId") == "0")
+        requireIsolatedProductTestUser(context)
+        val app = context.applicationContext
+        val runtime = EntryPointAccessors.fromApplication(app, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+        val store = MemoryProfileDataStore(app, SecureTokenStore(app), runtime)
+        val prefs = EntryPointAccessors.fromApplication(app,
+            com.nola.ui.screen.chat.ChatArtifactHostEntryPoint::class.java).preferenceDataStore()
+        check(store.configuredApiModelProfiles().isEmpty() && runBlocking { prefs.listSavedWebHosts().isEmpty() }) {
+            "Use a fresh isolated AVD without any accounts"
+        }
+        fun node(tag: String): SemanticsNodeInteraction {
+            composeRule.waitUntil(12_000) { composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().size == 1 }
+            return composeRule.onNodeWithTag(tag)
+        }
+        fun fill(endpoint: String, model: String) {
+            node("model.setup.endpoint").performProductScrollTo().performTextReplacement(endpoint)
+            val field = node("model.setup.modelID").performProductScrollTo()
+            field.performTextReplacement(model)
+            field.performImeAction()
+            composeRule.waitForIdle()
+        }
+        fun save(endpoint: String, model: String, image: String): CanonicalModelProfile {
+            // The save action sets the default. Do not invoke discovery or inference.
+            node("model.setup.save").performProductScrollTo().assert(isEnabled()).performProductClick()
+            composeRule.waitUntil(15_000) {
+                composeRule.onAllNodesWithTag("model.setup.endpoint").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithText(model).fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithText(context.getString(R.string.models_endpoint_saved)).fetchSemanticsNodes().isNotEmpty()
+            }
+            val profile = store.configuredApiModelProfiles().single()
+            assertEquals(model, profile.modelName)
+            assertEquals(endpoint, Json.parseToJsonElement(profile.sourceJson).jsonObject.getValue("baseURL").jsonPrimitive.content)
+            assertTrue(profile.selected && store.resolveApiProfile(profile).second.isBlank())
+            val item = profile.toConfiguredModelInfo()
+            assertEquals(item, runBlocking { prefs.defaultModelSelection(listOf(item)) })
+            node(MODEL_ROW_TEST_TAG_PREFIX + profile.id).performProductScrollTo().assertIsDisplayed()
+            captureScreenshot(image)
+            return profile
+        }
+
+        val endpoint = "https://example.invalid/v1"
+        val model = "editor-draft"
+        waitForWorkspaceReady()
+        selectTab(R.string.tab_connections)
+        val computer = node("connections.section.2").assertIsSelected()
+        node("models.connection.host").assertIsDisplayed()
+        captureScreenshot("android-provider-unpaired.png")
+        val selector = computer.fetchSemanticsNode().boundsInWindow
+        node("connections.section.0").performProductClick().assertIsSelected()
+        fill(endpoint, model)
+        // The connection switch stays available even deep in a form. Switching
+        // away and back must leave this provider draft and the tab strip intact.
+        val unselected = node("connections.section.2").assertIsDisplayed()
+        assertEquals(selector.top, unselected.fetchSemanticsNode().boundsInWindow.top, 1f)
+        unselected.performProductClick().assertIsSelected()
+        node("models.connection.host").assertIsDisplayed()
+        node("connections.section.0").performProductClick().assertIsSelected()
+        node("model.setup.endpoint").assert(hasText(endpoint))
+        selectTab(R.string.tab_workbench)
+        node("workbench.library").performProductClick().assertIsSelected()
+        node("information.search").assertIsDisplayed()
+        selectTab(R.string.tab_connections)
+        node("connections.section.0").assertIsSelected()
+        node("model.setup.endpoint").assert(hasText(endpoint))
+        node("model.setup.modelID").performProductScrollTo().assert(hasText(model))
+        assertTrue(store.configuredApiModelProfiles().isEmpty())
+        captureScreenshot("android-provider-draft.png")
+        val first = save(endpoint, model, "android-provider-saved.png")
+
+        // Prime General's retained ViewModel, then edit the model on another
+        // tab. Returning to the picker must re-read the same Core profile.
+        fun openGeneral() {
+            selectTab(R.string.tab_settings)
+            composeRule.onNodeWithText(context.getString(R.string.settings_general)).performProductScrollTo().performProductClick()
+            node("models.subagent_routing.toggle").performProductScrollTo().assertIsDisplayed()
+        }
+        openGeneral()
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        selectTab(R.string.tab_connections)
+        node("connections.section.0").assertIsSelected()
+        node("models.row.menu." + first.id).performProductScrollTo().performProductClick()
+        composeRule.onNodeWithText(context.getString(R.string.intelligence_edit)).performProductClick()
+        node("model.setup.endpoint").assert(hasText(endpoint))
+        node("model.setup.modelID").assert(hasText(model))
+        val updatedEndpoint = "https://edited.example.invalid/v1"
+        val updatedModel = "editor-checked"
+        fill(updatedEndpoint, updatedModel)
+        val edited = save(updatedEndpoint, updatedModel, "android-provider-edited.png")
+        assertEquals(first.id, edited.id)
+        assertEquals(updatedModel, edited.displayName)
+        assertTrue(edited.revision > first.revision)
+        openGeneral()
+        node("models.subagent_routing.toggle").performProductClick()
+        node("models.subagent_routing.default").performProductScrollTo().performProductClick()
+        val option = "$updatedModel · edited.example.invalid"
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithText(option).fetchSemanticsNodes().size == 1
+        }
+        composeRule.onNodeWithText(option).assertIsDisplayed()
+        composeRule.onNodeWithText(model, substring = true).assertDoesNotExist()
+        captureScreenshot("android-provider-routing.png")
+        // An edit changes the model shown in the picker but preserves the
+        // profile referenced by existing routing rules.
+        composeRule.onNodeWithText(option).performProductClick()
+        composeRule.waitUntil(10_000) { runtime.subagentRoutingConfig().defaultSubagentModel == edited.id }
+        node("models.subagent_routing.default").assert(hasText(option))
+    }
+
+    /** A real Host and the app's normal first pairing flow. No model request or pre-installed account. */
+    @Test
+    fun pairedComputerConversationHandoff() {
+        val args = InstrumentationRegistry.getArguments()
+        val expectedId = args.getString("testHostId")
+        assumeTrue("Requires an isolated Nola Host", !expectedId.isNullOrBlank())
+        requireIsolatedProductTestUser(context)
+        val origin = requireNotNull(args.getString("testHostUrl"))
+        require(origin.matches(Regex("""http://127\.0\.0\.1:[0-9]{1,5}""")))
+        val token = File(context.filesDir, "nola-host-e2e-token").let { file ->
+            try { file.readText().trim() } finally { file.delete() }
+        }
+        fun shown(tag: String): SemanticsNodeInteraction {
+            instrumentation.sendStatus(2, android.os.Bundle().apply {
+                putString("nolaPhase", if (tag.startsWith("chat.handoff.row.")) "chat.handoff.row" else tag)
+            })
+            composeRule.waitUntil(12_000) { composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().size == 1 }
+            return composeRule.onNodeWithTag(tag).assertIsDisplayed()
+        }
+        val client = com.nola.di.NetworkModule.provideKtorClient()
+        try {
+            val peer = com.nola.data.remote.api.WebHostApiService(client,
+                com.nola.di.NetworkModule.provideSseClient(client), com.nola.data.remote.api.WebHostHttpClientFactory(client))
+            val host = com.nola.llm.provider.WebAgentProvider.Config(origin, token,
+                expectedHostId = requireNotNull(expectedId), clientId = "android-handoff-observer")
+            val title = "Nola Android"
+            val historyId = args.getString("testHistoryConversationId")
+            val historyMarker = args.getString("testHistoryMarker")
+            require((historyId == null && historyMarker == null) ||
+                (!historyId.isNullOrBlank() && !historyMarker.isNullOrBlank()))
+            val (owner, busy) = runBlocking {
+                val owner = historyId ?: peer.v2CreateConversation(origin, token, title, permission = AndroidAgentPermissionMode.Cautious)
+                if (historyMarker != null) {
+                    val transcript = peer.transcriptPage(host, owner, 0L, null, "zh-Hans")
+                    assertEquals(title, transcript.title)
+                    assertTrue(transcript.text.contains(historyMarker))
+                }
+                owner to peer.v2CreateConversation(origin, token, title, permission = AndroidAgentPermissionMode.Cautious)
+            }
+            fun status() = runBlocking { peer.handoffStatus(host, owner) }
+            waitForWorkspaceReady()
+            val entry = shown("chat.handoff.choose")
+            val create = shown("chat.conversations.new").fetchSemanticsNode().boundsInWindow
+            val chooser = entry.fetchSemanticsNode().boundsInWindow
+            assertEquals(create.center.y, chooser.center.y, 1f)
+            assertTrue(chooser.right <= create.left + 1f)
+            composeRule.waitUntil(15_000) {
+                composeRule.onAllNodes(hasTestTag("chat.conversations.list") or hasTestTag("chat.conversations.empty"))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            captureScreenshot("android-handoff-entry.png")
+            entry.performProductClick()
+            val manual = shown("models.host.manual")
+            composeRule.onNodeWithTag("models.host.verify").assertDoesNotExist()
+            captureScreenshot("android-handoff-pairing.png")
+            manual.performProductClick()
+            composeRule.onNodeWithTag("models.host.url").performProductScrollTo().performTextReplacement(origin)
+            composeRule.onNodeWithTag("models.host.token").performProductScrollTo().performTextReplacement(token)
+            composeRule.onNodeWithText(composeRule.activity.getString(R.string.models_save_and_verify)).performProductClick()
+            shown("chat.handoff.search")
+            composeRule.onNodeWithTag("models.host.token").assertDoesNotExist()
+            val row = "chat.handoff.row.$owner"
+            val unavailable = "chat.handoff.row.$busy"
+            val confirmedComputer: String
+            try {
+                shown(row).assert(isEnabled()).assert(hasText("#" + owner.takeLast(8), substring = true))
+                shown(unavailable).assert(isEnabled()).assert(hasText("#" + busy.takeLast(8), substring = true))
+            } finally {
+                // The pairing form is already gone. Keep the directory evidence
+                // even when an IME or sheet transition hides one of its rows.
+                captureScreenshot("android-handoff-directory.png")
+            }
+            val other = com.nola.data.remote.api.HandoffLease(host, busy, System::nanoTime)
+            assertTrue(runBlocking { peer.changeHandoff(other, "acquire").owned })
+            try {
+                composeRule.waitUntil(10_000) {
+                    composeRule.onAllNodes(hasTestTag("chat.handoff.refresh") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+                }
+                shown("chat.handoff.refresh").performProductClick()
+                composeRule.waitUntil(10_000) {
+                    composeRule.onAllNodes(hasTestTag(unavailable) and hasText(context.getString(R.string.handoff_busy)))
+                        .fetchSemanticsNodes().isNotEmpty()
+                }
+                shown(unavailable).assertIsNotEnabled()
+                shown(row).assert(isEnabled())
+                captureScreenshot("android-handoff-directory.png")
+                // Recompose the search results with the keyboard up, open a row
+                // and cancel repeatedly before the one explicit acquisition.
+                for (term in listOf(title, "Android", "Nola")) {
+                    val search = shown("chat.handoff.search")
+                    search.performTextReplacement(term)
+                    search.performImeAction()
+                    shown(row).assert(isEnabled()).performProductScrollTo().performProductClick()
+                    shown("chat.handoff.cancel").performProductClick()
+                    assertFalse(status().active)
+                }
+                // Pick directly from search without dismissing the IME first.
+                shown("chat.handoff.search").performTouchInput { click() }
+                shown(row).performProductScrollTo().performProductClick()
+                val confirm = shown("chat.handoff.confirm").assert(isEnabled())
+                composeRule.onNodeWithText(owner).assertIsDisplayed()
+                captureScreenshot("android-handoff-confirm.png")
+                assertFalse(status().active)
+                // A semantics click can activate a button behind the keyboard.
+                // Route this tap through Android's window dispatch instead.
+                val position = confirm.fetchSemanticsNode().boundsInWindow.center
+                val downTime = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, position.x, position.y, 0)
+                    try {
+                        event.source = InputDevice.SOURCE_TOUCHSCREEN
+                        instrumentation.sendPointerSync(event)
+                    } finally {
+                        event.recycle()
+                    }
+                }
+                val giveBack = shown("chat.handoff.return")
+                assertTrue(status().let { it.active && !it.owned })
+                confirmedComputer = shown("chat.handoff.source").fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+                fun verifyHistory(evidenceName: String) {
+                    try {
+                        if (historyMarker != null) {
+                            // A fetched Compose collection retains the IDs it first matched, even
+                            // when that list was empty. Reuse the matcher and requery the live tree.
+                            val original = hasText(historyMarker, substring = true)
+                            composeRule.waitUntil(15_000) {
+                                composeRule.onAllNodes(original, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+                            }
+                            composeRule.onNode(original, useUnmergedTree = true).assertIsDisplayed()
+                            composeRule.onNodeWithText(
+                                context.getString(R.string.chat_ask_host_placeholder, confirmedComputer),
+                                useUnmergedTree = true,
+                            ).assertIsDisplayed()
+                        }
+                    } finally {
+                        // A lease can be confirmed before the first messages arrive.
+                        captureScreenshot(evidenceName)
+                    }
+                }
+                verifyHistory("android-handoff-active.png")
+                giveBack.performProductClick()
+                composeRule.waitUntil(10_000) { !status().active }
+                shown("chat.handoff.choose").assert(isEnabled())
+                assertEquals(AndroidAgentPermissionMode.Cautious, runBlocking { peer.conversationPermissionMode(origin, token, owner, "") })
+                composeRule.onNode(hasTestTag("chat.bookmark.source") and
+                    hasText(context.getString(R.string.handoff_source, confirmedComputer)), useUnmergedTree = true).assertIsDisplayed()
+                captureScreenshot("android-handoff-returned.png")
+
+                // A second visit uses the existing local bookmark. It must still
+                // read the chosen Host chat instead of presenting an empty editor.
+                if (historyMarker != null) {
+                    selectTab(R.string.tab_connections)
+                    shown("models.host.handoff").performProductClick()
+                    shown(row)
+                    shown("chat.handoff.close").performProductClick()
+                    shown("connections.section.2").assertIsSelected()
+                    assertFalse(status().active)
+                    shown("models.host.handoff").performProductClick()
+                    shown(row).performProductScrollTo().performProductClick()
+                    // A different device may acquire the chat while this confirmation
+                    // is visible. Stay in the picker, preserve its lease and require
+                    // a fresh selection after it releases the chat.
+                    val rival = com.nola.data.remote.api.WebHostApiService(client,
+                        com.nola.di.NetworkModule.provideSseClient(client), com.nola.data.remote.api.WebHostHttpClientFactory(client))
+                    val competitor = com.nola.data.remote.api.HandoffLease(host, owner, System::nanoTime)
+                    assertTrue(runBlocking { rival.changeHandoff(competitor, "acquire").owned })
+                    try {
+                        shown("chat.handoff.confirm").performProductClick()
+                        shown("chat.handoff.retry")
+                        composeRule.onNodeWithText(context.getString(R.string.handoff_locked)).assertIsDisplayed()
+                        composeRule.onNodeWithTag("chat.handoff.return").assertDoesNotExist()
+                        assertTrue(runBlocking { rival.handoffStatus(host, owner).owned })
+                        captureScreenshot("android-handoff-conflict.png")
+                    } finally {
+                        runBlocking { rival.changeHandoff(competitor, "release") }
+                    }
+                    shown("chat.handoff.retry").performProductClick()
+                    shown(row).performProductScrollTo().performProductClick()
+                    assertFalse(status().active)
+                    shown("chat.handoff.confirm").performProductClick()
+                    val relinquish = shown("chat.handoff.return")
+                    assertTrue(status().let { it.active && !it.owned })
+                    verifyHistory("android-handoff-reopened.png")
+                    relinquish.performProductClick()
+                    composeRule.waitUntil(10_000) { !status().active }
+                    shown("chat.handoff.choose").assert(isEnabled())
+                }
+            } finally {
+                runBlocking { peer.changeHandoff(other, "release") }
+            }
+            selectTab(R.string.tab_connections)
+            shown("connections.section.2").assertIsSelected()
+            shown("models.host.handoff")
+            shown("models.host.makeDefault").assert(isEnabled())
+            val overview = hasAnyAncestor(hasTestTag("models.host.overview"))
+            composeRule.onNode(hasTestTag("models.host.handoff") and overview).assertIsDisplayed()
+            composeRule.onNode(overview and hasText(confirmedComputer), useUnmergedTree = true).assertIsDisplayed()
+            captureScreenshot("android-handoff-connections.png")
+            shown("connections.section.0").performProductClick().assertIsSelected()
+            composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag("model.setup.endpoint").fetchSemanticsNodes().isNotEmpty() }
+            captureScreenshot("android-handoff-providers.png")
+            selectTab(R.string.tab_workbench)
+            shown("workbench.activity").assertIsSelected()
+            val automationFilter = composeRule.onNodeWithText(context.getString(R.string.activity_tab_automation))
+            automationFilter.performProductClick().assertIsSelected()
+            captureScreenshot("android-handoff-activity.png")
+            shown("workbench.library").performProductClick().assertIsSelected()
+            shown("information.search").performTextReplacement("Nola")
+            shown("information.search").performImeAction()
+            shown("workbench.activity").performProductClick()
+            automationFilter.assertIsSelected()
+            shown("workbench.library").performProductClick()
+            shown("information.search").assert(hasText("Nola"))
+            // Clear the restored query through its visible action. Re-focusing the
+            // editor here queues an IME show that can consume Back on the next page.
+            composeRule.onNodeWithContentDescription(context.getString(R.string.notifications_clear_search))
+                .performProductClick()
+            shown("information.search").assert(hasText("Nola").not())
+            val computer = shown("information.host").assert(hasText(context.getString(R.string.information_host_paired)))
+            computer.assert(hasText(confirmedComputer))
+            captureScreenshot("android-handoff-library.png")
+            computer.performProductClick()
+            shown("connections.section.2").assertIsSelected()
+            shown("models.host.handoff")
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val window = composeRule.activity.window.decorView
+                composeRule.waitUntil(5_000) {
+                    composeRule.runOnUiThread { window.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == false }
+                }
+            }
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            shown("workbench.library").assertIsSelected()
+            selectTab(R.string.tab_settings)
+            composeRule.onNodeWithText(context.getString(R.string.settings_general)).assertIsDisplayed()
+            composeRule.onNodeWithText(context.getString(R.string.models_title)).assertDoesNotExist()
+            composeRule.onNodeWithText(context.getString(R.string.models_service_tab)).assertDoesNotExist()
+            captureScreenshot("android-handoff-settings.png")
+            selectTab(R.string.tab_workbench)
+            shown("workbench.library").assertIsSelected()
+            selectTab(R.string.tab_connections)
+            shown("connections.section.0").assertIsSelected()
+            shown("connections.section.2").performProductClick()
+            shown("models.host.handoff").performProductClick()
+            shown("chat.handoff.row.$owner")
+            assertFalse(status().active)
+            shown("chat.handoff.close").performProductClick()
+            shown("connections.section.2").assertIsSelected()
+            val secondUrl = args.getString("testOtherHostUrl") ?: return
+            val secondId = requireNotNull(args.getString("testOtherHostId"))
+            require(secondUrl.matches(Regex("""http://127\.0\.0\.1:[0-9]{1,5}""")) && secondUrl != origin)
+            require(secondId.isNotBlank() && secondId != expectedId)
+            val secondToken = File(context.filesDir, "nola-other-host-e2e-token").let { file ->
+                try { file.readText().trim() } finally { file.delete() }
+            }
+            val second = host.copy(hostBaseUrl = secondUrl, token = secondToken, expectedHostId = secondId)
+            val prefs = EntryPointAccessors.fromApplication(context.applicationContext,
+                com.nola.ui.screen.chat.ChatArtifactHostEntryPoint::class.java).preferenceDataStore()
+            val desktopModel = com.nola.domain.model.ModelInfo("web-host", "Nola Desktop",
+                com.nola.domain.model.ModelInfo.ModelSource.WebHost)
+            val studioName = "Nola Studio · Mobile Release Team · Design and Development Workstation"
+            val secondOwner = runBlocking {
+                val firstProfile = requireNotNull(prefs.activeWebHostProfileId())
+                assertEquals(expectedId, prefs.pairedWebHost()?.identity)
+                assertEquals(null, prefs.defaultModelSelection(listOf(desktopModel)))
+                assertEquals(secondId, peer.getAgentSettings(secondUrl, secondToken).hostIdentity?.id)
+                prefs.saveWebHostConfig(secondUrl, secondToken, verifiedHostId = secondId)
+                prefs.renameWebHost(requireNotNull(prefs.activeWebHostProfileId()), studioName)
+                prefs.renameWebHost(firstProfile, "Nola Desktop")
+                assertEquals(expectedId, prefs.selectActiveWebHost(firstProfile)?.identity)
+                peer.v2CreateConversation(secondUrl, secondToken, title, permission = AndroidAgentPermissionMode.Cautious)
+            }
+            selectTab(R.string.tab_connections)
+            shown("connections.section.2").performProductClick().assertIsSelected()
+            shown("models.host.makeDefault").assert(isEnabled()).performProductClick()
+            val defaultLabel = context.getString(R.string.host_roster_active_badge)
+            composeRule.waitUntil(10_000) {
+                composeRule.onAllNodesWithText(defaultLabel, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(defaultLabel, useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNode(overview and hasText("Nola Desktop"), useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("models.host.makeDefault").assertDoesNotExist()
+            captureScreenshot("android-handoff-default.png")
+            selectTab(R.string.tab_workbench)
+            shown("workbench.library").assertIsSelected()
+            composeRule.waitUntil(10_000) {
+                composeRule.onAllNodes(hasTestTag("information.host") and hasText(defaultLabel)).fetchSemanticsNodes().size == 1
+            }
+            shown("information.host").assert(hasText("Nola Desktop"))
+            captureScreenshot("android-handoff-default-library.png")
+            selectTab(R.string.tab_chat)
+            fun checkFirstHostUntouched() = runBlocking {
+                assertFalse(peer.handoffStatus(host, owner).active)
+                assertFalse(peer.handoffStatus(host, busy).active)
+                assertEquals(expectedId, prefs.pairedWebHost()?.identity)
+                assertEquals(desktopModel, prefs.defaultModelSelection(listOf(desktopModel)))
+            }
+            shown("chat.handoff.choose").performProductClick()
+            shown("chat.handoff.row.$owner")
+            shown("chat.handoff.switch").performProductClick()
+            val studio = composeRule.onNodeWithText(studioName).assertIsDisplayed()
+            captureScreenshot("android-handoff-computers.png")
+            studio.performProductClick()
+            shown("chat.handoff.row.$secondOwner").performProductClick()
+            composeRule.onNodeWithTag("chat.handoff.row.$owner").assertDoesNotExist()
+            assertFalse(runBlocking { peer.handoffStatus(second, secondOwner).active })
+            shown("chat.handoff.confirm").performProductClick()
+            val giveBack = shown("chat.handoff.return")
+            assertTrue(runBlocking { peer.handoffStatus(second, secondOwner) }.let { it.active && !it.owned })
+            checkFirstHostUntouched()
+            val editable = hasTestTag("chat.composer.input") and isEnabled()
+            val draft = "Nola Studio — unsent"
+            composeRule.waitUntil(15_000) { composeRule.onAllNodes(editable).fetchSemanticsNodes().size == 1 }
+            composeRule.onNode(editable).performTextReplacement(draft)
+            val source = shown("chat.handoff.source").assert(hasText(studioName))
+            captureScreenshot("android-handoff-other.png")
+            // Measure visible bounds in actual pixels. Converting both edges
+            // independently to dp can round a 48 dp target below 48.
+            val button = giveBack.assertIsDisplayed().assert(isEnabled()).fetchSemanticsNode().boundsInRoot
+            val minTouch = with(composeRule.density) { 48.dp.roundToPx() }
+            assertTrue("Return control bounds $button; minimum ${minTouch}px",
+                button.height >= minTouch && button.width >= minTouch)
+            assertTrue(source.fetchSemanticsNode().boundsInRoot.right <= button.left)
+            giveBack.performProductClick()
+            composeRule.waitUntil(10_000) { !runBlocking { peer.handoffStatus(second, secondOwner).active } }
+            checkFirstHostUntouched()
+            val desktopSource = context.getString(R.string.handoff_source, "Nola Desktop")
+            val studioSource = context.getString(R.string.handoff_source, studioName)
+            val sourceTag = hasTestTag("chat.bookmark.source")
+            composeRule.waitUntil(10_000) {
+                composeRule.onAllNodes(sourceTag and hasText(desktopSource), useUnmergedTree = true).fetchSemanticsNodes().size == 1 &&
+                    composeRule.onAllNodes(sourceTag and hasText(studioSource), useUnmergedTree = true).fetchSemanticsNodes().size == 1 &&
+                    composeRule.onAllNodesWithTag("chat.handoff.return").fetchSemanticsNodes().isEmpty()
+            }
+            composeRule.onNode(sourceTag and hasText(desktopSource), useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNode(sourceTag and hasText(studioSource), useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithText(draft, substring = true, useUnmergedTree = true).assertIsDisplayed()
+            captureScreenshot("android-handoff-bookmarks.png")
+            shown("chat.handoff.choose").performProductClick()
+            shown("chat.handoff.row.$owner")
+            shown("chat.handoff.switch").performProductClick()
+            composeRule.onNodeWithText(studioName).performProductClick()
+            shown("chat.handoff.row.$secondOwner").performProductClick()
+            shown("chat.handoff.confirm").performProductClick()
+            shown("chat.handoff.return")
+            composeRule.waitUntil(15_000) { composeRule.onAllNodes(editable and hasText(draft)).fetchSemanticsNodes().size == 1 }
+            shown("chat.handoff.return").performProductClick()
+            composeRule.waitUntil(10_000) { !runBlocking { peer.handoffStatus(second, secondOwner).active } }
+            checkFirstHostUntouched()
+
+            // The saved Connections tab predates this second pairing. It must
+            // pick up the new computer without a manual refresh or a switch.
+            selectTab(R.string.tab_connections)
+            shown("connections.section.2").assertIsSelected()
+            val studioProfile = runBlocking { prefs.listSavedWebHosts().single { it.identity == secondId } }
+            val studioItem = hasAnyAncestor(hasTestTag("models.host.roster.item." + studioProfile.id))
+            val studioTitle = studioItem and hasText(studioName)
+            composeRule.waitUntil(10_000) {
+                composeRule.onAllNodes(studioTitle, useUnmergedTree = true).fetchSemanticsNodes().size == 1
+            }
+            composeRule.onNode(studioTitle, useUnmergedTree = true).performProductScrollTo().assertIsDisplayed()
+            checkFirstHostUntouched()
+
+            // Lose only the disposable second Host's credential. Its saved row
+            // must offer fresh pairing, without reusing the first Host's token.
+            assertTrue(runBlocking { prefs.activeWebHostProfileId() } != studioProfile.id)
+            val restoreCredential = SecureTokenStore(context).removeHostCredentials(studioProfile.id, emptySet(), active = false)
+            try {
+                shown("models.refresh").performProductClick()
+                val needsPairing = studioItem and hasText(context.getString(R.string.host_status_pair_again))
+                composeRule.waitUntil(15_000) {
+                    composeRule.onAllNodes(needsPairing, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNode(needsPairing, useUnmergedTree = true).performProductScrollTo().assertIsDisplayed()
+                captureScreenshot("android-handoff-repair.png")
+                composeRule.onNode(studioItem and hasText(context.getString(R.string.host_roster_reconnect)))
+                    .performProductScrollTo().performProductClick()
+                composeRule.onNodeWithTag("models.host.url").performProductScrollTo().assert(hasText(secondUrl))
+                assertTrue(composeRule.onNodeWithTag("models.host.token")
+                    .fetchSemanticsNode().config[SemanticsProperties.EditableText].text.isEmpty())
+                checkFirstHostUntouched()
+            } finally {
+                restoreCredential()
+            }
+        } finally {
+            client.close()
+        }
     }
 
     @Test
@@ -1726,7 +2306,9 @@ class RealModelE2EAndroidTest {
         composeRule.onNodeWithContentDescription(context.getString(R.string.common_back)).performProductClick()
         composeRule.onNodeWithTag("chat.composer.input").assert(hasText(draft))
         picker.performProductClick()
-        composeRule.onNodeWithText(context.getString(R.string.chat_add_model_cta)).performProductClick()
+        // The unconfigured conversation also offers this action behind the menu.
+        composeRule.onNode(hasText(context.getString(R.string.chat_add_model_cta)) and hasAnyAncestor(isPopup()))
+            .performProductClick()
         composeRule.onNodeWithText(context.getString(R.string.models_service_tab)).assertIsSelected()
         composeRule.onNodeWithContentDescription(context.getString(R.string.common_back)).performProductClick()
         composeRule.onNodeWithTag("chat.composer.input").assert(hasText(draft))
@@ -1812,7 +2394,10 @@ class RealModelE2EAndroidTest {
                 ?: "Calculate 479 times 59. Reply with just the integer."
             composeRule.onNodeWithTag("chat.composer.input").performTextReplacement(prompt)
             composeRule.onNode(hasContentDescription(context.getString(R.string.chat_send)) and isEnabled()).performProductClick()
-            awaitRealReply(expected, expectUninterruptedHost = true)
+            val reasoning = InstrumentationRegistry.getArguments().getString("testHostReasoning")
+            awaitRealReply(expected, expectUninterruptedHost = true,
+                expectReasoning = reasoning == "true" || reasoning == "manual", keepReasoningOpen = reasoning == "manual",
+                expectedPreamble = InstrumentationRegistry.getArguments().getString("testHostProgressText"))
             captureScreenshot("android-host-model-reply.png")
             if (InstrumentationRegistry.getArguments().getString("testHostGithubSkill") == "true") {
                 composeRule.onNodeWithTag("chat.conversation.back").performProductClick()
@@ -2186,7 +2771,8 @@ class RealModelE2EAndroidTest {
 
     private fun checkAutomationHistory() {
         waitForWorkspaceReady()
-        selectTab(R.string.tab_activity)
+        selectTab(R.string.tab_workbench)
+        composeRule.onNodeWithTag("workbench.activity").assertIsSelected()
         fun waitForText(text: String) {
             composeRule.waitUntil(10_000) {
                 composeRule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty()
@@ -2415,9 +3001,20 @@ class RealModelE2EAndroidTest {
             composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
             composeRule.onNodeWithTag(tag).performProductClick()
         }
+        // The initial directory and its chosen row come from the same
+        // snapshot, even when hydrating a long transcript takes longer.
+        val row = "chat.conversation.$id"
+        composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag(row).fetchSemanticsNodes().isNotEmpty() }
+        val initialRow = composeRule.onNodeWithTag(row).assertIsSelected().fetchSemanticsNode().boundsInWindow
+        composeRule.onAllNodesWithText(context.getString(R.string.chat_loading_conversation)).assertCountEquals(0)
+        val withPreview = hasTestTag(row) and hasText("第 5000 条回复", substring = true)
+        composeRule.waitUntil(15_000) { composeRule.onAllNodes(withPreview).fetchSemanticsNodes().isNotEmpty() }
+        val populatedRow = composeRule.onNode(withPreview).assertIsSelected().fetchSemanticsNode().boundsInWindow
+        assertEquals(initialRow.top, populatedRow.top, 1f)
+        assertEquals(initialRow.height, populatedRow.height, 1f)
+        captureScreenshot("history-directory.png")
         open("chat.conversations.new")
         open("chat.conversation.back")
-        val row = "chat.conversation.$id"
         composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag(row).fetchSemanticsNodes().isNotEmpty() }
         val started = android.os.SystemClock.elapsedRealtime()
         composeRule.onNodeWithTag(row).performProductClick()
@@ -2434,15 +3031,20 @@ class RealModelE2EAndroidTest {
         // A real drag hands control to the reader before the indexed scroll.
         list.performTouchInput { swipeDown() }
         composeRule.waitForIdle()
-        list.performScrollToIndex(0)
         captureScreenshot("history-before.png")
-        open("chat.history.loadEarlier")
+        list.performScrollToIndex(0)
+        // The first visible header automatically loads exactly one page.
         composeRule.waitUntil(15_000) { ids().size == 160 }
         assertEquals((4841..5000).map { if (it % 2 == 1) "user-$it" else "reply-$it" }, ids())
-        composeRule.onNodeWithText("请总结文档第 4921 节。", substring = true).assertIsDisplayed()
+        fun anchorTop(section: Int): Float = composeRule
+            .onNodeWithText("请总结文档第 $section 节。", substring = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+        val top = anchorTop(4921)
         captureScreenshot("history-anchor.png")
         list.performScrollToIndex(0)
-        composeRule.onNodeWithText("请总结文档第 4841 节。", substring = true).assertIsDisplayed()
+        composeRule.waitUntil(15_000) { ids().size == 240 }
+        assertEquals((4761..5000).map { if (it % 2 == 1) "user-$it" else "reply-$it" }, ids())
+        assertEquals(top, anchorTop(4841), 1f)
         captureScreenshot("history-after.png")
     }
 
@@ -2703,7 +3305,7 @@ class RealModelE2EAndroidTest {
         SystemClock.sleep(350)
         val dir = File(context.filesDir, "e2e-screenshots").apply { mkdirs() }
         val target = File(dir, fileName)
-        val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot()) {
+        val bitmap = checkNotNull(composeRule.runOnUiThread { instrumentation.uiAutomation.takeScreenshot() }) {
             "uiAutomation.takeScreenshot() returned null for $fileName"
         }
         try {
@@ -2754,10 +3356,19 @@ class RealModelE2EAndroidTest {
         )
     }
 
-    private fun awaitRealReply(expectedMarker: String, expectUninterruptedHost: Boolean = false) {
+    private fun awaitRealReply(
+        expectedMarker: String, expectUninterruptedHost: Boolean = false, expectReasoning: Boolean = false,
+        keepReasoningOpen: Boolean = false, expectedPreamble: String? = null,
+    ) {
         // Drive Compose frames explicitly during streaming so active progress animations cannot deadlock waitForIdle.
         var renderedReply = ""
         var composerIdle = false
+        var sawLiveReasoning = false
+        val activity = hasTestTag("chat.reply.activity") or hasTestTag("chat.tool.activity")
+        fun visibleReasoning() = composeRule.onAllNodesWithTag("assistant.reasoning.block", useUnmergedTree = true)
+            .fetchSemanticsNodes().any {
+                it.boundsInRoot.height > 0f && (it.config.getOrNull(ThinkingBodyVisibleCharactersKey) ?: 0) > 0
+            }
         val matches: (String) -> Boolean = if (expectedMarker.all(Char::isDigit)) {
             { text -> text.trim() == expectedMarker }
         } else {
@@ -2785,6 +3396,22 @@ class RealModelE2EAndroidTest {
                     .onAllNodesWithTag("chat.composer", useUnmergedTree = true)
                     .fetchSemanticsNodes()
                     .any { it.boundsInRoot.width > 0f && it.config.getOrNull(ChatComposerGenerationActiveKey) == false }
+                if (expectReasoning && !composerIdle && !sawLiveReasoning && visibleReasoning()) {
+                    assertEquals(1, composeRule.onAllNodes(activity).fetchSemanticsNodes().size)
+                    sawLiveReasoning = true
+                    if (!keepReasoningOpen) captureScreenshot("android-reasoning-streaming.png")
+                    if (keepReasoningOpen) {
+                        composeRule.onNode(activity).performClick()
+                        composeRule.mainClock.advanceTimeBy(350)
+                        assertTrue("The live reasoning did not collapse", !visibleReasoning())
+                        composeRule.onNode(activity).performClick()
+                        composeRule.mainClock.advanceTimeBy(350)
+                        assertTrue(visibleReasoning())
+                        assertTrue("The manual disclosure needs a longer live turn",
+                            composeRule.onAllNodesWithTag("chat.composer", useUnmergedTree = true)
+                                .fetchSemanticsNodes().any { it.config.getOrNull(ChatComposerGenerationActiveKey) == true })
+                    }
+                }
                 if (matches(renderedReply) && composerIdle) break
                 SystemClock.sleep(100)
             }
@@ -2796,6 +3423,34 @@ class RealModelE2EAndroidTest {
             "Expected real LAN model reply containing $expectedMarker (idle=$composerIdle), got: $renderedReply",
             matches(renderedReply) && composerIdle,
         )
+        if (expectUninterruptedHost) {
+            val stop = hasContentDescription(context.getString(R.string.chat_stop))
+            val send = hasContentDescription(context.getString(R.string.chat_send))
+            // Wait for the icon cross-fade as well as the composer's logical state.
+            composeRule.waitUntil(5_000) {
+                composeRule.onAllNodes(stop).fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodes(send).fetchSemanticsNodes().any { it.boundsInRoot.width > 0f }
+            }
+        }
+        if (expectReasoning || expectedPreamble != null) {
+            if (expectReasoning) assertTrue("The real model did not display live reasoning", sawLiveReasoning)
+            val note = expectedPreamble?.let { text ->
+                assertTrue("Tool preamble leaked into the final Markdown", text !in renderedReply)
+                hasText(text, substring = true) and hasAnyAncestor(hasTestTag("chat.reply.preamble"))
+            }
+            fun hasNote() = note != null && composeRule.onAllNodes(note, useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+            if (keepReasoningOpen) {
+                assertTrue("The explicit expansion was lost on commit", visibleReasoning())
+            } else {
+                composeRule.waitUntil(5_000) { !visibleReasoning() && !hasNote() }
+                composeRule.onNode(activity).performProductClick()
+            }
+            composeRule.waitUntil(5_000) { (!expectReasoning || visibleReasoning()) && (note == null || hasNote()) }
+            captureScreenshot("android-reasoning-history.png")
+            composeRule.onNode(activity).performProductClick()
+            composeRule.waitUntil(5_000) { !visibleReasoning() && !hasNote() }
+        }
     }
 
     private fun SemanticsNodeInteraction.performProductInput(text: String): SemanticsNodeInteraction {

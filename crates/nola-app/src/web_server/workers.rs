@@ -16,7 +16,7 @@ use crate::verify_runtime::{
     pairing, pair_code::Invite, prepare_scoped_worker_token,
     apply_audited_worker_patch, authenticate_worker_token, cancel_selected_run, complete_worker_job,
     create_verify_run, decide_verify_approval, dispatch_selected_run, get_verify_run_snapshot,
-    issue_scoped_worker_token, try_list_verify_runs_json, parse_dispatch_specs, pull_worker_job_scoped,
+    issue_scoped_worker_token, try_list_verify_runs_json, parse_control_specs, pull_worker_job_scoped,
     record_worker_blob, renew_worker_job, resolve_run_blob_path, try_summarize_nodes_json,
     verify_worker_bundle_access, CreateVerifyRunInput,
     VerifySelection, VerifyWorkerTokenRecord, WORKER_TOKEN_PREFIX,
@@ -186,6 +186,7 @@ fn dispatch_authenticated_worker_route(
                 store, worker, slot_id, &lockfile_hashes, body["lease_protocol"] == 2,
                 body["model_source"].as_str(), body["task_scope"].as_str().unwrap_or("all"),
                 body["question_protocol"] == 1,
+                body["assignment_protocol"] == 1,
             )
                 .and_then(|job| {
                     let mut payload=crate::verify_runtime::model::pull_payload(store,job);
@@ -210,7 +211,7 @@ fn dispatch_authenticated_worker_route(
             );
             let progress = body["progress"].as_str().map(ToString::to_string);
             let res = renew_worker_job(store, worker, body["lease_id"].as_str(), &job_id, progress)
-                .map(|(job, cancel)| json!({ "ok": true, "job": job, "cancel": cancel }));
+                .map(|(job, cancel)| json!({ "ok": true, "job": job.receipt(), "cancel": cancel }));
             respond_verify_result(req, res);
         }
         (Method::Post, p) if p.starts_with("/api/workers/jobs/") && p.ends_with("/blobs") => {
@@ -257,7 +258,7 @@ fn dispatch_authenticated_worker_route(
             let exit_code = body["exit_code"].as_i64().and_then(|v| i32::try_from(v).ok());
             let summary = body["summary"].as_str().unwrap_or("").to_string();
             let res = complete_worker_job(store, worker, body["lease_id"].as_str(), &job_id, status, exit_code, summary)
-                .map(|(job, run)| json!({ "ok": true, "job": job, "run": run }));
+                .map(|(job, run)| json!({ "ok": true, "job": job.receipt(), "run": run }));
             respond_verify_result(req, res);
         }
         (Method::Get, p) if p.starts_with("/api/workers/snaps/") && p.ends_with(".bundle") => {
@@ -387,7 +388,7 @@ pub(super) fn handle_verify_control_route(
             respond_verify_result_api(req, try_list_verify_runs_json(store, conv.as_deref()), crypto_tok);
         }
         (Method::Post, "/api/verify/runs") => {
-            let specs = match parse_dispatch_specs(&body["specs"]) {
+            let specs = match parse_control_specs(body) {
                 Ok(s) => s,
                 Err(e) => {
                     respond_verify_result_api(req, Err(e), crypto_tok);
@@ -428,7 +429,7 @@ pub(super) fn handle_verify_control_route(
                     .trim_end_matches("/dispatch")
                     .trim_matches('/'),
             );
-            let specs = match parse_dispatch_specs(&body["specs"]) {
+            let specs = match parse_control_specs(body) {
                 Ok(s) => s,
                 Err(e) => {
                     respond_verify_result_api(req, Err(e), crypto_tok);

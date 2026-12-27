@@ -7,7 +7,8 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import com.nola.core.CoreRemoteHostClient
-import java.util.concurrent.Executors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -81,11 +82,14 @@ class AndroidLanHostDiscovery(context: Context) {
     private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private val registry = LanHostDiscoveryRegistry()
     val hosts: StateFlow<List<DiscoveredLanHost>> = registry.hosts
-    private val _isSearching = MutableStateFlow(false)
-    val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
+    enum class Status { Idle, Searching, Failed }
+    private val _status = MutableStateFlow(Status.Idle)
+    val status = _status.asStateFlow()
 
     private val lock = Any()
-    private val callbackExecutor = Executors.newSingleThreadExecutor { Thread(it, "nola-nsd-discovery").apply { isDaemon = true } }
+    // Keep NSD callbacks ordered without retaining a thread for every cached screen.
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val callbackExecutor = Dispatchers.IO.limitedParallelism(1).asExecutor()
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var sessionGeneration = 0L
@@ -101,53 +105,69 @@ class AndroidLanHostDiscovery(context: Context) {
     }
 
     fun start() {
-        val manager = nsdManager ?: return
         stop()
+        val manager = nsdManager ?: run { _status.value = Status.Failed; return }
         val generation: Long; val listener: NsdManager.DiscoveryListener
         synchronized(lock) {
             generation = ++sessionGeneration
             multicastLock = runCatching { wifiManager?.createMulticastLock("nola-lan-host-discovery")?.apply { setReferenceCounted(false); acquire() } }.getOrNull()
             listener = createDiscoveryListener(generation).also { discoveryListener = it }
-            _isSearching.value = true
+            _status.value = Status.Searching
         }
-        runCatching { manager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener) }.onFailure { stop() }
+        try {
+            manager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+        } catch (_: RuntimeException) {
+            finish(generation, Status.Failed)
+            return
+        }
         if (CoreRemoteHostClient.isAvailable) {
-            callbackExecutor.execute {
+            // The bounded Core probe must not queue NSD updates behind its timeout.
+            Dispatchers.IO.asExecutor().execute {
+                if (!isActive(generation)) return@execute
                 val discovered = runCatching { CoreRemoteHostClient.discoverLanHosts(timeoutMs = 1200) }.getOrDefault(emptyList())
-                if (isActive(generation)) discovered.forEach(registry::upsert)
+                synchronized(lock) {
+                    if (sessionGeneration == generation) discovered.forEach(registry::upsert)
+                }
             }
         }
     }
 
-    fun stop() {
-        val listenerToStop: NsdManager.DiscoveryListener?; val callbacksToUnregister: List<Any>
+    fun stop() = finish(null, Status.Idle)
+
+    private fun finish(generation: Long?, result: Status) {
+        val listenerToStop: NsdManager.DiscoveryListener?
+        val callbacksToUnregister: List<Any>
         synchronized(lock) {
+            // A stopped search can deliver failures after a new search has started.
+            if (generation != null && generation != sessionGeneration) return
             sessionGeneration += 1L
             listenerToStop = discoveryListener; discoveryListener = null
             callbacksToUnregister = activeServiceCallbacks.values.toList(); activeServiceCallbacks.clear()
             pendingResolveQueue.clear(); resolveInFlight = false
             runCatching { if (multicastLock?.isHeld == true) multicastLock?.release() }; multicastLock = null
-            _isSearching.value = false
+            registry.clear()
+            _status.value = result
         }
-        registry.clear()
         val manager = nsdManager ?: return
-        listenerToStop?.let { runCatching { manager.stopServiceDiscovery(it) } }
+        if (generation == null && listenerToStop != null) runCatching { manager.stopServiceDiscovery(listenerToStop) }
         callbacksToUnregister.forEach { unregisterCallback(manager, it) }
     }
 
     private fun createDiscoveryListener(generation: Long) = object : NsdManager.DiscoveryListener {
-        override fun onDiscoveryStarted(serviceType: String) { if (isActive(generation)) _isSearching.value = true }
-        override fun onDiscoveryStopped(serviceType: String) { if (isActive(generation)) _isSearching.value = false }
-        override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = stop()
-        override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = stop()
+        override fun onDiscoveryStarted(serviceType: String) = Unit
+        override fun onDiscoveryStopped(serviceType: String) = finish(generation, Status.Idle)
+        override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = finish(generation, Status.Failed)
+        override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = finish(generation, Status.Failed)
         override fun onServiceFound(serviceInfo: NsdServiceInfo) { if (isActive(generation) && serviceInfo.serviceType.contains("_nola._tcp")) resolveService(serviceInfo, generation) }
         override fun onServiceLost(serviceInfo: NsdServiceInfo) {
             val name = serviceInfo.serviceName ?: return
             val cb = synchronized(lock) {
                 if (sessionGeneration != generation) return
-                pendingResolveQueue.removeAll { it.serviceName == name }; activeServiceCallbacks.remove(name)
+                pendingResolveQueue.removeAll { it.serviceName == name }
+                registry.removeByServiceName(name)
+                activeServiceCallbacks.remove(name)
             }
-            unregisterCallback(nsdManager, cb); registry.removeByServiceName(name)
+            unregisterCallback(nsdManager, cb)
         }
     }
 
@@ -159,14 +179,20 @@ class AndroidLanHostDiscovery(context: Context) {
                 private fun clearSelf() = synchronized(lock) { if (activeServiceCallbacks[name] === this) activeServiceCallbacks.remove(name) }
                 override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) { clearSelf() }
                 override fun onServiceInfoCallbackUnregistered() { clearSelf() }
-                override fun onServiceUpdated(resolvedInfo: NsdServiceInfo) { if (isActive(generation)) handleResolvedService(resolvedInfo) }
-                override fun onServiceLost() { if (isActive(generation)) registry.removeByServiceName(name) }
+                override fun onServiceUpdated(resolvedInfo: NsdServiceInfo) {
+                    synchronized(lock) { if (activeServiceCallbacks[name] === this) handleResolvedService(resolvedInfo) }
+                }
+                override fun onServiceLost() {
+                    synchronized(lock) { if (activeServiceCallbacks[name] === this) registry.removeByServiceName(name) }
+                }
             }
             val previous = synchronized(lock) { if (sessionGeneration != generation) return; activeServiceCallbacks.put(name, callback) }
             unregisterCallback(manager, previous)
             runCatching { manager.registerServiceInfoCallback(serviceInfo, callbackExecutor, callback) }.onFailure {
                 synchronized(lock) { if (activeServiceCallbacks[name] === callback) activeServiceCallbacks.remove(name) }
+                return
             }
+            if (synchronized(lock) { activeServiceCallbacks[name] !== callback }) unregisterCallback(manager, callback)
         } else {
             val next = synchronized(lock) {
                 if (sessionGeneration != generation) return
@@ -184,7 +210,8 @@ class AndroidLanHostDiscovery(context: Context) {
             manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
                 override fun onResolveFailed(failedInfo: NsdServiceInfo, errorCode: Int) = pumpNextLegacyResolve(generation)
                 override fun onServiceResolved(resolvedInfo: NsdServiceInfo) {
-                    if (isActive(generation)) handleResolvedService(resolvedInfo); pumpNextLegacyResolve(generation)
+                    synchronized(lock) { if (sessionGeneration == generation) handleResolvedService(resolvedInfo) }
+                    pumpNextLegacyResolve(generation)
                 }
             })
         }.onFailure { pumpNextLegacyResolve(generation) }
@@ -192,7 +219,7 @@ class AndroidLanHostDiscovery(context: Context) {
 
     private fun pumpNextLegacyResolve(generation: Long) {
         val next = synchronized(lock) {
-            if (sessionGeneration != generation) { resolveInFlight = false; return }
+            if (sessionGeneration != generation) return
             pendingResolveQueue.removeFirstOrNull().also { if (it == null) resolveInFlight = false }
         }
         if (next != null) resolveLegacy(next, generation)

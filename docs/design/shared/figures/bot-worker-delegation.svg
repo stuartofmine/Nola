@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 598" width="100%" role="img" aria-labelledby="heading description">
+  <title id="heading">主 Bot、子 Bot 与执行设备</title>
+  <desc id="description">主会话按用户约束分工。三项任务由 Core 统一准入，分别由已指定的 Mac、已指定的 Windows 和自动匹配的空闲设备领取。主 Bot 读取实际回执后统一答复。</desc>
+  <style>
+    svg{--bg:#f6f7f9;--panel:#fff;--fg:#171a21;--meta:#475063;--line:#d9dee8;--arrow:#8994a8;--accent:#2358b8;--blue:#ebf2ff;--green:#127254;--mint:#e4f5ee}
+    @media(prefers-color-scheme: dark){svg{--bg:#17181a;--panel:#23252a;--fg:#f4f5f7;--meta:#b8bfd0;--line:#414550;--arrow:#8f9eb7;--accent:#9ebfff;--blue:#1d3050;--green:#91e1be;--mint:#163d33}}
+    text{font:16px "PingFang SC","Microsoft Yahei","Noto Sans CJK SC",sans-serif;fill:var(--fg)}
+    .title{font-size:24px;font-weight:600}.label{font-size:18px;font-weight:600}
+    .note{fill:var(--meta);font-size:15px}.route{fill:var(--accent);font-weight:500}
+    .panel{fill:var(--panel);stroke:var(--line)}.link{fill:none;stroke:var(--arrow);stroke-width:1.7;stroke-linejoin:round;marker-end:url(#arrow)}
+    .step{font-weight:600;fill:var(--accent)}.success{font-weight:600;fill:var(--green)}
+  </style>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 7 3.5 0 7Z" fill="var(--arrow)"/></marker>
+    <g id="device" fill="none" stroke="var(--meta)" stroke-width="1.7" stroke-linecap="round"><rect width="23" height="16" rx="3"/><path d="M11.5 16V21M5 21H18"/></g>
+    <path id="short" d="M0 0H44" class="link"/>
+  </defs>
+  <rect width="1000" height="598" rx="22" fill="var(--bg)"/>
+  <text x="36" y="53" class="title">主会话分工，设备接单</text>
+  <text x="964" y="51" class="note" text-anchor="end">示例 · 同一批 3 项任务</text>
+  <rect x="36" y="82" width="928" height="69" rx="14" class="panel"/>
+  <text x="58" y="124" class="label">主 Bot</text>
+  <text x="164" y="123">读设备和 Bot 目录，按任务选择角色与目标，再提交整批任务。</text>
+  <text x="58" y="195" class="step">01　谁来做</text>
+  <text x="410" y="195" class="step">02　Core 校验和派发</text>
+  <text x="731" y="195" class="step">03　谁实际接单</text>
+  <g transform="translate(0 214)">
+    <rect x="36" width="283" height="74" rx="12" class="panel"/>
+    <text x="58" y="30" class="label">已保存的 Bot</text><text x="58" y="55" class="note">校对文案 · 使用已保存的职责</text>
+    <use href="#short" x="330" y="37"/>
+    <rect x="385" width="258" height="74" rx="12" fill="var(--blue)"/>
+    <text x="410" y="30" class="route">指定 Mac</text><text x="410" y="55" class="note">绑定本次配对</text>
+    <use href="#short" x="654" y="37"/>
+    <rect x="709" width="255" height="74" rx="12" class="panel"/><use href="#device" x="731" y="25"/>
+    <text x="773" y="30" class="label">Mac</text><text x="773" y="55" class="note">使用主机模型</text>
+  </g>
+  <g transform="translate(0 301)">
+    <rect x="36" width="283" height="74" rx="12" class="panel"/>
+    <text x="58" y="30" class="label">设备共享的 Bot</text><text x="58" y="55" class="note">检查边界条件 · 由设备机主授权</text>
+    <use href="#short" x="330" y="37"/>
+    <rect x="385" width="258" height="74" rx="12" fill="var(--blue)"/>
+    <text x="410" y="30" class="route">固定到发布它的设备</text><text x="410" y="55" class="note">同时校验 Bot 和设备</text>
+    <use href="#short" x="654" y="37"/>
+    <rect x="709" width="255" height="74" rx="12" class="panel"/><use href="#device" x="731" y="25"/>
+    <text x="773" y="30" class="label">Windows</text><text x="773" y="55" class="note">使用该设备的模型配置</text>
+  </g>
+  <g transform="translate(0 388)">
+    <rect x="36" width="283" height="74" rx="12" class="panel"/>
+    <text x="58" y="30" class="label">临时角色</text><text x="58" y="55" class="note">英文编辑 · 仅执行本次任务</text>
+    <use href="#short" x="330" y="37"/>
+    <rect x="385" width="258" height="74" rx="12" fill="var(--blue)"/>
+    <text x="410" y="30" class="route">自动匹配</text><text x="410" y="55" class="note">按能力、模型来源和空闲槽位</text>
+    <use href="#short" x="654" y="37"/>
+    <rect x="709" width="255" height="74" rx="12" class="panel"/><use href="#device" x="731" y="25"/>
+    <text x="773" y="30" class="label">Linux</text><text x="773" y="55" class="note">以实际领取记录为准</text>
+  </g>
+  <path class="link" d="M836 471V495"/>
+  <rect x="36" y="505" width="928" height="63" rx="14" fill="var(--mint)"/>
+  <path d="M57 537l6 6 12-14" stroke="var(--green)" fill="none" stroke-width="2.5" stroke-linecap="round"/>
+  <text x="92" y="543" class="success">回到主会话</text>
+  <text x="225" y="543">核对任务、实际接单设备和执行结果。未完成或失败的任务单独说明。</text>
+</svg>

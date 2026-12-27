@@ -6,8 +6,11 @@
     import WorkspaceActivityList from '../components/WorkspaceActivityList.svelte';
     import NotificationInboxPanel from '../components/NotificationInboxPanel.svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
+    import MobileSections from '../components/MobileSections.svelte';
     const page = workspacePageLocation();
     const hostedInWorkspace = Boolean(page.key);
+    let width = $state(window.innerWidth);
+    const title = $derived(t($locale, !hostedInWorkspace && width <= 760 ? 'shell.mobileWorkspace' : 'chatInspector.list.activity'));
     const requestedOwner = $derived(activityOwner(page.read()));
     function openAutomations(event: MouseEvent) {
         if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -15,14 +18,16 @@
         navigateWorkspace('/automations');
     }
 </script>
-<svelte:head>{#if page.active()}<title>{t($locale, 'chatInspector.list.activity')} — Nola</title>{/if}</svelte:head>
+<svelte:window bind:innerWidth={width} />
+<svelte:head>{#if page.active()}<title>{title} — Nola</title>{/if}</svelte:head>
 {#if !hostedInWorkspace}
-<header class="page-header activity-header">
-    <h1>{t($locale, 'chatInspector.list.activity')}</h1>
+<header class="page-header mobile-root-heading">
+    <h1 tabindex="-1">{title}</h1>
     <a class="activity-mobile-auto-btn" href="/automations" aria-label={t($locale, 'activity.automations')} title={t($locale, 'activity.automations')} onclick={openAutomations}>
         <PrototypeIcon name="calendar" size={18} />
     </a>
 </header>
+{#if width <= 760}<MobileSections page="activity" />{/if}
 {/if}
 <div class="content management-content activity-content" class:hosted-in-workspace={hostedInWorkspace}>
     <NotificationInboxPanel onopen={navigateWorkspace} />
@@ -33,8 +38,6 @@
     .activity-mobile-auto-btn { display: none; }
     .activity-content { gap: 16px; }
     @media (max-width: 760px) {
-        .activity-header { padding: 6px 20px 14px; flex-wrap: nowrap; }
-        .activity-header h1 { font-size: 28px; line-height: 36px; font-weight: 650; }
         .activity-mobile-auto-btn {
             flex: none;
             width: 44px;
@@ -47,6 +50,6 @@
             color: var(--content);
             box-shadow: var(--control-shadow);
         }
-        .activity-content { padding: 0 16px 28px; }
+        .activity-content { padding: 0 var(--mobile-gutter, 16px) 28px; }
     }
 </style>

@@ -7,6 +7,7 @@ import SwiftUI
 struct MacThinkingProcessRow: View {
     let traces: [MacAssistantTrace]
     let delivery: MacChatMessage.DeliveryState?
+    var answerFollows = false
     @State private var historyEndID: UUID?
 
     private struct StageTimelineSection: Identifiable {
@@ -45,41 +46,50 @@ struct MacThinkingProcessRow: View {
 
     var body: some View {
         MacJournalProcessView(partIDs: traces.map { $0.externalID ?? $0.id.uuidString },
-                              summary: .init(traces: traces), delivery: delivery) {
-            VStack(alignment: .leading, spacing: 8) {
-                if tracePage.earlierEndID != nil || tracePage.isHistory {
-                    HStack {
-                        if let earlierEndID = tracePage.earlierEndID {
-                            Button(String(localized: "Earlier activity", table: "Chat")) { historyEndID = earlierEndID }
-                        }
-                        Spacer()
-                        if tracePage.isHistory {
-                            if let newerEndID = tracePage.newerEndID {
-                                Button(String(localized: "Newer activity", table: "Chat")) { historyEndID = newerEndID }
-                            }
-                            Button(String(localized: "Latest activity", table: "Chat")) { historyEndID = nil }
-                        }
-                    }.buttonStyle(MacActionButtonStyle()).font(.system(size: 11)).foregroundStyle(.secondary)
+                              summary: .init(traces: traces, answerFollows: answerFollows), delivery: delivery) { previewOnly in
+            if previewOnly {
+                if let latest = traces.last(where: { $0.kind == .thinking }) {
+                    Text(verbatim: latest.detail).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
-                ForEach(stagedTimelineSections) { section in
-                    if let stage = section.stage, section.toolCount >= 2 {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 6) {
-                                Image(systemName: stage.symbolName).font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
-                                Text(verbatim: "\(stage.groupTitle) · \(section.toolCount)").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.tertiary)
-                            }.padding(.top, 2)
-                            ForEach(section.groups) { MacGroupedToolTraceRow(group: $0) }
-                        }
-                    } else {
-                        ForEach(section.groups) { group in
-                            if group.isToolGroup { MacGroupedToolTraceRow(group: group) }
-                            else { thinkingStepView(trace: group.representative) }
-                        }
-                    }
-                }
-            }.padding(.leading, 6)
+            } else { history }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var history: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if tracePage.earlierEndID != nil || tracePage.isHistory {
+                HStack {
+                    if let earlierEndID = tracePage.earlierEndID {
+                        Button(String(localized: "Earlier activity", table: "Chat")) { historyEndID = earlierEndID }
+                    }
+                    Spacer()
+                    if tracePage.isHistory {
+                        if let newerEndID = tracePage.newerEndID {
+                            Button(String(localized: "Newer activity", table: "Chat")) { historyEndID = newerEndID }
+                        }
+                        Button(String(localized: "Latest activity", table: "Chat")) { historyEndID = nil }
+                    }
+                }.buttonStyle(MacActionButtonStyle()).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            ForEach(stagedTimelineSections) { section in
+                if let stage = section.stage, section.toolCount >= 2 {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Image(systemName: stage.symbolName).font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
+                            Text(verbatim: "\(stage.groupTitle) · \(section.toolCount)").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.tertiary)
+                        }.padding(.top, 2)
+                        ForEach(section.groups) { MacGroupedToolTraceRow(group: $0) }
+                    }
+                } else {
+                    ForEach(section.groups) { group in
+                        if group.isToolGroup { MacGroupedToolTraceRow(group: group) }
+                        else { thinkingStepView(trace: group.representative) }
+                    }
+                }
+            }
+        }.padding(.leading, 6)
     }
 
     @ViewBuilder

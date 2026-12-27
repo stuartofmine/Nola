@@ -119,6 +119,250 @@ impl Host {
 }
 
 #[test]
+fn real_host_provider_delete_preserves_other_defaults_and_clears_its_own() {
+    let host = Host::new(false);
+    let call = |cmd: &str, args: Value| {
+        nola_app::daemon::dispatch_command(&host.store, &host.suite, cmd, &args)
+    };
+    let model = |args: Value| call("model", args).unwrap();
+    let setting = || call("get_product_setting", json!({"key":"chat.default_model"})).unwrap();
+    let api = || -> Value {
+        host.http
+            .get(format!("{}/api/model-profiles", host.base))
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .unwrap()
+    };
+    for id in ["main", "spare"] {
+        let imported = model(json!({
+            "type": "import_connection", "expected_revision": 0, "enable_models": true,
+            "input": {"id":id, "display_name":id, "base_url":format!("https://{id}.invalid/v1"),
+                      "protocols":["chat_completions"], "source":"manual", "enabled":true},
+            "models": [{"model_id":format!("{id}-chat"), "protocol":"chat_completions"}]
+        }));
+        assert_eq!(imported["revision"], 1);
+    }
+    let rows = model(json!({"type":"list_profiles"}));
+    let profile = rows["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|profile| profile["model_name"] == "main-chat")
+        .unwrap();
+    let value = json!({"version":1, "selection":{"kind":"profile","profile_id":profile["id"]}});
+    call(
+        "put_product_setting_checked",
+        json!({"key":"chat.default_model","value":value}),
+    )
+    .unwrap();
+    let original = setting();
+    assert_eq!(original["value"], value);
+    assert!(api().to_string().contains("main-chat"));
+    let delete = |id, revision| {
+        call(
+            "model",
+            json!({"type":"delete_connection","id":id,"expected_revision":revision}),
+        )
+    };
+    assert_eq!(delete("main", 0).unwrap_err().0, "revision_conflict");
+    assert_eq!(delete("spare", 1).unwrap()["removed_profiles"], 1);
+    assert_eq!(setting(), original);
+    assert_eq!(delete("main", 1).unwrap()["removed_profiles"], 1);
+    let updated = setting();
+    assert_eq!(
+        updated["revision"],
+        original["revision"].as_u64().unwrap() + 1
+    );
+    assert_eq!(
+        updated["value"],
+        json!({"version":1,"selection":{"kind":"automatic"}})
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(updated["value_json"].as_str().unwrap()).unwrap(),
+        updated["value"]
+    );
+    assert_eq!(
+        call(
+            "put_product_setting_checked",
+            json!({
+                "key":"chat.default_model","value":value,"expected_revision":original["revision"]
+            })
+        )
+        .unwrap_err()
+        .0,
+        "revision_conflict"
+    );
+    assert!(model(json!({"type":"list_profiles"}))["profiles"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(!api().to_string().contains("main-chat"));
+
+    // Native clients also remove individual profiles or replace the set of
+    // paired computer profiles. Both paths must account for the same choice.
+    let id = "web-backend:paired";
+    let web = json!({
+        "id": id, "provider":"web", "runtime":"web_backend", "display_name":"Desktop",
+        "model_name":"paired", "enabled":true, "selected":true, "parameters_json":"{}",
+        "source_json":json!({"baseURL":host.base}).to_string()
+    });
+    for individual in [true, false] {
+        let saved = model(json!({"type":"upsert_profile", "expected_revision":0, "input":web}));
+        let revision = saved["revision"].as_u64().unwrap();
+        let chosen = json!({"version":1, "selection":{"kind":"profile","profile_id":id}});
+        call("put_product_setting_checked", json!({
+            "key":"chat.default_model", "expected_revision":setting()["revision"], "value":chosen
+        })).unwrap();
+        let before = setting()["revision"].as_u64().unwrap();
+        if individual {
+            assert_eq!(
+                model(json!({"type":"delete_profile","id":id,"expected_revision":revision})),
+                true
+            );
+        } else {
+            let replaced = model(json!({
+                "type":"replace_profiles", "provider":"web", "runtime":"web_backend",
+                "expected_revisions":{(id):revision}, "profiles":[]
+            }));
+            assert_eq!(replaced["count"], 0);
+        }
+        let automatic = setting();
+        assert_eq!(automatic["revision"], before + 1);
+        assert_eq!(automatic["value"]["selection"]["kind"], "automatic");
+    }
+}
+
+#[test]
+fn real_host_handoff_directory_selection_and_paging() {
+    let host = Host::new(false);
+    let call = |cmd: &str, args: Value| {
+        nola_app::daemon::dispatch_command(&host.store, &host.suite, cmd, &args).unwrap()
+    };
+    let bot = call(
+        "bot_upsert",
+        json!({"name": "文案校对", "mobile_accessible": true}),
+    );
+    let bot_id = &bot["bot"]["id"];
+    assert!(bot_id.is_string());
+    let prototype = host.store.get_session(OWNER).unwrap().unwrap();
+    host.store.with_write_tx(|tx| {
+        tx.set_kv("agent_settings", &json!({"host_name":"工作室电脑"}))?;
+        tx.set_kv(&format!("conv_meta:{OWNER}"), &json!({
+            "botName":"旧名","botId":bot_id,"isPinned":true,"titleSource":"manual",
+            "botAvatarImage":"A".repeat(240_000), "preview":"preview-hidden-on-other-device"
+        }))?;
+        tx.set_kv(&format!("conv_settings:{OTHER}"), &json!({
+            "bot_id":bot_id, "bot_name":"配对端的助手", "executionHostBinding":{"id":"a-different-machine"},
+            "draft_text":"not-a-title"
+        }))?;
+        for id in ["peer:private", "auto-private", "not/a/route", "child", "automation-record"] {
+            tx.upsert_session(&nola_types::Session {
+                id:id.into(), updated_at_ms:prototype.updated_at_ms+1, ..prototype.clone()
+            })?;
+        }
+        tx.set_kv("conv_meta:automation-record",&json!({"origin":"automation"}))?;
+        for n in 1..=501 {
+            tx.upsert_session(&nola_types::Session {
+                id:format!("recent-{n}"), title:format!("验收第 {n} 题"),
+                updated_at_ms:prototype.updated_at_ms-n, ..prototype.clone()
+            })?;
+        }
+        Ok(())
+    }).unwrap();
+    nola_store::conversation_access::bind_child(&host.store, "child", OWNER).unwrap();
+    let path = format!("{}/api/chat/conversations", host.base);
+    let get = |offset: i64| -> Value {
+        host.http
+            .get(format!(
+                "{path}?handoff_only=true&limit=500&offset={offset}"
+            ))
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .unwrap()
+    };
+    let list = get(0);
+    assert_eq!(list["host_name"], "工作室电脑");
+    assert_eq!(list["has_more"], true);
+    let rows = list["conversations"].as_array().unwrap();
+    assert_eq!(rows.len(), 500);
+    assert_eq!(rows[0]["id"], OWNER);
+    assert_eq!(rows[0]["isPinned"], true);
+    assert_eq!(rows[0]["botName"], "文案校对");
+    assert_eq!(rows[0]["workspace_display_name"], "work");
+    assert_eq!(rows[1]["id"], OTHER);
+    assert_eq!(rows[1]["botName"], "配对端的助手");
+    assert_eq!(rows[2]["id"], "recent-1");
+    let raw = list.to_string();
+    assert!(raw.len() < 180_000, "{} bytes", raw.len());
+    for unexpected in [
+        "preview-hidden",
+        "not-a-title",
+        "workspace_root",
+        "botAvatar",
+        "settings_json",
+        "model_connection",
+        "executionHostBinding",
+        "tokenUsage",
+        "session_state",
+    ] {
+        assert!(!raw.contains(unexpected), "unexpected {unexpected}");
+    }
+    assert!(!host.get("handoff")["active"].as_bool().unwrap());
+    let older = get(500);
+    assert_eq!(older["has_more"], false);
+    assert_eq!(older["conversations"].as_array().unwrap().len(), 3);
+    assert_eq!(older["conversations"][0]["id"], "recent-499");
+    assert_eq!(older["conversations"][2]["id"], "recent-501");
+    let local = call(
+        "list_root_conversations",
+        json!({"query":{"handoff_only":true,"limit":500,"offset":500}}),
+    );
+    assert_eq!(local, older);
+    let mobile = |epoch: &str| {
+        host.http.post(&path).header("Origin",&host.base)
+            .json(&json!({"operation":"list","handoff_only":true,"limit":500,
+                         "expected_host_id":list["source_host_id"],"expected_source_store_epoch":epoch}))
+            .send().unwrap()
+    };
+    assert_eq!(mobile("different-store").status(), 409);
+    let epoch = list["source_store_epoch"].as_str().unwrap();
+    assert_eq!(mobile(epoch).json::<Value>().unwrap()["result"], list);
+    let key = nola_types::new_id();
+    assert_eq!(
+        host.api(Method::POST, OWNER, "handoff")
+            .header(KEY, &key)
+            .json(&json!({"action":"acquire","expected_source_store_epoch":"stale"}))
+            .send()
+            .unwrap()
+            .status(),
+        409
+    );
+    assert_eq!(host.lease("acquire", &key).status(), 200);
+    let locked = &get(0)["conversations"][0]["handoff"];
+    assert_eq!(locked["active"], true);
+    assert_eq!(locked.as_object().unwrap().len(), 2);
+    let standard: Value = host
+        .http
+        .get(format!("{path}?header_only=true&limit=2"))
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(standard["conversations"][0]["id"], OWNER);
+    assert_eq!(standard["conversations"][0]["preview"], "");
+    assert_eq!(host.lease("release", &key).status(), 200);
+    assert!(get(0)["conversations"][0].get("handoff").is_none());
+}
+
+#[test]
 fn real_host_handoff_across_processes() {
     let mut host = Host::new(false);
     let first = nola_types::new_id();
@@ -160,6 +404,12 @@ fn real_host_handoff_across_processes() {
         409
     );
     let upper = OWNER.to_ascii_uppercase();
+    let delete = |h: &Host| {
+        h.http
+            .delete(format!("{}/api/chat/conversations/{upper}", h.base))
+            .header("Origin", &h.base)
+    };
+    assert_eq!(delete(&host).send().unwrap().status(), 409);
     for (method, op, body) in [
         (Method::PATCH, "runtime-state", json!({"draft_text":"冲突"})),
         (Method::POST, "queue", json!({"content":"不能排队"})),
@@ -228,6 +478,29 @@ fn real_host_handoff_across_processes() {
     );
     assert_eq!(ok["status"], "committed", "{ok}");
     assert_eq!(host.get("runtime-state")["draft_text"], "桌面继续");
+
+    // A delayed request from a released phone must not delete the resumed chat.
+    assert_eq!(
+        delete(&host).header(KEY, winner).send().unwrap().status(),
+        409
+    );
+    assert_eq!(host.get("runtime-state")["draft_text"], "桌面继续");
+    assert!(host.lease("acquire", loser).status().is_success());
+    assert_eq!(
+        delete(&host).header(KEY, winner).send().unwrap().status(),
+        409
+    );
+    let result = delete(&host).header(KEY, loser).send().unwrap();
+    assert_eq!(result.status(), 200);
+    assert_eq!(result.json::<Value>().unwrap()["deleted"], true);
+    assert!(host.store.get_session(OWNER).unwrap().is_none());
+    assert!(host.store.conversation_deleted(OWNER).unwrap());
+    assert!(host
+        .store
+        .list_kv_prefix("conversation_handoff:")
+        .unwrap()
+        .is_empty());
+    assert!(host.store.get_session(OTHER).unwrap().is_some());
 }
 
 #[test]

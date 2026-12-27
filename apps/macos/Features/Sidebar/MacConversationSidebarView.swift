@@ -139,6 +139,7 @@ struct MacSidebarPluginPagesSection: View {
                         .contentShape(Capsule(style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .macButtonPointer()
                     .padding(.top, 2)
                     .accessibilityIdentifier("workspace.nav.plugin.more")
                 }
@@ -185,6 +186,7 @@ struct MacConversationSidebar: View {
     var refreshPluginPages: (() -> Void)? = nil
     var isConnectionsSelected: Bool = false
     var onOpenConnections: (() -> Void)? = nil
+    var onOpenHostChats: (() -> Void)? = nil
     var onOpenSettings: (() -> Void)? = nil
     @Environment(\.locale) private var locale
     @Environment(\.openWindow) private var openWindow
@@ -504,7 +506,27 @@ struct MacConversationSidebar: View {
             }
             .padding(.horizontal, 10)
             .padding(.top, 10)
-            .padding(.bottom, 12)
+            .padding(.bottom, onOpenHostChats == nil ? 12 : 5)
+
+            if let onOpenHostChats {
+                let copy = AppleContinuityText(locale)
+                Button {
+                    isSearchFocused = false
+                    onOpenHostChats()
+                } label: {
+                    Label(copy("hostTitle"), systemImage: "desktopcomputer")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(Color("NolaTextPrimary"))
+                        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                        .padding(.horizontal, 11)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(MacSidebarNavigationButtonStyle(isSelected: false))
+                .help(copy("hostConversations"))
+                .accessibilityIdentifier("sidebar.hostChats")
+                .padding(.horizontal, 10)
+                .padding(.bottom, 6)
+            }
 
             ScrollView {
                 let groups = partitionedConversations()
@@ -662,6 +684,7 @@ struct MacConversationSidebar: View {
                 }
                 .help(String(localized: "settings.preference.read_failed"))
                 .buttonStyle(.plain)
+                .macButtonPointer()
             }
 
             Rectangle()
@@ -829,6 +852,7 @@ struct MacConversationSidebar: View {
             }
         }
         .buttonStyle(.plain)
+        .macButtonPointer()
         .onKeyPress(keys: [.upArrow, .downArrow]) { press in
             guard press.modifiers.intersection([.option, .command, .control, .shift]) == .option, canMove else { return .ignored }
             move(press.key == .upArrow ? -1 : 1)
@@ -883,6 +907,7 @@ struct MacConversationSidebar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .macButtonPointer()
         .padding(.top, 5)
         .help(tooltip ?? title)
     }

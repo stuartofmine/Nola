@@ -30,11 +30,14 @@ extension ChatManager {
                 ])) != .null {}
             } catch { logger.recovery("task_notice", error: error, owner: conversationIDString) }
             do {
-                guard let read = try? runtime.executeAgentCommand(.object([
+                let read = try runtime.executeAgentCommand(.object([
                     "type": .string("load_conversation_task_projection_v1"), "conversation_id": .string(conversationIDString),
-                ])), let fields = read.objectFields, let core = fields["core_session_id"]?.stringScalar,
-                      let value = fields["task_projection"] else { return }
-                let tasks = try AppleJSONCodec.decoder.decode(AgentCoreTaskProjection.self, from: AppleJSONCodec.encoder.encode(value))
+                ]))
+                guard let fields = read.objectFields, fields["conversation_id"]?.stringScalar == conversationIDString,
+                      let core = fields["core_session_id"]?.stringScalar, !core.isEmpty,
+                      let value = fields["task_projection"] else { throw IOSApplicationRuntimeError.invalidResponse }
+                let local = try AppleJSONCodec.decoder.decode(AppleLocalTaskProjection.self, from: AppleJSONCodec.encoder.encode(value))
+                let tasks = try local.ownedTasks(for: conversationIDString)
                 var reducer = AgentCoreTaskProjectionReducer()
                 guard reducer.restore(tasks, expectedSessionId: core) == .applied else { return }
                 await MainActor.run { [weak self] in

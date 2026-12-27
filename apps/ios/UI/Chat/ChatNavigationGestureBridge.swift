@@ -5,18 +5,22 @@ import UIKit
 
 struct ChatNavigationGestureBridge: UIViewControllerRepresentable {
     var isEnabled: Bool = true
+    var hidesTabBarOnPush: Bool = false
 
     func makeUIViewController(context: Context) -> Controller {
         let controller = Controller()
         controller.gestureEnabled = isEnabled
+        controller.hidesTabBarOnPush = hidesTabBarOnPush
         return controller
     }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.hidesTabBarOnPush = hidesTabBarOnPush
         controller.gestureEnabled = isEnabled
     }
 
     final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        var hidesTabBarOnPush = false
         var gestureEnabled: Bool = true {
             didSet {
                 attachIfNeeded()
@@ -56,6 +60,16 @@ struct ChatNavigationGestureBridge: UIViewControllerRepresentable {
                 rec.delegate = orig
                 rec.isEnabled = wasEnabled
             }
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            // SwiftUI can defer the tab bar preference until the push finishes.
+            // Settle the incoming view's safe area before the first frame. The
+            // navigation path still owns visibility, including interactive pops.
+            guard #available(iOS 18, *), hidesTabBarOnPush, traitCollection.horizontalSizeClass == .compact,
+                  let tabs = tabBarController, !tabs.isTabBarHidden else { return }
+            tabs.setTabBarHidden(true, animated: false)
         }
 
         override func viewDidAppear(_ animated: Bool) {

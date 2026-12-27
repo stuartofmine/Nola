@@ -719,7 +719,7 @@
 
 /* Chat localization fallback entries (pending native es translation) */
 "chat.context.prompt.picker" = "Plantilla actual";
-"chat.context.sheet.subtitle" = "Revise el uso del contexto, organice la memoria de la sesión y mantenga la memoria a largo plazo y las preferencias del usuario en todas las conversaciones.";
+"chat.context.sheet.subtitle" = "Consulta el uso del contexto y gestiona la memoria del chat, la memoria a largo plazo y tus preferencias.";
 "chat.context.sources.disabled" = "Desactivado";
 "chat.context.title" = "Contexto";
 "chat.empty.greeting" = "¿Por dónde empezamos?";
@@ -1120,6 +1120,7 @@
 "chat.hybrid.clipboard" = "Portapapeles";
 "model.web_host.connect" = "Verificar y conectar";
 "model.web_host.setup_payload" = "Enlace o configuración";
+"model.web_host.paste_short" = "Pegar";
 "model.web_host.paste_setup" = "Pegar enlace o configuración";
 "model.web_host.invalid_setup" = "Copia el enlace de emparejamiento o la configuración de conexión de Nola en tu ordenador y pégalo aquí.";
 "model.web_host.cancel_verification" = "Cancelar verificación";
@@ -1142,9 +1143,9 @@
 "onboarding.guide.step_format" = "Paso %1$d de %2$d";
 "onboarding.guide.runtime.eyebrow" = "CONECTAR UN MODELO";
 "onboarding.guide.runtime.title" = "Configura un modelo antes de conversar";
-"onboarding.guide.runtime.body" = "Después, abre Ajustes → Modelos para añadir una conexión o descargar un modelo local y elegirlo para la conversación.";
+"onboarding.guide.runtime.body" = "Después, abre Conexiones para añadir una conexión o descargar un modelo local y elegirlo para la conversación.";
 "onboarding.guide.runtime.auto" = "Conexiones de modelos";
-"onboarding.guide.runtime.auto_detail" = "Añade una conexión en Ajustes → Modelos y activa y selecciona un modelo.";
+"onboarding.guide.runtime.auto_detail" = "Añade una conexión en Conexiones y activa y selecciona un modelo.";
 "onboarding.guide.runtime.device" = "Modelos locales";
 "onboarding.guide.runtime.device_detail" = "Descarga un modelo compatible en la página Modelos antes de usar inferencia local.";
 "onboarding.guide.runtime.host" = "Conectar un host";
@@ -1165,7 +1166,7 @@
 "onboarding.guide.source.iphone_detail" = "Usa resúmenes de Salud y contexto sincronizado cuando estén disponibles";
 "onboarding.guide.ready.eyebrow" = "LISTO PARA UNA TAREA REAL";
 "onboarding.guide.ready.title" = "Empieza por el resultado";
-"onboarding.guide.ready.body" = "Conecta y selecciona un modelo en Ajustes → Modelos y envía tu primer mensaje. Las fuentes y herramientas siguen sus políticas de acceso.";
+"onboarding.guide.ready.body" = "Conecta y selecciona un modelo en Conexiones y envía tu primer mensaje. Las fuentes y herramientas siguen sus políticas de acceso.";
 "onboarding.guide.task.day" = "Planificar mi día";
 "onboarding.guide.task.day_detail" = "Combinar agenda y tareas pendientes en un plan práctico";
 "onboarding.guide.task.document" = "Trabajar con un documento";
@@ -1960,36 +1961,48 @@
 
 "model.connections.invalid_endpoint" = "Introduce una dirección API HTTP o HTTPS sin usuario, contraseña, consulta ni fragmento.";
 
-"model.setup.title" = "Configure model";
+"model.setup.title" = "Configurar modelo";
 "model.setup.key_hint" = "Según lo requiera tu servicio";
 
-"model.setup.model_id" = "Default model ID";
+"model.setup.model_id" = "ID del modelo predeterminado";
 "model.setup.model_hint" = "ID del modelo de tu servicio";
 "model.setup.model_required" = "Introduce el ID de modelo proporcionado por tu servicio.";
 
-"model.setup.name_hint" = "Optional connection name";
+"model.setup.name_hint" = "Nombre de conexión opcional";
 
-"model.setup.advanced" = "Advanced settings";
+"model.setup.advanced" = "Ajustes avanzados";
 
-"model.setup.save" = "Save and use";
+"model.setup.save" = "Guardar y usar";
 "model.setup.saved" = "Guardado y establecido como predeterminado · sin probar";
 
-"model.setup.configured" = "Configured models";
+"model.setup.configured" = "Modelos configurados";
 
-"model.setup.source" = "Model source";
+"model.setup.source" = "Origen del modelo";
 
-"model.setup.service" = "Service address";
+"model.setup.service" = "Dirección del servicio";
 "model.setup.missing" = "Tu borrador se conservará. Cuando termines la configuración, vuelve y toca Enviar.";
 
-"model.setup.discover" = "Discover models";
+"model.setup.discover" = "Buscar modelos";
 
-"model.setup.discovered" = "Choose a discovered model";
+"model.setup.discovered" = "Elegir un modelo encontrado";
 
-"model.setup.choose" = "Choose a model";
+"model.setup.choose" = "Elegir modelo";
 "model.setup.discovery_empty" = "No se devolvió ningún modelo. Puedes introducir un ID de modelo manualmente.";
 "model.setup.discovery_manual" = "Aún puedes introducir el ID del modelo manualmente y guardar.";
 
-"model.setup.api_key" = "API key";
+"model.setup.api_key" = "Clave de API";
+"model.setup.show_key" = "Mostrar clave de API";
+"model.setup.hide_key" = "Ocultar clave de API";
+"model.connections.add" = "Añadir proveedor de modelos";
+"model.connections.edit" = "Editar conexión";
+"model.connections.delete" = "Eliminar conexión";
+"model.connections.delete_hint" = "Se eliminarán de este dispositivo la conexión y todos sus modelos. Se conservarán tus chats.";
+"model.connections.scope" = "Los cambios se aplicarán a todos los modelos de esta conexión.";
+"model.connections.keep_key" = "Deja el campo vacío para conservar la clave guardada.";
+"model.connections.remove_key" = "Eliminar la clave guardada";
+"model.setup.replace_secret" = "La dirección ha cambiado. Introduce una clave para la nueva dirección o elimina la guardada.";
+"model.connections.changed" = "La conexión ha cambiado. Vuelve a abrirla e inténtalo de nuevo.";
+"model.connections.read_failed" = "No se pudieron cargar las conexiones guardadas.";
 
 "chat.checklist.checked" = "Marcado";
 "chat.checklist.unchecked" = "Sin marcar";
@@ -1999,8 +2012,6 @@
 "settings.navigation.appearance.detail" = "Tema y animaciones del sistema";
 "settings.navigation.notifications" = "Notificaciones";
 "settings.navigation.notifications.detail" = "Recordatorios y respuestas pendientes";
-"settings.navigation.providers" = "Modelos y conexiones";
-"settings.navigation.providers.detail" = "Añade un modelo o conecta con Nola en tu ordenador";
 "settings.navigation.agent" = "Agente y conexiones";
 "settings.navigation.agent.detail" = "Gestionar Skills y MCP";
 "settings.navigation.memory" = "Datos y memoria";
@@ -2106,6 +2117,11 @@
 "model.parameters.reasoning_tier.balanced" = "Medio";
 "model.parameters.reasoning_tier.detailed" = "Complejo";
 
+"navigation.directoryComputerHint" = "Al cambiar de lista de chats, se mantienen el ordenador y el modelo predeterminados.";
+"navigation.directoryPairFirst" = "Vincula el ordenador para continuar un chat";
+"navigation.connections" = "Conexiones";
+"navigation.workspace" = "Espacio";
+"navigation.providers" = "Proveedores";
 "navigation.library" = "Biblioteca";
 "chat.history.draft" = "Borrador";
 
@@ -2179,7 +2195,7 @@
 
 // Mobile settings groups
 "settings.group.preferences" = "Preferencias";
-"settings.group.connections" = "Conexiones y funciones";
+"settings.group.connections" = "Bots y funciones";
 "settings.group.security" = "Seguridad";
 
 // Compact bibliography and live process headings.
@@ -2274,9 +2290,9 @@
 "model.web_host.forget_pairing" = "Olvidar este ordenador";
 "model.web_host.forget_pairing.footer" = "Elimina la vinculación y el token de este ordenador. Tendrás que volver a vincularlo para conectarte.";
 "chat.context.mcp.empty" = "Aún no hay servidores MCP configurados.";
-"chat.context.mcp.local.footer" = "Configura y administra servidores MCP locales en Biblioteca > Capacidades.";
+"chat.context.mcp.local.footer" = "Gestiona los servidores MCP locales en %1$@ → %2$@.";
 
-"onboarding.first_chat.body" = "Elige un modelo para tu primera conversación. También puedes configurarlo más tarde en Ajustes.";
+"onboarding.first_chat.body" = "Elige cómo empezar. Puedes cambiarlo más tarde en «%@».";
 "onboarding.first_chat.choose_model" = "Elegir un modelo";
 "chat.context.documents.read_error" = "No se pudieron leer los documentos guardados. Cierra y vuelve a abrir este panel.";
 "chat.context.documents.conflict" = "Los documentos cambiaron en otro lugar. Vuelve a abrir este panel para editar la lista actualizada.";
@@ -2316,11 +2332,11 @@
 "model.execution.output_standard" = "Límite estándar";
 "model.setup.preset.custom" = "Introducir a mano";
 "model.setup.presets" = "Ajustes predefinidos del proveedor";
-"onboarding.capability.cloud.detail" = "Conecta OpenAI, Anthropic, DeepSeek, OpenRouter o tu propio servicio.";
+"onboarding.capability.cloud.detail" = "Inicia sesión en ChatGPT o usa una clave de API de tu proveedor.";
 "onboarding.capability.cloud.title" = "Proveedores de API en la nube";
-"onboarding.capability.host.detail" = "Enlaza tu Mac para usar herramientas de proyecto y habilidades, y ejecutar tareas largas.";
+"onboarding.capability.host.detail" = "Retoma un chat del ordenador. Las tareas se siguen ejecutando allí.";
 "onboarding.capability.host.title" = "Nola Server en Mac";
-"onboarding.capability.local.detail" = "Descarga modelos y ejecútalos sin conexión en este dispositivo.";
+"onboarding.capability.local.detail" = "Descarga un modelo para usarlo sin conexión en este dispositivo.";
 "onboarding.capability.local.title" = "Modelos privados en el dispositivo";
 "settings.about.version" = "Versión de la aplicación";
 "settings.diagnostics.logs" = "Registros de diagnóstico";
@@ -2562,6 +2578,7 @@
 "chat.host_workspace.loading" = "Cargando directorios…";
 "chat.host_workspace.empty_dirs" = "No hay directorios compartibles disponibles. Configura directorios raíz compartidos en tu host.";
 "model.host.manager.title" = "Mis ordenadores";
+"model.host.back_paired" = "Volver a los equipos vinculados";
 "model.host.add_host" = "Añadir ordenador";
 "model.host.lan.discover" = "Buscar ordenadores en esta red";
 "model.host.lan.scanning" = "Buscando ordenadores…";
@@ -2646,6 +2663,7 @@
 "reply.attribution.expert" = "Experto";
 "reply.attribution.external_agent" = "Agente externo";
 "reply.attribution.via_backend" = "vía %@";
+"model.chatgpt.account" = "Cuenta de ChatGPT";
 "model.chatgpt.title" = "Iniciar sesión con ChatGPT";
 "model.chatgpt.subtitle" = "Importa tu cuenta de ChatGPT para usar modelos GPT directamente sin clave API.";
 "model.chatgpt.sign_in_button" = "Iniciar sesión con ChatGPT";
@@ -3094,14 +3112,14 @@
 "hub.openMemory" = "Abrir memoria a largo plazo";
 "hub.sourcesAndConnections" = "Fuentes y conexiones";
 "hub.connectedCount" = "%d conectadas";
-"hub.pairHostTitle" = "Vincular host";
-"hub.pairHostSubtitle" = "Conéctate a un host Nola con acceso remoto para usar su área de trabajo";
+"hub.pairHostTitle" = "Conectar un ordenador";
+"hub.pairHostSubtitle" = "Continúa aquí los chats del ordenador.";
 "hub.hostConnected" = "Conectado";
 "hub.hostOffline" = "Sin conexión";
 "hub.statusSynced" = "Sincronizado";
 "hub.statusNeedsAuth" = "Requiere atención";
 "hub.statusDisabled" = "Desactivado";
-"hub.noDataSourcesHint" = "Añade tu primera fuente de datos";
+"hub.hostPaired" = "Vinculado";
 "hub.recentHighlights" = "Destacados recientes";
 "hub.viewAll" = "Todo";
 "hub.tagMemory" = "Memoria";
@@ -3149,7 +3167,7 @@
 "verify.host" = "Host";
 "verify.empty" = "Genera un código aquí e introdúcelo en otro equipo para que reciba tareas del anfitrión.";
 "verify.mine" = "Tareas de este chat";
-"verify.active" = "Comprobaciones activas · %1$d";
+"verify.active" = "Colaboraciones activas · %1$d";
 "verify.coding" = "Preparando";
 "verify.verifying" = "Comprobando";
 "verify.fixing" = "Corrigiendo";

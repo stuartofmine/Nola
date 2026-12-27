@@ -600,6 +600,7 @@ final class MacWorkspaceModel {
     private var presentationOverlays: [String: MacConversationPresentationOverlay] = [:]
     @ObservationIgnored private var pendingJournal: (cursor: MacAssistantJournalCursor, generation: UInt64)?
     @ObservationIgnored private var journalFlushTask: Task<Void, Never>?
+    @ObservationIgnored private var nextJournalFrame = ContinuousClock.now
     private var journalMessageReferences: [String: [UUID: MacJournalMessageReference]] = [:]
     private var mentionsByConversation: [String: [AppleDraftMention]] = [:]
     func draftMentions(_ owner: String) -> [AppleDraftMention] {
@@ -5717,7 +5718,9 @@ final class MacWorkspaceModel {
                 case "queued": (.pending, String(localized: "Queued"))
                 default: (.pending, String(localized: "Waiting"))
                 }
-                let detail = [status.1, item.summary].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                let placement = AppleWorkerText(.current).assignmentDetail(item.assignment, check: item.verify_check_number,
+                    claimedBy: item.claimed_by_node_id, modelSource: item.model_source)
+                let detail = [status.1, placement, item.summary].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                 updateActivity(title: item.displayTitle(locale: .current) ?? item.title, detail: detail, state: status.0)
             case let .failure(_, _, detail):
                 updateActivity(title: String(localized: "Couldn’t load remote task updates", table: "Chat"), detail: detail,
@@ -8419,23 +8422,28 @@ final class MacWorkspaceModel {
         }
         guard cursor.advances(pendingJournal?.cursor ?? previous?.cursor,
                               conversationID: conversationID, observedRunID: observedRunID) else { return }
-        // Core retains the entire journal. During a gesture only its newest cursor
-        // needs to reach SwiftUI, while admission and terminal reads stay immediate.
+        // Keep admission and terminal reads immediate. The cursor is cumulative,
+        // so a burst of tools needs only one catch-up read per display frame.
         if !immediately, previous?.cursor.identity == cursor.identity,
-           pendingJournal != nil || MacTranscriptScrollActivity.isScrolling(in: conversationID) {
+           pendingJournal != nil || ContinuousClock.now < nextJournalFrame || MacTranscriptScrollActivity.isScrolling(in: conversationID) {
             pendingJournal = (cursor, generationID)
             if journalFlushTask == nil {
+                let nextFrame = nextJournalFrame
                 journalFlushTask = Task { @MainActor [weak self] in
-                    do { try await MacTranscriptScrollActivity.yieldToScroll(in: conversationID) }
-                    catch { return }
+                    do {
+                        if ContinuousClock.now < nextFrame { try await Task.sleep(until: nextFrame, clock: .continuous) }
+                        try await MacTranscriptScrollActivity.yieldToScroll(in: conversationID)
+                    } catch { return }
                     guard !Task.isCancelled else { return }
                     self?.flushJournalCursor()
                 }
             }
             return
         }
-        journalMessageReferences[conversationID, default: [:]][messageID] =
-            MacJournalMessageReference(databaseURL: repository.databaseURL, cursor: cursor)
+        let frameRate = NSScreen.main?.maximumFramesPerSecond ?? 60
+        nextJournalFrame = ContinuousClock.now + .seconds(1.0 / Double(frameRate > 0 ? frameRate : 60))
+        let reference = MacJournalMessageReference(databaseURL: repository.databaseURL, cursor: cursor)
+        journalMessageReferences[conversationID, default: [:]][messageID] = reference
         if previous == nil,
            messagesByConversation[conversationID]?.contains(where: { $0.id == messageID }) != true {
             // Admission can happen after a draft's initial subscription failed
@@ -8447,7 +8455,6 @@ final class MacWorkspaceModel {
             projectionObservationCoordinator.cancel(conversationID: conversationID)
             startProjectionObservation(conversationID: conversationID, selectionRevision: conversationLoadRevision)
         }
-        let reference = MacJournalMessageReference(databaseURL: repository.databaseURL, cursor: cursor)
         refreshBrowserFromJournal(reference, conversationID: conversationID, messageID: messageID,
                                   generationID: generationID)
     }

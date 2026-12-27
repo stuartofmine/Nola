@@ -719,7 +719,7 @@
 
 /* Chat localization fallback entries (pending native ja translation) */
 "chat.context.prompt.picker" = "現在のテンプレート";
-"chat.context.sheet.subtitle" = "コンテキストの使用状況を確認し、セッション メモリを整理し、会話全体で長期記憶とユーザー設定を維持します。";
+"chat.context.sheet.subtitle" = "コンテキストの使用量を確認し、会話の記憶、長期記憶、ユーザー設定を管理できます。";
 "chat.context.sources.disabled" = "無効";
 "chat.context.title" = "コンテクスト";
 "chat.empty.greeting" = "どこから始めましょうか？";
@@ -1120,6 +1120,7 @@
 "chat.hybrid.clipboard" = "クリップボード";
 "model.web_host.connect" = "確認して接続";
 "model.web_host.setup_payload" = "ペアリングリンクまたは接続設定";
+"model.web_host.paste_short" = "ペースト";
 "model.web_host.paste_setup" = "リンクまたは設定を貼り付ける";
 "model.web_host.invalid_setup" = "パソコンの Nola でペアリングリンクか接続設定をコピーして、ここに貼り付けてください。";
 "model.web_host.cancel_verification" = "確認をキャンセル";
@@ -1142,9 +1143,9 @@
 "onboarding.guide.step_format" = "%2$d ステップ中 %1$d";
 "onboarding.guide.runtime.eyebrow" = "モデルを接続";
 "onboarding.guide.runtime.title" = "会話の前にモデルを設定";
-"onboarding.guide.runtime.body" = "ガイドの後、「設定 → モデル」で接続を追加するかローカルモデルをダウンロードし、会話用のモデルを選びます。";
+"onboarding.guide.runtime.body" = "ガイドの後、「接続」で接続を追加するかローカルモデルをダウンロードし、会話用のモデルを選びます。";
 "onboarding.guide.runtime.auto" = "モデル接続";
-"onboarding.guide.runtime.auto_detail" = "「設定 → モデル」で接続を追加し、モデルを有効にして選択します。";
+"onboarding.guide.runtime.auto_detail" = "「接続」で接続を追加し、モデルを有効にして選択します。";
 "onboarding.guide.runtime.device" = "ローカルモデル";
 "onboarding.guide.runtime.device_detail" = "ローカル推論の前に、モデル画面で対応モデルをダウンロードします。";
 "onboarding.guide.runtime.host" = "ホストを接続";
@@ -1165,7 +1166,7 @@
 "onboarding.guide.source.iphone_detail" = "同期されたヘルスケア概要と端末コンテキストを利用";
 "onboarding.guide.ready.eyebrow" = "実際のタスクを始める準備";
 "onboarding.guide.ready.title" = "機能ではなく成果から始める";
-"onboarding.guide.ready.body" = "「設定 → モデル」で接続とモデルの選択を済ませ、最初のメッセージを送ります。ソースとツールは各アクセス方針に従います。";
+"onboarding.guide.ready.body" = "「接続」で接続とモデルの選択を済ませ、最初のメッセージを送ります。ソースとツールは各アクセス方針に従います。";
 "onboarding.guide.task.day" = "今日を計画";
 "onboarding.guide.task.day_detail" = "予定と未完了タスクを実行可能な計画にまとめる";
 "onboarding.guide.task.document" = "文書を処理";
@@ -1978,6 +1979,18 @@
 "model.setup.discovery_empty" = "モデルが返されませんでした。モデルIDを手動で入力できます。";
 "model.setup.discovery_manual" = "モデルIDを手動で入力して保存することもできます。";
 "model.setup.api_key" = "APIキー";
+"model.setup.show_key" = "API キーを表示";
+"model.setup.hide_key" = "API キーを隠す";
+"model.connections.add" = "モデル提供元を追加";
+"model.connections.edit" = "接続を編集";
+"model.connections.delete" = "接続を削除";
+"model.connections.delete_hint" = "この接続とそのすべてのモデルをこのデバイスから削除します。チャットは残ります。";
+"model.connections.scope" = "変更はこの接続のすべてのモデルに適用されます。";
+"model.connections.keep_key" = "空欄にすると保存済みのキーを保持します。";
+"model.connections.remove_key" = "保存済みのキーを削除";
+"model.setup.replace_secret" = "アドレスが変わりました。新しいアドレス用のキーを入力するか、保存済みのキーを削除してください。";
+"model.connections.changed" = "接続が変更されました。開き直してからお試しください。";
+"model.connections.read_failed" = "保存済みの接続を読み込めません。";
 
 "chat.checklist.checked" = "チェック済み";
 "chat.checklist.unchecked" = "未チェック";
@@ -1987,8 +2000,6 @@
 "settings.navigation.appearance.detail" = "テーマとシステムの動き";
 "settings.navigation.notifications" = "通知";
 "settings.navigation.notifications.detail" = "リマインダーと要対応の項目";
-"settings.navigation.providers" = "モデルと接続";
-"settings.navigation.providers.detail" = "モデルを追加するか、パソコンの Nola に接続";
 "settings.navigation.agent" = "エージェントと接続";
 "settings.navigation.agent.detail" = "Skills と MCP を管理";
 "settings.navigation.memory" = "データと記憶";
@@ -2094,6 +2105,11 @@
 "model.parameters.reasoning_tier.balanced" = "標準";
 "model.parameters.reasoning_tier.detailed" = "複雑";
 
+"navigation.directoryComputerHint" = "表示するチャット一覧だけを切り替えます。既定のパソコンとモデルは変わりません。";
+"navigation.directoryPairFirst" = "まずペアリングして、パソコンのチャットを引き継ぐ";
+"navigation.connections" = "接続";
+"navigation.workspace" = "ワークスペース";
+"navigation.providers" = "モデル提供元";
 "navigation.library" = "資料";
 "chat.history.draft" = "下書き";
 
@@ -2167,7 +2183,7 @@
 
 // Mobile settings groups
 "settings.group.preferences" = "環境設定";
-"settings.group.connections" = "接続と機能";
+"settings.group.connections" = "Bot と機能";
 "settings.group.security" = "セキュリティ";
 
 // Compact bibliography and live process headings.
@@ -2262,9 +2278,9 @@
 "model.web_host.forget_pairing" = "このパソコンの登録を解除";
 "model.web_host.forget_pairing.footer" = "このパソコンのペアリング情報とトークンを削除します。次に接続するときは再度ペアリングが必要です。";
 "chat.context.mcp.empty" = "利用可能な MCP サーバーはまだありません。";
-"chat.context.mcp.local.footer" = "ローカル MCP サーバーはライブラリ > 機能で設定・管理できます。";
+"chat.context.mcp.local.footer" = "「%1$@ → %2$@」でローカル MCP サーバーを管理できます。";
 
-"onboarding.first_chat.body" = "最初の会話に使うモデルを選んでください。あとで設定から追加することもできます。";
+"onboarding.first_chat.body" = "始め方を選びます。後で「%@」から変更できます。";
 "onboarding.first_chat.choose_model" = "モデルを選ぶ";
 "chat.context.documents.read_error" = "保存済みの書類を読み込めません。この画面を閉じて開き直してください。";
 "chat.context.documents.conflict" = "別の場所で書類が変更されました。この画面を開き直して最新の一覧を編集してください。";
@@ -2304,11 +2320,11 @@
 "model.execution.output_standard" = "標準の上限";
 "model.setup.preset.custom" = "手動で入力";
 "model.setup.presets" = "プロバイダーのプリセット";
-"onboarding.capability.cloud.detail" = "OpenAI、Anthropic、DeepSeek、OpenRouter、または独自のエンドポイントに接続できます。";
+"onboarding.capability.cloud.detail" = "ChatGPT にログインするか、API キーでサービスに接続します。";
 "onboarding.capability.cloud.title" = "クラウド API";
-"onboarding.capability.host.detail" = "Mac とペアリングすると、プロジェクトのツールやスキルを使い、時間のかかるタスクを実行できます。";
+"onboarding.capability.host.detail" = "パソコンの会話を引き継ぎます。タスクは引き続きパソコンで実行されます。";
 "onboarding.capability.host.title" = "Mac の Nola Server";
-"onboarding.capability.local.detail" = "モデルをダウンロードすると、この端末だけでオフライン実行できます。";
+"onboarding.capability.local.detail" = "モデルをダウンロードして、このデバイスでオフラインで使えます。";
 "onboarding.capability.local.title" = "端末内のプライベートモデル";
 "settings.about.version" = "アプリのバージョン";
 "settings.diagnostics.logs" = "診断ログ";
@@ -2550,6 +2566,7 @@
 "chat.host_workspace.loading" = "ディレクトリを読み込み中…";
 "chat.host_workspace.empty_dirs" = "共有可能なディレクトリがありません。ホストで共有ルートディレクトリを設定してください。";
 "model.host.manager.title" = "マイコンピュータ";
+"model.host.back_paired" = "ペアリング済みのパソコンに戻る";
 "model.host.add_host" = "パソコンを追加";
 "model.host.lan.discover" = "同じネットワークのパソコンを探す";
 "model.host.lan.scanning" = "パソコンを検索中…";
@@ -2634,6 +2651,7 @@
 "reply.attribution.expert" = "エキスパート";
 "reply.attribution.external_agent" = "外部エージェント";
 "reply.attribution.via_backend" = "%@ 経由";
+"model.chatgpt.account" = "ChatGPT アカウント";
 "model.chatgpt.title" = "ChatGPT でサインイン";
 "model.chatgpt.subtitle" = "ChatGPT アカウントを連携して、API キーなしで GPT モデルを直接利用できます。";
 "model.chatgpt.sign_in_button" = "ChatGPT でサインイン";
@@ -3082,14 +3100,14 @@
 "hub.openMemory" = "長期記憶を開く";
 "hub.sourcesAndConnections" = "データソースと接続";
 "hub.connectedCount" = "%d 件接続済み";
-"hub.pairHostTitle" = "ホストをペアリング";
-"hub.pairHostSubtitle" = "リモートアクセスが有効な Nola ホストに接続してワークスペースを利用";
+"hub.pairHostTitle" = "パソコンを接続";
+"hub.pairHostSubtitle" = "パソコンでの会話をここで続けられます。";
 "hub.hostConnected" = "接続済み";
 "hub.hostOffline" = "未接続";
 "hub.statusSynced" = "同期済み";
 "hub.statusNeedsAuth" = "要確認";
 "hub.statusDisabled" = "オフ";
-"hub.noDataSourcesHint" = "最初のデータソースを追加";
+"hub.hostPaired" = "ペアリング済み";
 "hub.recentHighlights" = "最近の蓄積";
 "hub.viewAll" = "すべて";
 "hub.tagMemory" = "記憶";
@@ -3137,7 +3155,7 @@
 "verify.host" = "ホスト";
 "verify.empty" = "ここで発行したコードを別のコンピュータに入力すると、ホストからのタスクを受信できます。";
 "verify.mine" = "このチャットのタスク";
-"verify.active" = "実行中の検証 %1$d 件";
+"verify.active" = "連携中のタスク %1$d 件";
 "verify.coding" = "準備中";
 "verify.verifying" = "検証中";
 "verify.fixing" = "修正中";

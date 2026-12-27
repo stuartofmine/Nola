@@ -17,8 +17,10 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 
 enum class AppearancePreference(val wireValue: String) { System("system"), Light("light"), Dark("dark") }
@@ -89,8 +91,10 @@ class PreferenceDataStore @Inject constructor(
 
     suspend fun clearDefaultModelSelection() { store.edit { it.remove(KEY_DEFAULT_MODEL_SELECTION) } }
 
-    suspend fun defaultModelSelection(models: List<ModelInfo>): ModelInfo? {
-        val snap = store.data.first()
+    suspend fun defaultModelSelection(models: List<ModelInfo>): ModelInfo? =
+        defaultModelSelection(store.data.first(), models)
+
+    private fun defaultModelSelection(snap: Preferences, models: List<ModelInfo>): ModelInfo? {
         val value = snap[KEY_DEFAULT_MODEL_SELECTION]?.let { runCatching { NolaJson.Default.parseToJsonElement(it) as? JsonObject }.getOrNull() } ?: return null
         val model = models.singleOrNull { it.source.name == value.str("source") && it.selectionId == value.str("selection_id") } ?: return null
         if (model.source == ModelInfo.ModelSource.WebHost &&
@@ -106,6 +110,23 @@ class PreferenceDataStore @Inject constructor(
     val webHostBaseUrl: Flow<String> = prefFlow(KEY_WEB_HOST_BASE_URL, "")
     val webHostToken: Flow<String> = store.data.map { secureTokenStore.readWebHostToken() ?: "" }
     val webHostIdentity: Flow<String> = prefFlow(KEY_WEB_HOST_ID, "")
+    internal data class ComputerPairing(
+        val displayName: String?, val defaultForNewChats: Boolean, val namesByHost: Map<String, String>,
+    )
+    // Pairing survives a model change. A saved pairing alone says nothing
+    // about reachability or which model a new chat should use.
+    internal val computerPairing: Flow<ComputerPairing> = store.data.map { p ->
+        val active = p[KEY_WEB_HOST_ID]?.takeIf(String::isNotBlank)
+        val saved = decodeWebHostRoster(p[KEY_WEB_HOST_ROSTER]).filter { it.identity.isNotBlank() }
+        val profile = if (active == null) saved.firstOrNull() else saved.firstOrNull { it.identity == active }
+        val address = profile?.address ?: p[KEY_WEB_HOST_BASE_URL]?.takeIf { active != null && it.isNotBlank() }
+        val name = profile?.computerName ?: address?.let(::defaultWebHostDisplayName)
+        val isDefault = active != null && name != null && defaultModelSelection(
+            p, listOf(ModelInfo("web-host", name, ModelInfo.ModelSource.WebHost)),
+        ) != null
+        val names = saved.associate { it.identity to it.computerName }
+        ComputerPairing(name, isDefault, names)
+    }.distinctUntilChanged()
     val webHostCertificateSha256: Flow<String> = prefFlow(KEY_WEB_HOST_CERTIFICATE_SHA256, "")
     val clientUuid: Flow<String> = prefFlow(KEY_CLIENT_UUID, "")
     val isAgentModeEnabled: Flow<Boolean> = prefFlow(KEY_AGENT_MODE_ENABLED, false)
@@ -164,14 +185,30 @@ class PreferenceDataStore @Inject constructor(
     private fun resolveHostToken(state: WebHostRosterState, hostId: String): String? =
         secureTokenStore.readWebHostTokenForHost(hostId) ?: if (state.activeHostId == hostId) secureTokenStore.readWebHostToken() else null
 
-    internal suspend fun webHostConfiguration(): WebHostConfiguration? = hostConfigurationMutex.withLock {
-        readAndMigrateRosterLocked().activeHost?.let { active ->
-            val token = secureTokenStore.readWebHostTokenForHost(active.id) ?: secureTokenStore.readWebHostToken() ?: ""
-            if (active.address.isNotBlank() && token.isNotBlank()) return@withLock WebHostConfiguration(active.address, active.identity, active.pin, token)
+    internal suspend fun webHostConfiguration(): WebHostConfiguration? = webHostSnapshot().second
+
+    // Read the roster and credentials under one lock. This keeps a concurrent
+    // switch from pairing one computer's display name with another's probe.
+    internal suspend fun webHostSnapshot(): Pair<WebHostRosterState, WebHostConfiguration?> = withContext(Dispatchers.IO) {
+        hostConfigurationMutex.withLock {
+            val roster = readAndMigrateRosterLocked()
+            roster to activeConfigurationLocked(roster)
+        }
+    }
+
+    private suspend fun activeConfigurationLocked(roster: WebHostRosterState): WebHostConfiguration? {
+        roster.activeHost?.let { active ->
+            val token = resolveHostToken(roster, active.id)
+            if (active.address.isNotBlank() && !token.isNullOrBlank()) {
+                return WebHostConfiguration(active.address, active.identity, active.pin, token)
+            }
         }
         val snap = store.data.first()
-        val addr = snap[KEY_WEB_HOST_BASE_URL].orEmpty(); val tok = secureTokenStore.readWebHostToken().orEmpty()
-        if (addr.isBlank() || tok.isBlank()) null else WebHostConfiguration(addr, snap[KEY_WEB_HOST_ID].orEmpty(), snap[KEY_WEB_HOST_CERTIFICATE_SHA256].orEmpty(), tok)
+        val addr = snap[KEY_WEB_HOST_BASE_URL].orEmpty()
+        val tok = secureTokenStore.readWebHostToken().orEmpty()
+        return if (addr.isBlank() || tok.isBlank()) null else WebHostConfiguration(
+            addr, snap[KEY_WEB_HOST_ID].orEmpty(), snap[KEY_WEB_HOST_CERTIFICATE_SHA256].orEmpty(), tok,
+        )
     }
 
     suspend fun listSavedWebHosts(): List<SavedWebHostProfile> = hostConfigurationMutex.withLock { readAndMigrateRosterLocked().hosts }
@@ -239,10 +276,12 @@ class PreferenceDataStore @Inject constructor(
     suspend fun updateWebHostMetadata(
         id: String, workspaceRoot: String? = null, modelNames: List<String>? = null,
         lastConnectedAtMs: Long? = null, lastLatencyMs: Int? = null, lastTransportTag: String? = null,
+        observedIdentity: String? = null, reportedName: String? = null,
     ) = hostConfigurationMutex.withLock {
         val current = readAndMigrateRosterLocked(); var changed = false
         val updated = current.hosts.map { h ->
-            if (h.id != id) h else h.copy(
+            if (h.id != id || (observedIdentity != null && observedIdentity != h.identity)) h else h.copy(
+                lastReportedName = computerLabel(reportedName)?.takeIf { !observedIdentity.isNullOrBlank() } ?: h.lastReportedName,
                 lastWorkspaceRoot = workspaceRoot ?: h.lastWorkspaceRoot, lastModelNames = modelNames ?: h.lastModelNames,
                 lastConnectedAtMs = lastConnectedAtMs ?: h.lastConnectedAtMs, lastLatencyMs = lastLatencyMs ?: h.lastLatencyMs,
                 lastTransportTag = lastTransportTag ?: h.lastTransportTag,
@@ -253,7 +292,7 @@ class PreferenceDataStore @Inject constructor(
 
     suspend fun saveWebHostConfig(
         baseUrl: String, token: String, certificateSha256: String = "", verifiedHostId: String? = null,
-        relayInvitation: String? = null, selectAsDefault: Boolean = false,
+        relayInvitation: String? = null, selectAsDefault: Boolean = false, reportedName: String? = null,
         onCommitted: suspend (Set<String>) -> Unit = {},
     ) = hostConfigurationMutex.withLock {
         val normalized = normalizeWebHostBaseUrl(baseUrl); val normalizedToken = token.trim()
@@ -280,13 +319,14 @@ class PreferenceDataStore @Inject constructor(
                 val profile = SavedWebHostProfile(
                     id = canonicalWebHostProfileId(identity, normalized), identity = identity,
                     displayName = defaultWebHostDisplayName(normalized), address = normalized, pin = normalizedCert,
+                    lastReportedName = computerLabel(reportedName)?.takeIf { verifiedHostId != null },
                     lastConnectedAtMs = System.currentTimeMillis(),
                 )
                 val (nextRoster, savedProfile) = upsertWebHostInRoster(currentRoster, profile, makeActive = true)
                 retired = retiredOrigins(currentRoster, nextRoster)
                 prefs[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(nextRoster.hosts); prefs[KEY_ACTIVE_WEB_HOST_ID] = savedProfile.id
                 if (selectAsDefault) {
-                    setDefaultModelSelection(prefs, ModelInfo("web-host", savedProfile.displayName, ModelInfo.ModelSource.WebHost))
+                    setDefaultModelSelection(prefs, ModelInfo("web-host", savedProfile.computerName, ModelInfo.ModelSource.WebHost))
                 }
                 restoreCredentials = secureTokenStore.saveHostCredentials(
                     savedProfile.id, normalizedToken, normalized, relayInvitation, retired,

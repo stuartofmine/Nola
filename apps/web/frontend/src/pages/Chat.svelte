@@ -34,13 +34,16 @@
     import { onMount, tick, untrack } from 'svelte';
     import { SvelteMap } from 'svelte/reactivity';
     import { ChatHandoff } from '../lib/chatHandoff.svelte.ts';
+    import { isHandoffClient, type HandoffSource } from '../lib/handoffDirectory';
+    import ChatHandoffPicker from '../components/ChatHandoffPicker.svelte';
+    import ChatHandoffLock from '../components/ChatHandoffLock.svelte';
     import ChatSideQuestion from '../components/chat/ChatSideQuestion.svelte';
     import { slide } from 'svelte/transition';
     import { locale, t } from '../lib/i18n';
     import { darkAppearance, toggleAppearance } from '../lib/appearance';
     import { api, ApiError, conversationActionError, errorMessage, hostDisconnected, HostTransportError, isAbortError } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
-    import { isRelayTransportActive } from '../lib/relayTransport';
+    import { isRelayTransportActive, relayTransportRevision } from '../lib/relayTransport';
     import { conversationErrorKey } from '../lib/conversationErrors';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { readWebPreferences } from '../lib/webPreferences';
@@ -179,9 +182,9 @@
     type MessageQuote = { messageId: string; seq?: number; excerpt: string };
     const quotes = new SvelteMap<string, MessageQuote>();
     const quoteExcerpt = (text: string) => text.trim().split('\n', 4).join('\n');
-    function quoteMessage(msg: V2Message) {
+    function quoteMessage(msg: V2Message, visibleText: string) {
         const id = active?.conversationId;
-        const excerpt = quoteExcerpt(msg.content);
+        const excerpt = quoteExcerpt(visibleText);
         if (!id || !excerpt || !messages.includes(msg)) return;
         const selection = { messageId: msg.id, seq: msg.seq, excerpt };
         quotes.set(id, selection);
@@ -195,6 +198,8 @@
     }
     function cancelEditMessage() { confirmEditIndex = null; }
     async function toggleMessageReasoning(msgId: string, next: boolean, trigger: HTMLElement) {
+        // A native details toggle can arrive after a cached conversation switch.
+        if (!transcriptEl?.contains(trigger)) return;
         reasoningOpenByMessage[msgId] = next;
         if (!next) return;
         // Reveal the first lines once on explicit open or pane change. Subsequent data
@@ -208,7 +213,7 @@
         const originalTop = viewport.scrollTop;
         const panel = trigger.closest('.process-history') ?? trigger.nextElementSibling;
         if (panel?.matches('.process-history') && panel.getAnimations().length) {
-            // Svelte replaces its initial zero-duration animation with the slide.
+            // Svelte replaces its initial zero-duration animation with the intro.
             // The intro event covers both stages, including an early pane switch.
             await new Promise<void>(resolve => {
                 function finish() {
@@ -236,20 +241,27 @@
         const reserve = card?.matches('.direct[data-status="running"]')
             ? source.height
             : card?.nextElementSibling?.querySelector(':scope > summary')?.getBoundingClientRect().height ?? 0;
-        let desiredBottom = Math.min(bounds.bottom, bounds.top + (card ? 104 : 64)) + reserve;
+        const lineHeight = (node: Element) => {
+            const style = getComputedStyle(node);
+            return parseFloat(style.lineHeight) || parseFloat(style.fontSize);
+        };
+        const line = lineHeight(detail);
+        const reveal = Math.min(line * (card ? 5 : 3), view.height / 2);
+        let desiredBottom = Math.min(bounds.bottom, bounds.top + reveal) + reserve;
         // On short replies, an explicit reveal should not leave half a line
         // peeking out from under the composer. Never chase later deltas.
         if (card?.matches('.direct:not([data-status="running"])')) {
             const reply = card.closest('.process-disclosure')?.nextElementSibling;
             if (reply?.matches('.message-body')) {
                 const prose = reply.getBoundingClientRect();
-                if (prose.top - desiredBottom < 64 && prose.height <= Math.min(80, view.height / 4)) {
+                const replyLine = lineHeight(reply.querySelector('p') ?? reply);
+                if (prose.top - desiredBottom < 3 * replyLine && prose.height <= Math.min(4 * replyLine, view.height / 4)) {
                     desiredBottom = Math.max(desiredBottom, prose.bottom);
                 }
             }
         }
         const buttonTop = viewport.parentElement?.querySelector('.scroll-anchor-bar .scroll-latest-btn')?.getBoundingClientRect().top;
-        const offset = Math.min(desiredBottom + 12 - (buttonTop ?? view.bottom), source.top - view.top - 8);
+        const offset = Math.min(desiredBottom + line / 2 - (buttonTop ?? view.bottom), source.top - view.top - line / 3);
         if (offset > 0) setProgrammaticScrollTop(viewport, viewport.scrollTop + offset, viewport.scrollHeight, viewport.clientHeight);
     }
     async function handleSurfaceRefresh() {
@@ -380,6 +392,10 @@
 
     let active = $state<ChatConversation | null>(null);
     const handoff = new ChatHandoff(onHandoffChanged, id => draftWrites.get(id));
+    const canPickHandoff = $derived(isHandoffClient(viewportWidth));
+    const pickerEntry = new URL(window.location.href).searchParams.get('handoff') === 'select'
+        && isHandoffClient(window.innerWidth);
+    let pickingHandoff = $state(pickerEntry);
     let revealing = $state(false);
     const shielded = $derived(handoff.locked || revealing);
     let sideQuestion = $state<string | null>(null);
@@ -409,10 +425,43 @@
         }
         // A new Core snapshot must replace the old draft, history, interactions
         // and queues before this browser can accept another action.
-        const target = active;
-        const ready = openConversation(target, true, false, true);
+        void openConversation(active, true, false, true);
+    }
+
+    function closeHandoffPicker() {
+        if (pickerEntry && !active && viewportWidth <= 760) {
+            // The picker can be opened from either Connections or the chat
+            // directory. A direct link has no in-app history to return to.
+            if ((window.history.state?.nolaWorkspaceIndex ?? 0) > 0) window.history.back();
+            else navigateWorkspace('/conversations');
+            return;
+        }
+        pickingHandoff = false;
+        if (pickerEntry && !active) loadChatSources();
+    }
+
+    async function acquireSelection(id: string, source: HandoffSource, signal: AbortSignal) {
         const serial = generation;
-        void ready.finally(() => { if (generation === serial) revealing = false; });
+        const transport = relayTransportRevision();
+        const current = () => !signal.aborted && pickingHandoff && !document.hidden &&
+            generation === serial && transport === relayTransportRevision();
+        const failed = t($locale, 'chatConversations.transferFailed');
+        if (!current() || handoff.busy || conversationWriting) return failed;
+        // A directory entry may be older than the ordinary sidebar page.
+        // Resolve its exact header, never a title match or the first chat.
+        const target = await getV2Conversation(id, signal);
+        if (!current() || target.conversationId !== id) return failed;
+        const owners = new Set([currentDraftKey(), id]);
+        flushAllDraftSyncTimers();
+        await Promise.allSettled([...owners].map(key => draftWrites.get(key)));
+        if (!current()) return failed;
+        if ([...owners].some(key => dirtyDrafts.has(key))) return t($locale, 'chatConversations.unsaved');
+        if (!await handoff.change('acquire', { id, source, current })) return failed;
+        pickingHandoff = false;
+        conversationMessageCache.delete(id);
+        void openConversation(target, false, false, true);
+        if (conversationManager) scheduleConversationListRefresh();
+        pushToast(t($locale, 'chatConversations.acquired'), 'success', 2300, 'conversation-action');
     }
 
     async function changeHandoff() {
@@ -422,6 +471,8 @@
         if (!release && !await confirmation?.ask({
             title: t($locale, 'chatConversations.acquire'),
             description: t($locale, 'chatConversations.acquireHint'),
+            details: [{ label: t($locale, 'chatConversations.titleField'), value: activeTabTitle },
+                { label: t($locale, 'settings.host'), value: hostDisplayName || (isRelayTransportActive() ? 'Nola' : location.host) }],
             confirmLabel: t($locale, 'chatConversations.acquire'),
         })) return;
         if (!isCurrentConversation(id, serial) || handoff.owned !== release) return;
@@ -648,11 +699,9 @@
         filePreviewModal = null;
     });
 
-    function isReasoningOpen(msgId: string, defaultOpen: boolean): boolean {
-        if (Object.prototype.hasOwnProperty.call(reasoningOpenByMessage, msgId)) {
-            return reasoningOpenByMessage[msgId];
-        }
-        return defaultOpen;
+    function reasoningChoice(msgId: string): boolean | undefined {
+        const choice = reasoningOpenByMessage[msgId];
+        return typeof choice === 'boolean' ? choice : undefined;
     }
     let error = $state('');
     function reportChatError(cause: unknown) {
@@ -1140,10 +1189,11 @@
     const jumpLabel = $derived(!interactionVisible && interactionLabel ? interactionLabel : t($locale, 'chatPage.latest'));
     const showJump = $derived(!isPinnedToBottom && transcriptHasMoreBelow && messages.length > 0 && transcriptRevealed && !interactionVisible);
     let composerGapWidth = $state(0);
-    // Only a labelled approval/question shortcut can dock in the spare
-    // footer space. Keep the normal jump button at the transcript edge.
+    let jumpWidth = $state(0);
+    // Both placements use the same intrinsic size. Measure the localized
+    // button itself so font changes and zoom cannot clip a docked label.
     const dockJump = $derived(!!interactionLabel && !unavailableConversationId
-        && composerGapWidth >= 52 + 14 * interactionLabel.length);
+        && jumpWidth > 0 && jumpWidth <= composerGapWidth);
     $effect(() => {
         const card = interactionCard;
         interactionVisible = false;
@@ -1404,6 +1454,7 @@
     function syncUrl(conversationId: string | null, contentPath?: string | null) {
         if (typeof window === 'undefined') return;
         const url = new URL(window.location.href);
+        url.searchParams.delete('handoff');
         if (conversationId) url.searchParams.set('conversation', conversationId);
         else url.searchParams.delete('conversation');
         if (contentPath !== undefined) {
@@ -1898,6 +1949,14 @@
     });
     const activeSidebarPreview = $derived(sidebarOpen ? frozenSidebarPreview : '');
 
+    function interruptedReply(msg: V2Message): V2Message {
+        // Until canonical history supplies the outcome, keep all partial text
+        // visible. Page errors (draft, queue, etc.) never change another reply.
+        const partial = settleInterruptedToolCalls(msg);
+        if (!partial.replyProgress?.text_before_tools_utf16 || partial.outcome || partial.seq !== undefined) return partial;
+        return { ...partial, replyProgress: undefined };
+    }
+
     function createLiveTurnStreamCallbacks(options: {
         convId: string; messageId: string; serial: number;
         dedupeSeeded?: boolean; breakTextAfterTool?: boolean; scrollOnToolAndInteraction?: boolean;
@@ -1912,8 +1971,13 @@
         const updateMessage = (fn: (m: V2Message) => V2Message) => { const idx = resolveTargetIndex(); if (idx >= 0) messages[idx] = fn(messages[idx]); };
         const seededTarget = dedupeSeeded ? resolveTarget() : undefined;
         let seededLiveText = seededTarget?.content ?? '', seededLiveReasoning = seededTarget?.reasoning ?? '';
-        let committedTextLen = (seededTarget?.toolCalls?.length ?? 0) > 0 ? seededLiveText.length : 0;
-        let committedReasoningLen = (seededTarget?.toolCalls?.length ?? 0) > 0 ? seededLiveReasoning.length : 0;
+        // The stream already supplies ordered deltas and tool boundaries.
+        // Track offsets against exactly the UTF-16 strings being rendered.
+        let committedTextLen = seededTarget?.replyProgress?.text_before_tools_utf16
+            ?? (seededTarget?.toolCalls?.length ? seededLiveText.length : 0);
+        let committedReasoningLen = seededTarget?.replyProgress?.active_reasoning_start_utf16
+            ?? (seededTarget?.toolCalls?.length ? seededLiveReasoning.length : 0);
+        const progress = (start: number | null) => ({ active_reasoning_start_utf16: start, text_before_tools_utf16: committedTextLen });
         let needsTextBreakAfterTool = false, pendingTextDelta = '', pendingReasoningDelta = '', flushRaf = 0, flushTimer = 0;
 
         const takePacedSlice = (buf: string, minChars: number, maxChars: number, divisor: number): [string, string] => {
@@ -1941,11 +2005,14 @@
                 pendingTextDelta = ''; pendingReasoningDelta = '';
             } else {
                 if (pendingTextDelta) [textChunk, pendingTextDelta] = takePacedSlice(pendingTextDelta, 12, 28, 5);
-                if (pendingReasoningDelta) [reasoningChunk, pendingReasoningDelta] = takePacedSlice(pendingReasoningDelta, 18, 48, 4);
+                // A queued tail of reasoning must not reopen after the first answer frame.
+                if (textChunk) { reasoningChunk = pendingReasoningDelta; pendingReasoningDelta = ''; }
+                else if (pendingReasoningDelta) [reasoningChunk, pendingReasoningDelta] = takePacedSlice(pendingReasoningDelta, 18, 48, 4);
             }
             if (serial !== generation) { pendingTextDelta = ''; pendingReasoningDelta = ''; return; }
             const target = resolveTarget();
             if (!target) return;
+            const beginsAnswer = !!textChunk.trim();
             if (textChunk) {
                 let prefix = '';
                 if (breakTextAfterTool && needsTextBreakAfterTool) {
@@ -1955,8 +2022,14 @@
                     }
                 }
                 target.content += prefix + textChunk;
+                if (beginsAnswer && target.replyProgress?.active_reasoning_start_utf16 != null) target.replyProgress = progress(null);
             }
-            if (reasoningChunk) target.reasoning = (target.reasoning ?? '') + reasoningChunk;
+            if (reasoningChunk) {
+                if (!beginsAnswer && target.replyProgress?.active_reasoning_start_utf16 == null && reasoningChunk.trim()) {
+                    target.replyProgress = progress(target.reasoning?.length ?? 0);
+                }
+                target.reasoning = (target.reasoning ?? '') + reasoningChunk;
+            }
             if (typeof ResizeObserver === 'undefined') void scrollToBottom();
             if (!forceDrain && (pendingTextDelta || pendingReasoningDelta)) scheduleFlush();
         };
@@ -1984,7 +2057,10 @@
                 chunk = deduped.append;
             }
             if (kind === 'text') pendingTextDelta += chunk;
-            else pendingReasoningDelta += chunk;
+            else {
+                if (pendingTextDelta) flushDeltas();
+                pendingReasoningDelta += chunk;
+            }
             scheduleFlush();
         };
         const syncCommittedLens = () => {
@@ -2004,7 +2080,7 @@
                 if (flushRaf) { cancelAnimationFrame(flushRaf); flushRaf = 0; }
                 pendingTextDelta = pendingReasoningDelta = seededLiveText = seededLiveReasoning = '';
                 needsTextBreakAfterTool = breakTextAfterTool && committedTextLen > 0;
-                updateMessage(m => ({ ...m, content: m.content.slice(0, committedTextLen), reasoning: (m.reasoning ?? '').slice(0, committedReasoningLen) }));
+                updateMessage(m => ({ ...m, content: m.content.slice(0, committedTextLen), reasoning: (m.reasoning ?? '').slice(0, committedReasoningLen), replyProgress: progress(null) }));
             },
             onTextDelta: delta => appendDelta('text', delta),
             onReasoningDelta: delta => appendDelta('reasoning', delta),
@@ -2012,13 +2088,13 @@
                 if (serial !== generation) return;
                 flushDeltas(); syncCommittedLens();
                 if (breakTextAfterTool) needsTextBreakAfterTool = true;
-                updateMessage(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], call) }));
+                updateMessage(m => ({ ...m, replyProgress: progress(null), toolCalls: mergeV2ToolCall(m.toolCalls ?? [], call) }));
                 if (scrollOnToolAndInteraction) void scrollToBottom(false);
             },
             onToolFinished: call => {
                 if (serial !== generation) return;
                 flushDeltas(); syncCommittedLens();
-                updateMessage(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], call) }));
+                updateMessage(m => ({ ...m, replyProgress: progress(null), toolCalls: mergeV2ToolCall(m.toolCalls ?? [], call) }));
                 if (call.status === 'completed' && call.name === 'propose_agent_plan') {
                     void getV2ConversationPlan(convId).then(plan => { if (isCurrentConversation(convId, serial)) conversationPlan = plan; }).catch(() => {});
                 }
@@ -2070,14 +2146,37 @@
 
         return {
             callbacks, updateMessage, flushDeltas,
-            resetSeeded(text?: string, reasoning?: string) {
+            finishDeltas(finalText?: string, replyProgress?: V2Message['replyProgress']) {
+                flushDeltas();
+                // A terminal event can precede the canonical history read on
+                // reconnect. Do not leave its last reasoning fragment live.
+                const target = resolveTarget();
+                if (!target) return;
+                // The host's offsets refer to its final text, never to a local
+                // rendering that added paragraph breaks between tool steps.
+                if (replyProgress && finalText) {
+                    target.content = finalText;
+                    target.replyProgress = replyProgress;
+                    return;
+                }
+                if (target.reasoning && target.replyProgress?.active_reasoning_start_utf16 !== null) {
+                    target.replyProgress = progress(null);
+                }
+                if (!finalText) return;
+                if (!target.content) target.content = finalText;
+                else if (needsTextBreakAfterTool && finalText.trim() && !target.content.includes(finalText.trim())) {
+                    const sep = target.content.endsWith('\n\n') ? '' : target.content.endsWith('\n') ? '\n' : '\n\n';
+                    target.content += sep + finalText;
+                    needsTextBreakAfterTool = false;
+                }
+            },
+            resetSeeded({ text, reasoning, replyProgress, toolCalls }: V2TurnObservation) {
                 if (text !== undefined) seededLiveText = text;
                 if (reasoning !== undefined) seededLiveReasoning = reasoning;
-            },
-            consumeTextBreakAfterTool() {
-                if (!needsTextBreakAfterTool) return false;
-                needsTextBreakAfterTool = false;
-                return true;
+                if (replyProgress) {
+                    committedTextLen = replyProgress.text_before_tools_utf16;
+                    committedReasoningLen = replyProgress.active_reasoning_start_utf16 ?? (toolCalls?.length ? seededLiveReasoning.length : 0);
+                }
             },
         };
     }
@@ -2088,7 +2187,7 @@
         const liveExpertReplies = parseV2ExpertReplies(live.expert_replies);
         messages = [...messages, {
             id: liveId, renderKey: liveId, runId: live.run_id, role: 'assistant',
-            content: live.text || '', reasoning: live.reasoning || '',
+            content: live.text || '', reasoning: live.reasoning || '', replyProgress: live.reply_progress,
             toolCalls: parseV2ToolCalls(live.tool_calls, 'live-tool'),
             uiSurfaces: liveUiSurfaces.length ? liveUiSurfaces : undefined,
             expertReplies: liveExpertReplies.length ? liveExpertReplies : undefined,
@@ -2165,7 +2264,7 @@
             if (!hasTrailingAssistant) {
                 messages = [...messages, {
                     id: assistantId, renderKey: assistantId, runId, role: 'assistant',
-                    content: obs.text ?? '', reasoning: obs.reasoning ?? '', toolCalls: obs.toolCalls ?? [],
+                    content: obs.text ?? '', reasoning: obs.reasoning ?? '', replyProgress: obs.replyProgress, toolCalls: obs.toolCalls ?? [],
                     uiSurfaces: [], expertReplies: [], createdAtMs: Date.now(),
                 }];
             }
@@ -2180,39 +2279,30 @@
                         if (snap.runId && runId && snap.runId !== runId) return false;
                         if (!snap.active) return;
                         liveStream.flushDeltas();
-                        liveStream.resetSeeded(snap.text, snap.reasoning);
+                        liveStream.resetSeeded(snap);
                         liveStream.updateMessage(m => ({
                             ...m,
                             runId: snap.runId || runId,
                             content: snap.text !== undefined ? snap.text : m.content,
                             reasoning: snap.reasoning !== undefined ? snap.reasoning : m.reasoning,
+                            replyProgress: snap.replyProgress,
                             toolCalls: snap.toolCalls?.length ? snap.toolCalls : m.toolCalls,
                         }));
                         syncObservedPrompts(convId, serial, snap);
                         void scrollToBottom(false);
                     },
                     ...liveStream.callbacks,
-                    onTurnCompleted: (finalText, _turnUsage, outcome, turnAttachments) => {
+                    onTurnCompleted: (finalText, _turnUsage, outcome, turnAttachments, replyProgress) => {
                         if (serial !== generation) return;
-                        liveStream.flushDeltas();
+                        liveStream.finishDeltas(finalText, outcome ? undefined : replyProgress);
                         if (outcome || turnAttachments?.length) {
                             liveStream.updateMessage(m => ({ ...m, ...(outcome ? { outcome } : {}), ...(turnAttachments?.length ? { attachments: turnAttachments } : {}) }));
-                        }
-                        if (finalText) {
-                            liveStream.updateMessage(m => {
-                                if (!m.content) return { ...m, content: finalText };
-                                if (finalText.trim() && !m.content.includes(finalText.trim()) && liveStream.consumeTextBreakAfterTool()) {
-                                    const sep = m.content.endsWith('\n\n') ? '' : m.content.endsWith('\n') ? '\n' : '\n\n';
-                                    return { ...m, content: m.content + sep + finalText };
-                                }
-                                return m;
-                            });
                         }
                         if (isPinnedToBottom) { followLockUntil = Math.max(followLockUntil, performance.now() + 260); void scrollToBottom(false); }
                     },
                     onError: msg => {
                         if (serial !== generation) return;
-                        liveStream.flushDeltas(); liveStream.updateMessage(settleInterruptedToolCalls); error = msg;
+                        liveStream.finishDeltas(); liveStream.updateMessage(interruptedReply); error = msg;
                     },
                 }, controller.signal);
                 if (serial !== generation || controller.signal.aborted) return;
@@ -2594,6 +2684,7 @@
             accessOpen = false;
         }
         ++generation;
+        revealing = false;
         modelSaving = false;
         hydratingControls = false;
         openingNewConversation = null;
@@ -2627,12 +2718,13 @@
                 eventSequence: historySequence,
             });
         }
+        if (!conv || conv.conversationId !== active?.conversationId || reloadFromHost) reasoningOpenByMessage = {};
         leaveConversation();
         explicitLiveFollow = false;
         active = conv;
         handoff.bind(conv?.conversationId, conv?.handoff?.active, created);
         sideQuestion = null;
-        revealing = reloadFromHost;
+        revealing = reloadFromHost && !handoff.locked;
         unavailableConversationId = null;
         slashExecuting = false;
         goalInput = null;
@@ -2642,7 +2734,6 @@
             transcriptRevealed = true;
             messages = [];
         }
-        reasoningOpenByMessage = {};
         sessionUsage = emptyV2TokenUsage();
         sessionContextBreakdown = null;
         error = '';
@@ -2774,6 +2865,7 @@
 
     async function openConversation(conv: ChatConversation, preserveTab = false, created = false, reloadFromHost = false) {
         const continuingInitialLoad = !active && showLoadingIndicator;
+        const firstHandoff = reloadFromHost && pickerEntry && !active;
         beginConversation(conv, created, reloadFromHost);
         const serial = generation;
         hydratingControls = true;
@@ -2900,6 +2992,10 @@
                 if (change && !change.request && change.profile === permissionProfile) permissionChanges.delete(conv.conversationId);
                 loading = false;
                 hydratingControls = false;
+                revealing = false;
+                // On a phone the first conversation and its Core draft take
+                // priority over the model, expert and tool catalogs.
+                if (firstHandoff) loadChatSources();
             }
         }
     }
@@ -3340,29 +3436,19 @@
                             }
                         },
                         ...liveStream.callbacks,
-                        onTurnCompleted: (finalText, _turnUsage, outcome, turnAttachments) => {
+                        onTurnCompleted: (finalText, _turnUsage, outcome, turnAttachments, replyProgress) => {
                             if (serial !== generation) return;
                             sawTerminalEvent = true;
                             completedNormally = !outcome && !streamErrored;
                             hostCancelled = outcome?.status === 'cancelled' && !streamErrored;
                             lastFailedPrompt = null;
-                            flushStreamDeltas();
+                            liveStream.finishDeltas(finalText, outcome ? undefined : replyProgress);
                             if (outcome || turnAttachments?.length) {
                                 updateAssistant(m => ({
                                     ...m,
                                     ...(outcome ? { outcome } : {}),
                                     ...(turnAttachments?.length ? { attachments: turnAttachments } : {}),
                                 }));
-                            }
-                            if (finalText) {
-                                updateAssistant(m => {
-                                    if (!m.content) return { ...m, content: finalText };
-                                    if (finalText.trim() && !m.content.includes(finalText.trim()) && liveStream.consumeTextBreakAfterTool()) {
-                                        const sep = m.content.endsWith('\n\n') ? '' : m.content.endsWith('\n') ? '\n' : '\n\n';
-                                        return { ...m, content: m.content + sep + finalText };
-                                    }
-                                    return m;
-                                });
                             }
                             streaming = false;
                             if (isPinnedToBottom) {
@@ -3376,8 +3462,8 @@
                             streamErrored = true;
                             completedNormally = false;
                             hostCancelled = false;
-                            flushStreamDeltas();
-                            updateAssistant(settleInterruptedToolCalls);
+                            liveStream.finishDeltas();
+                            updateAssistant(interruptedReply);
                             if (msg.includes('model_not_configured') || msg.includes('no_model_configured')) {
                                 needsModelConfig = true;
                             } else {
@@ -3420,7 +3506,7 @@
                     }
                 }
                 if (serial === generation && !reconnectAfterSendConvId) {
-                    if (streamErrored) updateAssistant(settleInterruptedToolCalls);
+                    if (streamErrored) updateAssistant(interruptedReply);
                     const currentAssistant = messages.find(m => m.id === assistantId);
                     const ranSetWorkspace = Boolean(currentAssistant?.toolCalls?.some(tc => tc.name === 'set_workspace'));
                     if (preSendMessageCount === 0 || streamErrored || ranSetWorkspace) scheduleConversationListRefresh();
@@ -3474,7 +3560,7 @@
                         if (options.queueItemId && !acceptedByHost) pushToast(msg, 'error');
                         else error = msg;
                         rememberFailedPrompt();
-                        updateAssistant(settleInterruptedToolCalls);
+                        updateAssistant(interruptedReply);
                         await syncCanonicalAfterSend(true, true, true);
                     }
                 }
@@ -3483,7 +3569,7 @@
                 legacyTurnReaders.delete(controller);
                 if (streamController === controller) streamController = null;
                 if (serial === generation && !reconnectAfterSendConvId) {
-                    if (streamErrored) updateAssistant(settleInterruptedToolCalls);
+                    if (streamErrored) updateAssistant(interruptedReply);
                     const finalAssistant = messages.find(m => m.id === assistantId);
                     if (finalAssistant && isEmptyAssistantMessage(finalAssistant)) {
                         messages = messages.filter(m => m.id !== assistantId);
@@ -3769,9 +3855,9 @@
         return result.outcome;
     }
 
-    async function copyMessage(msg: V2Message) {
-        if (!msg.content.trim() || !messages.includes(msg)) return;
-        if (!await copyTextToClipboard(msg.content)) { pushToast(t($locale, 'chatPage.copyFailed'), 'error'); return; }
+    async function copyMessage(msg: V2Message, visibleText: string) {
+        if (!visibleText.trim() || !messages.includes(msg)) return;
+        if (!await copyTextToClipboard(visibleText)) { pushToast(t($locale, 'chatPage.copyFailed'), 'error'); return; }
         const prevTimer = copyTimers.get(msg.id);
         if (prevTimer !== undefined) clearTimeout(prevTimer);
         copiedMessageIds = { ...copiedMessageIds, [msg.id]: true };
@@ -3896,8 +3982,15 @@
         void focusComposerEnd();
     }
 
-    onMount(() => {
+    function loadChatSources() {
         void ensureToolsetsLoaded();
+        void refreshModelChoices();
+        void ensureExpertsLoaded();
+        void refreshHostIdentity();
+    }
+
+    onMount(() => {
+        if (!pickerEntry) loadChatSources();
         const listeners: Array<[string, EventListener]> = [
             ['pagehide', () => { flushAllDraftSyncTimers(true); handoff.dispose(); }],
             ['pageshow', event => {
@@ -3910,6 +4003,11 @@
             [workspaceContentNavigationEvent, event => {
                 if (!(event instanceof CustomEvent) || typeof event.detail !== 'string') return;
                 const target = new URL(event.detail, window.location.origin);
+                if (target.pathname === '/chat' && target.searchParams.get('handoff') === 'select' && canPickHandoff) {
+                    event.preventDefault();
+                    pickingHandoff = true;
+                    return;
+                }
                 if (target.pathname !== '/chat') { event.preventDefault(); openManagementTab(target.pathname + target.search + target.hash); }
             }],
             ['nola:models-updated', () => { void refreshHostIdentity(); void refreshModelChoices(); }],
@@ -3930,7 +4028,6 @@
         document.addEventListener('visibilitychange', updateHandoffVisibility);
         for (const [ev, fn] of listeners) window.addEventListener(ev, fn);
         const stopColorObserver = observeExpertBubbleColors(() => { expertColorVersion++; });
-        void refreshModelChoices(); void ensureExpertsLoaded(); void refreshHostIdentity();
 
         let disposed = false;
         const bootGeneration = generation;
@@ -3940,6 +4037,13 @@
             const requestedId = url.searchParams.get('conversation');
             const initialContent = url.searchParams.get('content'), initialPrompt = url.searchParams.get('prompt');
             try {
+                // The URL opens the picker only. It never grants a lease or
+                // loads a chat, even if a conversation ID accompanies it.
+                if (pickerEntry) {
+                    window.history.replaceState(window.history.state, '', '/chat');
+                    restoreDraftForKey(NEW_DRAFT_KEY);
+                    return;
+                }
                 if (initialContent) openManagementTab(initialContent);
                 loadingIndicatorTimer = setTimeout(() => {
                     if (bootCurrent() && loading) showLoadingIndicator = true;
@@ -4024,7 +4128,7 @@
         if (expertPickerOpen && !expertPopupEl?.contains(target) && !expertToggleBtnEl?.contains(target) && !composerEl?.contains(target)) closeExpertPicker();
     }}
     onkeydown={event => {
-        if (event.defaultPrevented || shielded) return;
+        if (event.defaultPrevented || shielded || pickingHandoff) return;
         if (event.key === 'Escape') {
             if (accessOpen) { event.preventDefault(); accessOpen = false; accessButton?.focus(); }
             else if (slashPickerOpen) { event.preventDefault(); closeSlashPicker(true); }
@@ -4044,6 +4148,10 @@
 />
 <svelte:head><title>{activeTabTitle} — Nola</title></svelte:head>
 {#key handoff.locked}<ConfirmationDialog bind:this={confirmation} />{/key}
+{#if pickingHandoff}
+    <ChatHandoffPicker hostName={hostDisplayName} ownedId={handoff.owned ? active?.conversationId : undefined}
+        onclose={closeHandoffPicker} onacquire={acquireSelection} />
+{/if}
 {#if active && !shielded && sideQuestion !== null}
     {#key active.conversationId}
         <ChatSideQuestion id={active.conversationId} question={sideQuestion} onclose={() => { sideQuestion = null; }} />
@@ -4077,9 +4185,9 @@
 {/snippet}
 
 {#snippet latestButton()}
-    <button type="button" class="scroll-latest-btn" class:pending={!!interactionLabel} aria-label={jumpLabel} title={jumpLabel} onclick={jumpToLatestFromButton}>
+    <button type="button" class="scroll-latest-btn" bind:offsetWidth={jumpWidth} class:pending={!!interactionLabel} aria-label={jumpLabel} title={jumpLabel} onclick={jumpToLatestFromButton}>
         {#if interactionLabel}<span role="status">{interactionLabel}</span>{/if}
-        <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7" /></svg>
+        <svg aria-hidden="true" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7" /></svg>
     </button>
 {/snippet}
 
@@ -4227,10 +4335,13 @@
         />
 
         <div class="sidebar-body" hidden={!sidebarOpen}>
+            {#if !pickerEntry || active || !pickingHandoff || viewportWidth > 760}
             <ChatConversationManager
                     bind:this={conversationManager}
                     bind:writing={conversationWriting}
                     layout="sidebar"
+                    onhandoff={canPickHandoff ? () => { pickingHandoff = true; } : undefined}
+                    hostName={hostDisplayName}
                     activePreview={shielded ? '' : activeSidebarPreview}
                     activeLocked={shielded ? true : handoff.available ? false : undefined}
                     activeId={active?.conversationId ?? null}
@@ -4261,6 +4372,7 @@
                         }
                     }}
                 />
+            {/if}
         </div>
 
         <footer class="sidebar-footer">
@@ -4311,11 +4423,12 @@
                 onclose={handleCloseContentTab}
                 onrename={renameConversation}
             />
-            {#if isConversationTabActive && shielded}
-                <span class="topbar-lock" role="img" aria-label={t($locale, 'chatConversations.locked')}>🔒</span>
-            {:else if isConversationTabActive}
+            {#if isConversationTabActive && handoff.locked}
+                <span class="topbar-lock" role="img" aria-label={t($locale, 'chatConversations.locked')}
+                    title={t($locale, 'chatConversations.locked')}><ChatHandoffLock size={18} /></span>
+            {:else if isConversationTabActive && !revealing}
                 <div class="topbar-actions">
-                    {#if active && handoff.available && (handoff.owned || viewportWidth <= 760 || isRemoteHost || isRelayTransportActive())}
+                    {#if active && handoff.available && (handoff.owned || canPickHandoff)}
                         {@const transferLabel = t($locale, handoff.owned ? 'chatConversations.release' : 'chatConversations.acquire')}
                         <button type="button" class="handoff-action" class:owned={handoff.owned} title={transferLabel}
                             data-testid="handoff-action" aria-label={transferLabel} aria-pressed={handoff.owned}
@@ -4471,9 +4584,10 @@
             hidden={managementContentSelected}
         >
             {#if shielded}
-                <div class="handoff-mask" data-testid="handoff-lock" role="status">
+                <div class="handoff-mask" data-testid={revealing ? 'handoff-loading' : 'handoff-lock'}
+                    aria-busy={revealing} role="status">
                     <div class="handoff-note">
-                        {#if handoff.locked}<span aria-hidden="true">🔒</span>{/if}
+                        {#if handoff.locked}<span aria-hidden="true"><ChatHandoffLock size={30} /></span>{/if}
                         <strong>{t($locale, revealing ? 'chatPage.loading' : handoff.lost ? 'chatConversations.lost' : 'chatConversations.locked')}</strong>
                         {#if !revealing}
                             <p>{t($locale, handoff.lost ? 'chatConversations.lostHint' : 'chatConversations.lockHint')}</p>
@@ -4544,10 +4658,11 @@
                                         {t($locale, 'chatPage.history')}
                                     </button>
                                 {/if}
-                                {#each messages as msg, msgIndex (messageRenderKey(msg))}
+                                <!-- Core fallback IDs (msg-{seq}) are unique only within a conversation. -->
+                                {#each messages as msg, msgIndex (`${active?.conversationId}/${messageRenderKey(msg)}`)}
                                     {@const isStreamingMsg = streaming && msgIndex === messages.length - 1 && msg.role === 'assistant'}
                                     {@const activeBotIdentity = active?.botId ? { id: active.botId, name: active.botName || 'Bot', avatarColor: active.botAvatarColor, avatarImage: active.botAvatarImage } : null}
-                                    <ChatMessageItem {msg} {msgIndex} botIdentity={activeBotIdentity} interactionLabel={isStreamingMsg ? interactionLabel : ''} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningOpen={isReasoningOpen(msg.id, false)} searchHighlighted={activeSearchMatchId === msg.id} resolveAccent={resolveExpertAccent} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
+                                    <ChatMessageItem {msg} {msgIndex} botIdentity={activeBotIdentity} interactionLabel={isStreamingMsg ? interactionLabel : ''} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningChoice={reasoningChoice(msg.id)} searchHighlighted={activeSearchMatchId === msg.id} resolveAccent={resolveExpertAccent} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
                                 {/each}
 
                                 {#if interactionLabel}
@@ -4841,6 +4956,11 @@
     .chat-shell.sidebar-collapsed { grid-template-columns: 56px minmax(0, 1fr); }
     .chat-sidebar { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: visible; border-right: 1px solid var(--hairline); background: var(--sidebar-bg); padding: 0 10px 12px; gap: 10px; }
     .chat-shell.sidebar-collapsed .chat-sidebar { align-items: center; padding: 12px 6px; }
+    .chat-sidebar :global(:is(button, a[href], summary)) {
+        -webkit-user-select: none;
+        user-select: none;
+    }
+    .chat-sidebar :global(:is(button:enabled, a[href], summary):not([aria-disabled="true"], [draggable="true"])) { cursor: pointer; }
     .sidebar-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: var(--topbar-height, 52px); min-height: var(--topbar-height, 52px); margin: 0 -10px; padding: 0 10px 0 18px; border-bottom: 1px solid var(--hairline); flex: none; }
     .sidebar-top .icon-btn { width: 30px; height: 30px; }
     .sidebar-brand { border: 0; background: transparent; padding: 2px 4px; min-height: 32px; font-size: 18px; font-weight: 650; letter-spacing: -0.03em; line-height: 1; color: var(--content); cursor: pointer; text-align: left; }
@@ -4919,12 +5039,11 @@
     .toolset-popover-manage:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
 
     .composer-footer-spacer { flex: 1 1 auto; min-width: 6px; position: relative; display: grid; place-items: center; }
-    .composer-footer-spacer .scroll-latest-btn { position: absolute; inset-inline-end: 4px; box-shadow: none; }
+    .composer-footer-spacer .scroll-latest-btn { position: absolute; inset-inline-end: 0; box-shadow: none; }
     .composer-footer-spacer .scroll-latest-btn.pending {
         background: color-mix(in srgb, var(--warning) 9%, var(--surface-elevated));
         border-color: color-mix(in srgb, var(--warning) 34%, var(--border));
     }
-    .composer-footer-spacer .scroll-latest-btn.pending span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .workspace-topbar .icon-btn:not(:disabled):active,
     .topbar-pill:not(:disabled):active,
     .composer-plus-btn:not(:disabled):active,
@@ -4972,7 +5091,7 @@
     .chat-stage-columns.protected { filter: blur(16px); user-select: none; pointer-events: none; opacity: .48; overflow: hidden; }
     .handoff-mask { position: absolute; inset: 0; z-index: 5; display: grid; align-items: center; justify-items: center; padding: 20px; overflow-y: auto; background: color-mix(in srgb, var(--canvas) 48%, transparent); }
     .handoff-note { text-align: center; width: min(100%, 380px); font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
-    .handoff-note > span { display: block; font-size: 29px; margin-bottom: 8px; }
+    .handoff-note > span { display: block; margin-bottom: 8px; }
     .handoff-note strong { font-size: 19px; }
     .handoff-note p { margin: 8px 0 18px; }
     .handoff-note button { min-height: 42px; }
@@ -4980,16 +5099,17 @@
     .handoff-action { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 0 10px; color: var(--content); background: var(--control-bg); border-radius: 99px; border: 0; font-size: 13px; font-weight: 550; }
     .handoff-action.owned { background: var(--content); color: var(--canvas); }
     @media (max-width: 480px) { .handoff-action { min-height: 40px; padding-inline: 8px; } .handoff-action :global(svg) { display: none; } }
-    .handoff-note { animation: reveal-handoff 180ms ease-out; }
+    .handoff-note { animation: reveal-handoff var(--motion-base) ease-out; }
+    .handoff-mask[aria-busy=true] .handoff-note { animation-delay: var(--motion-fast); animation-fill-mode: backwards; }
     @keyframes reveal-handoff { from { transform: translateY(6px); opacity: 0; } }
     .chat-stage-columns { flex: 1; min-height: 0; display: flex; flex-direction: row; }
     .chat-conversation-column { --transcript-width: 960px; --transcript-inset: 28px; min-width: 0; position: relative; }
     .transcript-stage { position: relative; }
-    .transcript { overflow-y: auto; overflow-anchor: none; padding: 24px var(--transcript-inset) 32px; contain: layout style; }
+    .transcript { --reply-detail-limit: max(3lh, 100cqh * var(--reply-detail-fraction)); overflow-y: auto; overflow-anchor: none; padding: 24px var(--transcript-inset) 32px; contain: layout style; container-type: size; }
     .scroll-anchor-bar { position: absolute; left: 0; right: 0; bottom: 12px; z-index: 10; display: flex; justify-content: flex-end; padding: 0 18px; pointer-events: none; }
     .scroll-latest-btn {
         pointer-events: auto;
-        width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0;
+        min-width: var(--control-hit-size); min-height: var(--control-hit-size); padding: 0;
         border-radius: 50%; display: inline-grid; place-items: center;
         background: var(--surface-elevated);
         border: 1px solid var(--border);
@@ -4999,14 +5119,11 @@
     }
     .pending-interaction { min-width: 0; scroll-margin-block-start: 10px; border-radius: var(--panel-radius); }
     .scroll-latest-btn.pending {
-        display: inline-flex; width: auto; max-width: 100%; min-height: 36px; height: auto; gap: 6px;
-        padding: 6px 12px; border-radius: 999px; color: var(--content); font-size: 13px; overflow-wrap: anywhere;
+        display: inline-flex; align-items: center; width: max-content; gap: .45em;
+        padding: .42em .85em; border-radius: 999px; color: var(--content);
     }
     .scroll-latest-btn.pending svg { flex-shrink: 0; }
-    @media (pointer: coarse), (max-width: 760px) {
-        .scroll-latest-btn { min-width: 44px; min-height: 44px; }
-        .scroll-latest-btn.pending { min-height: 44px; }
-    }
+    .scroll-anchor-bar .scroll-latest-btn.pending { max-width: 100%; }
     .scroll-latest-btn:hover { background: var(--surface-elevated); border-color: color-mix(in srgb, var(--content) 22%, var(--border)); transform: scale(1.04); box-shadow: 0 4px 14px rgb(0 0 0 / 0.18); }
     .scroll-latest-btn:active { transform: scale(0.95); }
     .messages-list > .toolbar-btn { align-self: center; }

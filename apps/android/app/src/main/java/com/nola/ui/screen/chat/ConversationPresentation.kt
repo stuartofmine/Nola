@@ -30,6 +30,7 @@ internal fun ChatUiState.newConversationPresentation(defaultPermission: AndroidA
     checkingExpertHostAdmission = false,
     currentResponse = "",
     journalResponse = null,
+    replyProgress = null,
     activeResponseId = null,
     revealResponseId = null,
     activeTurnId = null,

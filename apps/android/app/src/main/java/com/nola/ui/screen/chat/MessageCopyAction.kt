@@ -50,6 +50,16 @@ import com.nola.ui.components.rememberNolaHaptics
 /** A clipboard write counts as successful when it completes without throwing. */
 internal inline fun clipboardCopySucceeded(write: () -> Unit): Boolean = runCatching(write).isSuccess
 
+/** Both readers already show selectable text. Keep them open if the OS refuses the write. */
+internal fun Context.copyReaderText(text: String, label: String): Boolean {
+    val success = clipboardCopySucceeded {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+    if (!success) android.widget.Toast.makeText(this, R.string.chat_copy_manually, android.widget.Toast.LENGTH_SHORT).show()
+    return success
+}
+
 /** Persistent external action; copy failures retain selectable text instead of claiming success. */
 @Composable
 internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, compact: Boolean = false) {
@@ -163,12 +173,8 @@ internal fun MessageRawOutputAction(text: String, messageId: String, modifier: M
             },
             dismissButton = {
                 TextButton(onClick = {
-                    val success = clipboardCopySucceeded {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.chat_message_action_raw), text))
-                    }
-                    copied = success
-                    if (success) haptics.success()
+                    copied = context.copyReaderText(text, context.getString(R.string.chat_message_action_raw))
+                    if (copied) haptics.success()
                 }) {
                     Text(stringResource(if (copied) R.string.chat_message_copied else R.string.chat_message_action_copy))
                 }

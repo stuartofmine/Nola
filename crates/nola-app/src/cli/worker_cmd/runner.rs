@@ -217,7 +217,7 @@ pub(super) fn validate_config(cfg: &WorkerCliConfig) -> Result<(), String> {
         None,
     )?;
     if result.code != Some(0) {
-        return Err(result.summary);
+        return Err(super::messages::config().into());
     }
     Ok(())
 }
@@ -225,7 +225,7 @@ pub(super) fn validate_config(cfg: &WorkerCliConfig) -> Result<(), String> {
 pub(super) fn run(
     cfg: &WorkerCliConfig,
     job: &Value,
-    repo: &Path,
+    project: &super::WorkerProject,
     home: &Path,
     timeout: Duration,
     cancel: &AtomicBool,
@@ -251,10 +251,14 @@ pub(super) fn run(
     for key in ["lease_id", "claimed_token_id", "claimed_by_node_id"] {
         fields.remove(key);
     }
+    // Keep the device's private profile out of the transport and receipt.
+    if let Some(profile) = &project.private_bot {
+        task["assignment"]["profile"] = serde_json::json!(profile);
+    }
     spawn(
         cfg,
         Some(task),
-        repo,
+        &project.repo,
         home,
         timeout,
         cancel,
@@ -512,7 +516,7 @@ fn execute(
     ask: Option<&mut dialogue::Ask<'_>>,
 ) -> Result<Outcome, String> {
     let Some(value) = req.job.as_ref() else {
-        let _route = SecretRoute(model::worker_route(req.config)?);
+        let _route = SecretRoute(model::worker_route(req.config, None)?);
         return Ok(Outcome {
             code: Some(0),
             summary: String::new(),
@@ -523,7 +527,7 @@ fn execute(
     };
     let job: VerifyJobRecord = serde_json::from_value(value.clone()).map_err(|_| "Invalid job")?;
     if job.model_source.is_some() {
-        if job.mode != nola_engine::VerifyTaskMode::AgentLoop || job.command.is_some() {
+        if !job.uses_model() {
             return Err("Invalid model job".into());
         }
         return model_job(&req, &job, value, recipient, ask);
@@ -689,7 +693,9 @@ fn model_job(
         let prepared = model::prepare(job, &req.repo, "HEAD")?;
         match source {
             "worker" => {
-                let local = SecretRoute(model::worker_route(req.config.clone())?);
+                let local = SecretRoute(
+                    model::worker_route(req.config.clone(), Some(job)).map_err(|_| super::messages::config())?,
+                );
                 let output = model::infer_prepared_with_questions(
                     &local.0,
                     prepared,
@@ -747,7 +753,13 @@ fn model_job(
     };
     let mut result = Outcome {
         code: Some(0),
-        summary: format!("{source} · {name} · "),
+        // Assigned tasks already expose routing separately. Their result
+        // must not include a local connection/model name or a prose prefix.
+        summary: if job.assignment.is_some() {
+            String::new()
+        } else {
+            format!("{source} · {name} · ")
+        },
         review: true,
         log: vec![],
         patch: vec![],

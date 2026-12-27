@@ -6,6 +6,7 @@ import com.nola.domain.model.ChatRole
 import com.nola.domain.model.ConversationMessage
 import com.nola.domain.model.HostAgentToolEvent
 import com.nola.domain.model.ReplyAttribution
+import com.nola.domain.model.ReplyProgress
 import com.nola.domain.model.encodeAgentTraceProjectionForMeta
 import com.nola.domain.model.encodeHostToolEventsForMeta
 import kotlinx.serialization.json.*
@@ -21,6 +22,7 @@ data class WebHostChatHistory(
     val liveReasoning: String? = null,
     val liveTools: List<HostAgentToolEvent>? = null,
     val executionBackend: String? = null,
+    val replyProgress: ReplyProgress? = null,
 )
 
 private fun decodeHostTools(calls: JsonArray): List<HostAgentToolEvent> =
@@ -53,23 +55,36 @@ internal fun decodeWebHostChatHistory(
         val role = ChatRole.entries.firstOrNull { it.name.equals(rawRole, ignoreCase = true) }
             ?: return@mapNotNull null
         val tools = (row["toolCalls"] as? JsonArray)?.let(::decodeHostTools).orEmpty()
+        val complete = role == ChatRole.assistant && row["status"] == JsonPrimitive("completed") &&
+            row["cancelled"] != JsonPrimitive(true)
         val meta = buildMap {
             put("nola.v2Seq", row.getValue("seq").jsonPrimitive.long.toString())
             putAll(encodeAgentTraceProjectionForMeta(row["reasoning"]?.jsonPrimitive?.contentOrNull.orEmpty(), null))
             putAll(encodeHostToolEventsForMeta(tools).orEmpty())
         }
         val text = (row["content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val run = (row["run_id"] as? JsonPrimitive)?.takeIf { it.isString && role == ChatRole.assistant }
+            ?.content?.takeIf { it.isNotBlank() }
         ConversationMessage(
             id = row.getValue("id").jsonPrimitive.content, conversationId = localId,
             role = role,
             text = text, createdAt = row.getValue("createdAtMs").jsonPrimitive.long, meta = meta,
             replyAttribution = ReplyAttribution.parseOptionalFromMessageJson(row),
+            replyProgress = if (complete) ReplyProgress.decode(row["reply_progress"]) else null,
+            replyOwnerId = run?.let { "$it:assistant" },
         )
     }.let { raw ->
         // Deduplicate by message id (keeping latest) so LazyColumn never crashes on duplicate keys.
         val byId = LinkedHashMap<String, ConversationMessage>(raw.size)
         for (msg in raw) byId[msg.id] = msg
-        byId.values.toList()
+        // A persisted Host event may use msg-{seq} where the live reply used
+        // {run}:assistant. Reuse the row only for an unambiguous Run.
+        val owners = byId.values.groupingBy { it.presentationId }.eachCount()
+        byId.values.map { message ->
+            val owner = message.replyOwnerId
+            if (owner == null || (owners[owner] == 1 && owner !in byId)) message
+            else message.copy(replyOwnerId = null)
+        }
     }
     val pending = buildList {
         (progress["pendingPermission"] as? JsonObject)?.let {
@@ -99,6 +114,7 @@ internal fun decodeWebHostChatHistory(
         (progress["text"] as? JsonPrimitive)?.contentOrNull,
         (progress["reasoning"] as? JsonPrimitive)?.contentOrNull,
         (progress["toolCalls"] as? JsonArray)?.let(::decodeHostTools),
+        replyProgress = ReplyProgress.decode(progress["reply_progress"]),
     )
 }
 

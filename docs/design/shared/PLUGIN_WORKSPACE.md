@@ -162,7 +162,7 @@
 
 - **macOS**：左侧边栏原「对话」顶部位置替换为 `MacSidebarPluginPagesSection`（使用 `ScrollView` + `LazyVStack` + `MacDesignColor.subtleFill`，遵循 macOS 侧栏选中态规范）；主内容区按 `render_mode` 挂载 `MacPluginWebView` / A2UI 原生视图。
 - **Web / Windows**：左侧边栏顶部渲染 `DesktopPluginSidebarSlot`，点击切换至 `/plugin?id=<full_id>`（[DesktopPlugin.svelte](../../../apps/web/frontend/src/pages/DesktopPlugin.svelte) 升级接入 `MessageChannel` 桥与保活槽）。
-- **iOS / Android**：移动端保留底部 4 主 Tab（对话 / 活动 / 资料 / 设置），不在对话列表顶部硬塞桌面侧栏槽位；已配对 Mac Host 或本机的插件页面统一出现在「能力库 → 插件」与「资料」快捷入口，点击以全屏页面推入打开（`a2ui` 原生渲染，`html` 使用隔离 WebView + 相同 `window.nola` 协议）。
+- **iOS / Android**：移动端保留底部 4 主 Tab（对话 / 连接 / 工作台 / 设置），不在对话列表顶部硬塞桌面侧栏槽位；已配对 Mac Host 或本机的插件页面统一出现在「能力库 → 插件」与「工作台 → 资料」快捷入口，点击以全屏页面推入打开（`a2ui` 原生渲染，`html` 使用隔离 WebView + 相同 `window.nola` 协议）。
 
 ---
 

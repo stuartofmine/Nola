@@ -117,31 +117,50 @@ pub(super) fn exchange(
 
 pub(super) fn interactive(args: &[String]) -> Result<Vec<String>, String> {
     let [flag, host, mode, source, rest @ ..] = args else {
-        return Err("Expected --pair IP:PORT --model-source SOURCE".into());
+        return Err(messages::options().into());
     };
     if flag != "--pair"
         || mode != "--model-source"
+        || !matches!(source.as_str(), "host" | "worker" | "delegated")
         || rest.chunks(2).any(|p| {
             p.len() != 2
+                || p[1].is_empty() || p[1].starts_with("--")
+                || (p[0] == "--config" && source != "worker")
+                || (p[0] == "--slots" && !matches!(p[1].parse::<usize>(), Ok(1..=32)))
+                || (p[0] == "--tasks" && !matches!(p[1].as_str(), "all" | "models" | "commands"))
                 || !matches!(
                     p[0].as_str(),
-                    "--slots" | "--tasks" | "--config" | "--work-dir"
+                    "--slots" | "--tasks" | "--config" | "--work-dir" | "--share-bot"
                 )
         })
     {
-        return Err("Invalid pairing options".into());
+        return Err(messages::options().into());
     }
+    // Validate the local selection before consuming the single-use pairing code.
+    let ids = rest
+        .chunks_exact(2)
+        .filter(|p| p[0] == "--share-bot")
+        .map(|p| p[1].clone())
+        .collect::<Vec<_>>();
+    let tasks = rest
+        .chunks_exact(2)
+        .rev()
+        .find(|p| p[0] == "--tasks")
+        .map_or("models", |p| p[1].as_str());
+    selected_bots(&ids, source, tasks, BotStore::Local)?;
     #[cfg(windows)]
-    if rest
-        .chunks(2)
-        .any(|p| p[0] == "--tasks" && p[1] != "models")
-    {
+    if tasks != "models" {
+        if rest.chunks_exact(2).rev().find(|p| p[0] == "--slots")
+            .is_some_and(|p| p[1].parse::<usize>() != Ok(1))
+        {
+            return Err(messages::options().into());
+        }
         windows_sandbox::check()?;
     }
     let code = zeroize::Zeroizing::new(
-        rpassword::prompt_password("Nola PIN (8): ").map_err(|_| "Cannot read PIN")?,
+        rpassword::prompt_password(messages::pin()).map_err(|_| messages::pairing())?,
     );
-    let mut paired = exchange(host, &code, false, Some(source), None).ok_or("Pairing failed")?;
+    let mut paired = exchange(host, &code, false, Some(source), None).ok_or_else(messages::pairing)?;
     paired.extend_from_slice(rest);
     Ok(paired)
 }

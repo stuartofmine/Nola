@@ -1233,7 +1233,8 @@ pub fn execution_targets_prompt_summary(store: &Store) -> String {
     let ext_line = if installed_ext.is_empty() { "none".to_string() } else { installed_ext.join(", ") };
     format!(
         "[Subagent Execution Targets]\nModel tiers: {}.\nInstalled external CLIs: {ext_line}.\n\
-         Default `spawn_agent` to `inherit`; use `model_tier=\"fast\"` for high-volume read-only fan-out; \
+         Use `verify_work` for paired devices and child Bots.\n\
+         For local subagents default `spawn_agent` to `inherit`; use `model_tier=\"fast\"` for high-volume read-only fan-out; \
          use `execution_backend` for isolated external coding CLIs; call `list_execution_targets` before choosing specific models or checking external agent quotas.",
         tier_parts.join(", ")
     )

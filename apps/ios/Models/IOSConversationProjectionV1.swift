@@ -143,7 +143,17 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
         let unreported_requests: UInt64
     }
 
+    struct ContextBreakdown: Decodable, Equatable, Sendable {
+        let system, tools, memory, history: UInt64
+
+        private enum CodingKeys: String, CodingKey {
+            case system = "system_tokens", tools = "tools_tokens"
+            case memory = "memory_tokens", history = "history_tokens"
+        }
+    }
+
     struct ContextUsage: Decodable, Equatable, Sendable {
+        var breakdown: ContextBreakdown? = nil
         var measurement: IOSContextMeasurement? = nil
         var promptCacheMeasurement: IOSContextMeasurement? = nil
         var promptCacheDiagnostic: AgentCorePromptCacheDiagnostic? = nil
@@ -152,6 +162,7 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
         let usedTokens: UInt64; let windowTokens: UInt64; let promptTokenLimit: UInt64; let estimated: Bool; let measuredAtRevision: UInt64
         private enum CodingKeys: String, CodingKey {
             case measurement
+            case breakdown = "context_breakdown"
             case promptCacheMeasurement = "prompt_cache_measurement"
             case promptCacheDiagnostic = "prompt_cache_diagnostic"
             case cacheUsage = "cache_usage"; case conversationCacheUsage = "conversation_cache_usage"; case estimated

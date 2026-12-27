@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import SwiftUI
+import os
 import Combine
 import Observation
 
@@ -287,7 +288,6 @@ struct ChatMessageTimeline: View {
     let conversationID: UUID?
     let messages: [ChatMessage]
     var isHydrating: Bool = false
-    var showsHydrationProgress: Bool = true
     let activeAssistantMessageID: UUID?
     let retrievalInProgress: Bool
     let hasModels: Bool
@@ -318,9 +318,52 @@ struct ChatMessageTimeline: View {
     var botIdentity: AppleBotReplyIdentity? = nil
 
     var body: some View {
-        let timeline = ChatTimelineIndex(conversationID: conversationID, ids: messages.map(\.id))
         ZStack {
-        ScrollViewReader { proxy in
+            // SwiftUI applies the initial bottom anchor once, at mount. A
+            // loading placeholder would consume it before the first page
+            // exists, leaving a cold conversation at the oldest loaded row.
+            if isHydrating {
+                Color.clear
+            } else {
+                transcript
+                    .opacity(isPresentationReady ? 1 : 0)
+                    .allowsHitTesting(isPresentationReady)
+                    .accessibilityHidden(!isPresentationReady)
+            }
+            if !isPresentationReady {
+                // Use the same delayed, text-sized pulse as a waiting reply.
+                // Its task is cancelled automatically if the read finishes first.
+                IOSReplyWaitingDot(label: Text("notification.loading"))
+                    .accessibilityIdentifier("chat.timeline.loading")
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(DesignTokens.disclosureAnimation, value: isPresentationReady)
+        .sheet(item: $messageEditorSource) { source in
+            IOSMessageEditSheet(conversationID: source.conversationID, message: source.message, sourceRevision: source.sourceRevision, ownerIsRunning: ownerIsRunning, submit: onEditAndResend)
+        }
+        .onChange(of: conversationID) { _, _ in messageEditorSource = nil }
+        .sheet(item: $learningMessage) { message in
+            ChatLearningFeedbackSheet(message: message) { statement, appliesToFuture in
+                saveLearningFeedback(statement, appliesToFuture: appliesToFuture, message: message)
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .alert(
+            NSLocalizedString("chat.compaction.source_title", value: "Original context", comment: "Compaction source dialog title"),
+            isPresented: Binding(get: { sourceLookupMessage != nil }, set: { if !$0 { sourceLookupMessage = nil } })
+        ) {
+            Button(L10n.ok, role: .cancel) { sourceLookupMessage = nil }
+        } message: {
+            Text(sourceLookupMessage ?? "")
+        }
+    }
+
+    private var transcript: some View {
+        let timeline = ChatTimelineIndex(conversationID: conversationID, ids: messages.map(\.id))
+        return ScrollViewReader { proxy in
             ScrollView {
                 timelineContent(for: timeline)
                     .containerRelativeFrame(.horizontal, alignment: .leading)
@@ -349,8 +392,10 @@ struct ChatMessageTimeline: View {
             .accessibilityIdentifier("chat.timeline.viewport")
             .scrollDismissesKeyboard(.interactively)
             .coordinateSpace(name: "chat-timeline-viewport")
-            .onChange(of: timeline, initial: true) { old, new in
-                if old.conversationID != new.conversationID { switchConversation(from: old.conversationID) }
+            .onChange(of: timeline, initial: true) { _, new in
+                if knownMessageConversationID != new.conversationID {
+                    switchConversation(from: knownMessageConversationID)
+                }
                 handleMessageIDsChange(new.ids, with: proxy)
             }
             .modifier(ChatScrollViewportObserver(
@@ -398,10 +443,8 @@ struct ChatMessageTimeline: View {
             .onReceive(NotificationCenter.default.publisher(for: .chatCompactionSourceRequested)) { notification in
                 handleCompactionSourceNotification(notification, with: proxy)
             }
-            .onChange(of: isHydrating) { _, _ in
-                scheduleRevealIfNeeded()
-            }
             .onAppear {
+                IOSOpeningHistory.log.debug("Transcript mounted")
                 scheduleRevealIfNeeded()
             }
             .onChange(of: activeAssistantMessageID) { _, _ in
@@ -427,35 +470,6 @@ struct ChatMessageTimeline: View {
                 }
                 resetTransientTasks()
             }
-        }
-        .opacity(isPresentationReady ? 1 : 0)
-        .allowsHitTesting(isPresentationReady)
-
-        if !isPresentationReady {
-            ChatTimelineLoadingView()
-                .transition(.opacity)
-                .allowsHitTesting(false)
-        }
-        }
-        .animation(.easeOut(duration: 0.16), value: isPresentationReady)
-        .sheet(item: $messageEditorSource) { source in
-            IOSMessageEditSheet(conversationID: source.conversationID, message: source.message, sourceRevision: source.sourceRevision, ownerIsRunning: ownerIsRunning, submit: onEditAndResend)
-        }
-        .onChange(of: conversationID) { _, _ in messageEditorSource = nil }
-        .sheet(item: $learningMessage) { message in
-            ChatLearningFeedbackSheet(message: message) { statement, appliesToFuture in
-                saveLearningFeedback(statement, appliesToFuture: appliesToFuture, message: message)
-            }
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        }
-        .alert(
-            NSLocalizedString("chat.compaction.source_title", value: "Original context", comment: "Compaction source dialog title"),
-            isPresented: Binding(get: { sourceLookupMessage != nil }, set: { if !$0 { sourceLookupMessage = nil } })
-        ) {
-            Button(L10n.ok, role: .cancel) { sourceLookupMessage = nil }
-        } message: {
-            Text(sourceLookupMessage ?? "")
         }
     }
 
@@ -629,25 +643,17 @@ struct ChatMessageTimeline: View {
             previousConversationID: knownMessageConversationID, conversationID: conversationID, previous: knownMessageIDs, current: timeline.ids
         )
         if messages.isEmpty {
-            if isHydrating {
-                Group {
-                    if showsHydrationProgress { ProgressView() } else { Color.clear }
-                }
-                .frame(maxWidth: .infinity)
-                .containerRelativeFrame(.vertical)
-            } else {
-                ZStack {
-                    Color.clear.containerRelativeFrame(.vertical)
-                    ChatEmptyStateCard(
-                        hasModels: hasModels, selectedModel: selectedModel,
-                        hybridDeviceToolsEnabled: hybridDeviceToolsEnabled,
-                        hostConnectionPhase: hostConnectionPhase,
-                        onSuggestion: onSuggestion, onPrimaryAction: onPrimaryAction,
-                        onOpenHost: onOpenHost, loadingModels: loadingModels, modelCatalogFailed: modelCatalogFailed
-                    )
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            ZStack {
+                Color.clear.containerRelativeFrame(.vertical)
+                ChatEmptyStateCard(
+                    hasModels: hasModels, selectedModel: selectedModel,
+                    hybridDeviceToolsEnabled: hybridDeviceToolsEnabled,
+                    hostConnectionPhase: hostConnectionPhase,
+                    onSuggestion: onSuggestion, onPrimaryAction: onPrimaryAction,
+                    onOpenHost: onOpenHost, loadingModels: loadingModels, modelCatalogFailed: modelCatalogFailed
+                )
             }
+            .transition(.opacity.combined(with: .scale(scale: 0.98)))
         } else {
             let resolvedHostPinnedSHA256 = ChatManager.hostPinnedSHA256(for: selectedModel)
                 ?? container.chatManager.cachedHostPinnedSHA256(for: conversationID)
@@ -955,31 +961,5 @@ private struct ChatLearningFeedbackSheet: View {
             Button(NSLocalizedString("common.discard", value: "Discard", comment: "Discard changes"), role: .destructive) { dismiss() }
             Button(L10n.cancel, role: .cancel) {}
         }
-    }
-}
-
-private struct ChatTimelineLoadingView: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var pulse = false
-
-    var body: some View {
-        HStack(spacing: 6) {
-            ForEach(0..<3, id: \.self) { idx in
-                Circle()
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.65) : Color.black.opacity(0.45))
-                    .frame(width: 6, height: 6)
-                    .scaleEffect(pulse ? 1.15 : 0.72)
-                    .opacity(pulse ? 1 : 0.35)
-                    .animation(
-                        .easeInOut(duration: 0.55).repeatForever(autoreverses: true).delay(Double(idx) * 0.14),
-                        value: pulse
-                    )
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .hubGlass(in: Capsule(), showShadow: false)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .onAppear { pulse = true }
     }
 }

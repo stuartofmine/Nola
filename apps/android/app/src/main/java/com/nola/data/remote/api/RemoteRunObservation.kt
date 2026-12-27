@@ -20,6 +20,7 @@ data class RemoteRunObservation(
     val contextUsage: JsonObject? = null,
     val goalExecution: JsonObject? = null,
     val taskExecution: JsonObject? = null,
+    val replyProgress: com.nola.domain.model.ReplyProgress? = null,
 )
 
 private fun JsonObject.requiredText(key: String): String = getValue(key).jsonPrimitive.let {
@@ -118,5 +119,6 @@ fun decodeRemoteRunObservation(response: JsonObject, hostId: String, clientId: S
             admission != null) { "Invalid read-only task observation" }
     }
     return RemoteRunObservation(key, status, workerState, generation, recovery, admission, seal, permissions,
-        canSubmit, receipt, contextUsage, goal, task)
+        canSubmit, receipt, contextUsage, goal, task,
+        com.nola.domain.model.ReplyProgress.decode(value["reply_progress"]))
 }

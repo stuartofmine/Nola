@@ -244,6 +244,87 @@ impl StoreSnapshot<'_> {
         list_module_records_conn(self.0.tx, kind)
     }
 
+    /// The handoff picker and acquire must agree about root eligibility before
+    /// applying LIMIT. Do not materialize conversation history, configuration,
+    /// inline avatars or lease owners while paging through a paired computer.
+    pub fn handoff_directory_page(
+        &self, limit: usize, offset: usize,
+    ) -> Result<Vec<HandoffDirectoryEntry>, StoreError> {
+        let rows = query_vec(self.0.tx,
+            &format!("SELECT page.*,
+                json_object(
+                    'botId', json_extract(m.value_json, '$.botId'),
+                    'bot_id', json_extract(m.value_json, '$.bot_id'),
+                    'botName', coalesce(json_extract(m.value_json, '$.botName'), json_extract(m.value_json, '$.bot_name')),
+                    'titleSource', json_extract(m.value_json, '$.titleSource')),
+                json_object(
+                    'botId', json_extract(c.value_json, '$.botId'),
+                    'bot_id', json_extract(c.value_json, '$.bot_id'),
+                    'botName', coalesce(json_extract(c.value_json, '$.botName'), json_extract(c.value_json, '$.bot_name')),
+                    'executionHostBinding', json(CASE WHEN json_type(c.value_json, '$.executionHostBinding') = 'object' THEN '{{}}' END)),
+                json_type(m.value_json, '$.isPinned') = 'true',
+                coalesce(json_type(m.value_json, '$.isArchived'), json_type(m.value_json, '$.is_archived')) = 'true',
+                CASE WHEN json_type(h.value_json, '$.expires_at_ms') = 'integer' THEN json_extract(h.value_json, '$.expires_at_ms') END
+                FROM (SELECT {SESSION_COLS} FROM sessions WHERE {SESSION_FILTER}
+                      AND length(CAST(id AS BLOB)) BETWEEN 1 AND 256
+                      AND id NOT IN ('.', '..') AND instr(id, '/') = 0 AND instr(id, char(92)) = 0
+                      AND instr(id, char(0)) = 0 AND id NOT GLOB ('*[' || char(1) || '-' || char(31) || char(127) || '-' || char(159) || ']*')
+                      ORDER BY updated_at_ms DESC, id LIMIT ?1 OFFSET ?5) page
+                LEFT JOIN kv m ON m.key = 'conv_meta:' || page.id
+                LEFT JOIN kv c ON c.key = 'conv_settings:' || page.id
+                LEFT JOIN kv h ON h.key = ?6 || page.id
+                ORDER BY page.updated_at_ms DESC, page.id"),
+            params![limit as i64, true, true, false, offset as i64, crate::conversation_access::HANDOFF_PREFIX],
+            |row| Ok((row_to_session(row)?, row.get::<_, String>(7)?, row.get::<_, String>(8)?,
+                      row.get::<_, Option<bool>>(9)?, row.get::<_, Option<bool>>(10)?,
+                      row.get::<_, Option<i64>>(11)?)),
+        )?;
+        rows.into_iter().map(|(session, meta, settings, pinned, archived, expires_at_ms)| {
+            Ok(HandoffDirectoryEntry {
+                session, meta: serde_json::from_str(&meta)?, settings: serde_json::from_str(&settings)?,
+                pinned: pinned.unwrap_or(false), archived: archived.unwrap_or(false), expires_at_ms,
+            })
+        }).collect()
+    }
+
+    pub fn first_user_value<T>(
+        &self, scope: &str, project: impl FnMut(i64, &Value) -> Option<T>,
+    ) -> Result<Option<T>, StoreError> {
+        self.0.first_user_value(scope, project)
+    }
+
+    /// Read-only Bot metadata. Strip inline images before crossing the SQLite
+    /// boundary. This projection must never be used to write a Bot back.
+    pub fn bot_without_avatar<T: DeserializeOwned>(&self, id: &str) -> Result<Option<T>, StoreError> {
+        query_json_opt(self.0.tx,
+            "SELECT json_remove(json, '$.avatar_image') FROM module_records WHERE kind='bot' AND id=?1",
+            [id])
+    }
+
+    /// Stream newest first using the module index. A full directory can stop
+    /// at the first omitted eligible record without decoding the remaining Bots.
+    pub fn visit_bots_without_avatars<T: DeserializeOwned>(
+        &self, mut visit: impl FnMut(&str, T) -> bool,
+    ) -> Result<(), StoreError> {
+        let mut stmt = self.0.tx.prepare_cached(
+            "SELECT id, json_remove(json, '$.avatar_image') FROM module_records
+             WHERE kind='bot' ORDER BY updated_at_ms DESC, id",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let (id, raw) = row_to_string_pair(row)?;
+            let record = match serde_json::from_str(&raw) {
+                Ok(record) => record,
+                Err(error) => {
+                    eprintln!("nola-store: skipping incompatible Bot record id='{id}': {error}");
+                    continue;
+                }
+            };
+            if !visit(&id, record) { break; }
+        }
+        Ok(())
+    }
+
     pub fn list_module_records_matching<T: DeserializeOwned>(
         &self, kind: &str, path: &str, owners: &[&str],
     ) -> Result<Vec<T>, StoreError> {
@@ -496,6 +577,16 @@ const SESSION_FILTER: &str = "(NOT ?3 OR instr(sessions.id, ':') = 0) AND (?4 OR
           AND length(json_extract(json,'$.parent_session_id'))>0
     )
 ))";
+
+/// Read projection only. Bot metadata contains display fields, never credentials.
+pub struct HandoffDirectoryEntry {
+    pub session: Session,
+    pub meta: Value,
+    pub settings: Value,
+    pub pinned: bool,
+    pub archived: bool,
+    pub expires_at_ms: Option<i64>,
+}
 
 pub struct ConversationDirectoryEntry {
     pub session: Session,
@@ -1199,11 +1290,46 @@ impl Store {
         self.instance_id
     }
 
+    /// SQLite compares data_version only on the same connection. The writer
+    /// therefore observes commits from other Store handles or processes, while
+    /// local writes use the normal mutation invalidation path. A cache lookup
+    /// must never queue behind a write or hold the writer during a rebuild.
+    pub fn external_data_version(&self) -> Option<i64> {
+        let conn = self.conn.try_lock().ok()?;
+        conn.query_row("PRAGMA main.data_version", [], |row| row.get(0)).ok()
+    }
+
     /// Open or create a persistent SQLite WAL database at `path`.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         ensure_parent_dir(path)?;
         let conn = Connection::open(path)?;
         Self::init(conn)
+    }
+
+    /// A worker revalidating explicitly shared Bots must never initialize,
+    /// migrate or acquire a writable connection to the owner's database.
+    pub fn with_existing_read_snapshot<T>(
+        path: &Path, read: impl FnOnce(&StoreSnapshot<'_>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let path = std::path::absolute(path)?;
+        if !path.symlink_metadata()?.is_file() {
+            return Err(StoreError::Other("Expected an existing database file".into()));
+        }
+        // macOS /var and /tmp are symlinks. Resolve only the parent so the
+        // final component remains protected by SQLite's NOFOLLOW check.
+        let parent = path.parent().ok_or_else(|| StoreError::Other("Missing database parent".into()))?;
+        let name = path.file_name().ok_or_else(|| StoreError::Other("Missing database name".into()))?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let mut conn = Connection::open_with_flags(parent.canonicalize()?.join(name), flags)?;
+        let tx = conn.transaction()?;
+        if read_pragma_u32(&tx, "PRAGMA application_id;")? != NOLA_SQLITE_APPLICATION_ID
+            || read_pragma_u32(&tx, "PRAGMA user_version;")? != NOLA_SQLITE_USER_VERSION
+        {
+            return Err(StoreError::IncompatibleSchema("Expected a Nola v2 database".into()));
+        }
+        let value = read(&StoreSnapshot(StoreTx { tx: &tx }))?;
+        tx.commit()?;
+        Ok(value)
     }
 
     /// Open an isolated in-memory database (for tests and ephemeral runs).
@@ -1624,7 +1750,8 @@ impl Store {
 
     /// Delete the selected session ids and their descendants atomically. A
     /// native UUID can have multiple spellings but its task graph is shared.
-    /// The callback invalidates domain-owned work in this same transaction.
+    /// The callback authorizes deletion and retires domain work while all
+    /// session records and handoff leases are still visible in this transaction.
     pub fn delete_conversation_tree(
         &self, id: &str,
         retire: impl FnOnce(&StoreTx<'_>, &[String]) -> Result<(), StoreError>,
@@ -1665,11 +1792,13 @@ impl Store {
             while let Some(owner) = queue.pop() {
                 if !seen.insert(owner.clone()) { continue; }
                 queue.extend(children.remove(&owner).unwrap_or_default());
-                tx.execute("DELETE FROM module_records WHERE kind='durable_task' AND json_extract(json,'$.parent_session_id')=?1", [&owner])?;
-                Self::delete_session_tx(tx, &owner)?;
                 deleted.push(owner);
             }
             retire(&StoreTx { tx }, &deleted)?;
+            for owner in &deleted {
+                tx.execute("DELETE FROM module_records WHERE kind='durable_task' AND json_extract(json,'$.parent_session_id')=?1", [owner])?;
+                Self::delete_session_tx(tx, owner)?;
+            }
             Ok(deleted)
         })
     }
@@ -1702,8 +1831,8 @@ impl Store {
             tx.execute(sql, params![id, proj_scope])?;
         }
         tx.execute(
-            "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-            params_from_iter(kv_keys.iter()),
+            "DELETE FROM kv WHERE key IN (SELECT value FROM json_each(?1))",
+            params![serde_json::to_string(&kv_keys)?],
         )?;
         // Session ids may contain ':'; a prefix deletion could also remove
         // resume state belonging to a different conversation.

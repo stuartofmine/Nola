@@ -1,6 +1,8 @@
+import { replyMotion } from './replyMotion';
+
 /** Presentation-only ink reveal. Accepted text and line layout are never paced. */
-export const TEXT_REVEAL_MS = 380;
-export const TEXT_COMPLETION_MS = 140;
+export const TEXT_REVEAL_MS = replyMotion.appendMs;
+export const TEXT_COMPLETION_MS = replyMotion.leaveMs;
 export const MAX_REVEAL_PIECES = 32;
 export type RevealPiece = {
     id: number; text: string; started: number; position: number; precedingStarted?: number;
@@ -50,7 +52,7 @@ export class TextReveal {
         const finishing = this.streaming && !streaming;
         if (streaming) this.completedAt = undefined;
         else if (finishing) this.completedAt = now;
-        this.advance(now);
+        this.retireElapsed(now);
         if (!text.startsWith(this.text) || (!streaming && !finishing)) {
             // An unchanged completed stream retains only its already-running tail.
             if (text !== this.text || this.completedAt === undefined) {
@@ -92,20 +94,21 @@ export class TextReveal {
             piece.precedingStarted === undefined ? undefined : now - piece.precedingStarted);
     }
 
-    advance(now: number): RevealView {
+    // An opacity-only frame can paint the existing spans. Publish a snapshot
+    // only when some text actually joins the settled prefix.
+    advance(now: number): RevealView | undefined {
+        if (this.retireElapsed(now)) return this.view();
+    }
+
+    private retireElapsed(now: number): boolean {
         let count = 0;
         while (count < this.pieces.length && this.remaining(this.pieces[count], now) <= 0) count++;
         this.retire(count);
-        return this.view();
-    }
-
-    finish(id: number): RevealView {
-        const index = this.pieces.findIndex(piece => piece.id === id);
-        if (index >= 0) this.retire(index + 1);
-        return this.view();
+        return count > 0;
     }
 
     private retire(count: number) {
+        if (!count) return;
         for (const piece of this.pieces.splice(0, count)) this.settled += piece.text;
     }
 

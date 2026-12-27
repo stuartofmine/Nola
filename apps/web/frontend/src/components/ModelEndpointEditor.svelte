@@ -5,7 +5,7 @@
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { tick } from 'svelte';
     import { modelValidationText } from '../lib/modelValidation';
-    import { endpointSnapshot, endpointDirty, endpointValidationError } from '../lib/modelEndpoints';
+    import { endpointAddress, endpointSnapshot, endpointDirty, endpointValidationError, validEndpointURL } from '../lib/modelEndpoints';
     import type { EndpointSnapshot, EndpointDraft } from '../lib/modelEndpoints';
     import type { RemoteProfile } from '../lib/modelProfiles';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
@@ -20,6 +20,15 @@
     let draft = $state<EndpointDraft>();
     const dirty = $derived(!!snapshot && !!draft && endpointDirty(snapshot, draft));
     const validation = $derived(snapshot && draft ? endpointValidationError(snapshot, draft) : null);
+    const originalAddress = $derived(snapshot?.draft.baseURL ?? '');
+    const protectedAddress = $derived(!!originalAddress && (originalAddress.includes('?') || !validEndpointURL(originalAddress)));
+
+    function updateAddress(value: string) {
+        if (!draft) return;
+        // Keep the exact saved route on unrelated edits. The display address is
+        // never an input value, even when the user clears a replacement.
+        draft.baseURL = protectedAddress && !value ? originalAddress : value;
+    }
 
     let savedURL = $state<string>();
     let binding = $state<'loading' | 'bound' | 'free' | 'failed'>('free');
@@ -82,7 +91,15 @@
         <header><h2 id="endpoint-editor-title">{t($locale, 'remote.edit_endpoint')}</h2><p class="muted">{t($locale, 'remote.endpoint_scope', { count: snapshot.profiles.length })}</p></header>
         <fieldset>
             <label>{t($locale, 'remote.endpoint_name')}<input bind:value={draft.name} maxlength="512" required /></label>
-            <label>{t($locale, 'remote.base_url')}<input type="url" bind:value={draft.baseURL} placeholder="https://api.example.com/v1" autocomplete="off" required /></label>
+            <label>{t($locale, 'remote.base_url')}
+                {#if protectedAddress}
+                    <span class="saved-route" dir="ltr">{endpointAddress(originalAddress)}</span>
+                    <span>{t($locale, 'remote.keep_private_address')}</span>
+                {/if}
+                <input type="url" value={protectedAddress && draft.baseURL === originalAddress ? '' : draft.baseURL}
+                    oninput={event => updateAddress(event.currentTarget.value)}
+                    placeholder="https://api.example.com/v1" autocomplete="off" required={!protectedAddress} />
+            </label>
             <label>{t($locale, 'remote.protocol')}<select bind:value={draft.wireProtocol}>
                 <option value="chat_completions">Chat Completions</option><option value="responses">Responses</option>{#if snapshot.draft.wireProtocol === 'siwc_responses'}<option value="siwc_responses">ChatGPT Responses (SIWC)</option>{/if}<option value="anthropic">Anthropic Messages</option><option value="gemini">Google Gemini</option>
             </select></label>
@@ -112,6 +129,7 @@
         background: var(--group-bg); border-radius: var(--panel-radius); min-width: 0;
     }
     fieldset label { gap: 6px; font-size: var(--text-panel); }
+    .saved-route { overflow-wrap: anywhere; }
     fieldset input:not([role="switch"]), fieldset select { border-radius: var(--field-radius); }
     .toggle {
         display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: center;

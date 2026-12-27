@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.*
 import com.nola.R
@@ -29,12 +30,16 @@ import com.nola.ui.screen.activity.*
 import com.nola.ui.screen.chat.*
 import com.nola.ui.screen.home.*
 import com.nola.ui.screen.intelligence.*
+import com.nola.ui.screen.models.ConnectionSection
 import com.nola.ui.screen.models.ModelsScreen
 import com.nola.ui.screen.settings.SettingsScreen
 
 enum class NolaTab(val route: String, val labelRes: Int) {
     Chat("chat", R.string.tab_chat),
-    Activity("activity", R.string.tab_activity),
+    Connections("connections", R.string.tab_connections),
+    // Retain both published routes so each segment restores its own scroll,
+    // filters and saved state when returning from a detail screen.
+    Workbench("activity", R.string.tab_workbench),
     Information("information", R.string.tab_information),
     Intelligence("intelligence", R.string.tab_intelligence),
     Models("models", R.string.tab_models),
@@ -43,9 +48,14 @@ enum class NolaTab(val route: String, val labelRes: Int) {
 
 private const val SETTINGS_EXPERTS_ROUTE = "settings/experts"
 private const val MODELS_HOST_ROUTE = "models/host"
+private val setupRoutes = mapOf(
+    ConnectionSection.Computer to MODELS_HOST_ROUTE,
+    ConnectionSection.Providers to NolaTab.Models.route,
+    ConnectionSection.Local to "models/local",
+)
 private const val WORKSPACE_ROUTE = "workspace"
-private val BOTTOM_TABS = listOf(NolaTab.Chat, NolaTab.Activity, NolaTab.Information, NolaTab.Settings)
-private val SIDE_PRIMARY_TABS = listOf(NolaTab.Chat, NolaTab.Activity, NolaTab.Information)
+private val SIDE_PRIMARY_TABS = listOf(NolaTab.Chat, NolaTab.Connections, NolaTab.Workbench)
+private val BOTTOM_TABS = SIDE_PRIMARY_TABS + NolaTab.Settings
 
 internal enum class NolaNavigationLayout { Bottom, CompactSide, ExpandedSide }
 
@@ -58,48 +68,60 @@ internal fun nolaNavigationLayout(widthDp: Float): NolaNavigationLayout = when {
 @Composable
 fun NolaScaffold(
     modifier: Modifier = Modifier,
-    openModelsAfterWelcome: Boolean = false,
-    onWelcomeDestinationOpened: () -> Unit = {},
+    welcomeSection: ConnectionSection? = null,
+    onFinishWelcomeSetup: () -> Unit = {},
 ) {
     val navController = rememberNavController()
+    val dismissInput = rememberDismissNavigationInput()
     val activityViewModel: ActivityViewModel = hiltViewModel()
     val activityState by activityViewModel.state.collectAsState()
-    val pendingActivityCount = remember(activityState.entries) { activityState.entries.count { it.needs_response } }
-    LaunchedEffect(Unit) { activityViewModel.resume(source = null, needsResponse = false, search = "") }
+    val pendingActivityCount = activityState.pendingCount
+    LaunchedEffect(activityViewModel, welcomeSection) {
+        if (welcomeSection == null) activityViewModel.resumeCurrent()
+    }
     var chatDetailVisible by rememberSaveable { mutableStateOf(false) }
     var settingsDetailVisible by rememberSaveable { mutableStateOf(false) }
     val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route
-    LaunchedEffect(openModelsAfterWelcome, currentRoute) {
-        if (openModelsAfterWelcome && currentRoute != null) {
-            navController.navigate(NolaTab.Models.route) { launchSingleTop = true }
-            onWelcomeDestinationOpened()
+    // Start directly in setup. Pushing it from a side effect briefly mounts the
+    // empty chat and its tab bar, and starts chat loading behind the user's form.
+    val welcomeRoute = welcomeSection?.let(setupRoutes::getValue)
+    val currentRoute = welcomeRoute ?: navBackStackEntry?.destination?.route
+    var librarySelected by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(currentRoute) {
+        if (currentRoute == NolaTab.Information.route || currentRoute == NolaTab.Workbench.route) {
+            librarySelected = currentRoute == NolaTab.Information.route
         }
     }
-    val modelDestination = currentRoute == NolaTab.Models.route || currentRoute == MODELS_HOST_ROUTE
+    val modelDestination = currentRoute in setupRoutes.values
     val prevRoute = navController.previousBackStackEntry?.destination?.route
     val modelsFromChat = modelDestination && chatDetailVisible && prevRoute == NolaTab.Chat.route
     val selectedTab = when {
         modelsFromChat -> NolaTab.Chat
-        modelDestination || currentRoute == NolaTab.Intelligence.route || currentRoute == SETTINGS_EXPERTS_ROUTE -> NolaTab.Settings
-        currentRoute == WORKSPACE_ROUTE -> NolaTab.entries.firstOrNull { it.route == prevRoute } ?: NolaTab.Information
+        modelDestination -> NolaTab.Connections
+        currentRoute == NolaTab.Intelligence.route || currentRoute == SETTINGS_EXPERTS_ROUTE -> NolaTab.Settings
+        currentRoute == WORKSPACE_ROUTE && prevRoute == NolaTab.Settings.route -> NolaTab.Settings
+        currentRoute == WORKSPACE_ROUTE || currentRoute == NolaTab.Information.route -> NolaTab.Workbench
         else -> NolaTab.entries.firstOrNull { it.route == currentRoute } ?: NolaTab.Chat
     }
 
-    val navigateToTab: (NolaTab) -> Unit = { tab ->
-        val reselected = tab == selectedTab
+    fun showRoot(tab: NolaTab) {
+        if (currentRoute == tab.route) return
+        dismissInput()
         navController.navigate(tab.route) {
             popUpTo(navController.graph.startDestinationId) { saveState = true }
             launchSingleTop = true; restoreState = true
         }
-        if (reselected) navController.popBackStack(tab.route, inclusive = false)
+        if (tab == selectedTab) navController.popBackStack(tab.route, inclusive = false)
+    }
+    val navigateToTab: (NolaTab) -> Unit = { tab ->
+        showRoot(if (tab == NolaTab.Workbench && librarySelected) NolaTab.Information else tab)
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize().dismissImeOnBlankTap()) {
         val navigationLayout = nolaNavigationLayout(maxWidth.value)
-        val usesSideNavigation = navigationLayout != NolaNavigationLayout.Bottom
+        val usesSideNavigation = welcomeRoute == null && navigationLayout != NolaNavigationLayout.Bottom
         val isRootTabRoute = currentRoute == null || (currentRoute == NolaTab.Chat.route && !chatDetailVisible) ||
-            currentRoute == NolaTab.Activity.route || currentRoute == NolaTab.Information.route ||
+            currentRoute == NolaTab.Connections.route || currentRoute == NolaTab.Workbench.route || currentRoute == NolaTab.Information.route ||
             (currentRoute == NolaTab.Settings.route && !settingsDetailVisible)
         val showBottomBar = !usesSideNavigation && isRootTabRoute && !modelsFromChat
 
@@ -113,7 +135,10 @@ fun NolaScaffold(
                 if (usesSideNavigation) NolaWideNavigation(selectedTab, navigateToTab, navigationLayout == NolaNavigationLayout.ExpandedSide, pendingActivityCount)
                 NolaNavigationHost(
                     navController = navController, activityViewModel = activityViewModel,
+                    onShowActivity = { showRoot(NolaTab.Workbench) }, onShowLibrary = { showRoot(NolaTab.Information) },
+                    pendingActivityCount = pendingActivityCount,
                     onChatDetailChanged = { chatDetailVisible = it }, onSettingsDetailChanged = { settingsDetailVisible = it },
+                    welcomeRoute = welcomeRoute, onFinishWelcomeSetup = onFinishWelcomeSetup,
                     compact = !usesSideNavigation,
                     modifier = Modifier.weight(1f).then(
                         if (usesSideNavigation) Modifier.statusBarsPadding().navigationBarsPadding().consumeWindowInsets(WindowInsets.navigationBars).displayCutoutPadding()
@@ -135,7 +160,8 @@ internal fun NolaBottomNavigation(selectedTab: NolaTab, onSelect: (NolaTab) -> U
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("navigation.currentDestination").clearAndSetSemantics {},
         )
         Row(
-            Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 10.dp, vertical = 5.dp).testTag("navigation.bottom"),
+            Modifier.fillMaxWidth().heightIn(min = 58.dp).height(IntrinsicSize.Min)
+                .padding(horizontal = 10.dp, vertical = 5.dp).testTag("navigation.bottom"),
             horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             BOTTOM_TABS.forEach { tab ->
@@ -151,9 +177,9 @@ internal fun NolaBottomNavigation(selectedTab: NolaTab, onSelect: (NolaTab) -> U
                         .semantics { contentDescription = tabLabel }.padding(horizontal = 2.dp, vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                 ) {
-                    NolaTabIcon(tab, null, tint, tab == NolaTab.Activity && activityPendingCount > 0, Modifier.size(19.dp))
+                    NolaTabIcon(tab, null, tint, tab == NolaTab.Workbench && activityPendingCount > 0, Modifier.size(19.dp))
                     if (!largeLabels) Text(
-                        tabLabel, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        tabLabel, maxLines = 2, textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 13.sp),
                         color = tint, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     )
@@ -191,7 +217,7 @@ private fun NolaWideNavigation(selectedTab: NolaTab, onSelect: (NolaTab) -> Unit
                 }
                 Spacer(Modifier.height(14.dp))
                 SIDE_PRIMARY_TABS.forEach { tab ->
-                    NolaSideNavigationItem(tab, selectedTab == tab, expanded, tab == NolaTab.Activity && activityPendingCount > 0) {
+                    NolaSideNavigationItem(tab, selectedTab == tab, expanded, tab == NolaTab.Workbench && activityPendingCount > 0) {
                         if (selectedTab != tab) haptics.selection(); onSelect(tab)
                     }
                 }
@@ -224,7 +250,7 @@ private fun NolaSideNavigationItem(tab: NolaTab, selected: Boolean, expanded: Bo
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.width(14.dp))
                 Text(stringResource(tab.labelRes), color = contentColor, style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -234,9 +260,9 @@ private fun NolaSideNavigationItem(tab: NolaTab, selected: Boolean, expanded: Bo
 private fun NolaTabIcon(tab: NolaTab, contentDescription: String?, tint: Color? = null, showBadgeDot: Boolean = false, modifier: Modifier = Modifier) {
     val iconRes = when (tab) {
         NolaTab.Chat -> R.drawable.nola_chat
-        NolaTab.Activity -> R.drawable.nola_bell
-        NolaTab.Information -> R.drawable.nola_folder
+        NolaTab.Workbench, NolaTab.Information -> R.drawable.nola_folder
         NolaTab.Intelligence -> R.drawable.nola_execution
+        NolaTab.Connections -> R.drawable.nola_link
         NolaTab.Models -> R.drawable.nola_models
         NolaTab.Settings -> R.drawable.nola_settings
     }
@@ -246,29 +272,51 @@ private fun NolaTabIcon(tab: NolaTab, contentDescription: String?, tint: Color? 
     }
 }
 
+// Release the outgoing field before navigation starts. A fading search
+// screen can still own the IME and consume Back on the incoming screen.
+@Composable
+private fun rememberDismissNavigationInput(): () -> Unit {
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    return remember(focus, keyboard) {
+        { focus.clearFocus(); keyboard?.hide(); Unit }
+    }
+}
+
 @Composable
 private fun NolaNavigationHost(
     navController: NavHostController, activityViewModel: ActivityViewModel,
+    onShowActivity: () -> Unit, onShowLibrary: () -> Unit, pendingActivityCount: Int,
     onChatDetailChanged: (Boolean) -> Unit, onSettingsDetailChanged: (Boolean) -> Unit = {},
+    welcomeRoute: String?, onFinishWelcomeSetup: () -> Unit,
     compact: Boolean, modifier: Modifier = Modifier,
 ) {
+    val dismissInput = rememberDismissNavigationInput()
     var workspacePage by rememberSaveable { mutableStateOf(0) }
     var requestedConversationId by rememberSaveable { mutableStateOf<String?>(null) }
     var requestedNewConversation by rememberSaveable { mutableStateOf(false) }
     var automationHistoryId by rememberSaveable { mutableStateOf<String?>(null) }
     fun openChat(owner: String? = null, newConversation: Boolean = false) {
+        dismissInput()
         // Both scheduled occurrences and manual Web runs are outside the chat directory.
         if (owner != null && (owner.startsWith("automation:") || owner.startsWith("auto-"))) {
             automationHistoryId = owner
             return
         }
         requestedConversationId = owner; requestedNewConversation = newConversation
+        if (welcomeRoute != null) {
+            onFinishWelcomeSetup()
+            return
+        }
         navController.navigate(NolaTab.Chat.route) {
             popUpTo(navController.graph.startDestinationId) { saveState = true }
             launchSingleTop = true; restoreState = true
         }
     }
-    fun openSingleTop(route: String) = navController.navigate(route) { launchSingleTop = true }
+    fun openSingleTop(route: String) {
+        dismissInput()
+        navController.navigate(route) { launchSingleTop = true }
+    }
 
     automationHistoryId?.let { id ->
         key(id) {
@@ -284,30 +332,68 @@ private fun NolaNavigationHost(
             )
         }
     }
+    // Keep the picker above its originating page. Only a confirmed handoff
+    // changes tabs. Setup can be the start destination before a chat entry
+    // even exists, so all three entry points use the same host-scoped owner.
+    val chatOwner = checkNotNull(LocalViewModelStoreOwner.current)
+    val computerChats: @Composable (() -> Unit, () -> Unit) -> Unit = { dismiss, connect ->
+        val chat: ChatViewModel = hiltViewModel(chatOwner)
+        ComputerConversationPicker(
+            chat = chat, dismiss = dismiss, connect = connect, manage = dismiss,
+        ) { selected ->
+            dismiss()
+            openChat(selected)
+        }
+    }
     NavHost(
-        navController = navController, startDestination = NolaTab.Chat.route, modifier = modifier,
+        navController = navController, startDestination = welcomeRoute ?: NolaTab.Chat.route, modifier = modifier,
         enterTransition = { fadeIn(tween(NolaMotion.controlState)) }, exitTransition = { fadeOut(tween(NolaMotion.fast)) },
         popEnterTransition = { fadeIn(tween(NolaMotion.controlState)) }, popExitTransition = { fadeOut(tween(NolaMotion.fast)) },
     ) {
+        // The initial setup has its own start destination. Defer building the
+        // rest of the graph until the user leaves it and the start route changes.
+        setupRoutes.forEach { (section, route) ->
+            if (welcomeRoute != null && route != welcomeRoute) return@forEach
+            composable(route) {
+                BackHandler(enabled = welcomeRoute != null, onBack = onFinishWelcomeSetup)
+                ModelsScreen(
+                    initialSection = section,
+                    onBack = when {
+                        welcomeRoute != null -> onFinishWelcomeSetup
+                        navController.previousBackStackEntry != null -> ({ navController.popBackStack(); Unit })
+                        else -> null
+                    },
+                    computerChats = computerChats,
+                )
+            }
+        }
+        if (welcomeRoute != null) return@NavHost
         composable(NolaTab.Chat.route) {
             ChatScreen(
+                viewModel = hiltViewModel(chatOwner),
                 requestedConversationId = requestedConversationId, requestedNewConversation = requestedNewConversation,
-                onRequestedConversationConsumed = { requestedConversationId = null; requestedNewConversation = false },
+                onRequestedConversationConsumed = {
+                    requestedConversationId = null; requestedNewConversation = false
+                },
                 onDetailVisibilityChanged = onChatDetailChanged,
                 onOpenPlans = { workspacePage = 2; openSingleTop(WORKSPACE_ROUTE) },
                 onOpenHost = { openSingleTop(MODELS_HOST_ROUTE) }, onOpenModels = { openSingleTop(NolaTab.Models.route) },
             )
         }
-        composable(NolaTab.Activity.route) {
-            ActivityScreen(onOpenPlans = { workspacePage = 2; openSingleTop(WORKSPACE_ROUTE) }, onOpenConversation = { openChat(it) }, viewModel = activityViewModel)
+        composable(NolaTab.Connections.route) {
+            ModelsScreen(initialSection = ConnectionSection.Computer, computerChats = computerChats)
+        }
+        composable(NolaTab.Workbench.route) {
+            ActivityScreen(onOpenPlans = { workspacePage = 2; openSingleTop(WORKSPACE_ROUTE) },
+                onOpenConversation = { openChat(it) }, viewModel = activityViewModel, onShowLibrary = onShowLibrary)
         }
         composable(NolaTab.Information.route) {
-            if (compact) InformationOverview(
+            InformationOverview(
                 onOpen = { workspacePage = it; openSingleTop(WORKSPACE_ROUTE) },
                 onOpenHost = { openSingleTop(MODELS_HOST_ROUTE) },
                 onOpenConversation = { openChat(it) },
+                onShowActivity = onShowActivity, pendingActivityCount = pendingActivityCount,
             )
-            else DataWorkspaceScreen(initialPage = 4, onCreateInChat = { openChat(newConversation = true) }, onOpenConversation = { openChat(it) }, activityViewModel = activityViewModel)
         }
         composable(WORKSPACE_ROUTE) {
             val returnFromWorkspace: () -> Unit = { if (!navController.popBackStack()) openSingleTop(NolaTab.Information.route) }
@@ -323,13 +409,10 @@ private fun NolaNavigationHost(
             val fromSettings = navController.previousBackStackEntry?.destination?.route == NolaTab.Settings.route
             IntelligenceScreen(section = IntelligenceSection.EXTENSIONS, onBack = if (fromSettings) ({ navController.popBackStack() }) else null)
         }
-        composable(MODELS_HOST_ROUTE) { ModelsScreen(openHost = true, onBack = { navController.popBackStack() }) }
-        composable(NolaTab.Models.route) { ModelsScreen(onBack = if (navController.previousBackStackEntry != null) ({ navController.popBackStack() }) else null) }
-        composable(SETTINGS_EXPERTS_ROUTE) { entry ->
-            val chatEntry = remember(entry) { navController.getBackStackEntry(NolaTab.Chat.route) }
+        composable(SETTINGS_EXPERTS_ROUTE) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 Box(Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
-                    ExpertManagementPanel(viewModel = hiltViewModel(chatEntry), localDirectory = true, onBack = { navController.popBackStack() })
+                    ExpertManagementPanel(viewModel = hiltViewModel(chatOwner), localDirectory = true, onBack = { navController.popBackStack() })
                 }
             }
         }
@@ -337,7 +420,7 @@ private fun NolaNavigationHost(
             SettingsScreen(
                 onDetailChanged = onSettingsDetailChanged, onOpenConversation = { openChat(it) },
                 onOpenDataSources = { workspacePage = 0; openSingleTop(WORKSPACE_ROUTE) },
-                onOpenModels = { openSingleTop(NolaTab.Models.route) }, onOpenExperts = { openSingleTop(SETTINGS_EXPERTS_ROUTE) },
+                onOpenExperts = { openSingleTop(SETTINGS_EXPERTS_ROUTE) },
                 onOpenIntelligence = { openSingleTop(NolaTab.Intelligence.route) }, onOpenChat = { openChat(newConversation = true) },
             )
         }

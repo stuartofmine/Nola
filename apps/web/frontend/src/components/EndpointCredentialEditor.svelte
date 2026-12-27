@@ -7,7 +7,7 @@
     import { api as unscopedApi, ApiError } from '../lib/api';
     import { credentialPath, credentialRequest, credentialSnapshot, isValidCredentialToken } from '../lib/endpointCredentials';
     import type { EndpointCredential } from '../lib/endpointCredentials';
-    import { protocolTitle } from '../lib/modelEndpoints';
+    import { endpointAddress, endpointLabel, protocolTitle } from '../lib/modelEndpoints';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { locale, t } from '../lib/i18n';
@@ -30,7 +30,7 @@
         if (busy) return;
         generation += 1;
         controller?.abort();
-        id = endpointID; name = endpointName; snapshot = undefined; secret = ''; showSecret = false; error = ''; notice = '';
+        id = endpointID; name = endpointLabel(endpointName); snapshot = undefined; secret = ''; showSecret = false; error = ''; notice = '';
         dialog.showModal(); void load();
     }
     async function load() {
@@ -101,7 +101,7 @@
         {#if error}<p class="notice error" role="alert">{t($locale, error)}</p><button type="button" onclick={load} disabled={busy || loading}>{t($locale, 'credential.reload')}</button>{/if}
         {#if notice}<p role="status">{t($locale, notice)}</p>{/if}
         {#if snapshot}
-            <dl><dt>{t($locale, 'credential.address')}</dt><dd>{snapshot.baseURL}</dd><dt>{t($locale, 'credential.protocol')}</dt><dd>{protocolTitle(snapshot.wireProtocol)}</dd><dt>{t($locale, 'credential.endpointCredential')}</dt><dd>{t($locale, snapshot.hasCredential ? 'credential.configured' : 'credential.notConfigured')}</dd></dl>
+            <dl><dt>{t($locale, 'credential.address')}</dt><dd dir="ltr">{endpointAddress(snapshot.baseURL)}</dd><dt>{t($locale, 'credential.protocol')}</dt><dd>{protocolTitle(snapshot.wireProtocol)}</dd><dt>{t($locale, 'credential.endpointCredential')}</dt><dd>{t($locale, snapshot.hasCredential ? 'credential.configured' : 'credential.notConfigured')}</dd></dl>
             <label>
                 {t($locale, 'credential.newKey')}
                 <div class="secret-row">

@@ -775,7 +775,9 @@ pub(super) fn handle_sse_chat_turn(
         let mut registry = suite.tool_registry();
         let active_toolsets = crate::runtime_state::load_conversation_control_state(&store, &conv_id_c).active_toolset_ids;
         crate::orchestrator::tools::register_orchestration_tools(&mut registry, store.clone());
-        if !paired_mobile {
+        if paired_mobile {
+            crate::verify_runtime::register_mobile_verification_tool(&mut registry, store.clone());
+        } else {
             crate::macos_productivity::register_macos_productivity_tools(&mut registry);
         }
         let discovered_mcp_tools = crate::tool_catalog::register_mcp(&suite, &mut registry, &mcp_manager, Some(&cancel), &conversation_id, false);
@@ -1044,11 +1046,15 @@ pub(super) fn handle_sse_chat_turn(
                     !ui_surfaces.is_empty() || !turn_image_attachments.is_empty(),
                 );
                 if session_accepts_turn_result(&store, &conv_id_c, &tx, crypto_ref) {
+                    let reply_progress = artifact.reply_progress.filter(|_| status == "completed" && !compiled_ui);
                     let mut ok_payload = json!({
                         "run_id": runtime_run_id, "content": final_content, "reasoning": reasoning, "toolCalls": tool_calls,
                         "status": status, "stop_reason": stop_reason, "cancelled": cancelled,
                         "uiSurfaces": ui_surfaces, "usage": artifact.usage
                     });
+                    if let Some(progress) = reply_progress {
+                        ok_payload["reply_progress"] = json!(progress);
+                    }
                     attach_turn_metadata(&mut ok_payload, effective_attribution_model, turn_execution_backend.as_deref(), &turn_reply_attribution, &turn_image_attachments);
                     if !commit_assistant_turn(&store, &conv_id_c, ok_payload, paired_turn,
                         status, &final_content, &reasoning, &tx, crypto_ref)
@@ -1068,20 +1074,21 @@ pub(super) fn handle_sse_chat_turn(
                         cancelled,
                         status: Some(status.to_string()),
                     };
-                    if !turn_image_attachments.is_empty() {
-                        #[derive(serde::Serialize)]
-                        struct TurnCompletedWithAttachments<'a> {
-                            #[serde(flatten)]
-                            event: &'a AgentEvent,
-                            attachments: &'a [Value],
-                        }
-                        if let Some(bytes) = encode_sse_serializable(
-                            &TurnCompletedWithAttachments { event: &completed_ev, attachments: &turn_image_attachments },
-                            crypto_ref,
-                        ) {
-                            let _ = tx.send(bytes);
-                        }
-                    } else if let Some(bytes) = encode_sse_serializable(&completed_ev, crypto_ref) {
+                    #[derive(serde::Serialize)]
+                    struct TurnCompletion<'a> {
+                        #[serde(flatten)]
+                        event: &'a AgentEvent,
+                        #[serde(skip_serializing_if = "Option::is_none")]
+                        attachments: Option<&'a [Value]>,
+                        #[serde(skip_serializing_if = "Option::is_none")]
+                        reply_progress: Option<nola_engine::runtime::ReplyProgress>,
+                    }
+                    let completion = TurnCompletion {
+                        event: &completed_ev,
+                        attachments: (!turn_image_attachments.is_empty()).then_some(&turn_image_attachments),
+                        reply_progress,
+                    };
+                    if let Some(bytes) = encode_sse_serializable(&completion, crypto_ref) {
                         let _ = tx.send(bytes);
                     }
                 }

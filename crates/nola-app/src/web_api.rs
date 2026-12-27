@@ -744,6 +744,22 @@ fn cached_conversation_preview(store: &Store, id: &str, preloaded_stamp: Option<
         .map(|raw| nola_types::strip_markdown_preview(raw, 160)).filter(|clean| !clean.is_empty())
 }
 
+pub(crate) fn session_display_title(
+    s: &Session, meta: &Value, bot: &crate::bot_conversation::BotIdentity, has_user_messages: bool,
+    first_title: impl FnOnce() -> Option<String>,
+) -> String {
+    let manual = matches!(meta.str_any(&["titleSource"]), Some("user" | "manual"));
+    let bot_title = bot.id.is_some() && bot.name.as_deref().is_some_and(|name| {
+        !name.trim().is_empty() && s.title.trim().eq_ignore_ascii_case(name.trim())
+    });
+    if !manual && has_user_messages && bot_title {
+        if let Some(topic) = first_title().filter(|title| !title.trim().is_empty()) {
+            return topic;
+        }
+    }
+    s.title.clone()
+}
+
 pub(crate) fn session_header_json(store: &Store, s: &Session) -> Value {
     session_header_json_inner(store, s, None, None, None, None, None, None, None, None)
 }
@@ -801,28 +817,11 @@ fn session_header_json_inner(
         }).unwrap_or_default();
 
     let bot = crate::bot_conversation::BotIdentity::resolve(store, meta, &Value::Null);
-    let is_manual_title = matches!(meta.str_any(&["titleSource"]), Some("user" | "manual"));
-    let display_title = if !is_manual_title
-        && last_user_ms.is_some()
-        && bot.id.is_some()
-        && bot.name.as_deref().is_some_and(|bn| {
-            let t = s.title.trim();
-            let b = bn.trim();
-            !b.is_empty() && (t.eq_ignore_ascii_case(b) || t == b)
-        })
-    {
-        store
-            .first_user_value(&s.id, |_, payload| {
-                Some(nola_engine::conversation_title::message_title(payload))
-            })
-            .ok()
-            .flatten()
-            .flatten()
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| s.title.clone())
-    } else {
-        s.title.clone()
-    };
+    let display_title = session_display_title(s, meta, &bot, last_user_ms.is_some(), || {
+        store.first_user_value(&s.id, |_, payload| {
+            Some(nola_engine::conversation_title::message_title(payload))
+        }).ok().flatten().flatten()
+    });
     json!({
         "conversationId": s.id, "id": s.id, "title": display_title, "preview": preview, "isPinned": is_pinned, "isArchived": is_archived, "is_archived": is_archived, "is_auto_archived": is_auto_archived,
         "createdAt": ms_to_rfc3339(s.created_at_ms), "updatedAt": ms_to_rfc3339(s.updated_at_ms),
@@ -941,8 +940,8 @@ pub fn canonical_model_provider_presets() -> Value {
             "wire": "chat_completions",
             "requires_api_key": true,
             "supports_model_discovery": true,
-            "default_model": "deepseek-chat",
-            "suggested_models": ["deepseek-chat", "deepseek-reasoner"]
+            "default_model": "deepseek-flash",
+            "suggested_models": ["deepseek-flash", "deepseek-v4-pro"]
         },
         {
             "id": "dashscope",
@@ -1226,7 +1225,7 @@ fn project_events(
                     }
                     if let Some(er) = expert_replies.filter(|v| !v.is_null()) { entry["expertReplies"] = er; }
                     if let Some(rid) = room_id.filter(|v| !v.is_null()) { entry["roomId"] = rid; }
-                    copy_non_null_fields(&mut entry, &ev.payload, &["usage"]);
+                    copy_non_null_fields(&mut entry, &ev.payload, &["usage", "reply_progress"]);
                     if let Some(parts) = ev.payload.get("parts").filter(|v| v.is_array()) { entry["parts"] = parts.clone(); }
                     if let Some(atts) = attachments { entry["attachments"] = atts; }
 
@@ -1568,7 +1567,7 @@ const READ_CACHE_TTL: Duration = Duration::from_secs(2);
 // SQLite is being read, so an invalidated in-flight read must not repopulate it.
 struct ResponseCache<K, V> {
     generation: u64,
-    responses: HashMap<K, (Instant, Arc<V>)>,
+    responses: HashMap<K, (Instant, i64, Arc<V>)>,
 }
 
 impl<K: Eq + std::hash::Hash, V> ResponseCache<K, V> {
@@ -1582,34 +1581,38 @@ impl<K: Eq + std::hash::Hash, V> ResponseCache<K, V> {
     }
 
     fn read<E>(
+        store: &Store,
         cache: &Mutex<Self>,
         key: K,
         build: impl FnOnce() -> Result<V, E>,
     ) -> Result<Arc<V>, E> {
+        // A desktop app and its HTTP Host can have separate Store handles.
+        // Do not serve a cached selection or lock from before an external commit.
+        let Some(version) = store.external_data_version() else { return build().map(Arc::new) };
         let started = Instant::now();
         let generation = {
             let guard = cache.lock().unwrap_or_else(|err| err.into_inner());
-            if let Some((at, data)) = guard.responses.get(&key) {
-                if at.elapsed() < READ_CACHE_TTL { return Ok(Arc::clone(data)); }
+            if let Some((at, cached_version, data)) = guard.responses.get(&key) {
+                if *cached_version == version && at.elapsed() < READ_CACHE_TTL { return Ok(Arc::clone(data)); }
             }
             guard.generation
         };
         let data = Arc::new(build()?);
         let mut guard = cache.lock().unwrap_or_else(|err| err.into_inner());
         if guard.generation == generation && started.elapsed() < READ_CACHE_TTL
-            && guard.responses.get(&key).is_none_or(|(at, _)| *at <= started)
+            && guard.responses.get(&key).is_none_or(|(at, ..)| *at <= started)
         {
             if guard.responses.len() >= 64 {
-                guard.responses.retain(|_, (at, _)| at.elapsed() < READ_CACHE_TTL);
+                guard.responses.retain(|_, (at, ..)| at.elapsed() < READ_CACHE_TTL);
                 if guard.responses.len() >= 64 { guard.responses.clear(); }
             }
-            guard.responses.insert(key, (started, Arc::clone(&data)));
+            guard.responses.insert(key, (started, version, Arc::clone(&data)));
         }
         Ok(data)
     }
 
-    fn read_infallible(cache: &Mutex<Self>, key: K, build: impl FnOnce() -> V) -> Arc<V> {
-        match Self::read(cache, key, || Ok::<_, std::convert::Infallible>(build())) {
+    fn read_infallible(store: &Store, cache: &Mutex<Self>, key: K, build: impl FnOnce() -> V) -> Arc<V> {
+        match Self::read(store, cache, key, || Ok::<_, std::convert::Infallible>(build())) {
             Ok(data) => data,
             Err(never) => match never {},
         }
@@ -1638,7 +1641,7 @@ pub(crate) fn invalidate_read_caches(instance_id: u64) {
 
 pub(crate) fn build_agent_settings_snapshot_cached_bytes(store: &Store, suite: &ModulesSuite) -> Arc<Vec<u8>> {
     let key = (store.instance_id(), suite.workspace_root.clone());
-    SettingsCache::read_infallible(SETTINGS_CACHE.get_or_init(SettingsCache::empty), key, || {
+    SettingsCache::read_infallible(store, SETTINGS_CACHE.get_or_init(SettingsCache::empty), key, || {
         serde_json::to_vec(&build_agent_settings_snapshot(store, suite)).unwrap_or_else(|_| b"{}".to_vec())
     })
 }
@@ -1650,7 +1653,7 @@ pub(crate) fn build_conversations_list_cached_bytes(
     limit: usize,
 ) -> Result<Arc<Vec<u8>>, String> {
     let key = (store.instance_id(), is_sessions, header_only, limit);
-    ConversationsCache::read(CONVERSATIONS_CACHE.get_or_init(ConversationsCache::empty), key, || {
+    ConversationsCache::read(store, CONVERSATIONS_CACHE.get_or_init(ConversationsCache::empty), key, || {
         let directory = if is_sessions { store.list_sessions(limit) } else { store.list_root_directory(limit) };
         let list = directory.map_err(|e| e.to_string())?;
         let mut conversations = if header_only {
@@ -1665,7 +1668,7 @@ pub(crate) fn build_conversations_list_cached_bytes(
 }
 
 pub(crate) fn build_model_profiles_response_cached(store: &Store) -> Value {
-    let data = ProfilesCache::read_infallible(PROFILES_CACHE.get_or_init(ProfilesCache::empty), store.instance_id(), || {
+    let data = ProfilesCache::read_infallible(store, PROFILES_CACHE.get_or_init(ProfilesCache::empty), store.instance_id(), || {
         build_model_profiles_response(store)
     });
     (*data).clone()
@@ -1674,6 +1677,12 @@ pub(crate) fn build_model_profiles_response_cached(store: &Store) -> Value {
 
 fn non_empty_host_env(key: &str) -> Option<String> {
     std::env::var(key).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+pub(crate) fn host_display_name(saved: &Value) -> String {
+    saved.str_non_empty(&["host_name"]).map(ToString::to_string)
+        .or_else(|| non_empty_host_env("HOSTNAME")).or_else(|| non_empty_host_env("COMPUTERNAME"))
+        .unwrap_or_else(crate::lan_discovery::local_host_display_name)
 }
 
 /// Both views project the same model selection, host identity, and connection report.
@@ -1688,8 +1697,7 @@ fn model_settings_fields(
 ) -> Value {
     let host_id = ensure_host_id(store);
     let source_store_epoch = ensure_source_store_epoch(store);
-    let host_name = saved.str_non_empty(&["host_name"]).map(ToString::to_string)
-        .or_else(|| non_empty_host_env("HOSTNAME")).or_else(|| non_empty_host_env("COMPUTERNAME")).unwrap_or_else(|| "Nola Host".into());
+    let host_name = host_display_name(saved);
     let allowed_dirs = saved.arr_any(&["allowed_dirs"]).cloned().unwrap_or_else(|| vec![json!(suite.workspace_root.display().to_string())]);
     let worker_saved = store.kv_opt("messaging_channel_worker").unwrap_or_else(|| json!({}));
     let messaging_worker = messaging_worker_settings(&worker_saved);

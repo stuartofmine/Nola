@@ -1,12 +1,13 @@
 <script lang="ts">
     import PrototypeIcon from './components/PrototypeIcon.svelte';
+    import MobileSections from './components/MobileSections.svelte';
     import VerifyNodesStatusIndicator from './components/VerifyNodesStatusIndicator.svelte';
     import ConfirmationDialog from './components/ConfirmationDialog.svelte';
     import ToastHost from './components/ToastHost.svelte';
     import type { ConfirmationHandle } from './lib/confirmation';
     import { onMount, setContext, tick } from 'svelte';
     import { loadWorkspaceWidths } from './lib/workspaceLayout';
-    let viewportWidth = $state(1280);
+    let viewportWidth = $state(window.innerWidth);
     let confirmation: ConfirmationHandle;
     import { mobileInformationTabs } from './lib/dataSources';
     import { resolveSettingsCategory } from './lib/settingsCategories';
@@ -19,7 +20,9 @@
     import { locale, t } from './lib/i18n';
     import { desktopPluginCatalog, desktopPluginPath, extractPluginPageId, localizedPluginPageTitle } from './lib/desktopPluginPages';
     import { createWorkspaceDrafts, workspaceDraftsContext } from './lib/workspaceDrafts';
-    import { initialWorkspaceLocation, workspaceClick, workspaceDestination, workspaceNavigationEvent, workspaceContentNavigationEvent } from './lib/workspaceNavigation';
+    import { initialWorkspaceLocation, mobileSettingsDestination, workspaceClick, workspaceDestination, workspaceNavigationEvent, workspaceContentNavigationEvent } from './lib/workspaceNavigation';
+    import { workspacePageLocation } from './lib/workspacePageLocation';
+    import { provideMobileWorkspace } from './lib/mobileWorkspace';
     import { api } from './lib/api';
     import { browserNotifications } from './lib/browserNotifications';
     import {
@@ -32,6 +35,7 @@
     import { extractAvailableUpdate, updateBannerDismissKey, type SoftwareUpdateBannerInfo } from './lib/softwareUpdateBanner';
     const drafts = createWorkspaceDrafts();
     setContext(workspaceDraftsContext, drafts);
+    provideMobileWorkspace();
     const initialLocation = initialWorkspaceLocation(window.location.href, window.innerWidth);
     if (initialLocation.href !== window.location.href) window.history.replaceState(window.history.state, '', initialLocation);
     function isMobileDetail(target: URL) {
@@ -42,17 +46,48 @@
     let loadingDetail = $state(isMobileDetail(initialLocation));
     let path = $state(initialLocation.pathname);
     let currentSearch = $state(initialLocation.search);
+    const mobileLocation = workspacePageLocation();
+    const connectionPath = (value: string) => value === '/connections' || value === '/device-collaboration' || value === '/models';
+    const connectionRoot = $derived(connectionPath(path));
+    let returnToChat = $state<number>();
+    const inConnections = $derived(connectionRoot || path === '/model-test');
+    const inWorkspace = $derived(['/activity', '/data-sources', '/scheduled-actions', '/automations', '/automation-session'].includes(path));
+    let computerHref = $state('/connections');
+    let modelsHref = $state('/models?tab=api');
+    let lastWasModels = $state(false);
+    let workspaceHref = $state('/activity');
+    // Remember only the selected section, never an invite, requested editor,
+    // specific activity or other transient parameters from a deep link.
+    $effect(() => {
+        if (viewportWidth > 760) return;
+        const url = mobileLocation.read();
+        if (url.pathname !== path) return;
+        if (connectionRoot) {
+            lastWasModels = path === '/models';
+            if (path === '/models') {
+                const tab = url.searchParams.get('tab');
+                modelsHref = '/models?tab=' + (tab === 'external' || tab === 'local' ? tab : 'api');
+            } else {
+                const section = url.searchParams.get('section');
+                computerHref = section === 'sharing' || section === 'remoteHost' || section === 'workerPairing'
+                    ? '/connections?section=' + section : '/connections';
+            }
+        } else if (inWorkspace) workspaceHref = path === '/data-sources' ? path : '/activity';
+    });
     const activePluginPageId = $derived(
         extractPluginPageId(path + currentSearch),
     );
     let routeVersion = $state(0);
+    let switchingWorkspaceSections = $state(false);
     import { darkAppearance, toggleAppearance, initializeAppearance } from './lib/appearance';
     import { dismissKeyboardOnBackgroundTap } from './lib/touchKeyboard';
     onMount(initializeAppearance);
     onMount(dismissKeyboardOnBackgroundTap);
-    const primaryRoot = $derived(['/conversations', '/activity', '/settings', '/data-sources'].includes(path));
-    let page = $state(loadPage(initialLocation.pathname));
-    let resolvedPage = $state(getCachedPage(initialLocation.pathname));
+    const primaryRoot = $derived(['/conversations', '/activity', '/settings', '/data-sources'].includes(path)
+        || (viewportWidth <= 760 && connectionRoot));
+    const initialPage = getCachedPage(initialLocation.pathname);
+    let resolvedPage = $state(initialPage);
+    let page = $state(initialPage ? undefined : loadPage(initialLocation.pathname));
     let content: HTMLDivElement;
     const UPDATE_BANNER_DISMISS_STORAGE_KEY = 'nola.web.dismissedUpdate';
     let availableUpdate = $state<SoftwareUpdateBannerInfo | null>(null);
@@ -121,13 +156,20 @@
                 return;
             }
         }
+        // Activity and Library have separate route lifetimes. Keep the tab
+        // indicator moving only on a direct switch between the two overviews.
+        switchingWorkspaceSections = viewportWidth <= 760 && !isMobileDetail(target) && (
+            (path === '/activity' && target.pathname === '/data-sources') ||
+            (path === '/data-sources' && target.pathname === '/activity' && !loadingDetail)
+        );
         path = target.pathname; currentSearch = target.search; loadingDetail = isMobileDetail(target); routeVersion++;
+        const fromChat = history.state?.nolaChatOrigin;
+        returnToChat = connectionRoot && Number.isSafeInteger(fromChat) && fromChat >= 0 &&
+            fromChat < history.state.nolaWorkspaceIndex ? fromChat : undefined;
         resolvedPage = getCachedPage(path);
-        page = resolvedPage ? Promise.resolve(resolvedPage) : loadPage(path);
-        if (!resolvedPage && page) {
-            const targetPath = path;
-            void page.then(mod => { if (path === targetPath) resolvedPage = mod; }, () => {});
-        }
+        // On a cold route, the await block owns this mount. The route cache
+        // serves subsequent visits without swapping an already mounted page.
+        page = resolvedPage ? undefined : loadPage(path);
         window.scrollTo(0, 0);
     }
     function pageReady(node: HTMLElement) {
@@ -141,7 +183,9 @@
                 const focused = document.activeElement;
                 if (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement
                     || focused instanceof HTMLSelectElement || (focused instanceof HTMLElement && focused.isContentEditable)) return;
-                (document.getElementById('page-main') ?? content)?.focus({preventScroll: true});
+                const main = document.getElementById('page-main');
+                const heading = viewportWidth <= 760 ? main?.querySelector<HTMLElement>('.page-header h1[tabindex="-1"]') : null;
+                (heading ?? main ?? content)?.focus({preventScroll: true});
             });
         });
         return {destroy() { cancelled = true; if (frame) cancelAnimationFrame(frame); }};
@@ -288,7 +332,9 @@
             } catch { /* Let workspaceDestination handle malformed URLs. */ }
             const target = workspaceDestination(normalizedHref, location.href);
             if (!target) return false;
-            if (viewportWidth <= 760 && target.pathname === '/chat' && !target.searchParams.has('conversation')) target.pathname = '/conversations';
+            mobileSettingsDestination(target, viewportWidth);
+            if (viewportWidth <= 760 && target.pathname === '/chat' && !target.searchParams.has('conversation')
+                && target.searchParams.get('handoff') !== 'select') target.pathname = '/conversations';
             if (path === '/chat' && viewportWidth > 760) {
                 const content = new CustomEvent(workspaceContentNavigationEvent, {detail: target.href, cancelable: true});
                 if (!window.dispatchEvent(content)) return true;
@@ -301,7 +347,11 @@
             void mayLeave().then(allowed => {
                 if (token !== navigationToken) return;
                 if (!allowed) return;
-                history.pushState({nolaWorkspaceIndex: ++index}, '', target);
+                // Preserve a direct route back to an unsent chat when setup
+                // was opened from its composer. Normal tab visits are roots.
+                const origin = viewportWidth <= 760 && connectionPath(target.pathname)
+                    ? path === '/chat' ? index : returnToChat : undefined;
+                history.pushState({nolaWorkspaceIndex: ++index, nolaChatOrigin: origin}, '', target);
                 show(target);
             }).finally(() => {
                 if (token === navigationToken) navigationInFlight = false;
@@ -310,7 +360,14 @@
         };
         const click = (event: MouseEvent) => {
             const anchor = event.target instanceof Element ? event.target.closest('a') : null;
-            if (anchor instanceof HTMLAnchorElement && workspaceClick(event, anchor) && navigate(anchor.href)) event.preventDefault();
+            if (!(anchor instanceof HTMLAnchorElement) || !workspaceClick(event, anchor)) return;
+            if (anchor.dataset.mobileRoot && anchor.hasAttribute('aria-current')
+                && (connectionRoot || path === '/activity' || path === '/data-sources' && !location.search)) {
+                event.preventDefault();
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+                return;
+            }
+            if (navigate(anchor.href)) event.preventDefault();
         };
         const requested = (event: Event) => {
             if (event instanceof CustomEvent && typeof event.detail === 'string' && navigate(event.detail)) event.preventDefault();
@@ -377,7 +434,7 @@
             </div>
         {:else}
             {#await page}
-                <div class="content" class:loading-detail={loadingDetail} role="status">{t($locale, 'shell.pageLoading')}</div>
+                <div class="content initial-load-status" class:loading-detail={loadingDetail} role="status">{t($locale, 'shell.pageLoading')}</div>
             {:then module}
                 {#if module}<div class="page-transition-shell"><module.default /><span hidden aria-hidden="true" use:pageReady></span></div>{:else}<div class="content" role="alert">{t($locale, 'shell.pageLoadFailed')}</div>{/if}
             {:catch}
@@ -418,7 +475,25 @@
     </div>
 </div>
 {/if}
-{#if primaryRoot}<div class="mobile-brand-bar"><a href="/conversations" aria-label="Nola"><span class="nola-mark">n</span><strong>Nola</strong></a><div class="mobile-brand-actions"><VerifyNodesStatusIndicator /><button type="button" aria-label={t($locale, 'shell.toggleAppearance')} onclick={toggleAppearance}><svg aria-hidden="true" viewBox="0 0 24 24">{#if $darkAppearance}<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>{:else}<path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10Z"/>{/if}</svg></button></div></div>{/if}
+{#if primaryRoot}
+    <div class="mobile-brand-bar">
+        <a href="/conversations" aria-label="Nola"><span class="nola-mark">n</span><strong>Nola</strong></a>
+        <div class="mobile-brand-actions">
+            <VerifyNodesStatusIndicator />
+            <button type="button" aria-label={t($locale, 'shell.toggleAppearance')} data-testid="mobile-appearance"
+                onclick={toggleAppearance}>
+                <svg aria-hidden="true" viewBox="0 0 24 24" class:sun={$darkAppearance}>
+                    {#if $darkAppearance}
+                        <circle cx="12" cy="12" r="4"/>
+                        <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>
+                    {:else}
+                        <path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10Z"/>
+                    {/if}
+                </svg>
+            </button>
+        </div>
+    </div>
+{/if}
 {#if path === '/login' || path === '/chat' || path === '/conversations'}
     {@render pageContent()}
 {:else}
@@ -445,7 +520,7 @@
                     {/each}
                 </nav>
             {/if}
-            {#if viewportWidth > 760 || path !== '/connections'}
+            {#if viewportWidth > 760 || !connectionRoot}
                 <a href={viewportWidth > 760 ? '/chat' : '/conversations'}>{t($locale, 'chatInspector.list.conversations')}</a>
             {/if}
             {#if $unreadNotificationCount > 0}
@@ -456,15 +531,31 @@
             <VerifyNodesStatusIndicator />
         </div>
     </header>{/if}
-    <main id="page-main" tabindex="-1">{@render pageContent()}</main>
+    <main id="page-main" class:workspace-switch={switchingWorkspaceSections} tabindex="-1">
+        {#if viewportWidth <= 760 && connectionRoot}
+            <div class="mobile-connection-controls">
+                <header class="page-header mobile-connection-header mobile-root-heading">
+                    <h1 tabindex="-1">{t($locale, 'shell.mobileConnections')}</h1>
+                    {#if returnToChat !== undefined}
+                        <button type="button" data-testid="return-to-chat"
+                            onclick={() => { if (returnToChat !== undefined) history.go(returnToChat - history.state.nolaWorkspaceIndex); }}>
+                            <PrototypeIcon name="back" size={16} />{t($locale, 'chatPage.backToChat')}
+                        </button>
+                    {/if}
+                </header>
+                <MobileSections page={path === '/models' ? 'models' : 'computer'} computer={computerHref} models={modelsHref} />
+            </div>
+        {/if}
+        {@render pageContent()}
+    </main>
 </div>
 {/if}
 {#if path !== '/chat' && path !== '/login'}
 <nav class="mobile-primary-navigation" aria-label={t($locale, 'shell.primaryNavigation')}>
     <a href="/conversations" aria-label={t($locale, 'shell.conversations')} aria-current={path === '/conversations' ? 'page' : undefined}><PrototypeIcon name="chat" size={19} /><span>{t($locale, 'shell.mobileConversations')}</span></a>
-    <a href="/activity" aria-current={['/activity', '/scheduled-actions', '/automations'].includes(path) ? 'page' : undefined}><PrototypeIcon name="clock" size={19} /><span>{t($locale, 'shell.mobileActivity')}</span></a>
-    <a href="/data-sources" aria-label={t($locale, 'shell.information')} aria-current={path === '/data-sources' ? 'page' : undefined}><PrototypeIcon name="folder" size={19} /><span>{t($locale, 'shell.mobileInformation')}</span></a>
-    <a href="/settings" aria-current={['/settings', '/models', '/capabilities', '/model-test', '/connections'].includes(path) ? 'page' : undefined}><PrototypeIcon name="settings" size={19} /><span>{t($locale, 'shell.settings')}</span></a>
+    <a href={lastWasModels ? modelsHref : computerHref} data-mobile-root="connections" aria-current={inConnections ? 'page' : undefined}><PrototypeIcon name="link" size={19} /><span>{t($locale, 'shell.mobileConnections')}</span></a>
+    <a href={workspaceHref} data-mobile-root="workspace" aria-current={inWorkspace ? 'page' : undefined}><PrototypeIcon name="folder" size={19} /><span>{t($locale, 'shell.mobileWorkspace')}</span></a>
+    <a href="/settings" aria-current={['/settings', '/capabilities'].includes(path) ? 'page' : undefined}><PrototypeIcon name="settings" size={19} /><span>{t($locale, 'shell.settings')}</span></a>
 </nav>
 {/if}
 </div>
@@ -475,7 +566,7 @@
         .workspace-content:has(.loading-detail, :global(.information-back), :global(.settings-back)) .mobile-brand-bar { display:none; }
         .mobile-brand-bar {
             display: flex; align-items: center; justify-content: space-between;
-            padding: calc(10px + env(safe-area-inset-top, 0px)) 20px 8px;
+            padding: calc(10px + env(safe-area-inset-top, 0px)) var(--mobile-gutter) 8px;
         }
         .mobile-brand-actions { display:flex; align-items:center; gap:6px; }
         .mobile-brand-bar a { display:flex; align-items:center; gap:9px; min-height:44px; color:var(--content); }
@@ -487,13 +578,21 @@
         }
         .mobile-brand-bar button { width:44px; height:44px; padding:10px; border:0; background:transparent; color:var(--muted); -webkit-tap-highlight-color:transparent; transition:transform 140ms var(--motion-spring), background-color 160ms ease; }
         .mobile-brand-bar button:active { transform:scale(0.93); }
-        .mobile-brand-bar svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.5; }
+        .mobile-brand-bar svg {
+            width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5;
+            transform-origin: center; transition: transform var(--motion-slow) var(--motion-disclosure);
+        }
+        .mobile-brand-bar svg.sun { transform: rotate(45deg); }
     }
-    @media(max-width:359px) { .mobile-brand-bar { padding-inline:16px; } }
 
     .mobile-primary-navigation { display: none; }
     @media (max-width: 760px) {
+        .management-shell :global(.page-header h1[tabindex="-1"]:focus-visible) {
+            outline: 2px solid var(--info); outline-offset: 3px; box-shadow: none; border-radius: 5px;
+        }
+        .mobile-connection-header button { max-width: 52%; min-height: 44px; white-space: normal; }
         .with-mobile-navigation {
+            --mobile-gutter: clamp(12px, 4.25vw, 20px);
             --nav-bottom: max(12px, env(safe-area-inset-bottom, 0px));
             --mobile-navigation-clearance: calc(6rem + var(--nav-bottom));
             display: flex;
@@ -502,6 +601,9 @@
         }
         .with-mobile-navigation > .management-shell,
         .with-mobile-navigation > .page-transition-shell { flex: 1 0 auto; min-height: 0; }
+        .with-mobile-navigation > .page-transition-shell:has(> :global(.conversation-list-page)) {
+            display: flex; flex-direction: column;
+        }
         .with-mobile-navigation .management-shell :global(:focus-visible:not(dialog *)) {
             scroll-margin-block-end: var(--mobile-navigation-clearance);
         }
@@ -543,6 +645,17 @@
     }
     @media (max-width: 359px) {
         .mobile-primary-navigation { margin-inline: 10px; padding: 4px; }
+    }
+    @media (min-width: 520px) and (max-width: 760px) and (max-height: 460px) {
+        .mobile-brand-bar { padding-block: max(2px, env(safe-area-inset-top)) 2px; }
+        .mobile-connection-controls { display: flex; align-items: center; flex-wrap: wrap; }
+        .mobile-connection-controls .mobile-connection-header {
+            padding-block: 0; min-height: 44px;
+        }
+        .mobile-connection-header:not(:has(button)) { width: auto; margin-inline: 0; padding-inline-end: 0; }
+        .mobile-connection-controls :global(.mobile-sections) { flex: 1 1 19rem; }
+        .mobile-primary-navigation { padding: 3px; }
+        .mobile-primary-navigation a { flex-direction: row; min-height: 44px; gap: 6px; }
     }
     @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
         .mobile-primary-navigation { box-shadow: none; border-color: var(--border); }

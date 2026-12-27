@@ -330,6 +330,7 @@ private struct MacJournalProcessPartIDsKey: EnvironmentKey {
     static let defaultValue: [String] = []
 }
 extension EnvironmentValues {
+    @Entry var macTranscriptVisibleHeight: CGFloat? = nil
     var macActivityWait: MacActivityWait? {
         get { self[MacActivityWaitKey.self] }
         set { self[MacActivityWaitKey.self] = newValue }
@@ -657,15 +658,29 @@ nonisolated enum MacJournalFailurePresentation {
 }
 
 nonisolated enum MacJournalPartFlow {
-    static func segments(_ parts: [MacAssistantJournalPart]) -> [AppleMessagePartFlowSegment<MacAssistantJournalPart>] {
-        AppleMessagePartFlow.segments(parts, id: \.part_id, singleActivityRow: true) { part in
-            switch part.metadata {
-            case .reasoning: .reasoning
-            case .tool: .tool
-            default: .content
-            }
+    static func activityKind(_ part: MacAssistantJournalPart) -> AppleMessagePartFlowKind? {
+        switch part.metadata {
+        case .text: return rendersPublicTextPart(part, runDelivery: nil) ? .content : nil
+        case .reasoning: return .reasoning
+        case .tool(let tool): return MacToolTraceDisplayPolicy.isProtocolPlumbingTool(tool.capability_id) ? nil : .tool
+        default: return nil
         }
     }
+
+    static func progressIDs(_ parts: [MacAssistantJournalPart], delivery: MacChatMessage.DeliveryState?) -> Set<String> {
+        guard delivery != .failed, delivery != .cancelled else { return [] }
+        return AppleMessagePartFlow.progressIDs(in: parts, id: \.part_id, kind: activityKind)
+    }
+
+    static func segments(_ parts: [MacAssistantJournalPart], delivery: MacChatMessage.DeliveryState? = nil)
+        -> [AppleMessagePartFlowSegment<MacAssistantJournalPart>] {
+        let progress = progressIDs(parts, delivery: delivery)
+        return AppleMessagePartFlow.segments(parts, id: \.part_id, singleActivityRow: true) { part in
+            if progress.contains(part.part_id) { return .progress }
+            return activityKind(part) ?? .content
+        }
+    }
+
     static func rendersPublicTextPart(_ part: MacAssistantJournalPart, runDelivery: MacChatMessage.DeliveryState?
     ) -> Bool {
         guard case .text(let text) = part.metadata, text.visibility == "public",
@@ -695,6 +710,7 @@ nonisolated struct MacTurnActivitySummary {
     }
     private(set) var earliest: Date?
     private(set) var latest: Date?
+    private(set) var answerFollows = false
     private(set) var reasoningActive = false
     private(set) var hasReasoning = false
     private(set) var toolCount = 0
@@ -703,10 +719,13 @@ nonisolated struct MacTurnActivitySummary {
 
     init() {}
 
-    init(journal parts: [MacAssistantJournalPart]) {
+    init(journal parts: [MacAssistantJournalPart], answerFollows: Bool = false) {
+        self.answerFollows = answerFollows
         for part in parts {
             switch part.metadata {
-            case .reasoning(let activity): addReasoning(running: activity.isRunning)
+            case .reasoning(let activity):
+                addReasoning(running: activity.isRunning, hasText:
+                    part.bodies.contains { $0.field == "reasoning_summary" && $0.utf8_bytes != "0" })
             case .tool(let tool):
                 var title: String?
                 if case .inline(let raw) = tool.title { title = raw }
@@ -725,10 +744,13 @@ nonisolated struct MacTurnActivitySummary {
         }
     }
 
-    init(canonical parts: [MacCanonicalConversationProjectionV1.Part]) {
+    init(canonical parts: [MacCanonicalConversationProjectionV1.Part], answerFollows: Bool = false) {
+        self.answerFollows = answerFollows
         for part in parts {
             switch part {
-            case .reasoning(let value): addReasoning(running: value.state == .running)
+            case .reasoning(let value):
+                addReasoning(running: value.state == .running,
+                             hasText: value.summary?.contains(where: { !$0.isWhitespace }) == true)
             case .tool(let value):
                 addTool(value.capabilityID, title: value.title, state: value.state.rawValue,
                         uri: value.affectedResources.first?.uri, executionStage: value.executionStage,
@@ -742,9 +764,12 @@ nonisolated struct MacTurnActivitySummary {
         }
     }
 
-    init(traces: [MacAssistantTrace]) {
+    init(traces: [MacAssistantTrace], answerFollows: Bool = false) {
+        self.answerFollows = answerFollows
         for trace in traces {
-            if trace.kind == .thinking { addReasoning(running: !trace.state.isTerminal) }
+            if trace.kind == .thinking {
+                addReasoning(running: !trace.state.isTerminal, hasText: trace.detail.contains { !$0.isWhitespace })
+            }
             if trace.kind == .tool {
                 addTool(trace.capabilityID, title: trace.title, state: trace.state.rawValue,
                         uri: trace.affectedFiles?.first, start: trace.startedAt, end: trace.finishedAt)
@@ -757,9 +782,11 @@ nonisolated struct MacTurnActivitySummary {
 
     private static func date(_ ms: UInt64) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
 
-    private mutating func addReasoning(running: Bool) {
+    private mutating func addReasoning(running: Bool, hasText: Bool) {
         hasReasoning = true
-        reasoningActive = reasoningActive || running
+        // A newer step supersedes an earlier reasoning indicator, even when
+        // an upstream provider has not separately sealed that reasoning part.
+        reasoningActive = running && hasText
     }
 
     private mutating func addTool(_ id: String, title: String?, state: String, uri: String?,
@@ -770,6 +797,7 @@ nonisolated struct MacTurnActivitySummary {
             hasCompaction = true
             return
         }
+        reasoningActive = false
         if toolCount == 0 { firstCapabilityID = id }
         toolCount += 1
         // Replayed traces without a Core timestamp use .distantPast for
@@ -802,7 +830,13 @@ nonisolated struct MacTurnActivitySummary {
         }
     }
 
-    var isActive: Bool { runningCount > 0 || waiting != nil || reasoningActive }
+    func activity(_ delivery: MacChatMessage.DeliveryState?, input: Bool = false) -> CorePresentationPolicy.ReplyActivity {
+        CorePresentationPolicy.replyActivity(
+            live: delivery == .running, input: input || waiting != nil,
+            executing: runningCount > 0, answer: answerFollows,
+            thinking: reasoningActive, history: true
+        )
+    }
 
     var completedTitle: String {
         if toolCount == completedStages.count, let summary = MacExecutionStage.completedSummary(stages: completedStages) {
@@ -903,13 +937,14 @@ nonisolated struct MacJournalCompletedToolGrouping {
 enum MacJournalTextRead {
     /// Explicit user export only. Keep one snapshot pinned for every metadata
     /// page and body range; clipboard callers publish only the complete result.
-    static func markdown(_ reference: MacJournalMessageReference, historicalFallback: String) async throws -> String {
+    static func markdown(_ reference: MacJournalMessageReference, historicalFallback: String,
+                         answerOnly: Bool = false) async throws -> String {
         try Task.checkCancellation()
         let task = Task.detached(priority: .userInitiated) {
             let port = try MacJournalPortPool.port(for: reference.databaseURL)
             let snapshot = try port.openAssistantJournalSnapshot(at: reference.cursor)
             defer { try? port.releaseAssistantJournalSnapshot(snapshot) }
-            return try await publicMarkdown(at: reference.cursor, parts: { after in
+            return try await publicMarkdown(at: reference.cursor, answerOnly: answerOnly, parts: { after in
                 try port.assistantJournalParts(snapshot: snapshot, afterPartID: after)
             }, range: { partID, content, offset in
                 try port.assistantJournalRange(snapshot: snapshot, partID: partID, content: content, offsetBytes: offset)
@@ -919,12 +954,13 @@ enum MacJournalTextRead {
     }
 
     /// One immutable source snapshot serves every page and body range.
-    nonisolated static func publicMarkdown(at cursor: MacAssistantJournalCursor,
+    nonisolated static func publicMarkdown(at cursor: MacAssistantJournalCursor, answerOnly: Bool = false,
         parts readParts: (String?) async throws -> MacAssistantJournalPartPage,
         range readRange: (String, MacAssistantJournalContentReference, String) async throws -> MacAssistantJournalTextRange) async throws -> String? {
         var after: String?
         var seen = Set<String>()
         var markdown: [(position: UInt64, id: String, content: MacAssistantJournalContentReference)] = []
+        var lastTool: UInt64?
         repeat {
             try Task.checkCancellation()
             let page = try await readParts(after)
@@ -932,6 +968,10 @@ enum MacJournalTextRead {
             for part in page.parts {
                 guard part.identity == cursor.identity, seen.insert(part.part_id).inserted else { throw MacRemoteHostError.invalidResponse }
                 if case .historical(let value) = part.metadata, value.canonical_kind == "text" { return nil }
+                if answerOnly, MacJournalPartFlow.activityKind(part) == .tool {
+                    guard let position = UInt64(part.order_key.position) else { throw MacRemoteHostError.invalidResponse }
+                    lastTool = max(position, lastTool ?? 0)
+                }
                 guard case .text(let text) = part.metadata, text.visibility == "public", part.order_key.section == "transcript",
                       let content = part.bodies.first(where: { $0.field == "markdown" }) else { continue }
                 guard let position = UInt64(part.order_key.position) else { throw MacRemoteHostError.invalidResponse }
@@ -943,6 +983,9 @@ enum MacJournalTextRead {
             after = page.next_part_id
         } while after != nil
         var result = ""
+        if let lastTool, markdown.contains(where: { $0.position > lastTool && $0.content.utf8_bytes != "0" }) {
+            markdown.removeAll { $0.position < lastTool }
+        }
         for part in markdown.sorted(by: { $0.position < $1.position }) {
             var offset = "0"
             repeat {
@@ -1146,26 +1189,16 @@ struct MacJournalMessageTextView: View {
 
     @ViewBuilder private func journalParts(_ visibleParts: [MacAssistantJournalPart],
         allParts: [MacAssistantJournalPart], reference loadedReference: MacJournalMessageReference,
-        inlineReasoning: Bool = false, runningProcess: Bool = false) -> some View {
+        inlineReasoning: Bool = false) -> some View {
         // Owned reads still use canonical Parts. Reference metadata is grouped
         // separately; prose, tools and interactive surfaces keep their flow.
         let grouping = MacJournalCompletedToolGrouping(inlineReasoning ? allParts : [])
-        let reasoningParts = visibleParts.filter {
-            if case .reasoning(let activity) = $0.metadata {
-                return MacJournalActivityTitle.showsReasoning(state: activity.state,
-                    hasDetails: MacJournalActivityTitle.hasDetails(title: activity.title, bodies: $0.bodies))
-            }
-            return false
-        }
-        let activeReasoningID: String? = {
-            if runningProcess {
-                return reasoningParts.last(where: {
-                    if case .reasoning(let activity) = $0.metadata { return activity.isRunning }
-                    return false
-                })?.part_id ?? reasoningParts.last?.part_id
-            }
-            return reasoningParts.count == 1 ? reasoningParts.first?.part_id : nil
-        }()
+        // Opening the process should immediately reveal the latest reasoning.
+        // Keep earlier rounds available independently, without loading their bodies.
+        let activeReasoningID = inlineReasoning ? visibleParts.last(where: { part in
+            guard case .reasoning(let activity) = part.metadata else { return false }
+            return MacJournalActivityTitle.hasDetails(title: activity.title, bodies: part.bodies)
+        })?.part_id : nil
         ForEach(visibleParts, id: \.part_id) { part in
             if let group = grouping.groups[part.part_id] {
                 MacJournalCompletedToolsView(reference: loadedReference, parts: group, stage: grouping.stages[part.part_id])
@@ -1174,7 +1207,7 @@ struct MacJournalMessageTextView: View {
             } else if case .reasoning(let activity) = part.metadata {
                 if MacJournalActivityTitle.showsReasoning(state: activity.state,
                     hasDetails: MacJournalActivityTitle.hasDetails(title: activity.title, bodies: part.bodies)) {
-                    let showInline = inlineReasoning && part.part_id == activeReasoningID
+                    let showInline = part.part_id == activeReasoningID
                     MacJournalActivityView(reference: loadedReference, part: part, activity: activity, isReasoning: true,
                         inlineDetails: showInline, defaultExpanded: showInline)
                 }
@@ -1221,7 +1254,7 @@ struct MacJournalMessageTextView: View {
                MacJournalPartFlow.rendersPublicTextPart(part, runDelivery: effectiveDelivery),
                let content = part.bodies.first(where: { $0.field == "markdown" }) {
                 MacJournalTextPreview(reference: loadedReference, partID: part.part_id,
-                    content: content, isFinal: text.is_final)
+                    content: content, isFinal: text.is_final, liveReply: effectiveDelivery == .running)
             }
         }
     }
@@ -1231,30 +1264,50 @@ struct MacJournalMessageTextView: View {
         // ForEach must not rescan all Parts (and reread the observable owner)
         // for every row when a long journal projection is published.
         let projection = selectedProjection
+        let ordered = projection?.parts ?? []
+        let sources = MacJournalSourceGrouping(ordered)
+        let renderable = ordered.filter { part in
+            guard !sources.referenceIDs.contains(part.part_id) else { return false }
+            if case .tool(let value) = part.metadata {
+                return !MacToolTraceDisplayPolicy.isProtocolPlumbingTool(value.capability_id)
+            }
+            if case .text = part.metadata {
+                return MacJournalPartFlow.rendersPublicTextPart(part, runDelivery: effectiveDelivery)
+            }
+            return true
+        }
+        let waiting = effectiveDelivery == .running && owner.error == nil && sources.parts.isEmpty
+            && !renderable.contains { part in
+                if case .text = part.metadata {
+                    return part.bodies.contains { $0.field == "markdown" && $0.utf8_bytes != "0" }
+                }
+                return true
+            }
         return VStack(alignment: .leading, spacing: 12) {
             if let projection {
                 let loadedReference = projection.reference
-                let ordered = projection.parts
-                let sources = MacJournalSourceGrouping(ordered)
-                let renderable = ordered.filter { part in
-                    guard !sources.referenceIDs.contains(part.part_id) else { return false }
-                    if case .tool(let value) = part.metadata {
-                        return !MacToolTraceDisplayPolicy.isProtocolPlumbingTool(value.capability_id)
-                    }
-                    if case .text = part.metadata {
-                        return MacJournalPartFlow.rendersPublicTextPart(part, runDelivery: effectiveDelivery)
-                    }
-                    return true
-                }
-                let flow = MacJournalPartFlow.segments(renderable)
+                let answerFollows = AppleMessagePartFlow.answerFollowsActivity(renderable, kind: MacJournalPartFlow.activityKind)
+                let flow = MacJournalPartFlow.segments(renderable, delivery: effectiveDelivery)
                 ForEach(flow) { segment in
                     if segment.kind == .process {
-                        let summary = MacTurnActivitySummary(journal: segment.parts)
-                        let active = effectiveDelivery == .running && summary.isActive
+                        let summary = MacTurnActivitySummary(journal: segment.parts, answerFollows: answerFollows)
                         MacJournalProcessView(partIDs: segment.parts.map(\.part_id), summary: summary,
-                                              delivery: effectiveDelivery, reference: loadedReference) {
-                            journalParts(segment.parts, allParts: ordered,
-                                reference: loadedReference, inlineReasoning: true, runningProcess: active)
+                                              delivery: effectiveDelivery, reference: loadedReference) { previewOnly in
+                            if previewOnly {
+                                // Keep only the last reasoning body mounted during auto-collapse.
+                                // Never read older tools or open their editors in a live preview.
+                                if let part = segment.parts.last(where: { MacJournalPartFlow.activityKind($0) == .reasoning }),
+                                   let summary = part.bodies.first(where: { $0.field == "reasoning_summary" }) {
+                                    MacJournalTextPreview(reference: loadedReference, partID: part.part_id,
+                                        content: summary, isFinal: false, presentation: .plain,
+                                        usesMonospacedText: false, liveTailPreview: true)
+                                        .font(.callout).foregroundStyle(.secondary)
+                                        .accessibilityIdentifier("chat.journal.reasoning.preview")
+                                }
+                            } else {
+                                journalParts(segment.parts, allParts: ordered,
+                                    reference: loadedReference, inlineReasoning: true)
+                            }
                         }
                     } else { journalParts(segment.parts, allParts: ordered, reference: loadedReference) }
                 }
@@ -1277,11 +1330,13 @@ struct MacJournalMessageTextView: View {
                     .accessibilityLabel(Text("Retry"))
             }
         }
-        .animation(nil, value: parts.map(\.part_id))
+        .animation(nil, value: ordered.map(\.part_id))
+        .modifier(MacReplyLeadIn(waiting: waiting))
         .environment(\.journalPresentationOwner, owner)
         .modifier(MacMessageReaderPresenter(owner: owner))
         .onChange(of: reference, initial: true) { _, value in owner.request(value) }
-        .task(id: "\(reference.ownerKey)|\(deliveryState?.rawValue ?? "")|\(reference.cursor.sequence)") {
+        // No terminal lookup (or task restart) for each streaming cursor.
+        .task(id: deliveryState == .running ? nil : reference) {
             guard deliveryState != .running else { return }
             let current = reference
             let read = Task.detached(priority: .utility) {
@@ -2169,23 +2224,29 @@ struct MacJournalProcessView<Content: View>: View {
     var reference: MacJournalMessageReference? = nil
     @Environment(\.macActivityWait) private var wait
     @State private var preview: (source: MacTurnActivitySummary.JournalInput, name: String)?
-    @ViewBuilder var content: () -> Content
+    @ViewBuilder var content: (_ previewOnly: Bool) -> Content
     @Environment(\.journalPresentationOwner) private var owner
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var localChoices: [String: Bool] = [:]
     @State private var hovering = false
-    @State private var contentHeight: CGFloat = 0
+    @State private var measuredBody: CGSize = .zero
     @State private var isLivePinnedToBottom = true
     @State private var liveStartedAt: Date?
     @State private var displayedTitle: String?
+    @Environment(\.macTranscriptVisibleHeight) private var viewportHeight
 
-    private var expanded: Bool {
+    @State private var closingPreview = false
+    private var manualChoice: Bool? {
         let choices = owner?.processChoices ?? localChoices
-        return AppleMessagePartFlow.isExpanded(choices: partIDs.compactMap { choices[$0] }, defaultExpanded: false)
+        return AppleMessagePartFlow.expansionChoice(partIDs.lazy.compactMap { choices[$0] })
+    }
+    private var expanded: Bool {
+        CorePresentationPolicy.replyDetailsOpen(activity: activity, hasReasoning: summary.reasoningActive, choice: manualChoice)
     }
 
-    private var active: Bool { delivery == .running && (summary.isActive || wait != nil) }
-    private var requiresAttention: Bool { active && (wait != nil || summary.waiting != nil) }
+    private var activity: CorePresentationPolicy.ReplyActivity { summary.activity(delivery, input: wait != nil) }
+    private var active: Bool { activity == .executing || activity == .thinking }
+    private var requiresAttention: Bool { activity == .input }
     private var commandInput: MacTurnActivitySummary.JournalInput? {
         active && summary.runningCount == 1 ? summary.journalInput : nil
     }
@@ -2208,10 +2269,7 @@ struct MacJournalProcessView<Content: View>: View {
         if requiresAttention {
             return status == "waiting_for_permission" ? String(localized: "Waiting for permission") : String(localized: "Waiting for your answer")
         }
-        if active {
-            if let current = summary.currentTitle { return current }
-            if !requiresAttention { return String(localized: "Thinking") }
-        }
+        if active { return summary.currentTitle ?? String(localized: "Thinking") }
         return summary.completedTitle
     }
 
@@ -2226,7 +2284,7 @@ struct MacJournalProcessView<Content: View>: View {
 
     private var tint: Color {
         if requiresAttention { return MacDesignColor.warning }
-        if active { return MacDesignColor.info }
+        if active { return .primary.opacity(0.72) }
         return status == "failed" ? MacDesignColor.danger : .secondary
     }
 
@@ -2237,51 +2295,59 @@ struct MacJournalProcessView<Content: View>: View {
     @ViewBuilder private var elapsed: some View {
         if active, let start = summary.earliest ?? liveStartedAt {
             TimelineView(.periodic(from: .now, by: 1)) { context in
-                if let duration = MacExecutionStage.formattedDuration(seconds: Int(context.date.timeIntervalSince(start))) {
-                    Text(verbatim: duration)
-                }
+                durationLabel(from: start, to: context.date)
             }
-        } else if let start = summary.earliest, let end = summary.latest,
-                  let duration = MacExecutionStage.formattedDuration(seconds: Int(end.timeIntervalSince(start))) {
-            Text(verbatim: duration)
+        } else if let start = summary.earliest, let end = summary.latest {
+            durationLabel(from: start, to: end)
+        }
+    }
+
+    @ViewBuilder private func durationLabel(from start: Date, to end: Date) -> some View {
+        if let duration = MacExecutionStage.formattedDuration(seconds: Int(end.timeIntervalSince(start))) {
+            Text(verbatim: "· " + duration).font(.callout.monospacedDigit())
+                .foregroundStyle(.secondary).lineLimit(1)
         }
     }
 
     private var label: some View {
-        HStack(spacing: 7) {
+        let title = activity == .executing && status == nil ? displayedTitle ?? heading : heading
+        let parallel = active && summary.runningCount > 1
+        let detail = parallel ? parallelLabel : (active && displayedTitle == heading && !expanded ? target : nil)
+        return HStack(spacing: 6) {
             Image(systemName: symbol)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(tint).frame(width: 16, height: 16)
-                .symbolEffect(.pulse, options: .repeating, isActive: active && !requiresAttention)
+                .font(.callout.weight(.medium))
+                .foregroundStyle(tint)
+                .contentTransition(.identity)
+                .animation(ReasoningMotion.handoff, value: symbol)
                 .accessibilityHidden(true)
-            Text(verbatim: active && status == nil ? displayedTitle ?? heading : heading)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(active ? Color.primary : Color.secondary)
-                .lineLimit(1).truncationMode(.middle)
-                .contentTransition(.opacity)
-            if active && summary.runningCount > 1 {
-                Text(verbatim: parallelLabel).font(.callout.monospacedDigit())
-                    .foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
-            } else if active, let target, displayedTitle == heading {
-                Text(verbatim: target)
-                    .font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle)
+            AppleReplyActivityTitle(title, active: active && status == nil,
+                color: requiresAttention ? .primary : nil)
+                .font(.body.weight(.medium))
+                .layoutPriority(2)
+            if let detail {
+                Text(verbatim: detail)
+                    .font(parallel ? .callout.monospacedDigit() : .callout.monospaced())
+                    .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    .contentTransition(.opacity)
+                    .transition(.opacity)
             }
             if !requiresAttention, let status { MacJournalStatusText(state: status).layoutPriority(2) }
-            Spacer(minLength: 4)
-            elapsed.font(.callout.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+            if !requiresAttention { elapsed }
             if summary.toolCount == 0 {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     .rotationEffect(.degrees(expanded ? 90 : 0))
                     .animation(ReasoningMotion.reveal, value: expanded)
-                    .frame(width: 14, height: 14).accessibilityHidden(true)
+                    .accessibilityHidden(true)
             }
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-        .padding(.horizontal, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, MacDesignTokens.Spacing.sm)
+        .padding(.vertical, MacDesignTokens.Spacing.xs)
         .contentShape(Rectangle())
         .background(hovering ? MacDesignColor.hover : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+        .animation(ReasoningMotion.handoff, value: detail)
         .animation(.easeOut(duration: 0.14), value: hovering)
     }
 
@@ -2289,6 +2355,7 @@ struct MacJournalProcessView<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 let next = !expanded
+                closingPreview = !next && manualChoice == nil
                 withAnimation(ReasoningMotion.reveal) {
                     if let owner { for id in partIDs { owner.processChoices[id] = next } }
                     else { for id in partIDs { localChoices[id] = next } }
@@ -2306,7 +2373,7 @@ struct MacJournalProcessView<Content: View>: View {
                 // command is still running. Completed rows stay entirely lazy.
                 guard let input = commandInput, let reference else { preview = nil; return }
                 do {
-                    try await Task.sleep(for: .milliseconds(180))
+                    try await Task.sleep(for: .seconds(NolaReplyMotion.delay))
                     let body = try await MacJournalTextRead.range(reference, partID: input.id,
                                                               content: input.content, offset: "0")
                     try Task.checkCancellation()
@@ -2321,57 +2388,60 @@ struct MacJournalProcessView<Content: View>: View {
                 let next = heading
                 // Coalesce bursts of brief calls without delaying status,
                 // approval controls, the actual event list or a final result.
-                if active && status == nil && displayedTitle != nil {
-                    do { try await Task.sleep(for: .milliseconds(150)) }
+                if activity == .executing && status == nil && displayedTitle != nil {
+                    do { try await Task.sleep(for: .seconds(NolaReplyMotion.delay)) }
                     catch { return }
                 }
-                withAnimation(displayedTitle == nil ? nil : .easeOut(duration: 0.14)) {
-                    displayedTitle = next
-                }
+                if !Task.isCancelled, displayedTitle != next { displayedTitle = next }
             }
             ReasoningReveal(expanded: expanded) {
                 let isLiveCompact = delivery == .running
-                let maxViewportHeight: CGFloat = 288
+                let contentHeight = measuredBody.height
+                let maxViewportHeight = viewportHeight.map { $0 * NolaReplyMotion.detailFraction } ?? .infinity
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: contentHeight > maxViewportHeight) {
                         VStack(alignment: .leading, spacing: 6) {
-                            content()
+                            content(manualChoice == nil || closingPreview)
                             Color.clear.frame(height: 1).id("mac-journal-process-live-bottom")
                         }
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                         .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 10)
                         .transaction { if !$0.disablesAnimations { $0.animation = nil } }
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("mac-journal-process-scroll")) } action: { frame in
-                            let height = frame.height
-                            let nearBottom = (frame.maxY - min(height, maxViewportHeight)) <= 28
-                            if isLiveCompact {
-                                // Keep the live process viewport monotonic while running so
-                                // switching between reasoning and tool stages never shrinks
-                                // and re-expands the outer transcript row.
-                                if height > contentHeight + 2.0 {
-                                    contentHeight = height
-                                    if nearBottom { isLivePinnedToBottom = true }
-                                } else {
-                                    isLivePinnedToBottom = nearBottom
-                                }
-                            } else if height > 0 && abs(contentHeight - height) > 1.0 {
-                                contentHeight = height
+                            guard frame.height > 0, frame.width > 0 else { return }
+                            let nearBottom = frame.maxY - min(frame.height, maxViewportHeight)
+                                <= MacMarkdownTypography.bodySize * AppleFontScalePreference.current.multiplier
+                            // Hold the live height through brief stage changes at the
+                            // same width. Rewrapping invalidates that measurement.
+                            var next = frame.size
+                            if isLiveCompact && next.width == measuredBody.width {
+                                next.height = max(next.height, contentHeight)
+                            }
+                            if next != measuredBody {
+                                measuredBody = next
                                 if nearBottom { isLivePinnedToBottom = true }
-                            } else { isLivePinnedToBottom = nearBottom }
+                            } else {
+                                isLivePinnedToBottom = nearBottom
+                            }
                         }
                     }
                     .coordinateSpace(name: "mac-journal-process-scroll")
                     .frame(height: contentHeight > 0 ? min(contentHeight, maxViewportHeight) : nil)
                     .frame(maxHeight: maxViewportHeight, alignment: .topLeading)
                     .overlay(alignment: .top) {
-                        if isLiveCompact && contentHeight > 140 {
+                        if isLiveCompact && contentHeight > maxViewportHeight && isLivePinnedToBottom {
                             LinearGradient(colors: [MacDesignColor.surfaceRaised, MacDesignColor.surfaceRaised.opacity(0)], startPoint: .top, endPoint: .bottom)
-                                .frame(height: 18).allowsHitTesting(false)
+                                .frame(height: MacMarkdownTypography.bodySize * AppleFontScalePreference.current.multiplier).allowsHitTesting(false)
                         }
                     }
                     .onAppear {
                         if delivery == .running && liveStartedAt == nil { liveStartedAt = Date() }
                         if isLiveCompact && isLivePinnedToBottom { proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom) }
+                    }
+                    .onDisappear {
+                        measuredBody = .zero
+                        isLivePinnedToBottom = true
+                        closingPreview = false
                     }
                     .onChange(of: contentHeight) { _, _ in if isLiveCompact && isLivePinnedToBottom { proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom) } }
                     .onChange(of: partIDs) { _, _ in if isLiveCompact && isLivePinnedToBottom { proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom) } }
@@ -2524,6 +2594,7 @@ private struct MacJournalTextPreview: View {
     var presentation: MacJournalBodyPresentation = .markdown
     var usesMonospacedText = true
     var liveTailPreview = false
+    var liveReply = false
     @Environment(\.journalPresentationOwner) private var owner
     @Environment(\.journalProcessPartIDs) private var processPartIDs
     @State private var localState = MacJournalBodyState()
@@ -2539,6 +2610,9 @@ private struct MacJournalTextPreview: View {
 
     var body: some View {
         let epoch = owner?.readerEpoch
+        // A reply delivered in one sealed part never visits the incremental
+        // text renderer. Reveal its first read, without replaying an archive.
+        let awaitingRead = state.loadState == .loading && state.error == nil
         return VStack(alignment: .leading, spacing: 8) {
             if let artifacts = state.artifacts {
                 MacJournalArtifactList(reference: reference, artifacts: artifacts)
@@ -2598,6 +2672,8 @@ private struct MacJournalTextPreview: View {
                     .accessibilityLabel(Text("Retry"))
             }
         }
+        .opacity(awaitingRead ? 0 : 1)
+        .animation(liveReply && isFinal ? ReasoningMotion.handoff : nil, value: awaitingRead)
         .simultaneousGesture(TapGesture().onEnded { owner?.retainProcessExpansion(partIDs: [partID], in: processPartIDs) })
         .onChange(of: request, initial: true) { _, value in
             if attachedState == nil || attachedOwnerKey != reference.ownerKey {

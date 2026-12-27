@@ -573,6 +573,9 @@ nonisolated public struct ConversationContextUsage {
     public var cacheHitRateBps: UInt16?
     public var cacheReportedRequests, cacheUnreportedRequests: UInt64?
     public var hasCommittedTokenTotals = false
+    // The Core receipt and any local diagnostics describe different things.
+    // Only the receipt can divide the current prompt into component tokens.
+    var coreBreakdown: IOSConversationProjectionV1.ContextBreakdown? = nil
     public var hasEstimatedBreakdown = true
     public var contextIsEstimated = false
 

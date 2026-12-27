@@ -225,12 +225,9 @@ pub fn save_paired_devices(
 }
 
 fn encode_relays_param(relays: &[String]) -> String {
-    let defaults: Vec<String> = DEFAULT_PUBLIC_RELAYS.iter().map(|s| (*s).to_string()).collect();
-    if relays == defaults {
-        "default".to_string()
-    } else {
-        base64url_encode(relays.join(",").as_bytes())
-    }
+    // Older clients resolve "default" to the original port 443 nodes. Carry
+    // the host's exact URLs using the existing explicit-list wire format.
+    base64url_encode(relays.join(",").as_bytes())
 }
 
 pub fn build_mobile_pairing_url(

@@ -10,10 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -30,7 +27,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,12 +35,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.nola.R
-import com.nola.data.remote.api.WebHostStatusException
 import com.nola.ui.components.NolaActionButton
-import com.nola.ui.components.NolaListSearch
 import com.nola.ui.components.NolaModalBottomSheet
-import java.text.DateFormat
-import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -121,102 +113,22 @@ internal fun HandoffShield(status: ConversationLock?, back: () -> Unit, choose: 
 }
 
 @Composable
-internal fun HandoffBanner(onReturn: () -> Unit) {
+internal fun HandoffBanner(computerName: String?, onReturn: () -> Unit) {
     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
         .padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Filled.Computer, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
         Spacer(Modifier.width(8.dp))
-        Text(stringResource(R.string.handoff_here), Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-        TextButton(onReturn, Modifier.testTag("chat.handoff.return").heightIn(min = 48.dp)) {
+        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+            if (!computerName.isNullOrBlank()) {
+                Text(computerName, Modifier.testTag("chat.handoff.source"), maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface)
+            }
+            Text(stringResource(R.string.handoff_here), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        TextButton(onReturn, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("chat.handoff.return")) {
             Text(stringResource(R.string.handoff_return))
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun ComputerConversationPicker(actions: ChatContinuity, dismiss: () -> Unit, open: (String) -> Unit) {
-    val scope = rememberCoroutineScope()
-    var query by remember { mutableStateOf("") }
-    var directory by remember { mutableStateOf<ComputerDirectory?>(null) }
-    var generation by remember { mutableIntStateOf(0) }
-    var submitting by remember { mutableStateOf<String?>(null) }
-    var failure by remember { mutableIntStateOf(0) }
-    val focus = LocalFocusManager.current
-    LaunchedEffect(generation) {
-        directory = null
-        failure = 0
-        try {
-            directory = actions.directory()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            failure = R.string.handoff_unavailable
-        }
-    }
-    NolaModalBottomSheet(onDismissRequest = dismiss, modifier = Modifier.testTag("chat.handoff.picker")) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(stringResource(R.string.handoff_choose), style = MaterialTheme.typography.titleLarge)
-            Text(stringResource(R.string.handoff_hint), style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface)
-            if (failure != 0) {
-                Text(stringResource(failure), color = MaterialTheme.colorScheme.error)
-                TextButton({ generation++ }) { Text(stringResource(R.string.common_retry)) }
-            }
-            val page = directory
-            if (page == null && failure == 0) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (page != null && failure == 0) {
-                if (page.conversations.isNotEmpty()) {
-                    NolaListSearch(query, stringResource(R.string.conversations_search_title), { query = it },
-                        { focus.clearFocus() }, { query = "" }, Modifier.testTag("chat.handoff.search"))
-                }
-                val rows = remember(query, page) {
-                    page.conversations.filter { it.title.contains(query.trim(), true) || it.id.contains(query.trim(), true) }
-                }
-                val format = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
-                if (rows.isEmpty()) Text(stringResource(R.string.handoff_empty), style = MaterialTheme.typography.bodyMedium)
-                LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                    items(rows, key = { it.id }) { item ->
-                        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)
-                            .clickable(enabled = !item.locked && submitting == null, role = Role.Button) {
-                                if (submitting != null) return@clickable
-                                submitting = item.id
-                                scope.launch {
-                                    try {
-                                        open(actions.acquire(page.hostId, item))
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (problem: Exception) {
-                                        failure = when ((problem as? WebHostStatusException)?.statusCode) {
-                                            404 -> R.string.handoff_unsupported
-                                            409 -> R.string.handoff_locked
-                                            else -> R.string.handoff_unavailable
-                                        }
-                                    } finally {
-                                        submitting = null
-                                    }
-                                }
-                            }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(item.title.ifBlank { stringResource(R.string.conversation_untitled) },
-                                    style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                if (item.updatedAt > 0) Text(format.format(Date(item.updatedAt)),
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            when {
-                                submitting == item.id -> CircularProgressIndicator(Modifier.size(20.dp))
-                                item.locked -> Icon(Icons.Filled.Lock, stringResource(R.string.handoff_busy))
-                                else -> Text(stringResource(R.string.handoff_take), color = MaterialTheme.colorScheme.primary,
-                                    style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    }
-                }
-            }
-            TextButton(dismiss, Modifier.fillMaxWidth()) { Text(stringResource(R.string.common_cancel)) }
         }
     }
 }

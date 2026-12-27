@@ -24,9 +24,10 @@ import {
 } from './relayCrypto';
 
 const DEFAULT_PUBLIC_RELAYS = [
-    'wss://r1.relay.nola.top/ws',
+    'wss://r1.relay.nola.top:8443/ws',
     'wss://r2.relay.nola.top/ws',
-    'wss://r3.relay.nola.top/ws',
+    'wss://r3.relay.nola.top:8443/ws',
+    'wss://r4.relay.nola.top:8443/ws',
 ];
 const SESSION_STORAGE_KEY = 'nola.relay.session.v1';
 const CONNECT_TIMEOUT_MS = 3000;
@@ -170,6 +171,7 @@ class WebRelayClient {
     private cancelHandshake?: () => void;
     private pending = new Map<string, PendingRequest>();
     private inboundChain: Promise<void> = Promise.resolve();
+    private outboundChain: Promise<void> = Promise.resolve();
     private probeTimer?: ReturnType<typeof setInterval>;
     private pingTimer?: ReturnType<typeof setInterval>;
 
@@ -421,6 +423,24 @@ class WebRelayClient {
 
     private async publishEncrypted(subject: string, payload: Record<string, unknown>): Promise<void> {
         await this.ensureConnected();
+        const socket = this.ws;
+        if (!socket || socket.readyState !== WebSocket.OPEN) {
+            throw new RelayUnavailableError('Relay WebSocket not open');
+        }
+        // Sealing yields. Concurrent requests can otherwise publish a later
+        // sequence first and strand a valid request outside Core's receive
+        // window. Serialize publication only, never the HTTP responses.
+        const send = this.outboundChain.then(() => this.sealAndSend(socket, subject, payload));
+        this.outboundChain = send.catch(() => {});
+        return send;
+    }
+
+    private async sealAndSend(socket: WebSocket, subject: string, payload: Record<string, unknown>) {
+        const cancelled = () => payload.kind === 'http.request' && !this.pending.has(String(payload.req_id));
+        if (cancelled()) return;
+        if (this.disposed || this.ws !== socket || socket.readyState !== WebSocket.OPEN) {
+            throw new RelayUnavailableError('Relay connection interrupted');
+        }
         if (!this.sessionKey) throw new Error('Relay session key not ready');
         this.txSeq = Math.max(this.txSeq + 1, Date.now() * 1000);
         const seq = this.txSeq;
@@ -441,13 +461,12 @@ class WebRelayClient {
         packet.set(header, 0);
         packet.set(wireBytes, header.byteLength);
         packet.set(trailer, header.byteLength + wireBytes.byteLength);
-        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-            throw new RelayUnavailableError('Relay WebSocket not open');
+        // Never send an abandoned call or move it to a replacement socket.
+        if (cancelled()) return;
+        if (this.disposed || this.ws !== socket || socket.readyState !== WebSocket.OPEN) {
+            throw new RelayUnavailableError('Relay connection interrupted');
         }
-        // Opening a socket and sealing the frame both yield. Navigation or
-        // cancellation during either step must not send the abandoned call.
-        if (payload.kind === 'http.request' && !this.pending.has(String(payload.req_id))) return;
-        this.ws.send(packet);
+        socket.send(packet);
     }
 
     async sendMobileHello(activeConversationId?: string): Promise<void> {

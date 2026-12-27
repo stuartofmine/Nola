@@ -884,14 +884,27 @@ mod tests {
 #[tauri::command]
 pub async fn worker_service(window: WebviewWindow, action: String, payload: Option<Value>) -> Result<Value, String> {
     require_host(&window)?;
-    if !matches!(action.as_str(),"preview"|"install"|"start"|"stop"|"status"|"uninstall")
-        || matches!(action.as_str(),"preview"|"install")!=payload.is_some(){
+    if !matches!(action.as_str(),"preview"|"install"|"share"|"start"|"stop"|"status"|"uninstall")
+        || matches!(action.as_str(),"preview"|"install"|"share")!=payload.is_some(){
         return Err("worker_invalid_action".into());
     }
     let binary=window.app_handle().path().resource_dir().map_err(|_|"worker_runtime")?.join("bin/nola.exe");
+    // Match Host::spawn_and_handshake for the Bot catalog only. Worker service
+    // profiles and their vault must continue to use the existing worker home.
+    let database = match std::env::var_os("NOLA_DB_PATH").map(PathBuf::from) {
+        None => Some(desktop_data_dir(window.app_handle())?.join("nola-v2.db")),
+        // The host resolves a relative override in its desktop workspace.
+        Some(path) if !path.as_os_str().is_empty() && path.is_relative() => {
+            Some(desktop_workspace_dir(window.app_handle())?.join(path))
+        }
+        Some(_) => None,
+    };
     tauri::async_runtime::spawn_blocking(move || -> Result<Value,String>{
         use std::process::{Command,Stdio};
         let mut command=Command::new(binary);
+        if let Some(path) = database {
+            command.env("NOLA_DB_PATH", path);
+        }
         command.args(["worker",&action,"--desktop"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command,0x08000000);

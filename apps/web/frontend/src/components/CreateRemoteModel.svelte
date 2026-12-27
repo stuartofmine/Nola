@@ -1,13 +1,14 @@
 <script lang="ts">
     import { onDestroy, tick } from 'svelte';
     import { api } from '../lib/api';
+    import { inferReasoningFromModelId } from '../lib/corePresentationPolicy';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import { workspaceDialog, workspaceUnloadScope } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { locale, t } from '../lib/i18n';
     import { importExecutionCapabilities, type RemoteProfile } from '../lib/modelProfiles';
-    import { providerPresetsFromCore, validEndpointURL, type ModelProviderPreset } from '../lib/modelEndpoints';
+    import { endpointAddress, endpointLabel, providerPresetsFromCore, validEndpointURL, type ModelProviderPreset } from '../lib/modelEndpoints';
     import { isValidCredentialToken } from '../lib/endpointCredentials';
     import { newSourceId } from '../lib/dataSources';
     import type { ConfirmationHandle } from '../lib/confirmation';
@@ -58,13 +59,9 @@
     let discoveredCatalog = $state<CatalogEntry[]>([]);
     let advancedOpen = $state(false), opened = $state(false), baseline = $state(''), saving = $state(false), submitError = $state('');
 
-    function inferReasoningFromModelId(id: string): boolean {
-        const lower = id.trim().toLowerCase();
-        const base = lower.split('/').pop() ?? lower;
-        if (['o1', 'o3', 'o4'].includes(base)) return true;
-        return ['o1-', 'o3-', 'o4-', 'gpt-5', 'gpt-6', 'qwq', 'qwen3', 'qwen-3', 'claude-3-7', 'claude-3.7', 'claude-4', 'claude-opus-4', 'claude-sonnet-4', 'gemini-2.5', 'gemini-3', 'gemini-4', 'glm-4.5', 'glm-4.6', 'glm-4.7', 'glm-5', 'minimax-m2', 'grok-3-mini', 'grok-4', 'gpt-oss', 'doubao-seed', 'magistral'].some(p => base.startsWith(p))
-            || ['deepseek-r1', 'deepseek-reasoner', 'deepseek-v3.2', 'kimi-k2.5', 'kimi-k2-thinking', 'thinking', '-r1'].some(s => base.includes(s));
-    }
+    $effect(() => {
+        if (!reasoningTouched) executionCapabilities.reasoning = inferReasoningFromModelId(modelName);
+    });
 
     function invalidateDiscovery() {
         discoveryRequest?.abort();
@@ -134,9 +131,7 @@
                 reasoning: typeof caps.reasoning === 'boolean' ? caps.reasoning : executionCapabilities.reasoning,
                 samplingParameters: typeof caps.sampling_parameters === 'boolean' ? caps.sampling_parameters : executionCapabilities.samplingParameters,
             };
-            reasoningTouched = true;
-        } else if (!reasoningTouched) {
-            executionCapabilities = { ...executionCapabilities, reasoning: inferReasoningFromModelId(entry.model_id) };
+            reasoningTouched = typeof caps.reasoning === 'boolean';
         }
     }
 
@@ -245,14 +240,11 @@
             id: newSourceId(), name: endpointName.trim() || suggestedEndpointName, baseURL: baseURL.trim(), wireProtocol,
             enabled: true, order: new Set(profiles.map(p => p.endpoint.id)).size,
         };
-        const resolvedCaps = reasoningTouched
-            ? { ...executionCapabilities }
-            : { ...executionCapabilities, reasoning: inferReasoningFromModelId(modelName) };
         const profile: RemoteProfile = {
             id: newSourceId(), provider: 'openai-compatible', displayName: displayName.trim() || modelName.trim(),
             modelName: modelName.trim(), revision: 0, enabled: true, selected: false, priority, endpoint,
             order: profiles.filter(p => p.endpoint.id === endpoint.id).length,
-            capabilities: [...capabilities], executionCapabilities: resolvedCaps, reasoning: null,
+            capabilities: [...capabilities], executionCapabilities: { ...executionCapabilities }, reasoning: null,
             parameters: { temperature, topP, topK, maxOutputTokens: 16384, presencePenalty: 0, frequencyPenalty: 0, seed: null, stopSequences: '' },
         };
         saving = true;
@@ -323,7 +315,7 @@
                 </div>
                 <div class="step-group-label">3. {t($locale, 'remote.choose_model')}</div>
             {:else}
-                <p class="muted">{endpointName} · {baseURL}</p>
+                <p class="endpoint-label">{endpointLabel(endpointName)} · <bdi dir="ltr">{endpointAddress(baseURL)}</bdi></p>
             {/if}
             {#if activeSuggestedModels.length > 0 && !discoveredCatalog.length}
                 <div class="suggested-models" role="group" aria-label={t($locale, 'remote.quick_models')}>
@@ -420,6 +412,7 @@
         padding: 14px; border-radius: var(--panel-radius); background: var(--group-bg);
     }
     .fields label { gap: 6px; font-size: var(--text-panel); }
+    .endpoint-label { overflow-wrap: anywhere; }
     .fields :is(input:not([type="checkbox"]), select) { min-height: 38px; border-radius: var(--field-radius); }
     .fields details > summary { min-height: 44px; background: var(--group-bg); border-radius: var(--field-radius); }
     .fields details > summary:hover { background: var(--row-hover); }

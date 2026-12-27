@@ -9,7 +9,9 @@
 
 <script lang="ts">
     import PluginOrigin from '../components/PluginOrigin.svelte';
-    import { onMount, tick } from 'svelte';
+    import { onDestroy, onMount, tick } from 'svelte';
+    import MobileSections from '../components/MobileSections.svelte';
+    import { mobileWorkspaceFilters } from '../lib/mobileWorkspace';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
     import { conversationHref } from '../lib/conversations';
     import { listV2Conversations } from '../lib/v2Chat';
@@ -43,7 +45,9 @@
     let profile = $state.raw<CoreProfileItem[]>(cachedProfile), memoriesFailed = $state(false), memoriesVersion = 0;
     let memoriesLoaded = $state(cachedMemoriesLoaded), conversationsLoaded = $state(cachedConversationsLoaded);
     let memoriesLoading = $state(false), conversationsLoading = $state(false);
-    let hubQuery = $state(''), quickAddOpen = $state(false), addingMemory = $state(false);
+    const filters = mobileWorkspaceFilters(!hostedInWorkspace);
+    let hubQuery = $state(filters?.libraryQuery ?? ''), quickAddOpen = $state(false), addingMemory = $state(false);
+    onDestroy(() => { if (filters) filters.libraryQuery = hubQuery; });
     let quickAddWrap = $state<HTMLDivElement>();
     const tabs = $derived<readonly InformationTab[]>(viewportWidth <= 760 ? mobileInformationTabs : desktopTabs);
     const connectedCount = $derived(1 + sources.filter(item => { const state = sourceState(item); return state === 'verified' || state === 'empty'; }).length);
@@ -352,7 +356,7 @@
 </script>
 
 <svelte:window onresize={resizeSections} onbeforeunload={beforeUnload} onpopstate={restoreSection} onpointerdown={handleWindowPointerDown} onkeydown={handleWindowKeyDown} />
-<svelte:head>{#if pageLocation.active()}<title>{t($locale, 'data_sources.header.title')} — Nola</title>{/if}</svelte:head>
+<svelte:head>{#if pageLocation.active()}<title>{t($locale, viewportWidth <= 760 && tab === 'overview' ? 'shell.mobileInformation' : 'data_sources.header.title')} — Nola</title>{/if}</svelte:head>
 <ConfirmationDialog bind:this={confirmation} />
 {#if addingMemory}<MemoryEditor onclose={() => { addingMemory = false; }} onrefresh={loadMemories} />{/if}
 {#snippet usageItems(records: SourceUsage[])}
@@ -360,11 +364,11 @@
         <article class="source"><div class="row between"><strong>{record.sourceTitle || record.sourceId}</strong><span>{t($locale, disclosureKey(record))}</span></div><p>{record.purpose}</p><p class="muted">{t($locale, 'data_sources.usage.consumer')}: {record.consumer} · {resultTime(record.usedAt, $locale)}</p>{#if record.conversationId}<a class="button" href={conversationHref(record.conversationId)}>{t($locale, 'data_sources.usage.conversation')}</a>{/if}</article>
     {:else}<p class="muted">{t($locale, 'data_sources.usage.empty')}</p>{/each}
 {/snippet}
-{#if viewportWidth <= 760 && tab !== 'overview'}<div class="information-back"><button type="button" onclick={showDirectory}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.information')}</button></div>{/if}
+{#if viewportWidth <= 760 && tab !== 'overview'}<div class="information-back"><button type="button" onclick={showDirectory}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.mobileInformation')}</button></div>{/if}
 {#if !hostedInWorkspace || viewportWidth <= 760}
-<header class="page-header" class:mobile-overview={viewportWidth <= 760 && tab === 'overview'}>
+<header class="page-header" class:mobile-root-heading={viewportWidth <= 760 && tab === 'overview'}>
     <div>
-        <h1 tabindex="-1" bind:this={heading} id={viewportWidth <= 760 ? `data-tab-${tab}` : undefined}>{t($locale, tab !== 'overview' ? tabLabel(tab) : 'shell.information')}</h1>
+        <h1 tabindex="-1" bind:this={heading} id={viewportWidth <= 760 ? `data-tab-${tab}` : undefined}>{t($locale, tab !== 'overview' ? tabLabel(tab) : viewportWidth <= 760 ? 'shell.mobileWorkspace' : 'shell.information')}</h1>
         {#if !(viewportWidth <= 760 && tab === 'overview')}<p class="muted">{t($locale, tabHint(tab))}</p>{/if}
     </div>
     <div class="actions page-actions">
@@ -392,6 +396,7 @@
     </div>
 </header>
 {/if}
+{#if viewportWidth <= 760 && tab === 'overview' && !hostedInWorkspace}<MobileSections page="library" />{/if}
 <div class="content management-content" class:mobile-overview={viewportWidth <= 760 && tab === 'overview'} class:hosted-in-workspace={hostedInWorkspace && viewportWidth > 760}>
     {#if viewportWidth <= 760 && tab === 'overview'}
         <div class="hub-search-pill">
@@ -403,7 +408,7 @@
                 </button>
             {/if}
         </div>
-        <nav bind:this={directory} class="information-navigation info-hub-nav" aria-label={t($locale, 'shell.information')}>
+        <nav bind:this={directory} class="information-navigation info-hub-nav" aria-label={t($locale, 'shell.mobileInformation')}>
             {#if trimmedHubQuery}
                 <div class="hub-search-results">
                     {#if filteredHubSources.length > 0}
@@ -550,7 +555,7 @@
         <div class="row between"><h2>{t($locale, 'data_sources.section.sources')}</h2><RefreshButton disabled={busy} loading={sourcesLoading} refresh={loadSources} /></div>
         <p class="muted">{t($locale, 'data_sources.refresh_hint')}</p>
         {#if sourcesError}<div role="alert" class="error">{t($locale, 'data_sources.error.load')}{message(sourcesError)}{#if sourcesLoaded}<p>{t($locale, 'data_sources.stale')}</p>{/if}</div>{/if}
-        {#if sourcesLoading && !sourcesLoaded}<p role="status">{t($locale, 'data_sources.status.loading')}</p>{/if}
+        {#if sourcesLoading && !sourcesLoaded}<p class="initial-load-status" role="status">{t($locale, 'data_sources.status.loading')}</p>{/if}
         {#if operation === 'test'}<p role="status">{t($locale, 'data_sources.status.testing')}</p>{/if}
         {#if operation === 'index'}<p role="status">{t($locale, 'data_sources.status.indexing')}</p>{/if}
         {#if sourcesLoaded}
@@ -580,7 +585,7 @@
         <div class="row between"><h2 id="data-usage-heading">{t($locale, 'data_sources.section.usage')}</h2><RefreshButton disabled={busy} loading={usageLoading} refresh={loadUsage} /></div>
         <p class="muted">{t($locale, 'data_sources.section.usage_hint')}</p>
         {#if usageError}<div class="error" role="alert">{t($locale, 'data_sources.usage.load_failed')}: {message(usageError)}{#if usageLoaded}<p>{t($locale, 'data_sources.stale')}</p>{/if}</div>{/if}
-        {#if usageLoading && !usageLoaded}<p role="status">{t($locale, 'activity.refreshing')}</p>{/if}
+        {#if usageLoading && !usageLoaded}<p class="initial-load-status" role="status">{t($locale, 'activity.refreshing')}</p>{/if}
         {#if usageLoaded}{@render usageItems(usage)}{/if}
     </div>
 </div>
@@ -801,8 +806,7 @@
     @media (max-width: 760px) {
         .data-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; -webkit-overflow-scrolling: touch; }
         .data-tabs::-webkit-scrollbar { display: none; } .data-tabs button { flex: 0 0 auto; white-space: nowrap; }
-        .page-header.mobile-overview { padding: 6px 20px 14px; flex-wrap: nowrap; } .page-header.mobile-overview h1 { font-size: 28px; line-height: 36px; font-weight: 650; }
-        .page-header.mobile-overview p { font-size: 15px; line-height: 24px; margin-top: 6px; } .content.mobile-overview { padding: 0 16px 28px; gap: 14px; }
+        .content.mobile-overview { padding: 0 var(--mobile-gutter, 16px) 28px; gap: 14px; }
     }
     @media (max-width: 480px) { dialog dl { grid-template-columns: minmax(0, 1fr); gap: 4px 0; } dialog dl dd + dt { margin-top: 8px; } }
     @media (pointer: coarse), (max-width: 760px) { .imap-preset-pill, .page-actions button, .data-panel.card > .row.between :global(button) { min-height: 44px; } }

@@ -548,6 +548,64 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
     }
 
     @MainActor
+    func testAssignedBotOnPairedDevice() async throws {
+        guard let cfg = loadBootstrapEnv(), let base = URL(string: cfg.host_url), base.host == "127.0.0.1",
+              let runID = ProcessInfo.processInfo.environment["NOLA_E2E_ASSIGNED_RUN"] else {
+            throw XCTSkip("Requires real_bot_delegation_e2e.py --ios-simulator")
+        }
+        let client = try WebAgentProvider.makeEndpoint(baseURL: base, token: cfg.token, registerPairedTailcat: false)
+        let owner = "external_mcp_bridge"
+        let runs = try await AppleVerifyHostAPI.fetchRuns(client, owner: owner)
+        let entry = try XCTUnwrap(runs.first { $0.id == runID })
+        XCTAssertNil(entry.run.snapshotID)
+        XCTAssertFalse(entry.run.requiresApproval)
+        let job = try XCTUnwrap(entry.currentJobs.first)
+        XCTAssertEqual(job.assignment?.kind, "node_bot")
+        XCTAssertEqual(job.assignment?.targetNodeID, "review-device")
+        XCTAssertNil(job.claimed_by_node_id)
+        XCTAssertEqual(entry.statusKey, "awaitingClaim")
+        XCTAssertFalse(entry.showsJobStatus)
+        let labels = AppleWorkerText(Locale(identifier: "zh-Hans"))
+        XCTAssertEqual(job.heading(labels), "Analyst")
+        XCTAssertTrue(job.assignmentDetail(labels)?.contains("review-device") == true)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        for scheme in [ColorScheme.light, .dark] {
+            let window = UIWindow(windowScene: scene)
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            func panel(_ expanded: Bool) -> some View {
+                IOSVerifyPanel(client: client, owner: owner, showingSheet: .constant(expanded))
+                    .environment(\.locale, Locale(identifier: "zh-Hans"))
+                    .environment(\.scenePhase, .active)
+            }
+            let controller = UIHostingController(rootView: panel(false))
+            window.rootViewController = controller
+            window.isHidden = false
+            defer { window.isHidden = true }
+            try await Task.sleep(for: .milliseconds(150))
+            controller.rootView = panel(true)
+            let deadline = Date().addingTimeInterval(8)
+            while controller.presentedViewController?.viewIfLoaded?.window == nil && Date() < deadline {
+                try await Task.sleep(for: .milliseconds(60))
+            }
+            let shown = try XCTUnwrap(controller.presentedViewController)
+            try await Task.sleep(for: .milliseconds(850))
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let shot = XCTAttachment(image: image)
+            shot.name = "assigned-bot-\(scheme)"
+            shot.lifetime = .keepAlways
+            add(shot)
+            if let out = ProcessInfo.processInfo.environment["NOLA_MOBILE_VISUAL_AUDIT_DIR"] {
+                let png = try XCTUnwrap(image.pngData())
+                try png.write(to: URL(filePath: out).appendingPathComponent("ios_assigned-bot_\(scheme).png"), options: .atomic)
+            }
+            shown.dismiss(animated: false)
+        }
+    }
+
+    @MainActor
     func testPairedHostNodeSheetLightAndDark() async throws {
         guard let cfg = loadBootstrapEnv(), let base = URL(string: cfg.host_url), base.host == "127.0.0.1" else {
             throw XCTSkip("Requires the isolated mobile E2E host")
@@ -1186,8 +1244,8 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             defer { window.isHidden = true }
             try await Task.sleep(for: .milliseconds(700))
             let collection = try XCTUnwrap(list(in: window))
-            // The search field occupies one List cell above two local rows and one offline Host row.
-            let expectedCells = 1 + 3
+            // Search and the computer conversation entry precede two local rows and one offline host.
+            let expectedCells = 2 + 3
             for _ in 0..<30 where collection.visibleCells.count < expectedCells {
                 try await Task.sleep(for: .milliseconds(100))
             }
@@ -1557,16 +1615,12 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             shot.name = "reasoning-\(scheme)"
             shot.lifetime = .keepAlways
             add(shot)
-            if !UIAccessibility.isReduceMotionEnabled {
-                XCTAssertTrue(heights.contains { $0 > closed + 1 && $0 < opened - 1 }, "Expansion: \(heights)")
-            }
+            XCTAssertTrue(heights.contains { $0 > closed + 1 && $0 < opened - 1 }, "Expansion: \(heights)")
             heights.removeAll()
             controller.rootView = timeline(open: false)
             try await Task.sleep(for: .milliseconds(400))
             XCTAssertEqual(try XCTUnwrap(heights.last), closed, accuracy: 1)
-            if !UIAccessibility.isReduceMotionEnabled {
-                XCTAssertTrue(heights.contains { $0 > closed + 1 && $0 < opened - 1 }, "Collapse: \(heights)")
-            }
+            XCTAssertTrue(heights.contains { $0 > closed + 1 && $0 < opened - 1 }, "Collapse: \(heights)")
         }
     }
 

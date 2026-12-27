@@ -720,7 +720,7 @@
 
 /* Chat localization fallback entries (pending native ru translation) */
 "chat.context.prompt.picker" = "Текущий шаблон";
-"chat.context.sheet.subtitle" = "Проверяйте использование контекста, организуйте память сеанса и сохраняйте долговременную память и пользовательские настройки во время разговоров.";
+"chat.context.sheet.subtitle" = "Проверяйте расход контекста и управляйте памятью чата, долговременной памятью и настройками.";
 "chat.context.sources.disabled" = "Неполноценный";
 "chat.context.title" = "Контекст";
 "chat.empty.greeting" = "С чего начнём?";
@@ -1121,6 +1121,7 @@
 "chat.hybrid.clipboard" = "Буфер обмена";
 "model.web_host.connect" = "Проверить и подключиться";
 "model.web_host.setup_payload" = "Ссылка или настройки подключения";
+"model.web_host.paste_short" = "Вставить";
 "model.web_host.paste_setup" = "Вставить ссылку или настройки";
 "model.web_host.invalid_setup" = "Скопируйте ссылку для сопряжения или настройки подключения из Nola на компьютере и вставьте сюда.";
 "model.web_host.cancel_verification" = "Отменить проверку";
@@ -1143,9 +1144,9 @@
 "onboarding.guide.step_format" = "Шаг %1$d из %2$d";
 "onboarding.guide.runtime.eyebrow" = "ПОДКЛЮЧЕНИЕ МОДЕЛИ";
 "onboarding.guide.runtime.title" = "Настройте модель перед чатом";
-"onboarding.guide.runtime.body" = "После руководства откройте «Настройки → Модели», добавьте подключение или скачайте локальную модель и выберите её для чата.";
+"onboarding.guide.runtime.body" = "После руководства откройте «Связь», добавьте подключение или скачайте локальную модель и выберите её для чата.";
 "onboarding.guide.runtime.auto" = "Подключения моделей";
-"onboarding.guide.runtime.auto_detail" = "Добавьте подключение в «Настройки → Модели», затем включите и выберите модель.";
+"onboarding.guide.runtime.auto_detail" = "Добавьте подключение в «Связь», затем включите и выберите модель.";
 "onboarding.guide.runtime.device" = "Локальные модели";
 "onboarding.guide.runtime.device_detail" = "Для локального инференса сначала скачайте совместимую модель на странице моделей.";
 "onboarding.guide.runtime.host" = "Подключение хоста";
@@ -1166,7 +1167,7 @@
 "onboarding.guide.source.iphone_detail" = "Используйте синхронизированные сводки здоровья и контекст устройства";
 "onboarding.guide.ready.eyebrow" = "ГОТОВО К РЕАЛЬНОЙ ЗАДАЧЕ";
 "onboarding.guide.ready.title" = "Начните с результата";
-"onboarding.guide.ready.body" = "Подключите и выберите модель в «Настройки → Модели», затем отправьте сообщение. Источники и инструменты используют свои политики доступа.";
+"onboarding.guide.ready.body" = "Подключите и выберите модель в «Связь», затем отправьте сообщение. Источники и инструменты используют свои политики доступа.";
 "onboarding.guide.task.day" = "Спланировать день";
 "onboarding.guide.task.day_detail" = "Объединить расписание и открытые задачи в практичный план";
 "onboarding.guide.task.document" = "Обработать документ";
@@ -1962,36 +1963,48 @@
 
 "model.connections.invalid_endpoint" = "Введите HTTP- или HTTPS-адрес API без имени пользователя, пароля, параметров запроса и фрагмента.";
 
-"model.setup.title" = "Configure model";
+"model.setup.title" = "Настроить модель";
 "model.setup.key_hint" = "Если требуется вашим сервисом";
 
-"model.setup.model_id" = "Default model ID";
+"model.setup.model_id" = "ID модели по умолчанию";
 "model.setup.model_hint" = "Идентификатор модели вашего сервиса";
 "model.setup.model_required" = "Введите идентификатор модели, предоставленный вашим сервисом.";
 
-"model.setup.name_hint" = "Optional connection name";
+"model.setup.name_hint" = "Название подключения (необязательно)";
 
-"model.setup.advanced" = "Advanced settings";
+"model.setup.advanced" = "Дополнительные настройки";
 
-"model.setup.save" = "Save and use";
+"model.setup.save" = "Сохранить и использовать";
 "model.setup.saved" = "Сохранено и выбрано по умолчанию · не проверено";
 
-"model.setup.configured" = "Configured models";
+"model.setup.configured" = "Настроенные модели";
 
-"model.setup.source" = "Model source";
+"model.setup.source" = "Источник модели";
 
-"model.setup.service" = "Service address";
+"model.setup.service" = "Адрес сервиса";
 "model.setup.missing" = "Черновик сохранится. После настройки вернитесь сюда и нажмите «Отправить».";
 
-"model.setup.discover" = "Discover models";
+"model.setup.discover" = "Найти модели";
 
-"model.setup.discovered" = "Choose a discovered model";
+"model.setup.discovered" = "Выбрать найденную модель";
 
-"model.setup.choose" = "Choose a model";
+"model.setup.choose" = "Выбрать модель";
 "model.setup.discovery_empty" = "Модели не получены. Можно ввести идентификатор модели вручную.";
 "model.setup.discovery_manual" = "Вы по-прежнему можете ввести идентификатор модели вручную и сохранить.";
 
-"model.setup.api_key" = "API key";
+"model.setup.api_key" = "Ключ API";
+"model.setup.show_key" = "Показать ключ API";
+"model.setup.hide_key" = "Скрыть ключ API";
+"model.connections.add" = "Добавить провайдера моделей";
+"model.connections.edit" = "Изменить подключение";
+"model.connections.delete" = "Удалить подключение";
+"model.connections.delete_hint" = "Подключение и все его модели будут удалены с устройства. Ваши чаты сохранятся.";
+"model.connections.scope" = "Изменения затронут все модели этого подключения.";
+"model.connections.keep_key" = "Оставьте поле пустым, чтобы сохранить текущий ключ.";
+"model.connections.remove_key" = "Удалить сохранённый ключ";
+"model.setup.replace_secret" = "Адрес изменился. Введите ключ для нового адреса или удалите сохранённый ключ.";
+"model.connections.changed" = "Подключение изменилось. Откройте его заново и повторите попытку.";
+"model.connections.read_failed" = "Не удалось загрузить сохранённые подключения.";
 
 "chat.checklist.checked" = "Отмечено";
 "chat.checklist.unchecked" = "Не отмечено";
@@ -2001,8 +2014,6 @@
 "settings.navigation.appearance.detail" = "Тема и системная анимация";
 "settings.navigation.notifications" = "Уведомления";
 "settings.navigation.notifications.detail" = "Напоминания и ожидающие ответа действия";
-"settings.navigation.providers" = "Модели и подключения";
-"settings.navigation.providers.detail" = "Добавьте модель или подключитесь к Nola на компьютере";
 "settings.navigation.agent" = "Агент и подключения";
 "settings.navigation.agent.detail" = "Управление Skills и MCP";
 "settings.navigation.memory" = "Данные и память";
@@ -2108,6 +2119,11 @@
 "model.parameters.reasoning_tier.balanced" = "Средняя";
 "model.parameters.reasoning_tier.detailed" = "Сложная";
 
+"navigation.directoryComputerHint" = "Изменится только список чатов. Компьютер и модель по умолчанию останутся прежними.";
+"navigation.directoryPairFirst" = "Сначала подключите компьютер, чтобы продолжить его чат";
+"navigation.connections" = "Связь";
+"navigation.workspace" = "Рабочая зона";
+"navigation.providers" = "Провайдеры";
 "navigation.library" = "Материалы";
 "chat.history.draft" = "Черновик";
 
@@ -2181,7 +2197,7 @@
 
 // Mobile settings groups
 "settings.group.preferences" = "Предпочтения";
-"settings.group.connections" = "Подключения и возможности";
+"settings.group.connections" = "Боты и функции";
 "settings.group.security" = "Безопасность";
 
 // Compact bibliography and live process headings.
@@ -2276,9 +2292,9 @@
 "model.web_host.forget_pairing" = "Забыть этот компьютер";
 "model.web_host.forget_pairing.footer" = "Удаляет данные сопряжения и токен этого компьютера. Для повторного подключения потребуется новое сопряжение.";
 "chat.context.mcp.empty" = "Серверы MCP ещё не настроены.";
-"chat.context.mcp.local.footer" = "Настраивайте локальные серверы MCP в разделе «Библиотека > Возможности».";
+"chat.context.mcp.local.footer" = "Управляйте локальными серверами MCP в разделе «%1$@ → %2$@».";
 
-"onboarding.first_chat.body" = "Выберите модель для первого разговора. Её можно настроить и позже в настройках.";
+"onboarding.first_chat.body" = "Выберите, с чего начать. Позже выбор можно изменить в разделе «%@».";
 "onboarding.first_chat.choose_model" = "Выбрать модель";
 "chat.context.documents.read_error" = "Не удалось прочитать сохранённые документы. Закройте и снова откройте эту панель.";
 "chat.context.documents.conflict" = "Документы изменились в другом окне. Откройте панель заново, чтобы редактировать актуальный список.";
@@ -2318,11 +2334,11 @@
 "model.execution.output_standard" = "Стандартный лимит";
 "model.setup.preset.custom" = "Ввести вручную";
 "model.setup.presets" = "Предустановки провайдеров";
-"onboarding.capability.cloud.detail" = "Подключите OpenAI, Anthropic, DeepSeek, OpenRouter или собственную конечную точку.";
+"onboarding.capability.cloud.detail" = "Войдите в ChatGPT или подключите сервис с помощью ключа API.";
 "onboarding.capability.cloud.title" = "Облачные API";
-"onboarding.capability.host.detail" = "Создайте пару с Mac, чтобы использовать инструменты проекта, навыки и выполнять длительные задачи.";
+"onboarding.capability.host.detail" = "Продолжите чат с компьютера. Задачи будут выполняться на нём.";
 "onboarding.capability.host.title" = "Nola Server на Mac";
-"onboarding.capability.local.detail" = "Скачайте модели и запускайте их на этом устройстве без подключения к облаку.";
+"onboarding.capability.local.detail" = "Скачайте модель для работы на этом устройстве без интернета.";
 "onboarding.capability.local.title" = "Локальные модели на устройстве";
 "settings.about.version" = "Версия приложения";
 "settings.diagnostics.logs" = "Журналы диагностики";
@@ -2564,6 +2580,7 @@
 "chat.host_workspace.loading" = "Загрузка каталогов…";
 "chat.host_workspace.empty_dirs" = "Нет доступных каталогов. Настройте общие корневые каталоги на хосте.";
 "model.host.manager.title" = "Мои компьютеры";
+"model.host.back_paired" = "К сопряжённым компьютерам";
 "model.host.add_host" = "Добавить компьютер";
 "model.host.lan.discover" = "Найти компьютеры в этой сети";
 "model.host.lan.scanning" = "Поиск компьютеров…";
@@ -2648,6 +2665,7 @@
 "reply.attribution.expert" = "Эксперт";
 "reply.attribution.external_agent" = "Внешний агент";
 "reply.attribution.via_backend" = "через %@";
+"model.chatgpt.account" = "Аккаунт ChatGPT";
 "model.chatgpt.title" = "Войти через ChatGPT";
 "model.chatgpt.subtitle" = "Подключите аккаунт ChatGPT, чтобы использовать модели GPT напрямую без API-ключа.";
 "model.chatgpt.sign_in_button" = "Войти через ChatGPT";
@@ -3096,14 +3114,14 @@
 "hub.openMemory" = "Открыть память";
 "hub.sourcesAndConnections" = "Источники и подключения";
 "hub.connectedCount" = "Подключено: %d";
-"hub.pairHostTitle" = "Подключить хост";
-"hub.pairHostSubtitle" = "Подключитесь к хосту Nola с удалённым доступом, чтобы открыть его рабочую область";
+"hub.pairHostTitle" = "Подключить компьютер";
+"hub.pairHostSubtitle" = "Продолжайте здесь чаты с компьютера.";
 "hub.hostConnected" = "Подключено";
 "hub.hostOffline" = "Недоступен";
 "hub.statusSynced" = "Синхронизировано";
 "hub.statusNeedsAuth" = "Требует проверки";
 "hub.statusDisabled" = "Выкл";
-"hub.noDataSourcesHint" = "Добавьте первый источник данных";
+"hub.hostPaired" = "Сопряжено";
 "hub.recentHighlights" = "Недавние записи";
 "hub.viewAll" = "Все";
 "hub.tagMemory" = "Память";
@@ -3151,7 +3169,7 @@
 "verify.host" = "Хост";
 "verify.empty" = "Создайте здесь код и введите его на другом компьютере, чтобы принимать на нём задачи от хоста.";
 "verify.mine" = "Задачи этого чата";
-"verify.active" = "Активные проверки · %1$d";
+"verify.active" = "Активные задачи на устройствах · %1$d";
 "verify.coding" = "Подготовка";
 "verify.verifying" = "Проверка";
 "verify.fixing" = "Исправление";

@@ -13,15 +13,15 @@ struct ChatSmoothStreamingMarkdownView: View {
     let isStreaming: Bool
     let showsActivity: Bool
     let conversationID: String?
-    private let initialWasEmpty: Bool
+    private let fitsContent: Bool
     @StateObject private var presentation: AppleMarkdownPresentationScheduler
 
-    init(content: String, isStreaming: Bool, showsActivity: Bool = true, conversationID: String? = nil) {
+    init(content: String, isStreaming: Bool, showsActivity: Bool = true, conversationID: String? = nil, fitsContent: Bool = false) {
         self.showsActivity = showsActivity
         self.content = content
         self.isStreaming = isStreaming
         self.conversationID = conversationID
-        self.initialWasEmpty = content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        self.fitsContent = fitsContent
         _presentation = StateObject(wrappedValue: AppleMarkdownPresentationScheduler(
             .init(content: content, isStreaming: isStreaming),
             pacesBursts: true
@@ -32,7 +32,7 @@ struct ChatSmoothStreamingMarkdownView: View {
         let current = isStreaming ? presentation.snapshot : AppleMarkdownRenderSnapshot(content: content, isStreaming: false)
         VStack(alignment: .leading, spacing: 0) {
             if !current.isStreaming {
-                ChatMarkdownView(content: current.content, isMutableTail: false, conversationID: conversationID)
+                ChatMarkdownView(content: current.content, isMutableTail: false, conversationID: conversationID, fitsContent: fitsContent)
                     .environment(\.appleStreamingRevealMode, presentation.hasStreamed ? .settling : .inactive)
                     .accessibilityIdentifier("chat.assistant.markdown.committed.0")
             } else {
@@ -40,10 +40,10 @@ struct ChatSmoothStreamingMarkdownView: View {
                     let blockSource = block.isMutableTail
                         ? AppleStreamingMarkdownTailNormalizer.stabilize(block.markdown)
                         : block.markdown
-                    return blockSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : (block, blockSource)
+                    return blockSource.contains(where: { !$0.isWhitespace }) ? (block, blockSource) : nil
                 }
                 ForEach(Array(visibleBlocks.enumerated()), id: \.element.block.id) { index, entry in
-                    let isNewStreamBlock = initialWasEmpty || entry.block.ordinal >= presentation.initialBlockCount
+                    let isNewStreamBlock = entry.block.ordinal >= presentation.initialBlockCount
                     let revealMode: AppleStreamingRevealMode = if entry.block.isMutableTail {
                         isNewStreamBlock ? .newBlock : .appendOnly
                     } else {
@@ -52,47 +52,23 @@ struct ChatSmoothStreamingMarkdownView: View {
                     let topGap: CGFloat = index == 0
                         ? 0
                         : ChatMarkdownView.interPartitionTopSpacing(previousSource: visibleBlocks[index - 1].source, currentSource: entry.source)
-                    ChatMarkdownView(content: entry.source, isMutableTail: entry.block.isMutableTail, conversationID: conversationID)
+                    ChatMarkdownView(content: entry.source, isMutableTail: entry.block.isMutableTail, conversationID: conversationID, fitsContent: fitsContent)
                         .environment(\.appleStreamingRevealMode, revealMode)
                         .padding(.top, topGap)
                 }
             }
-            if showsActivity && current.isStreaming {
-                ChatStreamingActivityIndicator()
-                    .frame(height: 8, alignment: .leading)
-                    .padding(.top, 8)
+            if showsActivity && ChatAssistantPresentation.waitingForFirstPart(
+                live: current.isStreaming, input: false, answer: current.content.contains { !$0.isWhitespace }
+            ) {
+                IOSReplyWaitingDot(label: Text("chat.streaming.active"))
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: fitsContent ? nil : .infinity, alignment: .leading)
         .transaction { $0.animation = nil }
         .onChange(of: AppleMarkdownRenderSnapshot(content: content, isStreaming: isStreaming), initial: true) { _, next in
             presentation.submit(next)
         }
         .onDisappear { presentation.cancel() }
-    }
-}
-
-struct ChatStreamingActivityIndicator: View {
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var isVisible = false
-    private var isPaused: Bool { scenePhase != .active || !isVisible }
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: isPaused)) { context in
-            let time = context.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 4) {
-                ForEach(0..<3, id: \.self) { index in
-                    let phase = isPaused ? 0.5 : (sin(time * .pi * 2.0 - Double(index) * 0.85) + 1) / 2
-                    Circle()
-                        .fill(Color.secondary.opacity(isPaused ? 0.42 : (0.20 + phase * 0.52)))
-                        .frame(width: 4, height: 4)
-                }
-            }
-            .frame(height: 8)
-            .accessibilityLabel(NSLocalizedString("chat.streaming.active", value: "Generating response", comment: "Streaming response activity"))
-        }
-        .onAppear { isVisible = true }
-        .onDisappear { isVisible = false }
     }
 }
 
@@ -146,17 +122,9 @@ struct ChatMarkdownView: View {
     var isMutableTail = false
     var conversationID: String? = nil
 
-    @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
-    @AppStorage(AppleFontScalePreference.storageKey) private var fontScaleRaw = AppleFontScalePreference.standard.rawValue
-
-    private var readingFont: AppleReadingFontPreference { AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system }
-    private var fontScale: CGFloat { (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier }
+    var fitsContent = false
+    var prose = IOSChatProseMetrics()
     private func inset(for depth: Int) -> CGFloat { min(88, CGFloat(depth) * listIndent) }
-    private func scaledFont(for style: UIFont.TextStyle, weight: UIFont.Weight = .regular) -> Font {
-        let base = UIFont.preferredFont(forTextStyle: style).pointSize
-        let editorialBump: CGFloat = style == .body ? 0.5 : 0
-        return readingFont.swiftUIFont(size: (base + editorialBump) * fontScale, weight: weight)
-    }
 
     private var blocks: [ChatMarkdownRenderedBlock] {
         ChatMarkdownBlockCache.shared.blocks(for: content, cacheable: !isMutableTail)
@@ -170,7 +138,7 @@ struct ChatMarkdownView: View {
                     .padding(.top, index == 0 ? 0 : blockTopSpacing(before: rendered.block, after: renderedBlocks[index - 1].block))
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: fitsContent ? nil : .infinity, alignment: .leading)
         .fontDesign(nil)
     }
 
@@ -210,7 +178,7 @@ struct ChatMarkdownView: View {
 
     @ViewBuilder
     private func blockView(_ block: ChatMarkdownBlock, isMutableTail: Bool) -> some View {
-        let bodyLineSpacing = UIFontMetrics(forTextStyle: .body).scaledValue(for: 6.5)
+        let bodyLineSpacing = prose.lineSpacing
         switch block {
         case .heading(let level, let text):
             ChatMarkdownInlineText(text)
@@ -218,7 +186,7 @@ struct ChatMarkdownView: View {
                 .accessibilityElement(children: .combine).accessibilityLabel(Text(text)).accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("chat.assistant.markdown.heading.\(level)")
         case .paragraph(let text):
-            ChatMarkdownInlineText(text).font(scaledFont(for: .body)).foregroundColor(.primary).lineSpacing(bodyLineSpacing)
+            ChatMarkdownInlineText(text).font(prose.bodyFont).foregroundColor(.primary).lineSpacing(bodyLineSpacing)
         case .unorderedList(let items):
             VStack(alignment: .leading, spacing: 7) {
                 ForEach(items.indices, id: \.self) { index in
@@ -233,13 +201,12 @@ struct ChatMarkdownView: View {
                 ForEach(items.indices, id: \.self) { index in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("\(items[index].number).")
-                            .font(scaledFont(for: .body, weight: .semibold))
+                            .font(prose.font(for: .body, weight: .semibold))
                             .foregroundColor(.secondary)
                             .monospacedDigit()
                             .fixedSize(horizontal: true, vertical: false)
-                            .frame(minWidth: 22, alignment: .trailing)
                         ChatMarkdownInlineText(items[index].text)
-                            .font(scaledFont(for: .body))
+                            .font(prose.font(for: .body))
                             .foregroundColor(.primary)
                             .lineSpacing(bodyLineSpacing)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -254,36 +221,29 @@ struct ChatMarkdownView: View {
             HStack(alignment: .top, spacing: 10) {
                 RoundedRectangle(cornerRadius: 1.5).fill(DesignTokens.primaryColor.opacity(0.55)).frame(width: 3)
                 ChatMarkdownInlineText(text)
-                    .font(scaledFont(for: .callout))
+                    .font(prose.font(for: .callout))
                     .foregroundColor(.secondary)
                     .lineSpacing(4.5)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 2)
-            .modifier(ChatStreamingBlockEntranceModifier())
         case .code(let language, let text):
             if !isMutableTail, language?.lowercased() == "svg" {
                 AppleSafeSvgDiagramView(source: text)
-                    .modifier(ChatStreamingBlockEntranceModifier())
             } else {
                 ChatMarkdownCodeBlock(language: language, text: text)
-                    .modifier(ChatStreamingBlockEntranceModifier())
             }
         case .math(let text):
             ChatMarkdownMathBlock(text: text)
-                .modifier(ChatStreamingBlockEntranceModifier())
         case .mermaid(let text):
             if isMutableTail {
                 ChatMarkdownCodeBlock(language: "mermaid", text: text)
-                    .modifier(ChatStreamingBlockEntranceModifier())
             } else {
                 AppleMermaidV11DiagramView(source: text)
-                    .modifier(ChatStreamingBlockEntranceModifier())
             }
         case .table(let table):
             ChatMarkdownTableBlock(table: table)
-                .modifier(ChatStreamingBlockEntranceModifier())
         case .image(let alt, let url):
             if !isMutableTail {
                 ChatResolvedImageView(uri: url, altText: alt.isEmpty ? nil : alt, conversationID: conversationID, maxHeight: 300).padding(.vertical, 2)
@@ -300,10 +260,10 @@ struct ChatMarkdownView: View {
 
     private func headingFont(_ level: Int) -> Font {
         switch level {
-        case 1: readingFont.swiftUIFont(size: UIFontMetrics(forTextStyle: .title2).scaledValue(for: 22) * fontScale, weight: .bold)
-        case 2: readingFont.swiftUIFont(size: UIFontMetrics(forTextStyle: .title3).scaledValue(for: 19.5) * fontScale, weight: .semibold)
-        case 3: readingFont.swiftUIFont(size: UIFontMetrics(forTextStyle: .headline).scaledValue(for: 18) * fontScale, weight: .semibold)
-        default: readingFont.swiftUIFont(size: UIFontMetrics(forTextStyle: .callout).scaledValue(for: 16.5) * fontScale, weight: .semibold)
+        case 1: prose.face.swiftUIFont(size: UIFontMetrics(forTextStyle: .title2).scaledValue(for: 22) * prose.scale, weight: .bold)
+        case 2: prose.face.swiftUIFont(size: UIFontMetrics(forTextStyle: .title3).scaledValue(for: 19.5) * prose.scale, weight: .semibold)
+        case 3: prose.face.swiftUIFont(size: UIFontMetrics(forTextStyle: .headline).scaledValue(for: 18) * prose.scale, weight: .semibold)
+        default: prose.face.swiftUIFont(size: UIFontMetrics(forTextStyle: .callout).scaledValue(for: 16.5) * prose.scale, weight: .semibold)
         }
     }
 }
@@ -393,34 +353,26 @@ struct ChatMarkdownListItem {
 
 private struct ChatMarkdownListItemView: View {
     let item: ChatMarkdownListItem
-    @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
-    @AppStorage(AppleFontScalePreference.storageKey) private var fontScaleRaw = AppleFontScalePreference.standard.rawValue
-
-    private var readingFont: AppleReadingFontPreference { AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system }
-    private var scaledBodySize: CGFloat {
-        (UIFont.preferredFont(forTextStyle: .body).pointSize + 0.5) * (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
-    }
+    var prose = IOSChatProseMetrics()
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let taskState = item.taskState {
                 Image(systemName: taskState == .checked ? "checkmark.square.fill" : "square")
-                    .font(readingFont.swiftUIFont(size: scaledBodySize, weight: .semibold))
+                    .font(prose.font(for: .body, weight: .semibold))
                     .foregroundColor(taskState == .checked ? DesignTokens.primaryColor : .secondary)
                     .fixedSize(horizontal: true, vertical: false)
-                    .frame(minWidth: 16, alignment: .center)
                     .accessibilityHidden(true)
             } else {
                 Text("•")
-                    .font(readingFont.swiftUIFont(size: scaledBodySize, weight: .semibold))
+                    .font(prose.font(for: .body, weight: .semibold))
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: true, vertical: false)
-                    .frame(minWidth: 14, alignment: .center)
             }
             ChatMarkdownInlineText(item.text)
-                .font(readingFont.swiftUIFont(size: scaledBodySize))
+                .font(prose.bodyFont)
                 .foregroundColor(.primary)
-                .lineSpacing(UIFontMetrics(forTextStyle: .body).scaledValue(for: 6.5))
+                .lineSpacing(prose.lineSpacing)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -534,8 +486,7 @@ private struct ChatMarkdownTableBlock: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(copied ? Color.green : iconForeground)
                 .contentTransition(.symbolEffect(.replace))
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
+                .nolaTouchTarget()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(copied ? copiedLabel : copyLabel)
@@ -552,8 +503,7 @@ private struct ChatMarkdownTableBlock: View {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(iconForeground)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                        .nolaTouchTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(expandLabel)
@@ -578,8 +528,7 @@ private struct ChatMarkdownTableBlock: View {
                         Image(systemName: "xmark")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(iconForeground)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
+                            .nolaTouchTarget()
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(NSLocalizedString("common.close", comment: "Close"))
@@ -905,30 +854,6 @@ private enum SelectableMessageTextCache {
     }
     static func size(for key: String, proposedWidth: CGFloat?) -> CGSize? { sizeCache.object(forKey: sizeKey(key, proposedWidth))?.cgSizeValue }
     static func storeSize(_ size: CGSize, for key: String, proposedWidth: CGFloat?) { sizeCache.setObject(NSValue(cgSize: size), forKey: sizeKey(key, proposedWidth)) }
-}
-
-private struct ChatStreamingBlockEntranceModifier: ViewModifier {
-    @Environment(\.appleStreamingRevealMode) private var revealMode
-    @State private var appeared = false
-
-    private var shouldAnimate: Bool {
-        revealMode == .newBlock || revealMode == .appendOnly
-    }
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(!shouldAnimate || appeared ? 1 : 0.55)
-            .offset(y: !shouldAnimate || appeared ? 0 : 2.5)
-            .onAppear {
-                guard shouldAnimate, !appeared else {
-                    appeared = true
-                    return
-                }
-                withAnimation(.easeOut(duration: 0.22)) {
-                    appeared = true
-                }
-            }
-    }
 }
 
 private final class SelectableMessageTextDisplayLinkProxy: NSObject {

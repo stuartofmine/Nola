@@ -2,6 +2,7 @@
     import { onMount, onDestroy } from 'svelte';
     import { api as rawApi, errorMessage } from '../lib/api';
     import { locale, t } from '../lib/i18n';
+    import PrototypeIcon from './PrototypeIcon.svelte';
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(rawApi);
     const endpoint = '/api/chatgpt-plan/';
@@ -87,14 +88,15 @@
     {:else if snapshot}
         {#if snapshot.state === 'pending'}
             <p role="status">{t($locale, 'sourceAccounts.planPending')}</p>
-            {#if url}<a class="button" href={url} target="_blank" rel="noopener noreferrer">{t($locale, 'sourceAccounts.planContinue')}</a>{/if}
+            {#if url}<a class="button account-sign-in" href={url} target="_blank" rel="noopener noreferrer"><PrototypeIcon name="person" size={16} />{t($locale, 'sourceAccounts.planContinue')}</a>{/if}
             <button type="button" disabled={busy || !snapshot.attemptId} onclick={() => action('cancel')}>{t($locale, 'shell.cancel')}</button>
         {:else}
             {#if snapshot.state === 'connected' || snapshot.state === 'plan_disabled'}
                 {#if snapshot.account}<p><strong>{snapshot.account}</strong></p>{/if}
                 <p role="status">{t($locale, snapshot.state === 'connected' ? 'sourceAccounts.planConnected' : 'sourceAccounts.planDisabled')}</p>
             {/if}
-            <button type="button" class:primary={snapshot.state !== 'connected'} disabled={busy} onclick={() => action('start')}>
+            <button type="button" class="button account-sign-in" disabled={busy} onclick={() => action('start')}>
+                <PrototypeIcon name="person" size={16} />
                 {t($locale, snapshot.state === 'connected' ? 'sourceAccounts.planReconnect' : 'sourceAccounts.planContinue')}
             </button>
             {#if snapshot.state === 'connected'}
@@ -128,6 +130,15 @@
 </details>
 <style>
     summary { min-height: 44px; cursor: pointer; padding: 10px 12px; }
+    .account-sign-in {
+        --control-bg: var(--surface-elevated);
+        --control-hover-bg: color-mix(in srgb, var(--surface-elevated) 93%, var(--content));
+        gap: 8px;
+        min-height: var(--control-hit-size);
+        max-width: 100%;
+        font-weight: 560;
+        text-decoration: none;
+    }
     ul { padding-inline-start: 0; }
     li { list-style: none; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding-block: 6px; }
     p { overflow-wrap: anywhere; }

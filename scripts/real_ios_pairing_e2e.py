@@ -149,8 +149,11 @@ def mac_invitation(device: str, folder: Path, plan: Path | None):
             images = list(exchange.glob("??????.png"))
             if images:
                 image, = images
-                simctl("addmedia", device, str(image))
-                image.unlink()
+                # The Mac uses the short invitation ID as its handoff filename.
+                # Never expose it in simctl arguments, errors or the Photos library.
+                photo = image.rename(folder / "desktop.png")
+                simctl("addmedia", device, str(photo))
+                photo.unlink()
                 print("Imported the Mac connection window on the disposable iPhone", flush=True)
                 yield image.stem, None
                 (exchange / "confirmed").touch()
@@ -175,29 +178,35 @@ def mac_invitation(device: str, folder: Path, plan: Path | None):
         relay.stop()
 
 
-def verify_route_switch(command, extra, folder: Path, host):
-    """Check the sockets while the app stays open, before restart can close them."""
-    baseline = host.relay_connection_count()
-    if not baseline:
+def run_phone_test(command, extra, folder: Path, switch_host=None):
+    """Keep UI traces private and check any transport switch before app restart."""
+    baseline = switch_host.relay_connection_count() if switch_host else None
+    if baseline == 0:
         raise RuntimeError("Missing the isolated desktop relay connection")
-    log = folder.parent.parent / "switch.log"
+    stages = ("reconnected", "direct") if switch_host else ()
+    log = folder.parent.parent / "phone.log"
     with log.open("w") as output, subprocess.Popen(command, cwd=ROOT, env={**os.environ, **extra},
                                                   stdout=output, stderr=subprocess.STDOUT) as test:
-        for stage in ("reconnected", "direct"):
+        for stage in stages:
             marker = folder / f"ios-mobile-qr-{stage}.png"
             while test.poll() is None and not marker.exists():
                 time.sleep(0.25)
             while test.poll() is None:
-                count = host.relay_connection_count()
+                count = switch_host.relay_connection_count()
                 if (count > baseline if stage == "reconnected" else count == baseline):
                     (folder / (stage + ".checked")).touch()
                     print(f"[PASS] Verified live relay connection count at {stage}", flush=True)
                     break
                 time.sleep(0.4)
         code = test.wait()
+    sensitive = [extra["TEST_RUNNER_NOLA_REAL_MOBILE_SHORT_ID"]]
+    if switch_host:
+        sensitive.append(switch_host.direct_credentials()[1])
     for line in log.read_text(errors="replace").splitlines():
         if any(key in line for key in ("Test Case ", "error: -", "warning: -", "TEST EXECUTE")):
-            print(line.replace(host.direct_credentials()[1], "<redacted>")[:360])
+            for value in sensitive:
+                line = line.replace(value, "<redacted>")
+            print(line[:360])
     return subprocess.CompletedProcess(command, code)
 
 
@@ -240,13 +249,12 @@ def run(source: Path, appearance: str, evidence: Path, *, from_mac: bool,
                     "-collect-test-diagnostics", "never", "-resultBundlePath", str(folder / "Result.xcresult"),
                     "-only-testing:" + TEST,
                 ]
-                if switch_transport:
-                    result = verify_route_switch(command, extra, shots / "ios", host)
-                else:
-                    result = subprocess.run(command, cwd=ROOT, env={**os.environ, **extra})
+                result = run_phone_test(command, extra, shots / "ios", host if switch_transport else None)
                 target = evidence / "ios"
                 target.mkdir(parents=True, exist_ok=True)
-                stages = ["start", "review", "verified", "reconnected", "verification-error"]
+                # Review and verification errors can include an invitation number.
+                # Keep those in the disposable runner's private directory only.
+                stages = ["start", "verified", "reconnected"]
                 if from_mac:
                     stages.extend(["chat", "forgotten"])
                 if switch_transport:
@@ -255,7 +263,7 @@ def run(source: Path, appearance: str, evidence: Path, *, from_mac: bool,
                     image = shots / "ios" / f"ios-mobile-qr-{stage}.png"
                     if image.is_file() and image.stat().st_size:
                         shutil.copyfile(image, target / image.name)
-                    elif result.returncode == 0 and stage != "verification-error":
+                    elif result.returncode == 0:
                         raise RuntimeError(f"Missing iOS pairing screenshot for {stage}")
                 result.check_returncode()
         if not from_mac:
@@ -275,10 +283,13 @@ def main():
     samples = parser.add_mutually_exclusive_group()
     samples.add_argument("--from-mac", action="store_true", help="Use a live Mac window and check its receipt")
     samples.add_argument("--switch-transport", action="store_true", help="Verify the same computer over relay then direct")
-    samples.add_argument("--expired", action="store_true", help="Also reject a genuine expired QR (adds five minutes)")
+    parser.add_argument("--expired", action="store_true",
+                        help="Also reject a genuine expired QR, optionally with --switch-transport (adds five minutes)")
     args = parser.parse_args()
     if args.mac_xctestrun and not args.from_mac:
         parser.error("--mac-xctestrun requires --from-mac")
+    if args.from_mac and args.expired:
+        parser.error("--expired requires the isolated host's photo library, without --from-mac")
     output = Path(os.getenv("NOLA_E2E_EVIDENCE_DIR") or ROOT / "build/e2e-evidence")
     with tempfile.TemporaryDirectory(prefix="nola-qr-expiry-") as tmp:
         run(args.xctestrun or build_for_testing(), args.appearance, output.resolve() / "pairing" / args.appearance,

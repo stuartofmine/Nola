@@ -12,6 +12,18 @@ export function validEndpointURL(value: string): boolean {
     } catch { return false; }
 }
 
+// Presentation only. Never substitute this for the address sent to Core.
+export function endpointAddress(value: string): string {
+    try {
+        const url = new URL(value);
+        return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin + url.pathname : '';
+    } catch { return ''; }
+}
+
+export function endpointLabel(name: string): string {
+    return /^https?:/i.test(name?.trim()) ? endpointAddress(name) : name;
+}
+
 export interface ModelProviderPreset {
     id: string;
     title: string;

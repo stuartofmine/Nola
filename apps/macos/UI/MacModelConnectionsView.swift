@@ -211,6 +211,7 @@ struct MacModelConnectionsView: View {
                                 .foregroundStyle(Color("NolaTextPrimary"))
                         }
                         .buttonStyle(.plain)
+                        .macButtonPointer()
                         .accessibilityIdentifier("api-model-back")
                         Spacer()
                     }
@@ -300,12 +301,12 @@ struct MacModelConnectionsView: View {
                     activeSheet = next
                 }
             }
-        }) { target in
+        }) { [chatGPTAccounts] target in
             switch target {
             case .siwc(let accountID):
                 MacSiwcSignInView(
                     application: service.application,
-                    account: accountID.flatMap { id in accounts.first(where: { $0.id == id }) } ?? siwcAccount,
+                    account: accountID.flatMap { id in chatGPTAccounts.first(where: { $0.id == id }) } ?? siwcAccount,
                     showAccounts: {
                         siwcAccount = nil
                         pendingSheetAfterDismiss = .accounts
@@ -329,7 +330,7 @@ struct MacModelConnectionsView: View {
                     reload()
                 }
             default:
-                sheetContainer(target)
+                sheetContainer(target, chatGPTAccounts: chatGPTAccounts)
             }
         }
         .sheet(item: $probeConfirmation, onDismiss: { if !probeRunning { cancelProbe() } }) { confirmation in
@@ -402,7 +403,11 @@ struct MacModelConnectionsView: View {
             Image(systemName: "magnifyingglass").font(.system(size: fontSize)).foregroundStyle(.secondary)
             TextField(placeholder, text: text).textFieldStyle(.plain)
             if !text.wrappedValue.isEmpty {
-                Button { text.wrappedValue = "" } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(.secondary) }.buttonStyle(.plain)
+                Button { text.wrappedValue = "" } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .macButtonPointer()
             }
             if let trailingCount { Text("\(trailingCount)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
         }
@@ -425,7 +430,9 @@ struct MacModelConnectionsView: View {
                 .frame(maxWidth: .infinity).padding(.vertical, 5)
                 .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous))
         }
-        .buttonStyle(.plain).help(helpText).accessibilityIdentifier(id).disabled(isEditorBusy)
+        .buttonStyle(.plain)
+        .macButtonPointer()
+        .help(helpText).accessibilityIdentifier(id).disabled(isEditorBusy)
     }
 
     // MARK: - Left Sidebar
@@ -436,7 +443,9 @@ struct MacModelConnectionsView: View {
                 searchField(String(localized: "Search connections", table: "ModelCenter"), text: $search)
                 if busy { ProgressView().controlSize(.small) }
                 Button { reload() } label: { Image(systemName: "arrow.clockwise").font(.system(size: 12.5, weight: .medium)) }
-                    .buttonStyle(.borderless).disabled(busy).help(String(localized: "Refresh connections", table: "ModelCenter"))
+                    .buttonStyle(.borderless)
+                    .macButtonPointer()
+                    .disabled(busy).help(String(localized: "Refresh connections", table: "ModelCenter"))
             }.padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 10)
 
             VStack(spacing: 6) {
@@ -446,7 +455,10 @@ struct MacModelConnectionsView: View {
                         .padding(.horizontal, 10).padding(.vertical, 7)
                         .background(MacDesignColor.brand.opacity(0.11), in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous))
                         .foregroundStyle(MacDesignColor.brand)
-                }.buttonStyle(.plain).accessibilityIdentifier("model.add.api").disabled(isEditorBusy)
+                }
+                .buttonStyle(.plain)
+                .macButtonPointer()
+                .accessibilityIdentifier("model.add.api").disabled(isEditorBusy)
 
                 HStack(spacing: 6) {
                     sidebarQuickButton(String(localized: "Import", table: "ModelCenter"), systemImage: "square.and.arrow.down",
@@ -506,7 +518,9 @@ struct MacModelConnectionsView: View {
             .overlay { if isSelected { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(MacDesignColor.brand.opacity(0.32), lineWidth: 1) } }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).onHover { hoveredConnectionID = $0 ? snapshot.id : nil }
+        .buttonStyle(.plain)
+        .macButtonPointer()
+        .onHover { hoveredConnectionID = $0 ? snapshot.id : nil }
         .accessibilityAddTraits(isSelected ? [.isSelected] : []).accessibilityIdentifier("model-connection-" + snapshot.id)
         .contextMenu {
             if connection.enabled && connection.source != "nola_chatgpt" {
@@ -832,7 +846,7 @@ struct MacModelConnectionsView: View {
         }
     }
 
-    private func sheetContainer(_ target: SheetTarget) -> some View {
+    private func sheetContainer(_ target: SheetTarget, chatGPTAccounts: [MacModelAccountSnapshot]) -> some View {
         VStack(spacing: 0) {
             HStack {
                 Text(sheetTitle(target)).font(.headline)
@@ -849,7 +863,7 @@ struct MacModelConnectionsView: View {
                 case .edit(let snapshot):
                     editConnectionSection(snapshot)
                 case .imports: sourceImportSection
-                case .accounts: accountsSection
+                case .accounts: accountsSection(chatGPTAccounts)
                 case .host: hostManagementSection
                 case .siwc: EmptyView()
                 }
@@ -1055,16 +1069,14 @@ struct MacModelConnectionsView: View {
         }
     }
 
-    private var accountsSection: some View {
-        Section(String(localized: "ChatGPT authorization on this Mac", table: "ModelCenter")) {
-            Text(String(localized: "Connect your ChatGPT account, then choose the models to use on this Mac.", table: "ModelCenter"))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            Button(String(localized: "Sign in with ChatGPT", table: "ModelCenter")) {
-                openSiwcSheet(account: nil)
-            }
-            .buttonStyle(.nolaProminent)
-            ForEach(accounts.filter { $0.account.source == "nola_chatgpt" }) { account in
+    private var chatGPTAccounts: [MacModelAccountSnapshot] {
+        accounts.filter { $0.account.source == "nola_chatgpt" }
+    }
+
+    @ViewBuilder
+    private func accountsSection(_ chatGPTAccounts: [MacModelAccountSnapshot]) -> some View {
+        ForEach(chatGPTAccounts) { account in
+            Section {
                 MacSiwcAccountManagementView(
                     application: service.application,
                     account: account,
@@ -1081,11 +1093,30 @@ struct MacModelConnectionsView: View {
                 )
             }
         }
+        Section {
+            Text(String(localized: "Connect your ChatGPT account, then choose the models to use on this Mac.", table: "ModelCenter"))
+                .font(.body)
+                .foregroundStyle(.primary)
+            MacChatGPTSignInButton { openSiwcSheet(account: nil) }
+        }
     }
 
     // MARK: - Actions
 
-    private func openSheet(_ target: SheetTarget) { error = nil; status = nil; pendingSheetAfterDismiss = nil; activeSheet = target }
+    private func openSheet(_ target: SheetTarget) {
+        // Only skip the account list after a successful empty inventory. The
+        // browser still requires an explicit action inside the sign-in sheet.
+        let firstSignIn = target == .accounts && hasLoadedOnce && error == nil && chatGPTAccounts.isEmpty
+        error = nil
+        status = nil
+        pendingSheetAfterDismiss = nil
+        if firstSignIn {
+            openSiwcSheet(account: nil)
+        } else {
+            activeSheet = target
+        }
+    }
+
     private func openSiwcSheet(account: MacModelAccountSnapshot?) {
         siwcAccount = account; let target: SheetTarget = .siwc(account?.id)
         if activeSheet != nil { pendingSheetAfterDismiss = target; activeSheet = nil } else { pendingSheetAfterDismiss = nil; activeSheet = target }
@@ -1415,10 +1446,9 @@ struct MacModelConnectionsView: View {
             Text(String(localized: "To use a ChatGPT account, sign in in your browser. Use file import for API connections.", table: "ModelCenter"))
                 .font(.callout).foregroundStyle(.secondary)
             HStack(spacing: 8) {
-                Button(String(localized: "Sign in with ChatGPT", table: "ModelCenter")) {
+                MacChatGPTSignInButton {
                     cancelImport(); openSiwcSheet(account: nil)
                 }
-                .buttonStyle(MacActionButtonStyle())
                 Button(String(localized: "Source login on a Nola Host", table: "ModelCenter")) {
                     cancelImport(); activeSheet = .host
                 }

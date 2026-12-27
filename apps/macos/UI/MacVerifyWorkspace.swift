@@ -414,18 +414,24 @@ struct MacVerifyWorkspace: View {
         )) {
             VStack(alignment: .leading, spacing: 12) {
                 if let root = run.sandbox_path ?? run.repo_root { repository(root) }
+                let showStatus = entry.showsJobStatus
                 ForEach(jobs) { job in
                     Divider()
                     HStack(alignment: .firstTextBaseline) {
-                        Label([appleVerifyOSName(job.target_os), job.claimed_by_node_id].compactMap { $0 }
-                            .joined(separator: " · "), systemImage: "desktopcomputer")
+                        Label(job.heading(workerLabel), systemImage: "desktopcomputer")
                             .font(controlFont.weight(.medium))
                             .lineLimit(2).truncationMode(.middle)
                         Spacer()
-                        Text(workerLabel(job.statusKey))
-                            .font(job.waitingForCoordinator ? .subheadline.weight(.medium) : metaFont)
-                            .foregroundStyle(job.waitingForCoordinator ? Color.primary : Color.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if showStatus {
+                            Text(workerLabel(job.statusKey))
+                                .font(job.waitingForCoordinator ? .subheadline.weight(.medium) : metaFont)
+                                .foregroundStyle(job.waitingForCoordinator ? Color.primary : Color.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if let detail = job.assignmentDetail(workerLabel) {
+                        Text(verbatim: detail).font(metaFont).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
                     if job.waitingForCoordinator {
                         Label(workerLabel("coordinatorHint"), systemImage: "bubble.left.and.bubble.right")
@@ -447,7 +453,7 @@ struct MacVerifyWorkspace: View {
                 if let branch = entry.verifiedBranch {
                     Label(branch, systemImage: "checkmark.circle")
                         .font(codeFont).textSelection(.enabled)
-                } else if run.phase == "AWAITING_APPROVAL" {
+                } else if run.requiresApproval {
                     Divider()
                     Text(workerLabel("reviewNote")).font(bodyFont).foregroundStyle(.secondary)
                     HStack {
@@ -468,11 +474,13 @@ struct MacVerifyWorkspace: View {
                 HStack {
                     Text(workerLabel(entry.statusKey)).font(headingFont)
                     Spacer()
-                    Text(workerLabel("epoch", ["epoch": String(run.epoch)]) + " · " + String(run.snapshot_oid.prefix(10)))
+                    let epoch = workerLabel("epoch", ["epoch": String(run.epoch)])
+                    Text(epoch + (run.snapshotID.map { " · " + String($0.prefix(10)) } ?? ""))
                         .font(codeFont).foregroundStyle(.secondary)
                 }
-                if !expanded, let title = jobs.first?.title {
-                    Text(verbatim: title).font(bodyFont).lineLimit(1).foregroundStyle(.secondary)
+                if !expanded, let first = jobs.first {
+                    let preview = [first.assignment?.displayName, first.title].compactMap { $0 }.joined(separator: " · ")
+                    Text(verbatim: preview).font(bodyFont).lineLimit(1).foregroundStyle(.secondary)
                 }
             }
         }
@@ -489,8 +497,10 @@ struct MacVerifyWorkspace: View {
         return VStack(alignment: .leading, spacing: 14) {
             Text(title).font(.title3.bold())
             if let root = run.sandbox_path ?? run.repo_root { repository(root) }
-            Text(workerLabel("snapshot", ["oid": run.snapshot_oid])).font(codeFont)
-                .textSelection(.enabled)
+            if let snapshot = run.snapshotID {
+                Text(workerLabel("snapshot", ["oid": snapshot])).font(codeFont)
+                    .textSelection(.enabled)
+            }
             Text(workerLabel(decision.detailKey))
                 .font(bodyFont)
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

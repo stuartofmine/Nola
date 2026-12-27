@@ -2,19 +2,58 @@
 import Foundation
 
 extension AppleContinuityHost {
+    #if DEBUG && targetEnvironment(simulator)
+    // Real paired Hosts supplied by the isolated simulator run. Their names
+    // and addresses never enter the installation's persistent computer list.
+    @MainActor static var temporaryDirectoryProfiles: [IOSPairedHostProfile]?
+    #endif
+
+    @MainActor static func directoryProfiles() -> [IOSPairedHostProfile] {
+        #if DEBUG && targetEnvironment(simulator)
+        if let temporaryDirectoryProfiles { return temporaryDirectoryProfiles }
+        #endif
+        return IOSPairedHostRoster.loadProfiles()
+    }
+
+    @MainActor private static func credentials(for profile: IOSPairedHostProfile) -> WebAgentProvider.ActivePairedHostCredentials? {
+        guard !profile.hostID.isEmpty, let url = profile.baseURL,
+              let token = IOSPairedHostRoster.token(for: profile), !token.isEmpty,
+              profile.hostID == ModelSelectionManager.pairedWebHostIdentity(for: url) else { return nil }
+        return .init(baseURL: url, token: token, pinnedCertificateSHA256: profile.tlsCertificateSHA256,
+                     displayName: profile.computerName)
+    }
+
+    @MainActor private static func directoryCredentials(for profile: IOSPairedHostProfile) -> WebAgentProvider.ActivePairedHostCredentials? {
+        guard let saved = directoryProfiles().first(where: { $0.id == profile.id }),
+              saved.hostID == profile.hostID, let expected = profile.baseURL, let current = saved.baseURL,
+              AppleHostConnectionSetup.sameEndpoint(current, expected),
+              saved.tlsCertificateSHA256 == profile.tlsCertificateSHA256 else { return nil }
+        return credentials(for: saved)
+    }
+
+    /// Selecting a computer for the directory does not change the app's
+    /// default Host. Recheck the exact saved pairing on every lease operation.
+    @MainActor static func directoryHost(_ profile: IOSPairedHostProfile) throws -> Self {
+        guard let selected = directoryCredentials(for: profile) else { throw AppleContinuityError.unpaired }
+        let endpoint = try WebAgentProvider.makeEndpoint(baseURL: selected.baseURL, token: selected.token,
+            pinnedCertificateSHA256: selected.pinnedCertificateSHA256)
+        return try Self(endpoint: endpoint, hostID: profile.hostID, displayName: selected.displayName) {
+            Self.directoryCredentials(for: profile)?.token == endpoint.token
+        }
+    }
+
     @MainActor private static func selection() -> WebAgentProvider.ActivePairedHostCredentials? {
         // Never silently switch to a different stored Host if the selected
         // one is missing its credential. Older setups may only have a model.
         let activeID = IOSPairedHostRoster.activeHostID()
         guard let selected = IOSPairedHostRoster.activeProfile() else {
-            guard activeID == nil else { return nil }
-            return WebAgentProvider.activePairedHostCredentials()
+            guard activeID == nil, let model = ModelSelectionManager.getAvailableModels().first(where: \.isWebBackend),
+                  let connection = model.pairedHostConnection else { return nil }
+            return .init(baseURL: connection.baseURL, token: connection.token,
+                         pinnedCertificateSHA256: model.tlsCertificateSHA256, displayName: model.name)
         }
-        guard activeID == nil || activeID == selected.id,
-              let url = selected.baseURL, let token = IOSPairedHostRoster.token(for: selected), !token.isEmpty,
-              selected.hostID == ModelSelectionManager.pairedWebHostIdentity(for: url) else { return nil }
-        return .init(baseURL: url, token: token, pinnedCertificateSHA256: selected.tlsCertificateSHA256,
-                     displayName: selected.displayName)
+        guard activeID == nil || activeID == selected.id else { return nil }
+        return credentials(for: selected)
     }
 
     @MainActor static func active() throws -> Self {

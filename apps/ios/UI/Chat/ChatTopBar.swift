@@ -110,7 +110,7 @@ struct ChatTopBar: View {
                 AppleBotAvatarBadge(bot: bot, size: 26)
                 Text(verbatim: bot.name)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                    .foregroundStyle(DesignTokens.contentColor)
                     .lineLimit(1)
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))
@@ -130,7 +130,7 @@ struct ChatTopBar: View {
     private func topBarIconCircle<Content: View>(@ViewBuilder _ icon: () -> Content) -> some View {
         ZStack {
             icon()
-                .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                .foregroundStyle(DesignTokens.contentColor)
         }
         .frame(width: 40, height: 40)
         .hubGlass(in: Circle(), showShadow: false)
@@ -139,7 +139,7 @@ struct ChatTopBar: View {
     }
 
     private var topBarScrim: some View {
-        let canvas = colorScheme == .dark ? Color.black : IOSHubPalette.canvas(colorScheme)
+        let canvas = colorScheme == .dark ? Color.black : DesignTokens.backgroundColor
         return LinearGradient(
             stops: [
                 .init(color: canvas.opacity(0.95), location: 0),
@@ -449,7 +449,7 @@ struct ChatTopBar: View {
                 Spacer(minLength: 8)
                 Label(name, systemImage: "terminal")
             }
-            .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+            .foregroundStyle(DesignTokens.contentColor)
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
         }

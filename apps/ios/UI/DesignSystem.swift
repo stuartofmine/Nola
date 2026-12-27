@@ -100,8 +100,22 @@ struct DesignTokens {
     static var revealAnimation: Animation { .smooth(duration: motionSlow) }
 }
 
+extension Text {
+    /// Keep setup instructions legible on both grouped and plain input surfaces.
+    static func nolaFieldPrompt(_ text: String) -> Text {
+        Text(verbatim: text).foregroundStyle(DesignTokens.mutedContentColor)
+    }
+}
+
 extension View {
     func nolaDisclosureTransition() -> some View { transition(.opacity) }
+
+    /// A minimum hit target, never a fixed label size. The row can grow with
+    /// Dynamic Type while non-interactive text keeps its natural line box.
+    func nolaTouchTarget() -> some View {
+        frame(minWidth: DesignTokens.rowHeightCompact, minHeight: DesignTokens.rowHeightCompact)
+            .contentShape(Rectangle())
+    }
 }
 
 struct NolaDisclosure<Label: View, Content: View>: View {
@@ -128,14 +142,73 @@ struct NolaDisclosure<Label: View, Content: View>: View {
                         .foregroundStyle(.secondary)
                         .rotationEffect(.degrees(isExpanded ? 180 : 0))
                 }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+                .nolaTouchTarget()
             }
             .buttonStyle(.plain)
             .accessibilityValue(isExpanded ? Text("Expanded") : Text("Collapsed"))
 
             if isExpanded { content.nolaDisclosureTransition() }
         }
+    }
+}
+
+/// Equal-width segments for a page, or a content-sized group in a toolbar.
+/// The selection follows the label's measured frame, including wrapped titles.
+struct NolaSlidingTabs<Item: Hashable>: View {
+    let items: [Item]
+    let selected: Item
+    var compact = false
+    var labelFont: Font = .subheadline
+    let title: (Item) -> String
+    let identifier: (Item) -> String
+    let select: (Item) -> Void
+    @Namespace private var highlight
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let inset = DesignTokens.spacing_xs
+        HStack(spacing: 0) {
+            ForEach(items, id: \.self) { item in
+                let active = item == selected
+                Button {
+                    guard !active else { return }
+                    select(item)
+                } label: {
+                    Text(verbatim: title(item))
+                        .font(labelFont.weight(.semibold))
+                        .allowsTightening(true)
+                        .foregroundStyle(active ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(compact ? 1 : nil)
+                        .minimumScaleFactor(compact ? 0.85 : 1)
+                        .padding(.horizontal, compact ? DesignTokens.spacing_md : DesignTokens.spacing_xs)
+                        .padding(.vertical, compact ? DesignTokens.spacing_xs : DesignTokens.spacing_sm)
+                        // A navigation bar probes the minimum width before the
+                        // ideal width. Preserve both characters in short labels.
+                        .fixedSize(horizontal: compact, vertical: true)
+                        .frame(minWidth: DesignTokens.rowHeightCompact, maxWidth: compact ? nil : .infinity,
+                               minHeight: DesignTokens.rowHeightCompact - (compact ? inset * 2 : 0),
+                               maxHeight: compact ? nil : .infinity)
+                        .background {
+                            if active {
+                                Capsule()
+                                    .fill(colorScheme == .dark ? DesignTokens.elevatedColor : DesignTokens.surfaceColor)
+                                    .overlay { Capsule().strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.5) }
+                                    .matchedGeometryEffect(id: "selection", in: highlight)
+                            }
+                        }
+                        .padding(.vertical, inset)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(identifier(item))
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+        .fixedSize(horizontal: compact, vertical: true)
+        .padding(.horizontal, inset)
+        .background(DesignTokens.rowFillColor, in: Capsule())
+        .animation(DesignTokens.revealAnimation, value: selected)
     }
 }
 
@@ -234,8 +307,7 @@ extension ButtonStyle where Self == NolaTactilePressStyle {
 }
 
 struct NolaPageBackground: View {
-    @Environment(\.colorScheme) private var colorScheme
-    var body: some View { IOSHubPalette.canvas(colorScheme).ignoresSafeArea().accessibilityHidden(true) }
+    var body: some View { DesignTokens.backgroundColor.ignoresSafeArea().accessibilityHidden(true) }
 }
 
 struct NolaPage<Content: View>: View {
@@ -260,7 +332,6 @@ struct NolaPage<Content: View>: View {
 
 struct NolaPageHeader: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.colorScheme) private var colorScheme
     let icon: String?
     let title: String
     let subtitle: String?
@@ -297,7 +368,7 @@ struct NolaPageHeader: View {
                 ZStack {
                     Image(systemName: icon)
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                        .foregroundStyle(DesignTokens.contentColor)
                 }
                 .frame(width: 38, height: 38)
                 .hubGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous), showShadow: false)
@@ -305,12 +376,12 @@ struct NolaPageHeader: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(.title2, design: .default, weight: .semibold))
-                    .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                    .foregroundStyle(DesignTokens.contentColor)
                     .fixedSize(horizontal: false, vertical: true)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.subheadline)
-                        .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -536,6 +607,7 @@ struct NolaRowDisclosureStyle: DisclosureGroupStyle {
     var toggleIdentifier: String? = nil
     var showsToggle = true
     var showsChevron = true
+    var horizontalInset: CGFloat = DesignTokens.spacing_sm
 
     @ViewBuilder
     private func identified<Content: View>(_ button: Content) -> some View {
@@ -564,9 +636,9 @@ struct NolaRowDisclosureStyle: DisclosureGroupStyle {
                             .accessibilityHidden(true)
                     }
                 }
-                .padding(.horizontal, DesignTokens.spacing_sm)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+                .padding(.horizontal, horizontalInset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .nolaTouchTarget()
             }
             .accessibilityValue(configuration.isExpanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
 

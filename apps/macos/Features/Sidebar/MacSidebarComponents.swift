@@ -42,6 +42,7 @@ struct MacSidebarNavigationButtonBody<Label: View>: View {
             }
             .opacity(isEnabled ? 1 : 0.45)
             .contentShape(shape)
+            .macButtonPointer()
             .onHover { isHovering = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovering = false } }
             .animation(MacDesignTokens.Motion.responsive, value: isSelected)

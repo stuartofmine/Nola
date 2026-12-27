@@ -864,7 +864,7 @@
 "chat.model.cloud" = "Cloud model";
 "chat.model.unconfigured" = "Model not configured";
 "chat.context.prompt.picker" = "Current template";
-"chat.context.sheet.subtitle" = "Review context usage, organize session memory, and maintain long-term memory and user preferences across conversations.";
+"chat.context.sheet.subtitle" = "Check context usage and manage chat memory, long-term memory, and preferences.";
 "chat.context.sources.disabled" = "Disabled";
 "chat.context.title" = "Context";
 "chat.empty.greeting" = "Where should we begin?";
@@ -1257,9 +1257,9 @@
 "onboarding.guide.step_format" = "%1$d of %2$d";
 "onboarding.guide.runtime.eyebrow" = "CONNECT A MODEL";
 "onboarding.guide.runtime.title" = "Set up a model before chatting";
-"onboarding.guide.runtime.body" = "After this guide, open Settings → Models to add a connection or download a local model, then select the model for your conversation.";
+"onboarding.guide.runtime.body" = "After this guide, open Connections to add a connection or download a local model, then select the model for your conversation.";
 "onboarding.guide.runtime.auto" = "Model connections";
-"onboarding.guide.runtime.auto_detail" = "Add a connection in Settings → Models, then enable and select a model.";
+"onboarding.guide.runtime.auto_detail" = "Add a connection in Connections, then enable and select a model.";
 "onboarding.guide.runtime.device" = "Local models";
 "onboarding.guide.runtime.device_detail" = "Download a compatible model on the Models page before using local inference.";
 "onboarding.guide.runtime.host" = "Connect a host";
@@ -1280,7 +1280,7 @@
 "onboarding.guide.source.iphone_detail" = "Use synced Health summaries and device context when available";
 "onboarding.guide.ready.eyebrow" = "READY FOR A REAL TASK";
 "onboarding.guide.ready.title" = "Begin with an outcome, not a feature";
-"onboarding.guide.ready.body" = "Finish connecting and selecting a model in Settings → Models, then send your first message. Sources and tools follow their access policies.";
+"onboarding.guide.ready.body" = "Finish connecting and selecting a model in Connections, then send your first message. Sources and tools follow their access policies.";
 "onboarding.guide.task.day" = "Plan my day";
 "onboarding.guide.task.day_detail" = "Combine the schedule and open tasks into a practical plan";
 "onboarding.guide.task.document" = "Work with a document";
@@ -2125,6 +2125,18 @@
 "model.setup.discovery_manual" = "You can still enter the model ID manually and save.";
 
 "model.setup.api_key" = "API key";
+"model.setup.show_key" = "Show API key";
+"model.setup.hide_key" = "Hide API key";
+"model.connections.add" = "Add model provider";
+"model.connections.edit" = "Edit connection";
+"model.connections.delete" = "Delete connection";
+"model.connections.delete_hint" = "This removes the connection and all its models from this device. Your chats stay on the device.";
+"model.connections.scope" = "Changes apply to every model on this connection.";
+"model.connections.keep_key" = "Leave blank to keep the saved key.";
+"model.connections.remove_key" = "Remove saved key";
+"model.setup.replace_secret" = "The address changed. Enter a key for the new address or remove the saved key.";
+"model.connections.changed" = "This connection changed. Reopen it and try again.";
+"model.connections.read_failed" = "Couldn’t load saved connections.";
 
 /* Information navigation */
 "information.knowledge" = "Knowledge points";
@@ -2198,8 +2210,6 @@
 "settings.navigation.appearance.detail" = "Theme and system motion";
 "settings.navigation.notifications" = "Notifications";
 "settings.navigation.notifications.detail" = "Reminders and items needing a response";
-"settings.navigation.providers" = "Models & Connections";
-"settings.navigation.providers.detail" = "Add a model or connect to Nola on a computer";
 "settings.navigation.agent" = "Agent & connections";
 "settings.navigation.agent.detail" = "Manage Skills and MCP";
 "settings.navigation.memory" = "Data & memory";
@@ -2236,6 +2246,11 @@
 "model.parameters.reasoning_tier.balanced" = "Medium";
 "model.parameters.reasoning_tier.detailed" = "Complex";
 
+"navigation.directoryComputerHint" = "Switching chat lists keeps your default computer and model unchanged.";
+"navigation.directoryPairFirst" = "Pair first to take over a computer chat";
+"navigation.connections" = "Connections";
+"navigation.workspace" = "Workspace";
+"navigation.providers" = "Providers";
 "navigation.library" = "Library";
 "chat.history.draft" = "Draft";
 
@@ -2297,6 +2312,7 @@
 
 "model.web_host.invalid_setup" = "Copy a pairing link or connection setup from Nola on your computer, then paste it here.";
 
+"model.web_host.paste_short" = "Paste";
 "model.web_host.paste_setup" = "Paste link or setup";
 "model.web_host.setup_payload" = "Pairing link or setup";
 
@@ -2314,7 +2330,7 @@
 
 // Mobile settings groups
 "settings.group.preferences" = "Preferences";
-"settings.group.connections" = "Connections & capabilities";
+"settings.group.connections" = "Bots & capabilities";
 "settings.group.security" = "Security";
 
 // Compact bibliography and live process headings.
@@ -2409,9 +2425,9 @@
 "model.web_host.forget_pairing" = "Forget this computer";
 "model.web_host.forget_pairing.footer" = "Remove the saved pairing and token for this computer. You’ll need to pair again to reconnect.";
 "chat.context.mcp.empty" = "No MCP servers are configured yet.";
-"chat.context.mcp.local.footer" = "Configure and manage local MCP servers in Library > Capabilities.";
+"chat.context.mcp.local.footer" = "Manage local MCP servers in %1$@ → %2$@.";
 
-"onboarding.first_chat.body" = "Choose a model for your first conversation. You can also set it up later in Settings.";
+"onboarding.first_chat.body" = "Choose how to start. You can change this later in %@.";
 "onboarding.first_chat.choose_model" = "Choose a model";
 "chat.context.documents.read_error" = "Couldn’t read your saved documents. Close and reopen this panel to try again.";
 "chat.context.documents.conflict" = "Your documents changed elsewhere. Reopen this panel to load the latest list before editing.";
@@ -2451,11 +2467,11 @@
 "model.execution.output_standard" = "Standard limit";
 "model.setup.preset.custom" = "Enter manually";
 "model.setup.presets" = "Provider presets";
-"onboarding.capability.cloud.detail" = "Connect OpenAI, Anthropic, DeepSeek, OpenRouter, or your own endpoint.";
+"onboarding.capability.cloud.detail" = "Sign in to ChatGPT or connect a provider with an API key.";
 "onboarding.capability.cloud.title" = "Cloud API providers";
-"onboarding.capability.host.detail" = "Pair with your Mac for project tools, skills, and longer-running work.";
+"onboarding.capability.host.detail" = "Pick up a chat from your computer. Tasks keep running there.";
 "onboarding.capability.host.title" = "Nola Server on Mac";
-"onboarding.capability.local.detail" = "Download and run models directly on this device with zero cloud dependency.";
+"onboarding.capability.local.detail" = "Download a model to use offline on this device.";
 "onboarding.capability.local.title" = "Private on-device models";
 "settings.about.version" = "App Version";
 "settings.diagnostics.logs" = "Diagnostic Logs";
@@ -2698,6 +2714,7 @@
 "chat.host_workspace.loading" = "Loading directories…";
 "chat.host_workspace.empty_dirs" = "No shareable directories available. Configure shared root directories on your Host.";
 "model.host.manager.title" = "My computers";
+"model.host.back_paired" = "Back to paired computers";
 "model.host.add_host" = "Add a computer";
 "model.host.lan.discover" = "Find computers on this network";
 "model.host.lan.scanning" = "Looking for computers…";
@@ -2782,6 +2799,7 @@
 "reply.attribution.expert" = "Expert";
 "reply.attribution.external_agent" = "External Agent";
 "reply.attribution.via_backend" = "via %@";
+"model.chatgpt.account" = "ChatGPT account";
 "model.chatgpt.title" = "Sign in with ChatGPT";
 "model.chatgpt.subtitle" = "Import your ChatGPT account to use GPT models directly without an API key.";
 "model.chatgpt.sign_in_button" = "Sign in with ChatGPT";
@@ -3232,14 +3250,14 @@
 "hub.openMemory" = "Open Long-term Memory";
 "hub.sourcesAndConnections" = "Data Sources & Connections";
 "hub.connectedCount" = "%d connected";
-"hub.pairHostTitle" = "Pair Execution Host";
-"hub.pairHostSubtitle" = "Connect to a Nola host with remote access enabled to use its workspace";
+"hub.pairHostTitle" = "Connect a computer";
+"hub.pairHostSubtitle" = "Continue a chat from your computer.";
 "hub.hostConnected" = "Connected";
 "hub.hostOffline" = "Unreachable";
 "hub.statusSynced" = "Synced";
 "hub.statusNeedsAuth" = "Needs attention";
 "hub.statusDisabled" = "Off";
-"hub.noDataSourcesHint" = "Add your first data source to enrich context";
+"hub.hostPaired" = "Paired";
 "hub.recentHighlights" = "Recent Highlights";
 "hub.viewAll" = "All";
 "hub.tagMemory" = "Memory";
@@ -3287,7 +3305,7 @@
 "verify.host" = "Host";
 "verify.empty" = "Get a pairing code here and enter it on another computer to let it receive tasks from the host.";
 "verify.mine" = "Tasks in this chat";
-"verify.active" = "Active checks · %1$d";
+"verify.active" = "Active collaborations · %1$d";
 "verify.coding" = "Preparing";
 "verify.verifying" = "Checking";
 "verify.fixing" = "Fixing";

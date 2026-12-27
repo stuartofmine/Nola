@@ -448,14 +448,21 @@ extension ChatManager {
                     if let generationConversationId { refreshCommittedContextUsage(conversationID: generationConversationId) }
                 case .assistantJournalCommitted(let hint):
                     guard let journalConsumer else { throw IOSApplicationRuntimeError.applicationUnavailable }
+                    let previous = journalConsumer.receivedAssistantCursor
                     try await journalConsumer.receiveHint(hint, terminal: false)
                     guard myGeneration == activeGenerationId else { throw CancellationError() }
+                    guard let cursor = journalConsumer.receivedAssistantCursor,
+                          cursor.advances(previous, conversationID: conversationID, observedRunID: turnIdentity.submissionID)
+                    else { continue }
+                    if retrievalInProgress { retrievalInProgress = false }
                     if permissionOwnerProjectionRunID != bound.identity.submission_id, let owner = generationConversationId {
                         permissionOwnerProjectionRunID = bound.identity.submission_id
                         refreshPermissionOwnerProjection(conversationID: owner)
                     }
                     await refreshRemoteJournalPresentation(journalConsumer)
-                    refreshCommittedAssistant(); applyCommittedJournalText()
+                    // Changes to a running part only need the new content. The
+                    // metadata window is read on admission and at the seal.
+                    if previous?.identity != cursor.identity { refreshCommittedAssistant() }
                 case .assistantRunTerminalSealed(let hint):
                     guard let journalConsumer else { throw IOSApplicationRuntimeError.applicationUnavailable }
                     try await journalConsumer.receiveHint(hint, terminal: true)
@@ -532,6 +539,10 @@ extension ChatManager {
                     accumulated = ""; webAgentThinkingOpen = false
                     if currentConversationId == generationConversationId { currentResponse = ""; thinking = ""; thinkingFinished = false }
                 case .v2TextDelta(let delta):
+                    // The Host sends both the journal cursor and the raw
+                    // stream. A cursor can already include later deltas.
+                    // Once admitted, never append them a second time.
+                    guard journalConsumer?.receivedAssistantCursor == nil else { continue }
                     webAgentThinkingOpen = false
                     if !delta.isEmpty {
                         accumulated += delta; chunkIdx += 1
@@ -542,6 +553,7 @@ extension ChatManager {
                         }
                     }
                 case .v2ReasoningDelta(let delta):
+                    guard journalConsumer?.receivedAssistantCursor == nil else { continue }
                     if !delta.isEmpty, currentConversationId == generationConversationId {
                         retrievalInProgress = false; thinkingFinished = false
                         if thinkingEnabled { thinking += delta }
@@ -549,6 +561,7 @@ extension ChatManager {
                     }
                 case .v2ToolStarted:
                     if currentConversationId == generationConversationId {
+                        if !thinking.isEmpty && !thinkingFinished { thinkingFinished = true }
                         applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
                         retrievalInProgress = false; processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
                     }

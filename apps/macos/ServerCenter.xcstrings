@@ -766,6 +766,7 @@
       }
     },
     "mac.settings.server.manual_copy" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {

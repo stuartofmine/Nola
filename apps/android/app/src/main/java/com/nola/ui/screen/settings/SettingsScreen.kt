@@ -70,7 +70,6 @@ import kotlinx.serialization.json.JsonObject
 fun SettingsScreen(
     onDetailChanged: (Boolean) -> Unit = {},
     onOpenDataSources: () -> Unit = {},
-    onOpenModels: () -> Unit = {},
     onOpenIntelligence: () -> Unit = {},
     onOpenExperts: () -> Unit = {},
     onOpenConversation: ((String) -> Unit)? = null,
@@ -93,7 +92,7 @@ fun SettingsScreen(
             else -> pageState.SaveableStateProvider("settings-main") {
                 SettingsMain(
                     onNotifications = { activeScreen = "notifications" }, onOpenDataSources = onOpenDataSources,
-                    onOpenModels = onOpenModels, onOpenIntelligence = onOpenIntelligence,
+                    onOpenIntelligence = onOpenIntelligence,
                     onOpenExperts = onOpenExperts, onOpenConversation = onOpenConversation, detailState = detailState,
                 )
             }
@@ -106,7 +105,6 @@ fun SettingsScreen(
 fun SettingsMain(
     onNotifications: () -> Unit = {},
     onOpenDataSources: () -> Unit = {},
-    onOpenModels: () -> Unit = {},
     onOpenIntelligence: () -> Unit = {},
     onOpenExperts: () -> Unit = {},
     onOpenConversation: ((String) -> Unit)? = null,
@@ -126,7 +124,7 @@ fun SettingsMain(
         onRefresh = viewModel::refresh, onClearAllData = viewModel::clearAllData,
         onCreateExportArchive = viewModel::createExportArchive, onStartExportArchive = viewModel::startExportArchive,
         onConsumeExportResult = viewModel::consumeExportResult, onNotifications = onNotifications,
-        onOpenDataSources = onOpenDataSources, onOpenModels = onOpenModels,
+        onOpenDataSources = onOpenDataSources,
         onOpenIntelligence = onOpenIntelligence, onOpenExperts = onOpenExperts,
         onLoadBots = viewModel::loadBots,
         onDeleteBot = viewModel::deleteBot,
@@ -157,7 +155,6 @@ internal fun SettingsContent(
     onConsumeExportResult: () -> Unit = {},
     onNotifications: () -> Unit = {},
     onOpenDataSources: () -> Unit = {},
-    onOpenModels: () -> Unit = {},
     onOpenIntelligence: () -> Unit = {},
     onOpenExperts: () -> Unit = {},
     onLoadBots: () -> Unit = {},
@@ -290,8 +287,6 @@ internal fun SettingsContent(
                     IMSettingsRow(R.drawable.nola_settings, R.string.settings_general) { detailSection = "general" }
                 }
                 MobileSettingsGroup(R.string.settings_group_connections) {
-                    IMSettingsRow(R.drawable.nola_models, R.string.models_title, onOpenModels)
-                    HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 34.dp))
                     IMSettingsRow(Icons.Outlined.SmartToy, rememberBotEditorStrings()("title")) { detailSection = "bots" }
                     HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 34.dp))
                     IMSettingsRow(R.drawable.nola_person, R.string.chat_experts, onOpenExperts)
@@ -863,9 +858,15 @@ private fun IMSettingsRowContainer(label: String, onClick: () -> Unit, iconConte
 private fun SettingsSubagentRoutingCard(modelsViewModel: ModelsViewModel = hiltViewModel()) {
     val modelsState by modelsViewModel.uiState.collectAsStateWithLifecycle()
     var expanded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(modelsViewModel) { modelsViewModel.onRoutingVisible() }
+    // The model picker can be opened before ever visiting Connections. Only
+    // device-side routing uses this phone's signed-in account.
+    LaunchedEffect(modelsViewModel, expanded, modelsState.hasLoaded, modelsState.subagentRoutingUsesHost) {
+        if (expanded && modelsState.hasLoaded && !modelsState.subagentRoutingUsesHost) modelsViewModel.loadChatGptPlanStatus()
+    }
     val options = remember(
         modelsState.subagentRoutingUsesHost, modelsState.activeHostOnline, modelsState.hostModelProfiles, modelsState.configuredApiModels,
-        modelsState.officialModels, modelsState.chatGptPlan, modelsState.installedLocalModels,
+        modelsState.chatGptPlan, modelsState.installedLocalModels,
     ) { buildSubagentRoutingModelOptions(modelsState) }
     val owner = if (modelsState.subagentRoutingUsesHost) {
         modelsState.savedWebHosts.firstOrNull { it.id == modelsState.activeWebHostId }?.displayName?.takeIf { it.isNotBlank() }

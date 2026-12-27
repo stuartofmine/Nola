@@ -1,29 +1,16 @@
 package com.nola.ui.screen.chat
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import com.nola.R
 import com.nola.data.local.CorePresentationPolicy
 import com.nola.domain.model.HostAgentToolEvent
 import com.nola.domain.projection.ConversationProjectionV1.ActivityState
 import com.nola.domain.projection.ConversationProjectionV1.Part
 import com.nola.ui.components.BuiltinToolNames
-import com.nola.ui.components.NolaColors
+import com.nola.ui.components.NolaReplyMotion
+import com.nola.ui.components.ReplyActivityLabel
 import com.nola.ui.components.hostToolDisplayName
 import com.nola.ui.components.hostToolStatusStringRes
 import com.nola.util.hostToolContainsSensitiveData
@@ -140,17 +127,19 @@ internal fun String?.commandPreview(capabilityId: String, stage: String? = null)
 }
 
 @Composable
-internal fun CanonicalToolHeader(
-    calls: List<Part.Tool>, expanded: Boolean, interaction: ActivityState?, onToggle: () -> Unit,
-) {
+internal fun canonicalToolLabel(
+    calls: List<Part.Tool>, interaction: ActivityState?, live: Boolean,
+): ReplyActivityLabel {
     val summary = remember(calls) { summarize(calls) { it.state } }
     val tool = summary.focus
     val command = remember(tool.input, tool.capabilityId, tool.executionStage) { tool.commandPreview() }
-    ToolActivityHeader(summary, tool.toolCallId, tool.activityLabel(), command, expanded, interaction, onToggle)
+    return toolActivityLabel(summary, tool.toolCallId, tool.activityLabel(), command, interaction, live)
 }
 
 @Composable
-internal fun HostToolHeader(events: List<HostAgentToolEvent>, expanded: Boolean, interaction: ActivityState?, onToggle: () -> Unit) {
+internal fun hostToolLabel(
+    events: List<HostAgentToolEvent>, interaction: ActivityState?, live: Boolean,
+): ReplyActivityLabel {
     val summary = remember(events) { summarize(events) { it.activityState() } }
     val tool = summary.focus
     val command = remember(tool.toolName, tool.sensitive, tool.args, tool.argsPreview) {
@@ -163,83 +152,52 @@ internal fun HostToolHeader(events: List<HostAgentToolEvent>, expanded: Boolean,
             raw.commandPreview(tool.toolName)
         }
     }
-    ToolActivityHeader(summary, tool.id, hostToolDisplayName(tool.toolName), command, expanded, interaction, onToggle)
+    return toolActivityLabel(summary, tool.id, hostToolDisplayName(tool.toolName), command, interaction, live)
 }
 
 @Composable
-private fun ToolActivityHeader(
-    summary: ToolActivitySummary<*>, id: String, toolLabel: String, command: String?, expanded: Boolean,
-    interaction: ActivityState?, onToggle: () -> Unit,
-) {
+private fun toolActivityLabel(
+    summary: ToolActivitySummary<*>, id: String, toolLabel: String, command: String?,
+    interaction: ActivityState?, live: Boolean,
+): ReplyActivityLabel {
     val state = interaction ?: summary.state
-    val waiting = state == ActivityState.WaitingForPermission || state == ActivityState.WaitingForInput
-    val active = state in ACTIVE_TOOL_STATES
-    // The header is present on the first frame. Short calls do not flash a spinner
-    // or a transient command. Approval and terminal states are always immediate.
-    val running = state == ActivityState.Running
-    var showProgress by remember(id, running) { mutableStateOf(false) }
-    if (running) LaunchedEffect(id) { delay(180); showProgress = true }
-    val preview = command?.takeIf { waiting || showProgress || !active && summary.total == 1 }
-    val title = when {
-        interaction != null && summary.total > 1 -> stringResource(R.string.chat_tool_activity)
-        preview != null -> preview
-        active || summary.total == 1 -> toolLabel
-        else -> stringResource(R.string.chat_tool_activity)
+    val waiting = (live || interaction != null) &&
+        (state == ActivityState.WaitingForPermission || state == ActivityState.WaitingForInput)
+    val active = live && state in ACTIVE_TOOL_STATES
+    // Debounce the display string only. A quick command does not flash its preview,
+    // and the current parallel count, prompts and terminal facts remain immediate.
+    val candidate = command ?: toolLabel
+    var settled by remember { mutableStateOf<Pair<String, String>?>(null) }
+    if (active && !waiting) LaunchedEffect(id, candidate) {
+        delay(NolaReplyMotion.delayMs.toLong())
+        settled = id to candidate
     }
-    val status = when (state) {
-        ActivityState.WaitingForPermission -> stringResource(R.string.canonical_waiting_permission)
-        ActivityState.WaitingForInput -> stringResource(R.string.canonical_waiting_input)
-        ActivityState.Running -> if (summary.running == 1) stringResource(R.string.canonical_running)
+    val generic = stringResource(R.string.chat_tool_activity)
+    val title = when {
+        interaction != null && summary.total > 1 -> generic
+        waiting -> candidate
+        active -> settled?.takeIf { it.first == id }?.second ?: generic
+        summary.total == 1 -> candidate
+        else -> generic
+    }
+    val status = when {
+        waiting -> stringResource(if (state == ActivityState.WaitingForPermission)
+            R.string.canonical_waiting_permission else R.string.canonical_waiting_input)
+        live && state == ActivityState.Running -> if (summary.running == 1) stringResource(R.string.canonical_running)
             else stringResource(R.string.chat_tool_activity_running_format, summary.running)
-        ActivityState.Pending -> stringResource(R.string.canonical_pending)
-        ActivityState.Failed -> stringResource(R.string.chat_steps_count, summary.total)
-        ActivityState.Cancelled -> stringResource(R.string.canonical_cancelled)
-        ActivityState.Completed -> when {
-            summary.total == 1 -> stringResource(R.string.canonical_completed)
-            summary.completed == summary.total -> stringResource(R.string.chat_tool_activity_completed_format, summary.total)
-            else -> stringResource(R.string.chat_steps_count, summary.total)
-        }
-        ActivityState.Sealed -> stringResource(R.string.canonical_sealed)
-        null -> stringResource(R.string.chat_cache_unknown)
+        live && state == ActivityState.Pending -> stringResource(R.string.canonical_pending)
+        state == ActivityState.Cancelled -> stringResource(R.string.canonical_cancelled)
+        state == ActivityState.Completed && summary.completed == summary.total -> if (summary.total == 1)
+            stringResource(R.string.canonical_completed) else stringResource(R.string.chat_tool_activity_completed_format, summary.total)
+        state == ActivityState.Sealed -> stringResource(R.string.canonical_sealed)
+        state == null -> stringResource(R.string.chat_cache_unknown)
+        else -> stringResource(R.string.chat_steps_count, summary.total)
     }
     val secondary = when {
         waiting && summary.running > (if (interaction == null) 0 else 1) -> stringResource(R.string.chat_tool_activity_running_format, summary.running)
         !active && summary.total > 1 && summary.cancelled -> stringResource(R.string.chat_steps_count, summary.total)
+        active && summary.cancelled -> stringResource(R.string.canonical_cancelled)
         else -> null
     }
-    val disclosure = stringResource(if (expanded) R.string.common_collapse else R.string.common_expand)
-    val ink = when {
-        waiting -> NolaColors.warning
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("chat.tool.activity")
-            .semantics { stateDescription = status }.clickable(role = Role.Button, onClickLabel = disclosure, onClick = onToggle)
-            .padding(horizontal = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        Box(Modifier.size(17.dp), contentAlignment = Alignment.Center) {
-            when {
-                showProgress && android.animation.ValueAnimator.areAnimatorsEnabled() ->
-                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.6.dp)
-                waiting -> Icon(Icons.Filled.Schedule, null, tint = ink)
-                state == ActivityState.Cancelled -> Icon(Icons.Filled.Cancel, null, tint = ink)
-                command != null -> Icon(Icons.Filled.Terminal, null, tint = ink)
-                else -> Icon(Icons.Filled.Build, null, tint = ink)
-            }
-        }
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-            fontFamily = if (preview != null) FontFamily.Monospace else null,
-            color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (summary.cancelled && state != ActivityState.Cancelled) {
-            Icon(Icons.Filled.Cancel, stringResource(R.string.canonical_cancelled), Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Column(Modifier.widthIn(max = 136.dp), horizontalAlignment = Alignment.End) {
-            Text(status, style = MaterialTheme.typography.labelMedium, color = ink,
-                maxLines = if (secondary == null) 2 else 1, overflow = TextOverflow.Ellipsis)
-            if (secondary != null) Text(secondary, style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
+    return ReplyActivityLabel(title, status, secondary, active = active && !waiting, attention = waiting, command = title == command)
 }

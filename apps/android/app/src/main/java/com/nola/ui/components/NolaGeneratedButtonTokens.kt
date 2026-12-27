@@ -7,6 +7,22 @@ package com.nola.ui.components
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
+internal object NolaReplyMotion {
+    const val handoffMs = 200
+    const val leaveMs = 100
+    const val delayMs = 140
+    const val pulseMs = 1560
+    const val sweepMs = 1840
+    const val appendMs = 300
+    const val appendOpacity = 0.24f
+    const val dotEm = 0.64f
+    const val pulseScale = 0.78f
+    const val pulseOpacity = 0.56f
+    const val bandFraction = 0.72f
+    const val activeOpacity = 0.68f
+    const val detailFraction = 0.5f
+}
+
 @Immutable
 data class NolaButtonVariantTokens(
     val fill: Color,
@@ -121,27 +137,27 @@ object NolaButtonTokens {
     val dark: NolaButtonPalette = NolaButtonPalette(
         primary =
             NolaButtonVariantTokens(
-                fill = Color(0xFF2563EB),
-                hoverFill = Color(0xFF3B82F6),
-                pressedFill = Color(0xFF1D4ED8),
-                disabledFill = Color(0x243B82F6),
-                border = Color(0x8C60A5FA),
-                hoverBorder = Color(0xB893C5FD),
-                disabledBorder = Color(0x2960A5FA),
-                foreground = Color(0xFFFFFFFF),
-                disabledForeground = Color(0x73FFFFFF),
+                fill = Color(0xFFF5F5F7),
+                hoverFill = Color(0xFFFFFFFF),
+                pressedFill = Color(0xFFD8D8DE),
+                disabledFill = Color(0x1AF5F5F7),
+                border = Color(0xFFF5F5F7),
+                hoverBorder = Color(0xFFFFFFFF),
+                disabledBorder = Color(0x1FF5F5F7),
+                foreground = Color(0xFF000000),
+                disabledForeground = Color(0xFFA8A8B4),
             ),
         secondary =
             NolaButtonVariantTokens(
-                fill = Color(0x1F6366F1),
-                hoverFill = Color(0x336366F1),
-                pressedFill = Color(0x476366F1),
-                disabledFill = Color(0x0D6366F1),
-                border = Color(0x3894B3FF),
-                hoverBorder = Color(0x61A5B4FC),
-                disabledBorder = Color(0x1A94B3FF),
-                foreground = Color(0xFFE2E8F0),
-                disabledForeground = Color(0x73E2E8F0),
+                fill = Color(0xFF26262A),
+                hoverFill = Color(0xFF303034),
+                pressedFill = Color(0xFF39393E),
+                disabledFill = Color(0x0AF5F5F7),
+                border = Color(0xFF3E3E44),
+                hoverBorder = Color(0xFF565660),
+                disabledBorder = Color(0x1AF5F5F7),
+                foreground = Color(0xFFF5F5F7),
+                disabledForeground = Color(0xFFA8A8B4),
             ),
         destructive =
             NolaButtonVariantTokens(

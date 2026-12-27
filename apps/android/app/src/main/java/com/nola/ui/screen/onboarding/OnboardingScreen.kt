@@ -2,6 +2,7 @@ package com.nola.ui.screen.onboarding
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,10 +19,13 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -34,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -44,26 +49,30 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
-import com.nola.ui.components.NolaCard
 import com.nola.ui.components.NolaIconBadge
-import com.nola.ui.components.NolaPrimaryButton
 import com.nola.ui.components.NolaRadius
 import com.nola.ui.components.NolaSpacing
+import com.nola.ui.screen.models.ConnectionSection
 import com.nola.ui.theme.NolaContinuousShape
 
 @Composable
 fun OnboardingScreen(
-    onChooseDestination: (openModels: Boolean) -> Unit,
+    onChooseDestination: (ConnectionSection?) -> Unit,
+    pendingSection: ConnectionSection? = null,
     viewModel: OnboardingViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    OnboardingContent(uiState) { openModels ->
-        if (viewModel.completeOnboarding()) onChooseDestination(openModels)
+    OnboardingContent(uiState, pendingSection) { section ->
+        if (viewModel.completeOnboarding()) onChooseDestination(section)
     }
 }
 
 @Composable
-internal fun OnboardingContent(uiState: OnboardingUiState, onComplete: (openModels: Boolean) -> Unit) {
+internal fun OnboardingContent(
+    uiState: OnboardingUiState,
+    pendingSection: ConnectionSection? = null,
+    onComplete: (ConnectionSection?) -> Unit,
+) {
     Surface(
         Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
@@ -124,30 +133,34 @@ internal fun OnboardingContent(uiState: OnboardingUiState, onComplete: (openMode
                                 textAlign = TextAlign.Center,
                             )
                             Text(
-                                stringResource(R.string.onboarding_chat_model_hint),
+                                stringResource(R.string.onboarding_chat_model_hint, stringResource(R.string.tab_connections)),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium,
                                 textAlign = TextAlign.Center,
                             )
                         }
-                        NolaCard {
-                            OnboardingCapabilityRow(
-                                icon = Icons.Filled.Memory,
-                                title = stringResource(R.string.onboarding_cap_local_title),
-                                description = stringResource(R.string.onboarding_cap_local_desc),
-                            )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                            OnboardingCapabilityRow(
-                                icon = Icons.Filled.Cloud,
-                                title = stringResource(R.string.onboarding_cap_cloud_title),
-                                description = stringResource(R.string.onboarding_cap_cloud_desc),
-                            )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                            OnboardingCapabilityRow(
-                                icon = Icons.Filled.Computer,
-                                title = stringResource(R.string.onboarding_cap_host_title),
-                                description = stringResource(R.string.onboarding_cap_host_desc),
-                            )
+                        Surface(
+                            shape = NolaContinuousShape(NolaRadius.xl),
+                            color = MaterialTheme.colorScheme.surface,
+                        ) {
+                            Column {
+                                ConnectionSection.entries.forEachIndexed { index, section ->
+                                    if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    val (icon, detail) = when (section) {
+                                        ConnectionSection.Computer -> Icons.Filled.Computer to R.string.onboarding_cap_host_desc
+                                        ConnectionSection.Providers -> Icons.Filled.Cloud to R.string.onboarding_cap_cloud_desc
+                                        ConnectionSection.Local -> Icons.Filled.Memory to R.string.onboarding_cap_local_desc
+                                    }
+                                    OnboardingCapabilityRow(
+                                        icon = icon,
+                                        title = stringResource(if (section == ConnectionSection.Computer) R.string.chat_setup_host else section.label),
+                                        description = stringResource(detail),
+                                        enabled = !uiState.isCompleting,
+                                        opening = uiState.isCompleting && section == pendingSection,
+                                        onClick = { onComplete(section) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -159,25 +172,15 @@ internal fun OnboardingContent(uiState: OnboardingUiState, onComplete: (openMode
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                TextButton(
+                    onClick = { onComplete(null) },
+                    enabled = !uiState.isCompleting,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
-                    NolaPrimaryButton(
-                        text = stringResource(
-                            if (uiState.isCompleting) R.string.onboarding_guide_action_saving
-                            else R.string.onboarding_choose_model
-                        ),
-                        onClick = { onComplete(true) },
-                        enabled = !uiState.isCompleting,
-                    )
-                    TextButton(
-                        onClick = { onComplete(false) },
-                        enabled = !uiState.isCompleting,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) {
-                        Text(stringResource(R.string.onboarding_guide_action_later))
-                    }
+                    Text(stringResource(
+                        if (uiState.isCompleting && pendingSection == null) R.string.onboarding_guide_action_saving
+                        else R.string.onboarding_guide_action_later
+                    ))
                 }
             }
         }
@@ -189,19 +192,30 @@ private fun OnboardingCapabilityRow(
     icon: ImageVector,
     title: String,
     description: String,
+    enabled: Boolean,
+    opening: Boolean,
+    onClick: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth()
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(NolaSpacing.lg),
         horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md),
-        verticalAlignment = Alignment.Top,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         NolaIconBadge(icon = icon, size = 34.dp)
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Text(
-                description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (opening) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurface,
+            )
+        } else {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null,
+                modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

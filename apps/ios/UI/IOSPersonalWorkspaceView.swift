@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import SwiftUI
+import UIKit
 
 enum IOSWorkspaceDestination: String, CaseIterable, Identifiable, Hashable {
     case knowledge, sources, memory, plans, records, models, settings
@@ -102,18 +103,6 @@ struct IOSInformationNavigationRequest: Identifiable, Equatable {
 // MARK: - Monochrome Obsidian / Porcelain Hub Design Helpers
 
 enum IOSHubPalette {
-    static func canvas(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 9 / 255, green: 9 / 255, blue: 11 / 255) : Color(red: 246 / 255, green: 246 / 255, blue: 247 / 255)
-    }
-    static func primaryText(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 244 / 255, green: 244 / 255, blue: 245 / 255) : Color(red: 24 / 255, green: 24 / 255, blue: 27 / 255)
-    }
-    static func secondaryText(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 161 / 255, green: 161 / 255, blue: 170 / 255) : Color(red: 113 / 255, green: 113 / 255, blue: 122 / 255)
-    }
-    static func tertiaryText(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 113 / 255, green: 113 / 255, blue: 122 / 255) : Color(red: 161 / 255, green: 161 / 255, blue: 170 / 255)
-    }
     static func hairline(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.07)
     }
@@ -125,9 +114,6 @@ enum IOSHubPalette {
     }
     static func tagFill(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
-    }
-    static func activePillFill(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.96)
     }
     static let greenDot = Color(red: 34 / 255, green: 197 / 255, blue: 94 / 255)
     static let amberDot = Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255)
@@ -189,20 +175,67 @@ extension View {
     }
 }
 
+struct IOSHubSearchField: View {
+    @Binding var searchText: String
+    let prompt: String
+    let identifier: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(DesignTokens.secondaryContentColor)
+                .accessibilityHidden(true)
+            TextField(
+                text: $searchText,
+                prompt: Text(verbatim: prompt).foregroundColor(DesignTokens.secondaryContentColor)
+            ) {
+                Text(verbatim: prompt)
+            }
+            .textFieldStyle(.plain)
+            .focused($focused)
+            .frame(minHeight: 44)
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+            .submitLabel(.search)
+            .onSubmit { focused = false }
+            .font(.subheadline)
+            .foregroundStyle(DesignTokens.contentColor)
+            .accessibilityIdentifier(identifier)
+            if !searchText.isEmpty {
+                Button { searchText = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("common.clear"))
+                .accessibilityIdentifier(identifier + ".clear")
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, searchText.isEmpty ? 14 : 2)
+        .frame(minHeight: 44)
+        .hubGlass(in: Capsule(), showShadow: false)
+        .onDisappear { focused = false }
+    }
+}
+
 struct IOSHubSectionHeader: View {
-    @Environment(\.colorScheme) private var colorScheme
     let title: String
     var dotColor: Color? = nil
 
     var body: some View {
         HStack(spacing: 7) {
             Circle()
-                .fill(dotColor ?? IOSHubPalette.secondaryText(colorScheme))
+                .fill(dotColor ?? DesignTokens.secondaryContentColor)
                 .frame(width: 6.5, height: 6.5)
                 .accessibilityHidden(true)
             Text(title)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                .foregroundStyle(DesignTokens.secondaryContentColor)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 4)
@@ -249,8 +282,8 @@ private enum IOSHubL10n {
     static var statusDisabled: String {
         String(localized: "hub.statusDisabled")
     }
-    static var noDataSourcesHint: String {
-        String(localized: "hub.noDataSourcesHint")
+    static var hostPaired: String {
+        String(localized: "hub.hostPaired")
     }
     static var recentHighlights: String {
         String(localized: "hub.recentHighlights")
@@ -440,7 +473,7 @@ struct IOSInformationView: View {
     @State private var searchText = ""
     @Binding var path: [IOSWorkspaceDestination]
     @Binding var pendingRequests: [IOSInformationNavigationRequest]
-    var rootFooter: AnyView? = nil
+    var workspacePage: Binding<IOSWorkspacePage>? = nil
     @State private var activeRequest: IOSInformationNavigationRequest?
     private var pageInset: CGFloat { horizontalSizeClass == .regular ? 24 : 20 }
 
@@ -474,79 +507,81 @@ struct IOSInformationView: View {
     }
 
     var body: some View {
-        let canvas = IOSHubPalette.canvas(colorScheme)
+        let canvas = DesignTokens.backgroundColor
         NavigationStack(path: $path) {
-            VStack(spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if horizontalSizeClass != .compact {
-                            HStack(alignment: .center) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if horizontalSizeClass != .compact {
+                        HStack(alignment: .center) {
+                            if let workspacePage {
+                                IOSWorkspacePageSwitcher(page: workspacePage)
+                            } else {
                                 IOSWorkspacePageHeading(title: String(localized: "navigation.library"), titleRowHeight: 56)
                                     .accessibilityIdentifier("information.heading")
-                                Spacer(minLength: 12)
-                                quickAddMenuButton
                             }
-                        }
-
-                        searchCapsule
-
-                        if let directoryError {
-                            HStack(spacing: 10) {
-                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(IOSHubPalette.redDot)
-                                Text(directoryError).font(.footnote).foregroundStyle(IOSHubPalette.secondaryText(colorScheme)).lineLimit(2)
-                                Spacer()
-                                Button("common.retry") { Task { await loadSummary(force: true) } }
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
-                            }
-                            .padding(14)
-                            .hubGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), accentBorder: IOSHubPalette.redDot.opacity(0.35), showShadow: false)
-                        }
-
-                        if !trimmedQuery.isEmpty {
-                            unifiedSearchResults
-                        } else {
-                            if summary.attentionSourceCount > 0 {
-                                Button { activeRequest = nil; path.append(.sources) } label: {
-                                    HStack(spacing: 10) {
-                                        Circle().fill(IOSHubPalette.amberDot).frame(width: 7, height: 7)
-                                        Text(String(format: String(localized: "information.hero.attentionSources"), summary.attentionSourceCount))
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
-                                            .multilineTextAlignment(.leading)
-                                        Spacer()
-                                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(IOSHubPalette.tertiaryText(colorScheme))
-                                    }
-                                    .padding(.horizontal, 14).padding(.vertical, 12)
-                                    .hubGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), accentBorder: IOSHubPalette.amberBorder(colorScheme), showShadow: false)
-                                }
-                                .buttonStyle(NolaPressableButtonStyle())
-                                .accessibilityIdentifier("information.hero.attention")
-                            }
-
-                            dataSourcesHeroCard
-                            compactStatCardsRow
-
-                            if let highlight = latestHighlight {
-                                recentHighlightSection(highlight)
-                            }
+                            Spacer(minLength: 12)
+                            quickAddMenuButton
                         }
                     }
-                    .padding(.horizontal, pageInset).padding(.top, 10).padding(.bottom, DesignTokens.pageBottomInset)
-                    .frame(maxWidth: DesignTokens.pageMaxWidth).frame(maxWidth: .infinity)
+
+                    IOSHubSearchField(searchText: $searchText, prompt: IOSHubL10n.searchPlaceholder, identifier: "information.search")
+
+                    if let directoryError {
+                        HStack(spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(IOSHubPalette.redDot)
+                            Text(directoryError).font(.footnote).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(2)
+                            Spacer()
+                            Button("common.retry") { Task { await loadSummary(force: true) } }
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(DesignTokens.contentColor)
+                        }
+                        .padding(14)
+                        .hubGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), accentBorder: IOSHubPalette.redDot.opacity(0.35), showShadow: false)
+                    }
+
+                    if !trimmedQuery.isEmpty {
+                        unifiedSearchResults
+                    } else {
+                        if summary.attentionSourceCount > 0 {
+                            Button { activeRequest = nil; path.append(.sources) } label: {
+                                HStack(spacing: 10) {
+                                    Circle().fill(IOSHubPalette.amberDot).frame(width: 7, height: 7)
+                                    Text(String(format: String(localized: "information.hero.attentionSources"), summary.attentionSourceCount))
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(DesignTokens.contentColor)
+                                        .multilineTextAlignment(.leading)
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.mutedContentColor)
+                                }
+                                .padding(.horizontal, 14).padding(.vertical, 12)
+                                .hubGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), accentBorder: IOSHubPalette.amberBorder(colorScheme), showShadow: false)
+                            }
+                            .buttonStyle(NolaPressableButtonStyle())
+                            .accessibilityIdentifier("information.hero.attention")
+                        }
+
+                        dataSourcesHeroCard
+                        compactStatCardsRow
+
+                        if let highlight = latestHighlight {
+                            recentHighlightSection(highlight)
+                        }
+                    }
                 }
-                .modifier(IOSWorkspaceTopEdge())
-                .scrollContentBackground(.hidden)
-                .background(canvas.ignoresSafeArea())
-                if let rootFooter { rootFooter }
+                .padding(.horizontal, pageInset).padding(.top, 10).padding(.bottom, DesignTokens.pageBottomInset)
+                .frame(maxWidth: DesignTokens.pageMaxWidth).frame(maxWidth: .infinity)
             }
+            .modifier(IOSWorkspaceTopEdge())
+            .scrollContentBackground(.hidden)
+            .background(canvas.ignoresSafeArea())
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(canvas, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 if horizontalSizeClass == .compact {
-                    IOSWorkspaceToolbarHeading(title: String(localized: "navigation.library"), identifier: "information.heading")
+                    IOSWorkspaceToolbarHeading(title: String(localized: "navigation.library"), identifier: "information.heading",
+                                               workspacePage: workspacePage)
                     if #available(iOS 26.0, *) {
                         ToolbarItem(placement: .topBarTrailing) { quickAddMenuButton }.sharedBackgroundVisibility(.hidden)
                     } else {
@@ -563,7 +598,10 @@ struct IOSInformationView: View {
                 )
             }
         }
-        .task { await loadSummary(force: false) }
+        .task(id: workspacePage?.wrappedValue) {
+            guard workspacePage?.wrappedValue != .activity else { return }
+            await loadSummary(force: false)
+        }
         .refreshable { await loadSummary(force: true) }
         .onAppear {
             pairedHost = IOSPairedHostRoster.activeProfile() ?? IOSPairedHostRoster.loadProfiles().first
@@ -590,7 +628,7 @@ struct IOSInformationView: View {
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                .foregroundStyle(DesignTokens.contentColor)
                 .frame(width: 34, height: 34)
                 .hubGlass(in: Circle(), showShadow: false)
                 .frame(width: 44, height: 44)
@@ -600,97 +638,71 @@ struct IOSInformationView: View {
         .accessibilityIdentifier("information.quickAdd")
     }
 
-    private var searchCapsule: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
-                .accessibilityHidden(true)
-            TextField(
-                text: $searchText,
-                prompt: Text(IOSHubL10n.searchPlaceholder).foregroundColor(IOSHubPalette.secondaryText(colorScheme))
-            ) {
-                Text(IOSHubL10n.searchPlaceholder)
-            }
-            .textFieldStyle(.plain)
-            .font(.subheadline)
-            .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
-            .accessibilityIdentifier("information.search")
-            if !searchText.isEmpty {
-                Button { searchText = "" } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 14))
-                        .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("common.clear"))
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 40)
-        .hubGlass(in: Capsule(), showShadow: false)
-    }
-
     private var dataSourcesHeroCard: some View {
-        let totalConnected = summary.connectedSourceCount + (pairedHost?.isReachable != false && pairedHost != nil ? 1 : 0)
+        let totalConnected = summary.connectedSourceCount + (pairedHost?.isReachable == true ? 1 : 0)
         let displayedSources = Array(sources.prefix(4))
         return VStack(alignment: .leading, spacing: 12) {
-            // Card Header
-            HStack(spacing: 8) {
-                Image(systemName: "display")
-                    .font(.system(size: 15, weight: .regular))
-                    .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
-                    .accessibilityHidden(true)
-                Text(IOSHubL10n.sourcesAndConnections)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
-                Spacer(minLength: 8)
-                Button { activeRequest = nil; path.append(.sources) } label: {
-                    HStack(spacing: 4) {
+            Button { activeRequest = nil; path.append(.sources) } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "display")
+                        .font(.subheadline)
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                        .accessibilityHidden(true)
+                    Text(IOSHubL10n.sourcesAndConnections)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DesignTokens.contentColor)
+                    Spacer(minLength: 8)
+                    if totalConnected > 0 {
                         Text(IOSHubL10n.connectedCount(totalConnected))
-                            .font(.caption.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(IOSHubPalette.tertiaryText(colorScheme))
+                            .font(.footnote.weight(.medium)).monospacedDigit()
+                            .foregroundStyle(DesignTokens.secondaryContentColor)
                     }
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
+                    Image(systemName: "chevron.forward")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(DesignTokens.mutedContentColor)
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("information.sources")
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("information.sources")
 
             // Paired Host Row
-            Button { activeRequest = nil; path.append(.models) } label: {
+            Button {
+                activeRequest = nil
+                NotificationCenter.default.post(name: .nolaOpenModelTab, object: IOSModelSetupSection.host,
+                                                userInfo: ["connectionsTab": true])
+            } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "desktopcomputer")
                         .font(.system(size: 17, weight: .regular))
-                        .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
                         .frame(width: 24, height: 24)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text(pairedHost?.displayName ?? IOSHubL10n.pairHostTitle)
+                            Text(pairedHost?.computerName ?? IOSHubL10n.pairHostTitle)
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
-                                .lineLimit(1)
-                            if let host = pairedHost {
+                                .foregroundStyle(DesignTokens.contentColor)
+                                .lineLimit(2).truncationMode(.middle)
+                            if let reachable = pairedHost?.isReachable {
                                 Circle()
-                                    .fill(host.isReachable == false ? IOSHubPalette.amberDot : IOSHubPalette.greenDot)
+                                    .fill(reachable ? IOSHubPalette.greenDot : IOSHubPalette.amberDot)
                                     .frame(width: 7, height: 7)
+                                    .accessibilityHidden(true)
                             }
                         }
                         Text(hostSubtitle(for: pairedHost))
-                            .font(.caption)
-                            .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
-                            .lineLimit(1)
+                            .font(.subheadline)
+                            .foregroundStyle(pairedHost == nil ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
+                            .lineLimit(pairedHost == nil ? nil : 2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(IOSHubPalette.tertiaryText(colorScheme))
+                        .foregroundStyle(DesignTokens.mutedContentColor)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 12)
                 .background(
@@ -712,16 +724,15 @@ struct IOSInformationView: View {
                     Button { activeRequest = nil; path.append(.sources) } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "plus.circle")
-                                .font(.system(size: 14, weight: .regular))
-                                .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
-                            Text(IOSHubL10n.noDataSourcesHint)
-                                .font(.footnote)
-                                .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
-                                .lineLimit(1)
+                                .accessibilityHidden(true)
+                            Text(IOSHubL10n.addDataSource)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(DesignTokens.contentColor)
+                                .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(IOSHubPalette.tertiaryText(colorScheme))
+                                .foregroundStyle(DesignTokens.mutedContentColor)
                         }
                         .padding(.horizontal, 14)
                         .frame(minHeight: 46)
@@ -737,16 +748,16 @@ struct IOSInformationView: View {
                                     .frame(width: 7, height: 7)
                                 Text(source.name)
                                     .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                                    .foregroundStyle(DesignTokens.contentColor)
                                     .lineLimit(1)
                                 Spacer(minLength: 8)
                                 Text(sourceStatusLabel(for: source))
                                     .font(.caption.weight(source.needsAttention ? .medium : .regular))
-                                    .foregroundStyle(source.needsAttention ? IOSHubPalette.amberText(colorScheme) : IOSHubPalette.secondaryText(colorScheme))
+                                    .foregroundStyle(source.needsAttention ? IOSHubPalette.amberText(colorScheme) : DesignTokens.secondaryContentColor)
                                     .lineLimit(1)
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(IOSHubPalette.tertiaryText(colorScheme))
+                                    .foregroundStyle(DesignTokens.mutedContentColor)
                             }
                             .padding(.horizontal, 14)
                             .frame(minHeight: 44)
@@ -802,22 +813,22 @@ struct IOSInformationView: View {
                 HStack(spacing: 7) {
                     Image(systemName: icon)
                         .font(.system(size: 14, weight: .regular))
-                        .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
                         .accessibilityHidden(true)
                     Text(title)
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                        .foregroundStyle(DesignTokens.contentColor)
                         .lineLimit(1)
                 }
                 HStack(alignment: .firstTextBaseline) {
                     Text(count, format: .number)
                         .font(.system(size: 28, weight: .bold))
                         .monospacedDigit()
-                        .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                        .foregroundStyle(DesignTokens.contentColor)
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(IOSHubPalette.tertiaryText(colorScheme))
+                        .foregroundStyle(DesignTokens.mutedContentColor)
                 }
             }
             .padding(16)
@@ -834,7 +845,7 @@ struct IOSInformationView: View {
             HStack {
                 Text(IOSHubL10n.recentHighlights)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
                 Spacer()
                 Button {
                     activeRequest = nil
@@ -843,10 +854,10 @@ struct IOSInformationView: View {
                     HStack(spacing: 3) {
                         Text(IOSHubL10n.viewAll)
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                            .foregroundStyle(DesignTokens.secondaryContentColor)
                         Image(systemName: "chevron.right")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(IOSHubPalette.tertiaryText(colorScheme))
+                            .foregroundStyle(DesignTokens.mutedContentColor)
                     }
                 }
                 .buttonStyle(.plain)
@@ -864,21 +875,21 @@ struct IOSInformationView: View {
                 HStack(spacing: 10) {
                     Text(highlight.kind.tag)
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
                         .padding(.horizontal, 7).padding(.vertical, 3)
                         .background(IOSHubPalette.tagFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     Text(highlight.title)
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                        .foregroundStyle(DesignTokens.contentColor)
                         .lineLimit(1)
                     Spacer(minLength: 6)
                     Text(IOSHubTimeFormat.compact(from: highlight.updatedAt))
                         .font(.caption)
                         .monospacedDigit()
-                        .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(IOSHubPalette.tertiaryText(colorScheme))
+                        .foregroundStyle(DesignTokens.mutedContentColor)
                 }
                 .padding(.horizontal, 14)
                 .frame(minHeight: 48)
@@ -906,10 +917,10 @@ struct IOSInformationView: View {
                             Button { activeRequest = nil; path.append(.sources) } label: {
                                 HStack(spacing: 10) {
                                     Circle().fill(sourceDotColor(for: source)).frame(width: 7, height: 7)
-                                    Text(source.name).font(.subheadline.weight(.medium)).foregroundStyle(IOSHubPalette.primaryText(colorScheme)).lineLimit(1)
+                                    Text(source.name).font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor).lineLimit(1)
                                     Spacer(minLength: 8)
-                                    Text(sourceStatusLabel(for: source)).font(.caption).foregroundStyle(source.needsAttention ? IOSHubPalette.amberText(colorScheme) : IOSHubPalette.secondaryText(colorScheme))
-                                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(IOSHubPalette.tertiaryText(colorScheme))
+                                    Text(sourceStatusLabel(for: source)).font(.caption).foregroundStyle(source.needsAttention ? IOSHubPalette.amberText(colorScheme) : DesignTokens.secondaryContentColor)
+                                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(DesignTokens.mutedContentColor)
                                 }
                                 .padding(.horizontal, 14).frame(minHeight: 46).contentShape(Rectangle())
                             }
@@ -927,17 +938,17 @@ struct IOSInformationView: View {
                                 HStack(spacing: 10) {
                                     Text(IOSHubL10n.tagMemory)
                                         .font(.caption2.weight(.medium))
-                                        .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                                        .foregroundStyle(DesignTokens.secondaryContentColor)
                                         .padding(.horizontal, 6).padding(.vertical, 2)
                                         .background(IOSHubPalette.tagFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.title).font(.subheadline.weight(.medium)).foregroundStyle(IOSHubPalette.primaryText(colorScheme)).lineLimit(1)
+                                        Text(item.title).font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor).lineLimit(1)
                                         if !item.snippet.isEmpty && item.snippet != item.title {
-                                            Text(item.snippet).font(.caption).foregroundStyle(IOSHubPalette.secondaryText(colorScheme)).lineLimit(1)
+                                            Text(item.snippet).font(.caption).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(1)
                                         }
                                     }
                                     Spacer(minLength: 8)
-                                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(IOSHubPalette.tertiaryText(colorScheme))
+                                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(DesignTokens.mutedContentColor)
                                 }
                                 .padding(.horizontal, 14).padding(.vertical, 10).contentShape(Rectangle())
                             }
@@ -960,15 +971,15 @@ struct IOSInformationView: View {
                                 HStack(spacing: 10) {
                                     Text(IOSHubL10n.tagKnowledge)
                                         .font(.caption2.weight(.medium))
-                                        .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                                        .foregroundStyle(DesignTokens.secondaryContentColor)
                                         .padding(.horizontal, 6).padding(.vertical, 2)
                                         .background(IOSHubPalette.tagFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(displayTitle).font(.subheadline.weight(.medium)).foregroundStyle(IOSHubPalette.primaryText(colorScheme)).lineLimit(1)
-                                        Text(conv.knowledgePoints).font(.caption).foregroundStyle(IOSHubPalette.secondaryText(colorScheme)).lineLimit(1)
+                                        Text(displayTitle).font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor).lineLimit(1)
+                                        Text(conv.knowledgePoints).font(.caption).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(1)
                                     }
                                     Spacer(minLength: 8)
-                                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(IOSHubPalette.tertiaryText(colorScheme))
+                                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(DesignTokens.mutedContentColor)
                                 }
                                 .padding(.horizontal, 14).padding(.vertical, 10).contentShape(Rectangle())
                             }
@@ -987,7 +998,7 @@ struct IOSInformationView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                .foregroundStyle(DesignTokens.secondaryContentColor)
                 .padding(.horizontal, 4)
             VStack(spacing: 0) { content() }
                 .hubGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), showShadow: false)
@@ -996,7 +1007,8 @@ struct IOSInformationView: View {
 
     private func hostSubtitle(for host: IOSPairedHostProfile?) -> String {
         guard let host else { return IOSHubL10n.pairHostSubtitle }
-        var parts: [String] = [host.isReachable == false ? IOSHubL10n.hostOffline : IOSHubL10n.hostConnected]
+        let state = host.isReachable.map { $0 ? IOSHubL10n.hostConnected : IOSHubL10n.hostOffline }
+        var parts = [state ?? IOSHubL10n.hostPaired]
         if let transport = host.lastTransport ?? host.baseURL.map(IOSPairedHostRoster.transportLabel(for:)), !transport.isEmpty {
             parts.append(transport)
         }
@@ -1010,7 +1022,7 @@ struct IOSInformationView: View {
         if source.needsAttention { return IOSHubPalette.amberDot }
         if source.isEnabled && source.isSynced { return IOSHubPalette.greenDot }
         if source.isEnabled { return IOSHubPalette.greenDot.opacity(0.65) }
-        return IOSHubPalette.tertiaryText(colorScheme)
+        return DesignTokens.mutedContentColor
     }
 
     private func sourceStatusLabel(for source: IOSHubSourceItem) -> String {
@@ -1230,12 +1242,34 @@ struct IOSWorkspaceTopEdge: ViewModifier {
     }
 }
 
+private struct IOSWorkspacePageSwitcher: View {
+    @Binding var page: IOSWorkspacePage
+
+    var body: some View {
+        NolaSlidingTabs(
+            items: IOSWorkspacePage.allCases, selected: page, compact: true,
+            title: { $0.title }, identifier: { "workspace." + $0.rawValue }
+        ) { item in
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            page = item
+            NolaHaptics.selection()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("navigation.workspace"))
+    }
+}
+
 struct IOSWorkspaceToolbarHeading: ToolbarContent {
     let title: String
     let identifier: String
-    private var heading: some View {
-        Text(title).font(.system(size: 24, weight: .semibold)).fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(DesignTokens.contentColor).accessibilityAddTraits(.isHeader).accessibilityIdentifier(identifier)
+    var workspacePage: Binding<IOSWorkspacePage>? = nil
+    @ViewBuilder private var heading: some View {
+        if let workspacePage {
+            IOSWorkspacePageSwitcher(page: workspacePage)
+        } else {
+            Text(title).font(.system(size: 24, weight: .semibold)).fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(DesignTokens.contentColor).accessibilityAddTraits(.isHeader).accessibilityIdentifier(identifier)
+        }
     }
 
     var body: some ToolbarContent {
@@ -1291,12 +1325,43 @@ private enum IOSActivityHubSegment: String, CaseIterable, Identifiable {
     }
 }
 
+/// Don't flash a glass badge over a fast Core read. The task belongs to
+/// the badge, so removing it cancels the delay without delaying results.
+private struct IOSActivityProgress: View {
+    @State private var visible = false
+
+    var body: some View {
+        Color.clear
+            .overlay {
+                if visible {
+                    ProgressView()
+                        .padding(DesignTokens.spacing_sm)
+                        .hubGlass(in: Capsule(), showShadow: true)
+                        .accessibilityIdentifier("activity.loading")
+                        .transition(.opacity)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .padding(DesignTokens.spacing_md)
+                }
+            }
+            .allowsHitTesting(false)
+            .task {
+                do { try await Task.sleep(for: .seconds(DesignTokens.motionBase)) }
+                catch { return }
+                withAnimation(DesignTokens.responsiveAnimation) { visible = true }
+            }
+    }
+}
+
 struct IOSConversationActivityView: View {
     var isRootTab = false
+    var workspacePage: Binding<IOSWorkspacePage>? = nil
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var container: ServiceContainer
     @State private var selectedSegment: IOSActivityHubSegment = .all
+    private var visibleSegment: IOSActivityHubSegment? {
+        workspacePage?.wrappedValue == .information ? nil : selectedSegment
+    }
     @State private var entries: [AppleActivityEntry] = []
     @State private var cursor: AppleActivityCursor?
     @State private var queuedPlans: [AppleTodayQueuedInstance] = []
@@ -1324,12 +1389,16 @@ struct IOSConversationActivityView: View {
     }
 
     var body: some View {
-        let canvas = IOSHubPalette.canvas(colorScheme)
+        let canvas = DesignTokens.backgroundColor
         VStack(spacing: 0) {
             if isRootTab && horizontalSizeClass != .compact {
                 HStack(alignment: .center) {
-                    IOSWorkspacePageHeading(title: String(localized: "information.activity"), titleRowHeight: 56)
-                        .accessibilityIdentifier("activity.heading")
+                    if let workspacePage {
+                        IOSWorkspacePageSwitcher(page: workspacePage)
+                    } else {
+                        IOSWorkspacePageHeading(title: String(localized: "information.activity"), titleRowHeight: 56)
+                            .accessibilityIdentifier("activity.heading")
+                    }
                     Spacer(minLength: 12)
                     topBarActionButtons
                 }
@@ -1344,13 +1413,13 @@ struct IOSConversationActivityView: View {
             if let loadError {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(IOSHubPalette.redDot)
-                    Text(loadError).font(.footnote).foregroundStyle(IOSHubPalette.secondaryText(colorScheme)).lineLimit(2)
+                    Text(loadError).font(.footnote).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(2)
                     Spacer()
                     Button(NSLocalizedString("common.retry", value: "Retry", comment: "Retry")) {
                         Task { await reloadAll(force: true) }
                     }
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                    .foregroundStyle(DesignTokens.contentColor)
                     .accessibilityIdentifier("activity.retry")
                 }
                 .padding(12)
@@ -1363,7 +1432,7 @@ struct IOSConversationActivityView: View {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(IOSHubPalette.redDot)
                     Text(actionError).font(.footnote).foregroundStyle(IOSHubPalette.redDot).frame(maxWidth: .infinity, alignment: .leading)
                     Button { self.actionError = nil } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(DesignTokens.secondaryContentColor)
                     }
                     .buttonStyle(.plain)
                 }
@@ -1391,7 +1460,7 @@ struct IOSConversationActivityView: View {
                         Button { Task { await loadMore() } } label: {
                             Text("activity.loadMore")
                                 .font(.subheadline.weight(.medium))
-                                .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                                .foregroundStyle(DesignTokens.contentColor)
                                 .frame(maxWidth: .infinity, minHeight: 42)
                         }
                         .buttonStyle(NolaPressableButtonStyle())
@@ -1410,11 +1479,7 @@ struct IOSConversationActivityView: View {
             .refreshable { await reloadAll(force: true) }
             .overlay(alignment: .bottom) {
                 if (isLoading && entries.isEmpty) || isLoadingMore {
-                    ProgressView()
-                        .padding(10)
-                        .hubGlass(in: Capsule(), showShadow: true)
-                        .padding(12)
-                        .accessibilityIdentifier("activity.loading")
+                    IOSActivityProgress()
                 }
             }
         }
@@ -1425,7 +1490,8 @@ struct IOSConversationActivityView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             if isRootTab && horizontalSizeClass == .compact {
-                IOSWorkspaceToolbarHeading(title: String(localized: "information.activity"), identifier: "activity.heading")
+                IOSWorkspaceToolbarHeading(title: String(localized: "information.activity"), identifier: "activity.heading",
+                                           workspacePage: workspacePage)
                 if #available(iOS 26.0, *) {
                     ToolbarItem(placement: .topBarTrailing) { topBarActionButtons }.sharedBackgroundVisibility(.hidden)
                 } else {
@@ -1453,19 +1519,22 @@ struct IOSConversationActivityView: View {
                 )
             }
         }
-        .task(id: selectedSegment) { await reloadAll(force: false) }
+        .task(id: visibleSegment) {
+            guard visibleSegment != nil else { return }
+            await reloadAll(force: false)
+        }
         .onDisappear { loadRevision &+= 1; isLoading = false; isLoadingMore = false }
     }
 
     private var topBarActionButtons: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 2) {
             Button { showScheduledActions = true } label: {
                 Image(systemName: "calendar")
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                    .foregroundStyle(DesignTokens.contentColor)
                     .frame(width: 34, height: 34)
                     .hubGlass(in: Circle(), showShadow: false)
-                    .contentShape(Circle())
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text("workspace.plans"))
@@ -1474,10 +1543,10 @@ struct IOSConversationActivityView: View {
             Button { Task { await reloadAll(force: true) } } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                    .foregroundStyle(DesignTokens.contentColor)
                     .frame(width: 34, height: 34)
                     .hubGlass(in: Circle(), showShadow: false)
-                    .contentShape(Circle())
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(isLoading)
@@ -1496,54 +1565,24 @@ struct IOSConversationActivityView: View {
         loadError = nil
         isLoadingMore = false
         isLoading = true
-        withAnimation(.snappy(duration: 0.18)) { selectedSegment = segment }
+        selectedSegment = segment
+        NolaHaptics.selection()
     }
 
     private var segmentPillBar: some View {
-        HStack(spacing: 4) {
-            ForEach(IOSActivityHubSegment.allCases) { segment in
-                let isSelected = selectedSegment == segment
-                let badgeCount: Int = switch segment {
+        NolaSlidingTabs(
+            items: IOSActivityHubSegment.allCases, selected: selectedSegment, labelFont: .footnote,
+            title: { segment in
+                let count = switch segment {
                 case .attention: attentionEntries.count
                 case .running: runningEntries.count
                 default: 0
                 }
-                Button {
-                    selectSegment(segment)
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(segment.title)
-                            .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.82)
-                        if badgeCount > 0 {
-                            Text(badgeCount, format: .number)
-                                .font(.system(size: 12, weight: .medium))
-                                .monospacedDigit()
-                                .foregroundStyle(isSelected ? IOSHubPalette.primaryText(colorScheme) : IOSHubPalette.secondaryText(colorScheme))
-                        }
-                    }
-                    .foregroundStyle(isSelected ? IOSHubPalette.primaryText(colorScheme) : IOSHubPalette.secondaryText(colorScheme))
-                    .frame(maxWidth: .infinity, minHeight: 34)
-                    .background {
-                        if isSelected {
-                            Capsule()
-                                .fill(IOSHubPalette.activePillFill(colorScheme))
-                                .overlay {
-                                    Capsule().strokeBorder(IOSHubPalette.hairline(colorScheme), lineWidth: 0.5)
-                                }
-                                .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.25 : 0.05), radius: 3, y: 1)
-                        }
-                    }
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-                .accessibilityIdentifier("activity.source.\(segment.rawValue)")
-            }
-        }
-        .padding(3)
-        .hubGlass(in: Capsule(), showShadow: false)
+                return count > 0 ? "\(segment.title) \(count.formatted())" : segment.title
+            },
+            identifier: { "activity.source.\($0.rawValue)" },
+            select: selectSegment
+        )
     }
 
     // MARK: Priority 1 — Needs Your Attention
@@ -1554,12 +1593,12 @@ struct IOSConversationActivityView: View {
                 Circle().fill(IOSHubPalette.amberDot).frame(width: 7, height: 7)
                 Text(IOSHubL10n.sectionNeedsAttention)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
                 Spacer()
                 Text(IOSHubL10n.itemCount(items.count))
                     .font(.caption)
                     .monospacedDigit()
-                    .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
             }
             .padding(.horizontal, 2)
 
@@ -1579,20 +1618,20 @@ struct IOSConversationActivityView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(entry.title.isEmpty ? String(localized: "chat.conversation.default_title") : entry.title)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                            .foregroundStyle(DesignTokens.contentColor)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 8)
                         Text(IOSHubTimeFormat.compact(from: entry.date))
                             .font(.caption)
                             .monospacedDigit()
-                            .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                            .foregroundStyle(DesignTokens.secondaryContentColor)
                     }
                     let subtitle = attentionSubtitle(for: entry)
                     if !subtitle.isEmpty {
                         Text(subtitle)
                             .font(.footnote)
-                            .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                            .foregroundStyle(DesignTokens.secondaryContentColor)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                     }
@@ -1620,7 +1659,7 @@ struct IOSConversationActivityView: View {
                                     .foregroundStyle(
                                         isPrimary
                                             ? (colorScheme == .dark ? Color(red: 9 / 255, green: 9 / 255, blue: 11 / 255) : Color.white)
-                                            : (isDestructive ? IOSHubPalette.redDot : IOSHubPalette.primaryText(colorScheme))
+                                            : (isDestructive ? IOSHubPalette.redDot : DesignTokens.contentColor)
                                     )
                                     .padding(.horizontal, isPrimary ? 18 : 14)
                                     .frame(minHeight: 36)
@@ -1654,7 +1693,7 @@ struct IOSConversationActivityView: View {
                     Button { selectedEntry = entry } label: {
                         Text(IOSHubL10n.detailsButton)
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                            .foregroundStyle(DesignTokens.contentColor)
                             .padding(.horizontal, 14)
                             .frame(minHeight: 36)
                             .background(
@@ -1689,12 +1728,12 @@ struct IOSConversationActivityView: View {
                 Circle().fill(IOSHubPalette.greenDot).frame(width: 7, height: 7)
                 Text(IOSHubL10n.sectionRunning)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
                 Spacer()
                 Text(IOSHubL10n.itemCount(items.count))
                     .font(.caption)
                     .monospacedDigit()
-                    .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
             }
             .padding(.horizontal, 2)
 
@@ -1712,11 +1751,11 @@ struct IOSConversationActivityView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(entry.title.isEmpty ? String(localized: "chat.conversation.default_title") : entry.title)
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                                .foregroundStyle(DesignTokens.contentColor)
                                 .lineLimit(1)
                             Text(entry.displaySummary.isEmpty ? (entry.routingPillText ?? IOSHubL10n.runningFallbackSubtitle) : entry.displaySummary)
                                 .font(.caption)
-                                .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 8)
@@ -1724,11 +1763,11 @@ struct IOSConversationActivityView: View {
                             Text(IOSHubTimeFormat.elapsed(since: entry.date))
                                 .font(.caption.weight(.medium))
                                 .monospacedDigit()
-                                .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
                         }
                         Image(systemName: "chevron.right")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(IOSHubPalette.tertiaryText(colorScheme))
+                            .foregroundStyle(DesignTokens.mutedContentColor)
                     }
                     .padding(.horizontal, 14).padding(.vertical, 14)
                     .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -1747,16 +1786,16 @@ struct IOSConversationActivityView: View {
             HStack {
                 Text(IOSHubL10n.sectionBriefings)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
                 Spacer()
                 Button { showScheduledActions = true } label: {
                     HStack(spacing: 3) {
                         Text(IOSHubL10n.manageRules)
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                            .foregroundStyle(DesignTokens.secondaryContentColor)
                         Image(systemName: "chevron.right")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(IOSHubPalette.tertiaryText(colorScheme))
+                            .foregroundStyle(DesignTokens.mutedContentColor)
                     }
                     .padding(.vertical, 4)
                     .contentShape(Rectangle())
@@ -1772,7 +1811,7 @@ struct IOSConversationActivityView: View {
                         HStack(alignment: .top, spacing: 10) {
                             Text(briefingTag(for: entry))
                                 .font(.caption2.weight(.medium))
-                                .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
                                 .padding(.horizontal, 7).padding(.vertical, 3)
                                 .background(IOSHubPalette.tagFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 .padding(.top, 1)
@@ -1781,21 +1820,21 @@ struct IOSConversationActivityView: View {
                                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                                     Text(entry.title.isEmpty ? String(localized: "chat.conversation.default_title") : entry.title)
                                         .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                                        .foregroundStyle(DesignTokens.contentColor)
                                         .lineLimit(1)
                                     Spacer(minLength: 4)
                                     Text(IOSHubTimeFormat.briefingTime(from: entry.date))
                                         .font(.caption)
                                         .monospacedDigit()
-                                        .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                                        .foregroundStyle(DesignTokens.secondaryContentColor)
                                     Image(systemName: "chevron.right")
                                         .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(IOSHubPalette.tertiaryText(colorScheme))
+                                        .foregroundStyle(DesignTokens.mutedContentColor)
                                 }
                                 if !entry.displaySummary.isEmpty {
                                     Text(entry.displaySummary)
                                         .font(.caption)
-                                        .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                                        .foregroundStyle(DesignTokens.secondaryContentColor)
                                         .lineLimit(1)
                                 }
                             }
@@ -1840,16 +1879,16 @@ struct IOSConversationActivityView: View {
                 HStack {
                     Text(IOSHubL10n.upcomingPlans)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
                     Spacer()
                     Button { showScheduledActions = true } label: {
                         HStack(spacing: 3) {
                             Text(IOSHubL10n.manageRules)
                                 .font(.caption.weight(.medium))
-                                .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(IOSHubPalette.tertiaryText(colorScheme))
+                                .foregroundStyle(DesignTokens.mutedContentColor)
                         }
                     }
                     .buttonStyle(.plain)
@@ -1862,19 +1901,19 @@ struct IOSConversationActivityView: View {
                             HStack(spacing: 10) {
                                 Image(systemName: "calendar")
                                     .font(.system(size: 14, weight: .regular))
-                                    .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                                    .foregroundStyle(DesignTokens.secondaryContentColor)
                                 Text(plan.title ?? String(localized: "workspace.plans"))
                                     .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                                    .foregroundStyle(DesignTokens.contentColor)
                                     .lineLimit(1)
                                 Spacer(minLength: 8)
                                 Text(Date(timeIntervalSince1970: Double(plan.scheduled_for_ms) / 1000), format: .dateTime.month().day().hour().minute())
                                     .font(.caption)
                                     .monospacedDigit()
-                                    .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                                    .foregroundStyle(DesignTokens.secondaryContentColor)
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(IOSHubPalette.tertiaryText(colorScheme))
+                                    .foregroundStyle(DesignTokens.mutedContentColor)
                             }
                             .padding(.horizontal, 14)
                             .frame(minHeight: 46)

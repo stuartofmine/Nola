@@ -11,6 +11,7 @@ import com.nola.data.local.datastore.MemoryProfileDataStore
 import com.nola.data.local.datastore.ModelParametersStore
 import com.nola.data.local.datastore.PreferenceDataStore
 import com.nola.data.local.datastore.SavedWebHostProfile
+import com.nola.data.local.datastore.reportedNameFor
 import com.nola.data.local.datastore.inferWebHostTransportTag
 import com.nola.data.local.ModelProfileTarget
 import com.nola.data.local.ModelEditConflict
@@ -69,13 +70,13 @@ data class HostProbeStatus(
     val online: Boolean,
     val latencyMs: Int? = null,
     val transportTag: String? = null,
+    val needsPairing: Boolean = false,
 )
 
 data class ModelsUiState(
     val connectionInventory: ModelConnectionInventory? = null,
     val connectionInventoryLoading: Boolean = false,
     val connectionInventoryFailed: Boolean = false,
-    val officialModels: List<ModelInfo> = emptyList(),
     val configuredApiModels: List<ModelInfo> = emptyList(),
     val unlistedFiles: List<DeviceModelStore.UnlistedFile> = emptyList(),
     val installedLocalModels: List<ModelInfo> = emptyList(),
@@ -112,7 +113,7 @@ data class ModelsUiState(
     val switchingWebHostId: String? = null,
     val hostMessaging: MessagingStatusDto? = null,
     val verifiedHostTransport: VerifiedHostTransport? = null,
-    val activeHostOnline: Boolean = false,
+    val activeHostReachable: Boolean? = null,
     val activeHostLatencyMs: Int? = null,
     val activeHostTransportTag: String? = null,
     val hostReachability: Map<String, HostProbeStatus> = emptyMap(),
@@ -145,7 +146,9 @@ data class ModelsUiState(
     val subagentRoutingLoaded: Boolean = false,
     val subagentRoutingSaving: Boolean = false,
     val subagentRoutingError: String? = null,
-)
+) {
+    val activeHostOnline: Boolean get() = activeHostReachable == true
+}
 
 // Routing belongs to the configured Host even when a chat uses a device model.
 internal val ModelsUiState.subagentRoutingUsesHost: Boolean
@@ -184,14 +187,16 @@ internal object ModelsSwrCache {
     var snapshot: ModelsUiState? = null
 
     fun store(state: ModelsUiState) {
+        if (!state.hasLoaded) return
         snapshot = state.copy(
-            hasLoaded = true, isLoading = false, connectionInventoryLoading = false, connectionInventoryFailed = false,
+            isLoading = false, connectionInventoryLoading = false, connectionInventoryFailed = false,
             webHostToken = "", connectionTestResult = null, connectionTestSucceeded = null,
             activatingModelId = null, activatingModelSource = null, savingEndpoint = false, endpointSaveError = null,
-            editingApiConfig = null, switchingWebHostId = null, lanDiscoverySearching = false,
+            editingApiConfig = null, switchingWebHostId = null, lanDiscoverySearching = false, discoveredLanHosts = emptyList(),
             hostWorkspaceLoading = false, hostWorkspaceError = null, openingHostManagement = false,
             showParameters = false, parameterTarget = null, parameterSnapshot = null, savingParameters = false,
             parameterError = null, modelTestTarget = null, modelTestRunning = false, modelTestError = null,
+            chatGptPlan = state.chatGptPlan?.takeUnless { it.state == "pending" },
             chatGptPlanBusy = false, chatGptPlanError = null, subagentRoutingLoaded = false, subagentRoutingSaving = false, subagentRoutingError = null,
         )
     }
@@ -222,6 +227,7 @@ class ModelsViewModel @Inject constructor(
     internal val connectionDraft = EndpointConfigDraft("", "", "", ModelWireProtocol.ChatCompletions)
     private val _uiState = MutableStateFlow(ModelsSwrCache.snapshot ?: ModelsUiState())
     val uiState: StateFlow<ModelsUiState> = _uiState.asStateFlow()
+    internal val computerPairing = prefs.computerPairing
     private var installedLocalRecords: List<DeviceModelRecord> = emptyList()
     private var modelTestJob: Job? = null
     private var modelTestGeneration = 0L
@@ -229,12 +235,28 @@ class ModelsViewModel @Inject constructor(
     private var subagentRoutingGeneration = 0L
     private var hostProbeJob: Job? = null
     private var chatGptPollJob: Job? = null
+    private var chatGptStatusJob: Job? = null
     private var modelInventoryJob: Job? = null
     private var editModelJob: Job? = null
     private var browseJob: Job? = null
     private var browseSequence = 0L
     private var webHostConnectionJob: Job? = null
-    private val lanHostDiscovery by lazy { AndroidLanHostDiscovery(context) }
+    // Resolving the NSD and Wi-Fi services can block on Binder on a cold start.
+    // Subscribe only after the user actually asks to find nearby computers.
+    private var lanStart: Job? = null
+    private val lanHostDiscovery = lazy {
+        AndroidLanHostDiscovery(context).also { discovery ->
+            viewModelScope.launch {
+                discovery.status.collect { status ->
+                    _uiState.update { it.copy(lanDiscoverySearching = status == AndroidLanHostDiscovery.Status.Searching) }
+                    if (status == AndroidLanHostDiscovery.Status.Failed) showDiscoveryError()
+                }
+            }
+            viewModelScope.launch {
+                discovery.hosts.collect { hosts -> _uiState.update { it.copy(discoveredLanHosts = hosts) } }
+            }
+        }
+    }
 
     private data class RemoteSubagentRoutingTarget(val hostBaseUrl: String, val token: String, val pinnedCertificateSha256: String)
     private data class HostProbeOutcome(
@@ -263,13 +285,20 @@ class ModelsViewModel @Inject constructor(
         }
     }
 
+    fun loadProviderInformation() {
+        loadChatGptPlanStatus()
+        loadConnectionInventory()
+    }
+
     fun loadChatGptPlanStatus() {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { runCatching { applicationRuntime.chatgptPlanStatus() } }.onSuccess { status ->
-                _uiState.update { it.copy(chatGptPlan = status, chatGptPlanError = status.error) }
-                ModelsSwrCache.store(_uiState.value)
-                if (status.state == "pending") startChatGptPolling()
-            }
+        if (_uiState.value.chatGptPlanBusy || chatGptStatusJob?.isActive == true || chatGptPollJob?.isActive == true) return
+        chatGptStatusJob = launchCancellable(onError = {
+            _uiState.update { it.copy(chatGptPlanError = context.getString(R.string.model_connections_failed)) }
+        }) {
+            val status = withContext(Dispatchers.IO) { applicationRuntime.chatgptPlanStatus() }
+            _uiState.update { it.copy(chatGptPlan = status, chatGptPlanError = status.error) }
+            ModelsSwrCache.store(_uiState.value)
+            if (status.state == "pending") startChatGptPolling()
         }
     }
 
@@ -279,11 +308,14 @@ class ModelsViewModel @Inject constructor(
         fallbackErrorRes: Int? = null,
         onSuccess: (AndroidApplicationRuntime.ChatGptPlanStatus) -> Unit = {},
     ) {
+        // An older status read must not overwrite an explicit account change.
+        chatGptStatusJob?.cancel()
         _uiState.update { it.copy(chatGptPlanBusy = true, chatGptPlanError = null) }
         viewModelScope.launch {
             withContext(Dispatchers.IO) { runCatching { applicationRuntime.chatgptPlanAction(action, attemptId) } }
                 .onSuccess { status ->
                     _uiState.update { it.copy(chatGptPlan = status, chatGptPlanBusy = false, chatGptPlanError = status.error) }
+                    ModelsSwrCache.store(_uiState.value)
                     onSuccess(status)
                 }.onFailure { err ->
                     _uiState.update { it.copy(chatGptPlanBusy = false, chatGptPlanError = err.message ?: fallbackErrorRes?.let(context::getString)) }
@@ -309,6 +341,7 @@ class ModelsViewModel @Inject constructor(
     }
 
     fun cancelChatGptSignIn() {
+        chatGptStatusJob?.cancel()
         chatGptPollJob?.cancel()
         val attemptId = _uiState.value.chatGptPlan?.attemptId
         viewModelScope.launch {
@@ -336,6 +369,10 @@ class ModelsViewModel @Inject constructor(
     fun setDefaultSubagentModel(modelId: String?) = updateSubagentRouting { it.copy(defaultSubagentModel = modelId) }
     fun setFastModel(modelId: String?) = updateSubagentRouting { it.copy(fastModel = modelId) }
     fun setStrongModel(modelId: String?) = updateSubagentRouting { it.copy(strongModel = modelId) }
+
+    fun onRoutingVisible() {
+        if (_uiState.value.hasLoaded && modelInventoryJob?.isActive != true) reloadSubagentRouting()
+    }
 
     fun reloadSubagentRouting() {
         if (!_uiState.value.subagentRoutingSaving) loadModels(silent = true)
@@ -387,11 +424,7 @@ class ModelsViewModel @Inject constructor(
     }
 
     init {
-        val seeded = _uiState.value.hasLoaded
-        loadConnectionInventory()
-        loadModels(silent = seeded)
-        viewModelScope.launch { lanHostDiscovery.isSearching.collect { s -> _uiState.update { it.copy(lanDiscoverySearching = s) } } }
-        viewModelScope.launch { lanHostDiscovery.hosts.collect { h -> _uiState.update { it.copy(discoveredLanHosts = h) } } }
+        loadModels(silent = _uiState.value.hasLoaded)
         viewModelScope.launch {
             localLlamaProvider.state.collect { runtime ->
                 val runningId = when (runtime) {
@@ -431,7 +464,7 @@ class ModelsViewModel @Inject constructor(
 
     fun loadConnectionInventory() {
         if (_uiState.value.connectionInventoryLoading) return
-        _uiState.update { it.copy(connectionInventoryLoading = it.connectionInventory == null, connectionInventoryFailed = false) }
+        _uiState.update { it.copy(connectionInventoryLoading = true, connectionInventoryFailed = false) }
         launchCancellable(
             onError = { _uiState.update { it.copy(connectionInventoryFailed = true) } },
             onFinally = { _uiState.update { it.copy(connectionInventoryLoading = false) } },
@@ -499,7 +532,7 @@ class ModelsViewModel @Inject constructor(
             hostSharedRootDirs = settings?.sharedRootDirs.orEmpty(),
             hostIsScratchWorkspace = settings?.isScratchWorkspace ?: false,
             hostMessaging = settings?.messaging,
-            activeHostOnline = online,
+            activeHostReachable = probe?.let { online },
             activeHostLatencyMs = probe?.latencyMs ?: saved?.lastLatencyMs,
             activeHostTransportTag = probe?.transportTag ?: saved?.lastTransportTag,
             hostReachability = reachability,
@@ -507,10 +540,32 @@ class ModelsViewModel @Inject constructor(
         )
     }
 
+    private fun ModelsUiState.matchesHost(id: String?, host: PreferenceDataStore.WebHostConfiguration?) =
+        activeWebHostId == id && webHostUrl == host?.address.orEmpty() &&
+            webHostToken == host?.token.orEmpty() && webHostCertificateSha256 == host?.pin.orEmpty()
+
+    // Navigation can restore this ViewModel after pairing from the chat directory.
+    // Check the local roster first. An unchanged tab needs no new network requests.
+    fun syncSavedComputers() {
+        val inventory = modelInventoryJob
+        if (!_uiState.value.hasLoaded || inventory?.isActive == true) return
+        launchCancellable(onError = { publishStatus(webHostConnectionMessage(context, it), false) }) {
+            val (roster, host) = prefs.webHostSnapshot()
+            val state = _uiState.value
+            if (inventory !== modelInventoryJob || state.switchingWebHostId != null || webHostConnectionJob?.isActive == true) {
+                return@launchCancellable
+            }
+            if (!state.matchesHost(roster.activeHostId, host) || state.savedWebHosts != roster.hosts) {
+                loadModels(silent = true)
+            }
+        }
+    }
+
     fun loadModels(silent: Boolean = false) = loadInventory(silent)
 
     private fun loadInventory(silent: Boolean, verified: VerifiedProbe? = null) {
         modelInventoryJob?.cancel()
+        hostProbeJob?.cancel()
         // Claim the read before the host probe. A save that starts while we
         // probe must win even if its response arrives before the older read.
         val routingGen = subagentRoutingGeneration.takeUnless { _uiState.value.subagentRoutingSaving }
@@ -518,13 +573,43 @@ class ModelsViewModel @Inject constructor(
             onError = { publishStatus(it.message ?: context.getString(R.string.models_endpoint_save_failed), false) },
             onFinally = { _uiState.update { it.copy(isLoading = false) } },
         ) {
-            if (!silent) _uiState.update { it.copy(isLoading = true) }
-            val host = prefs.webHostConfiguration()
-            val activeHostId = prefs.activeWebHostProfileId()
+            _uiState.update { it.copy(isLoading = !silent) }
+            val (roster, host) = prefs.webHostSnapshot()
+            val activeHostId = roster.activeHostId
+            val activeSavedHost = roster.activeHost?.takeIf { it.identity == host?.identity }
             val webHostUrl = host?.address.orEmpty()
             val webHostToken = host?.token.orEmpty()
             val webHostCertificateSha256 = host?.pin.orEmpty()
             val hasWebHostConfig = host != null
+            val savedName = activeSavedHost?.computerName ?: context.getString(R.string.models_web_host)
+            val hostModel = host?.let { ModelInfo("web-host", savedName, ModelInfo.ModelSource.WebHost) }
+            val configuredModels = modelRepo.listConfiguredModels()
+            val localRecords = deviceModelStore.installedModels()
+            val unlistedFiles = deviceModelStore.unlistedFiles()
+            val localModels = localRecords.map { ModelInfo(it.id, it.displayName, ModelInfo.ModelSource.Local) }
+            val savedDefault = prefs.defaultModelSelection(configuredModels + localModels + listOfNotNull(hostModel))
+
+            // Publish the saved selection and forms without waiting for the
+            // computer. Its status stays unverified until the probe finishes.
+            val hostChanged = !_uiState.value.matchesHost(activeHostId, host)
+            if (hostChanged) invalidateWorkspace()
+            installedLocalRecords = localRecords
+            _uiState.update { previous ->
+                val base = if (!hostChanged) previous else previous.resetHost()
+                    .withHostProbe(null, null, activeSavedHost, preserveTransport = false)
+                    .copy(hostReachability = previous.hostReachability.filterKeys { it != activeHostId })
+                base.copy(
+                    configuredApiModels = configuredModels, installedLocalModels = localModels, unlistedFiles = unlistedFiles,
+                    webHostModel = hostModel, webHostUrl = webHostUrl, webHostToken = webHostToken,
+                    webHostCertificateSha256 = webHostCertificateSha256, savedWebHosts = roster.hosts,
+                    activeWebHostId = activeHostId,
+                    selectedModelId = if (modelService.isPlaceholder) savedDefault?.selectionId else modelService.currentProfileId ?: modelService.currentModelId,
+                    selectedModelSource = if (modelService.isPlaceholder) savedDefault?.source else modelService.currentModelSource.toModelSource(),
+                    hasLoaded = true,
+                )
+            }
+            ModelsSwrCache.store(_uiState.value)
+
             val probe = when {
                 host == null -> null
                 verified?.matches(activeHostId, host) == true -> verified.result
@@ -535,15 +620,26 @@ class ModelsViewModel @Inject constructor(
             if (hostSettings != null && activeHostId != null) {
                 prefs.updateWebHostMetadata(
                     id = activeHostId, workspaceRoot = probe.workspaceRoot,
+                    observedIdentity = hostSettings.hostIdentity?.id, reportedName = hostSettings.hostIdentity.reportedNameFor(host?.identity),
                     modelNames = probe.modelNames.takeIf { it.isNotEmpty() },
                     lastConnectedAtMs = System.currentTimeMillis(), lastLatencyMs = probe.latencyMs, lastTransportTag = probe.transportTag,
                 )
             }
-            val savedHosts = prefs.listSavedWebHosts()
-            val activeSavedHost = savedHosts.firstOrNull { it.id == activeHostId }
-            installedLocalRecords = deviceModelStore.installedModels()
-            val unlistedFiles = deviceModelStore.unlistedFiles()
-            val configuredModels = modelRepo.listConfiguredModels()
+            val savedHosts = if (hostSettings != null && activeHostId != null) prefs.listSavedWebHosts() else roster.hosts
+            if (probe != null) {
+                val saved = savedHosts.firstOrNull { it.id == activeHostId && it.identity == host?.identity }
+                val name = saved?.computerName ?: hostSettings?.hostIdentity.reportedNameFor(host?.identity) ?: savedName
+                _uiState.update { state ->
+                    state.copy(
+                        savedWebHosts = savedHosts, webHostModel = ModelInfo("web-host", name, ModelInfo.ModelSource.WebHost),
+                    ).withHostProbe(activeHostId, probe, saved, preserveTransport = !hostChanged)
+                }
+                ModelsSwrCache.store(_uiState.value)
+            }
+            probeInactiveSavedWebHosts(savedHosts, activeHostId.takeIf { hasWebHostConfig })
+
+            // A routing save can race either the host probe or the read below.
+            if (routingGen != subagentRoutingGeneration) return@launchCancellable
             val remoteRoutingTarget = if (hasWebHostConfig && hostSettings != null && webHostUrl.isNotBlank() && webHostToken.isNotBlank()) {
                 RemoteSubagentRoutingTarget(webHostUrl, webHostToken, webHostCertificateSha256)
             } else null
@@ -551,7 +647,7 @@ class ModelsViewModel @Inject constructor(
             var loadedSubagentRoutingError: String? = null
             if ((hasWebHostConfig || activeHostId != null) && remoteRoutingTarget == null) {
                 loadedSubagentRoutingError = context.getString(R.string.models_subagent_routing_offline)
-            } else if (routingGen == subagentRoutingGeneration) {
+            } else {
                 try {
                     loadedSubagentRouting = withContext(Dispatchers.IO) { loadSubagentRoutingConfig(remoteRoutingTarget) }
                 } catch (cancelled: CancellationException) {
@@ -560,41 +656,13 @@ class ModelsViewModel @Inject constructor(
                     loadedSubagentRoutingError = failureMessageWithDetail(context.getString(R.string.models_subagent_routing_load_failed), error, secrets = listOf(webHostToken))
                 }
             }
-            val activeHostDisplay = activeSavedHost?.displayName?.takeIf { it.isNotBlank() }
-                ?: (hostSettings?.hostIdentity?.displayName ?: hostSettings?.hostIdentity?.name)?.takeIf { it.isNotBlank() }
-                ?: context.getString(R.string.models_web_host)
-            val savedDefault = prefs.defaultModelSelection(
-                configuredModels +
-                    installedLocalRecords.map { ModelInfo(it.id, it.displayName, ModelInfo.ModelSource.Local) } +
-                    if (hasWebHostConfig) listOf(ModelInfo("web-host", activeHostDisplay, ModelInfo.ModelSource.WebHost)) else emptyList()
-            )
-            val current = _uiState.value
-            val hostChanged = current.activeWebHostId != activeHostId || current.webHostUrl != webHostUrl ||
-                current.webHostToken != webHostToken || current.webHostCertificateSha256 != webHostCertificateSha256
-            if (hostChanged) invalidateWorkspace()
-            _uiState.update {
-                val applyRouting = subagentRoutingGeneration == routingGen && !it.subagentRoutingSaving
-                val base = if (hostChanged) it.resetHost() else it
-                base.copy(
-                    configuredApiModels = configuredModels,
-                    unlistedFiles = unlistedFiles,
-                    installedLocalModels = installedLocalRecords.map { r -> ModelInfo(r.id, r.displayName, ModelInfo.ModelSource.Local) },
-                    subagentRouting = if (applyRouting) loadedSubagentRouting ?: SubagentRoutingConfig() else base.subagentRouting,
-                    subagentRoutingLoaded = if (applyRouting) loadedSubagentRouting != null else base.subagentRoutingLoaded,
-                    subagentRoutingError = if (applyRouting) loadedSubagentRoutingError else base.subagentRoutingError,
-                    webHostModel = if (hasWebHostConfig) ModelInfo("web-host", "Nola Web Host", ModelInfo.ModelSource.WebHost) else null,
-                    webHostUrl = webHostUrl,
-                    webHostToken = webHostToken,
-                    webHostCertificateSha256 = webHostCertificateSha256,
-                    savedWebHosts = savedHosts,
-                    activeWebHostId = activeHostId,
-                    selectedModelId = if (modelService.isPlaceholder) savedDefault?.selectionId else modelService.currentProfileId ?: modelService.currentModelId,
-                    selectedModelSource = if (modelService.isPlaceholder) savedDefault?.source else modelService.currentModelSource.toModelSource(),
-                    hasLoaded = true,
-                ).withHostProbe(activeHostId, probe, activeSavedHost, hasWebHostConfig && !hostChanged)
+            _uiState.update { state ->
+                if (subagentRoutingGeneration != routingGen || state.subagentRoutingSaving) state else state.copy(
+                    subagentRouting = loadedSubagentRouting ?: SubagentRoutingConfig(),
+                    subagentRoutingLoaded = loadedSubagentRouting != null,
+                    subagentRoutingError = loadedSubagentRoutingError,
+                )
             }
-            ModelsSwrCache.store(_uiState.value)
-            probeInactiveSavedWebHosts(savedHosts, activeHostId)
         }
     }
 
@@ -630,7 +698,10 @@ class ModelsViewModel @Inject constructor(
             _uiState.update {
                 it.copy(
                     selectedModelId = model.selectionId, selectedModelSource = model.source, endpointSaveError = null,
-                    connectionTestResult = context.getString(R.string.models_model_activated_format, model.name), connectionTestSucceeded = true,
+                    // The computer card already shows the saved default directly.
+                    connectionTestResult = if (model.source == ModelInfo.ModelSource.WebHost) null
+                        else context.getString(R.string.models_model_activated_format, model.name),
+                    connectionTestSucceeded = true,
                 )
             }
         }
@@ -865,7 +936,7 @@ class ModelsViewModel @Inject constructor(
         workspaceGeneration = workspaceGeneration + 1,
         hostWorkspaceListing = null, hostWorkspaceLoading = false, hostWorkspaceError = null,
         hostWorkspaceRoot = null, hostDefaultWorkspaceDir = null, hostSharedRootDirs = emptyList(),
-        hostIsScratchWorkspace = false, hostMessaging = null, activeHostOnline = false,
+        hostIsScratchWorkspace = false, hostMessaging = null, activeHostReachable = null,
         activeHostLatencyMs = null, activeHostTransportTag = null, hostModelNames = emptyList(),
         hostModelProfiles = emptyList(), hostDefaultModelName = null,
     )
@@ -901,6 +972,7 @@ class ModelsViewModel @Inject constructor(
         if (_uiState.value.switchingWebHostId != null) return
         cancelWebHostConnection()
         modelInventoryJob?.cancel()
+        hostProbeJob?.cancel()
         subagentRoutingGeneration++
         invalidateWorkspace()
         _uiState.update { it.resetHost().copy(switchingWebHostId = hostId, subagentRoutingSaving = false, subagentRoutingError = null) }
@@ -914,7 +986,8 @@ class ModelsViewModel @Inject constructor(
             webAgentProvider.config = null
             if (modelService.currentModelSource == "web-host") configureWebHostProvider()
             val saved = prefs.listSavedWebHosts()
-            val targetName = saved.firstOrNull { it.id == hostId }?.displayName ?: switched.address
+            val targetName = saved.firstOrNull { it.id == hostId && it.identity == switched.identity }?.computerName
+                ?: context.getString(R.string.models_web_host)
             invalidateWorkspace()
             _uiState.update {
                 it.resetHost().copy(
@@ -958,9 +1031,25 @@ class ModelsViewModel @Inject constructor(
         }
     }
 
-    fun startLanDiscovery() { lanHostDiscovery.start() }
-    fun stopLanDiscovery() { lanHostDiscovery.stop() }
-    fun toggleLanDiscovery() { if (_uiState.value.lanDiscoverySearching) lanHostDiscovery.stop() else lanHostDiscovery.start() }
+    private fun showDiscoveryError() = publishStatus(context.getString(R.string.host_lan_unavailable), false)
+
+    fun stopLanDiscovery() {
+        lanStart?.cancel()
+        lanStart = null
+        if (lanHostDiscovery.isInitialized()) lanHostDiscovery.value.stop()
+    }
+
+    fun toggleLanDiscovery() {
+        if (_uiState.value.lanDiscoverySearching || lanStart?.isActive == true) {
+            stopLanDiscovery()
+            return
+        }
+        clearConnectionStatus()
+        lanStart = launchCancellable(onError = { showDiscoveryError() }) {
+            val discovery = withContext(Dispatchers.IO) { lanHostDiscovery.value }
+            discovery.start()
+        }
+    }
 
     fun browseActiveHostWorkspaceDirectories(path: String? = null) {
         val state = _uiState.value
@@ -1008,28 +1097,40 @@ class ModelsViewModel @Inject constructor(
         if (inactive.isEmpty()) return
         hostProbeJob = viewModelScope.launch {
             for (savedHost in inactive) {
-                val cfg = prefs.savedWebHostConfiguration(savedHost.id) ?: continue
-                val probe = probeHost(cfg.address, cfg.token, cfg.pin, 2_000)
-                if (probe.settings != null) {
-                    prefs.updateWebHostMetadata(
-                        id = savedHost.id, workspaceRoot = probe.workspaceRoot,
-                        modelNames = probe.modelNames.takeIf { it.isNotEmpty() },
-                        lastLatencyMs = probe.latencyMs, lastTransportTag = probe.transportTag,
-                    )
+                val cfg = withContext(Dispatchers.IO) { prefs.savedWebHostConfiguration(savedHost.id) }
+                val status = if (cfg == null || cfg.token.isBlank()) {
+                    // A restored roster may outlive the Keystore credentials.
+                    // There's nothing to probe or switch to until paired again.
+                    HostProbeStatus(online = false, needsPairing = true)
+                } else {
+                    if (cfg.address != savedHost.address || cfg.identity != savedHost.identity || cfg.pin != savedHost.pin) continue
+                    val probe = probeHost(cfg.address, cfg.token, cfg.pin, 2_000)
+                    if (probe.settings != null) {
+                        prefs.updateWebHostMetadata(
+                            id = savedHost.id, workspaceRoot = probe.workspaceRoot,
+                            observedIdentity = probe.settings.hostIdentity?.id, reportedName = probe.settings.hostIdentity.reportedNameFor(cfg.identity),
+                            modelNames = probe.modelNames.takeIf { it.isNotEmpty() },
+                            lastLatencyMs = probe.latencyMs, lastTransportTag = probe.transportTag,
+                        )
+                    }
+                    HostProbeStatus(probe.settings != null, probe.latencyMs, probe.transportTag)
                 }
                 _uiState.update { current ->
-                    current.copy(hostReachability = current.hostReachability + (savedHost.id to HostProbeStatus(probe.settings != null, probe.latencyMs, probe.transportTag)))
+                    if ((current.activeWebHostId == savedHost.id && current.webHostModel != null) ||
+                        current.savedWebHosts.none { it.id == savedHost.id && it.identity == savedHost.identity }) current
+                    else current.copy(hostReachability = current.hostReachability + (savedHost.id to status))
                 }
             }
         }
     }
 
-    override fun onCleared() { lanHostDiscovery.stop(); super.onCleared() }
+    override fun onCleared() { stopLanDiscovery(); super.onCleared() }
 
     fun saveWebHostConfig(
         url: String, token: String, certificateSha256: String,
         importedHostIdentity: String? = null, onCommitting: () -> Unit = {},
         onComplete: (Boolean, String) -> Unit = { _, _ -> },
+        selectAsDefault: Boolean = true,
     ) {
         fun failConfig(resId: Int) { val msg = context.getString(resId); publishStatus(msg, false); onComplete(false, msg) }
         val invitation = if ('#' in url || url.startsWith("nola-worker-relay:", true)) {
@@ -1086,13 +1187,14 @@ class ModelsViewModel @Inject constructor(
                 identity = verifyWebHostConnection(previousIdentity, importedHostIdentity) { settings }
                 probe = hostProbeOutcome(normalizedUrl, settings, (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L).toInt())
                 // Cancellation is accepted until verification finishes. Once the user sees
-                // "Saving", commit the verified profile and its default selection together.
+                // "Saving", commit the profile and any requested default together.
                 currentCoroutineContext().ensureActive()
                 onCommitting()
                 withContext(NonCancellable) {
                     prefs.saveWebHostConfig(
                         normalizedUrl, effectiveToken, normalizedPin, verifiedHostId = identity,
-                        relayInvitation = invitation?.link, selectAsDefault = true,
+                        relayInvitation = invitation?.link, selectAsDefault = selectAsDefault,
+                        reportedName = settings.hostIdentity.reportedNameFor(identity),
                     ) { retired ->
                         for (origin in retired) tailcatTransport.forgetRelayTunnel(origin)
                         opened?.let { tailcatTransport.useVerifiedRelay(it) }
@@ -1101,8 +1203,9 @@ class ModelsViewModel @Inject constructor(
             } finally {
                 opened?.let(tailcatTransport::discardUnpairedRelay)
             }
-            val saved = checkNotNull(prefs.pairedWebHost())
-            val savedId = prefs.activeWebHostProfileId()
+            val (roster, configuration) = prefs.webHostSnapshot()
+            val saved = checkNotNull(configuration)
+            val savedId = roster.activeHostId
             check(saved.identity == identity && saved.token == effectiveToken && saved.pin == normalizedPin &&
                 sameWebHostDestination(saved.address, normalizedUrl))
             modelInventoryJob?.cancel()
@@ -1116,17 +1219,18 @@ class ModelsViewModel @Inject constructor(
                 webAgentProvider.config = null
                 if (modelService.currentModelSource == "web-host") modelService.usePlaceholder()
             }
-            val hostDisplay = (probe.settings?.hostIdentity?.displayName ?: probe.settings?.hostIdentity?.name)?.takeIf { it.isNotBlank() }
-                ?: prefs.listSavedWebHosts().firstOrNull { it.id == savedId }?.displayName?.takeIf { it.isNotBlank() }
+            val profiles = roster.hosts
+            val hostDisplay = profiles.firstOrNull { it.id == savedId && it.identity == identity }?.computerName
+                ?: probe.settings?.hostIdentity.reportedNameFor(identity)
                 ?: context.getString(R.string.models_web_host)
             val hostModel = ModelInfo("web-host", hostDisplay, ModelInfo.ModelSource.WebHost)
-            val successMessage = context.getString(R.string.models_web_host_default_verified)
+            val successMessage = context.getString(if (selectAsDefault) R.string.models_web_host_default_verified else R.string.information_host_connected)
             invalidateWorkspace()
             _uiState.update {
                 it.resetHost().copy(
-                    activeWebHostId = savedId, webHostUrl = saved.address, webHostToken = saved.token, webHostCertificateSha256 = saved.pin,
-                    selectedModelId = hostModel.id,
-                    selectedModelSource = ModelInfo.ModelSource.WebHost,
+                    activeWebHostId = savedId, savedWebHosts = profiles, webHostUrl = saved.address, webHostToken = saved.token, webHostCertificateSha256 = saved.pin,
+                    selectedModelId = if (selectAsDefault) hostModel.id else it.selectedModelId,
+                    selectedModelSource = if (selectAsDefault) ModelInfo.ModelSource.WebHost else it.selectedModelSource,
                     webHostModel = hostModel, connectionTestResult = successMessage, connectionTestSucceeded = true,
                 ).withHostProbe(savedId, probe, null, preserveTransport = false)
             }

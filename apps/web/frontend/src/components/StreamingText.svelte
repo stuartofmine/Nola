@@ -6,7 +6,7 @@
 
     function runSharedTick(now: number) {
         sharedRafId = 0;
-        for (const ticker of Array.from(activeTickers)) {
+        for (const ticker of activeTickers) {
             if (!ticker(now)) {
                 activeTickers.delete(ticker);
             }
@@ -34,6 +34,7 @@
 
 <script lang="ts">
     import { untrack, getContext, onDestroy } from 'svelte';
+    import { replyMotion } from '../lib/replyMotion';
     import { TextReveal, STREAMING_TEXT_SELECTION, type RevealPiece } from '../lib/streamingText';
 
     let { text, streaming = false, visiblePrefix = text.length }: {
@@ -47,7 +48,7 @@
 
     function paint(node: HTMLElement, piece: RevealPiece, now: number) {
         const remaining = reveal.remaining(piece, now);
-        node.style.opacity = String(1 - 0.88 * remaining);
+        node.style.opacity = String(1 - (1 - replyMotion.appendOpacity) * remaining);
     }
 
     function register(node: HTMLElement, piece: RevealPiece) {
@@ -58,12 +59,12 @@
 
     const tickFrame: FrameTicker = (now: number) => {
         const next = reveal.advance(now);
-        if (next.pieces.length !== view.pieces.length) {
+        if (next) {
             preserveSelection?.();
             view = next;
         }
         for (const { node, piece } of nodes.values()) paint(node, piece, now);
-        return next.pieces.length > 0;
+        return view.pieces.length > 0;
     };
 
     $effect.pre(() => {

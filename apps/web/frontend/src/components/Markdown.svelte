@@ -31,7 +31,11 @@
     import { pushToast } from '../lib/toast';
     import StreamingText from './StreamingText.svelte';
 
-    let { source, streaming = false, initialText = '', prose = false }: { source: string; prose?: boolean; streaming?: boolean; initialText?: string } = $props();
+    import { replyMotion } from '../lib/replyMotion';
+
+    let { source, streaming = false, initialText = '', prose = false, entering = false }: {
+        source: string; prose?: boolean; streaming?: boolean; initialText?: string; entering?: boolean;
+    } = $props();
     let MermaidDiagramView = $state<MermaidDiagramComponent | null>(cachedMermaid), SvgDiagramView = $state<SvgDiagramComponent | null>(cachedSvg);
     let wrapOverrides = $state<Record<string, boolean>>({}), container: HTMLDivElement, selectionQueued = false;
 
@@ -72,6 +76,9 @@
     $effect.pre(() => { source; if (streaming || wasStreaming) preserveSelection(); wasStreaming = streaming; });
 
     const cache = new StreamingMarkdownCache();
+    // The incoming paragraph already fades as one layer. Tokens received
+    // during that handoff should never get a second opacity multiplier.
+    const enterUntil = untrack(() => entering && streaming ? performance.now() + replyMotion.handoffMs : 0);
     const initialSnapshot = untrack(() => (streaming && initialText ? cache.update(initialText, true) : null));
     let previousStableLen = initialSnapshot ? initialSnapshot.stableTextLength : 0, previousTail = initialSnapshot ? initialSnapshot.tailText : '', previousPrefixResets = cache.prefixResets;
     let visiblePrefix = $state(previousStableLen + previousTail.length), prevStreaming = untrack(() => streaming), lastNonStreamingSource = untrack(() => source);
@@ -89,7 +96,7 @@
         if (streaming) {
             clearTimeout(settleTimer); settleTimer = undefined; settling = false; prevStreaming = true; lastNonStreamingSource = currentSource;
             const nextStableLen = snapshot.stableTextLength, nextTail = snapshot.tailText, nextTotalLen = nextStableLen + nextTail.length, prevTotalLen = previousStableLen + previousTail.length, resets = cache.prefixResets;
-            visiblePrefix = resets === previousPrefixResets
+            visiblePrefix = resets === previousPrefixResets && (!enterUntil || performance.now() >= enterUntil)
                 ? (nextStableLen === previousStableLen && nextTail.startsWith(previousTail) ? prevTotalLen : nextStableLen > previousStableLen ? Math.min(prevTotalLen, nextTotalLen) : nextTotalLen)
                 : nextTotalLen;
             previousStableLen = nextStableLen; previousTail = nextTail; previousPrefixResets = resets; return;
@@ -98,7 +105,7 @@
             prevStreaming = false; lastNonStreamingSource = currentSource;
             if (previousStableLen + previousTail.length > 0) {
                 settling = true; clearTimeout(settleTimer);
-                settleTimer = setTimeout(() => { settleTimer = undefined; settling = false; previousStableLen = 0; previousTail = ''; previousPrefixResets = cache.prefixResets; visiblePrefix = 0; }, 160);
+                settleTimer = setTimeout(() => { settleTimer = undefined; settling = false; previousStableLen = 0; previousTail = ''; previousPrefixResets = cache.prefixResets; visiblePrefix = 0; }, replyMotion.handoffMs);
                 return;
             }
         }

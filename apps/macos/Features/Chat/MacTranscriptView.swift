@@ -206,6 +206,7 @@ struct MacTranscriptView: View {
                             MacTranscriptLatestAnchor(controller: scrollController)
                         }
                 }
+                .environment(\.macTranscriptVisibleHeight, availableSpace.size.height)
                 .frame(width: transcriptWidth)
                 .padding(.horizontal, MacDesignTokens.Layout.chatTranscriptHorizontalPadding)
                 .padding(.top, 24)

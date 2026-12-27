@@ -130,6 +130,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -226,13 +227,18 @@ import com.nola.ui.components.NolaBadge
 import com.nola.ui.components.NolaCard
 import com.nola.ui.components.NolaColors
 import com.nola.ui.components.NolaDialogTokens
+import com.nola.ui.components.NolaEmptyState
 import com.nola.ui.components.NolaIconButton
 import com.nola.ui.components.NolaMotion
 import com.nola.ui.components.NolaRadius
 import com.nola.ui.components.NolaSpacing
 import com.nola.ui.components.NolaSwitch
 import com.nola.ui.components.PermissionDialog
+import com.nola.ui.components.ReplyActivityLabel
+import com.nola.ui.components.LocalReplyViewportHeight
+import com.nola.ui.components.ReplyActivityLine
 import com.nola.ui.components.SmoothStreamingMarkdownRenderer
+import com.nola.ui.components.rememberReplyEntrance
 import com.nola.ui.components.ThinkingBlock
 import com.nola.ui.components.dismissImeOnBlankTap
 import com.nola.ui.components.hostToolDisplayName
@@ -252,6 +258,7 @@ import com.nola.util.DiagnosticLog as Log
 import java.util.UUID
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -335,7 +342,8 @@ internal fun ChatScreen(
     onRequestedConversationConsumed: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val isOpeningConversation by viewModel.isOpeningConversation.collectAsStateWithLifecycle()
+    val opening by viewModel.conversationOpening.collectAsStateWithLifecycle()
+    val isOpeningConversation = opening?.showProgress == true
     val navigationFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val navigationKeyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     fun dismissNavigationKeyboard() {
@@ -358,8 +366,11 @@ internal fun ChatScreen(
             onRequestedConversationConsumed()
         } else requestedConversationId?.let { owner ->
             dismissNavigationKeyboard()
-            viewModel.loadConversation(owner)
-            setShowConversations(false)
+            if (viewModel.openFromDirectory(owner)) {
+                setShowConversations(false)
+            } else if (viewModel.conversationListError.value != null) {
+                setShowConversations(true)
+            }
             onRequestedConversationConsumed()
         }
     }
@@ -371,9 +382,32 @@ internal fun ChatScreen(
     // Keep the document launcher registered while the system picker backgrounds this screen.
     val conversationTools = rememberConversationTools(continuity, state.conversationId,
         ComposerCommand.locales[commandLanguage], !showConversations && handoff?.blocked == false)
-    val canHandoff = state.pairedHostIdentity.isNotBlank() || state.availableModels.any { it.source == ModelInfo.ModelSource.WebHost }
+    // The computer chosen in Connections is independent of the model on this phone
+    // and of the execution binding of the currently displayed chat.
+    val computerPairing by viewModel.computerPairing.collectAsStateWithLifecycle(initialValue = null)
+    val canHandoff = computerPairing?.let { it.displayName != null } ?: state.pairedHostIdentity.isNotBlank()
+    val activeGrantHost by viewModel.activeGrantHostId.collectAsStateWithLifecycle(initialValue = "")
+    var preferredComputer by remember { mutableStateOf<String?>(null) }
     var showComputerConversations by remember { mutableStateOf(false) }
+    var connectForHandoff by remember { mutableStateOf(false) }
+    var pairedForHandoff by remember { mutableStateOf(false) }
+    val releasing by continuity.releasing.collectAsStateWithLifecycle()
     val releaseFailed by continuity.releaseFailed.collectAsStateWithLifecycle()
+    var returningChat by remember { mutableStateOf(false) }
+    var returned by remember { mutableStateOf(false) }
+    LaunchedEffect(returningChat) {
+        if (returningChat) {
+            continuity.releasing.first { !it }
+            returned = !continuity.releaseFailed.value && showConversations
+            returningChat = false
+        }
+    }
+    LaunchedEffect(returned, showConversations, showComputerConversations, connectForHandoff) {
+        if (returned) {
+            if (showConversations && !showComputerConversations && !connectForHandoff) kotlinx.coroutines.delay(2500)
+            returned = false
+        }
+    }
     fun returnToDirectory() {
         dismissNavigationKeyboard()
         setShowConversations(true)
@@ -381,18 +415,46 @@ internal fun ChatScreen(
     }
     fun chooseComputerConversation() {
         dismissNavigationKeyboard()
-        showComputerConversations = true
+        preferredComputer = null
+        if (canHandoff) showComputerConversations = true else connectForHandoff = true
+    }
+    LaunchedEffect(pairedForHandoff) {
+        if (pairedForHandoff) {
+            // Let the pairing sheet and its focused text fields detach before
+            // attaching a second modal window and its scrollable directory.
+            androidx.compose.runtime.withFrameNanos { }
+            preferredComputer = null
+            showComputerConversations = true
+            pairedForHandoff = false
+        }
+    }
+    if (connectForHandoff) {
+        HostPairingSheet(
+            selectAsDefault = false,
+            onDismiss = { connectForHandoff = false },
+            onVerified = {
+                connectForHandoff = false
+                viewModel.loadAvailableModels()
+                pairedForHandoff = true
+            },
+        )
     }
     if (showComputerConversations) {
-        ComputerConversationPicker(continuity, { showComputerConversations = false }) { selected ->
+        ComputerConversationPicker(
+            viewModel, dismiss = { showComputerConversations = false },
+            connect = { showComputerConversations = false; connectForHandoff = true },
+            manage = { showComputerConversations = false; onOpenHost() },
+            preferredHost = preferredComputer,
+        ) {
             showComputerConversations = false
             setShowConversations(false)
-            viewModel.loadConversations()
-            viewModel.loadConversation(selected)
         }
     }
     if (!showConversations && (handoff == null || handoff.blocked)) {
-        HandoffShield(handoff, ::returnToDirectory, ::chooseComputerConversation)
+        HandoffShield(handoff, ::returnToDirectory) {
+            chooseComputerConversation()
+            preferredComputer = handoff?.sourceHostId
+        }
         return
     }
 
@@ -450,7 +512,14 @@ internal fun ChatScreen(
     val composerDraft = composerDrafts.forConversation(state.conversationId)
     // A positive revision is presentation readiness from the canonical load,
     // not an authorization grant. Existing active Runs keep editable drafts.
-    val presentationReady = state.conversationId == null || state.configurationRevision > 0
+    // A handoff opens a local bookmark before the first host snapshot arrives.
+    // Only that snapshot can confirm an empty chat or a running turn to stop.
+    val openingBookmark = handoff?.held == true && opening != null && opening?.id == state.conversationId
+    val awaitingHandoffHistory = openingBookmark || (handoff?.held == true && state.executionHostBinding != null &&
+        state.v2SessionId.isNullOrBlank() && state.activeTurnId == null && state.messages.isEmpty() &&
+        (state.processingState == ProcessingState.Idle || state.processingState == ProcessingState.BuildingContext ||
+            state.processingState == ProcessingState.Error))
+    val presentationReady = !awaitingHandoffHistory && (state.conversationId == null || state.configurationRevision > 0)
     val stopRecoveredRun: (() -> Unit)? = when {
         state.processingState != ProcessingState.AwaitingRecovery -> null
         state.currentModel?.source == ModelInfo.ModelSource.WebHost -> state.activeResponseId?.let { responseId ->
@@ -684,7 +753,8 @@ internal fun ChatScreen(
             if (viewModel.prepareExpertPicker()) { expertSourceAvailable = true; showExpertManagement = false; showExpertPicker = true }
         }
     }
-    LaunchedEffect(state.conversationId, state.configurationRevision, state.executionHostBinding) {
+    // A handoff can finish hydrating without changing its bookmark or configuration revision.
+    LaunchedEffect(state.conversationId, state.configurationRevision, state.executionHostBinding, presentationReady) {
         expertSourceAvailable = false
         val id = state.conversationId
         if (id == null) { expertSourceAvailable = true; return@LaunchedEffect }
@@ -963,10 +1033,17 @@ internal fun ChatScreen(
         )
     }
     var actionMessageId by rememberSaveable(state.conversationId) { mutableStateOf<String?>(null) }
-    val actionMessage = actionMessageId?.let { id -> state.messages.firstOrNull { it.id == id } }
+    val actionMessage = actionMessageId?.let { id ->
+        state.activeAssistantMessage()?.takeIf { !state.processingState.isGenerating && it.presentationId == id }
+            ?: state.messages.firstOrNull { it.presentationId == id }
+    }
     val transcriptStates = rememberSaveableStateHolder()
     val currentModel = state.currentModel
     val isWebHostModel = currentModel?.source == ModelInfo.ModelSource.WebHost
+    // The confirmed handoff already identifies the destination. Don't briefly
+    // label it as a local chat while the host's model catalogue is loading.
+    val displayComputerName = handoff?.takeIf { it.held }?.computerName?.takeIf(String::isNotBlank)
+        ?: state.hostDisplayName?.takeIf(String::isNotBlank)
     val disconnected = isWebHostModel && state.hostOnline == false
     val hostTarget = if (isWebHostModel && state.pairedHostIdentity.isNotBlank()) ChatViewModel.HostConversationTarget(state) else null
     LaunchedEffect(hostTarget) {
@@ -1195,7 +1272,8 @@ internal fun ChatScreen(
                     showMoreSettings -> ChatMoreSettingsScreen(
                         selectedModel = state.currentModel, contextUsage = state.contextUsageDetail, agentModeEnabled = state.agentMode,
                         permissionMode = state.permissionMode, hybridDeviceToolsEnabled = state.hybridDeviceToolsEnabled,
-                        hybridDeviceCapabilities = state.hybridDeviceCapabilities, pairedHostIdentity = state.pairedHostIdentity,
+                        hybridDeviceCapabilities = state.hybridDeviceCapabilities,
+                        pairedHostIdentity = state.pairedHostIdentity.takeIf { it == activeGrantHost }.orEmpty(),
                         autoCompactTriggerPercent = state.autoCompactTriggerPercent, responseStyleOverride = state.responseStyleOverride,
                         uploadedSkills = state.uploadedSkills, hostUploadedSkills = state.hostUploadedSkills, hostUploadedDocuments = state.hostUploadedDocuments,
                         hostMcpServers = state.hostMcpServers, hostComputerUseStatus = state.hostComputerUseStatus, hostNativeBrowserStatus = state.hostNativeBrowserStatus,
@@ -1296,22 +1374,24 @@ internal fun ChatScreen(
         ConversationListScreen(
             conversations = conversationCatalog,
             directoryLoaded = directorySnapshot != null,
-            currentConversationId = state.conversationId,
+            currentConversationId = opening?.id ?: state.conversationId,
+            loadingConversationId = opening?.takeIf { it.selectedInDirectory && it.showProgress }?.id,
             onCancelSelection = if (choosingHostConversation) ::returnToHostDraft else null,
-            onHandoff = if (canHandoff && !choosingHostConversation) ::chooseComputerConversation else null,
-            onConversationSelected = {
-                setShowConversations(false)
+            onHandoff = ::chooseComputerConversation,
+            handoffReleasing = releasing,
+            handoffReturned = returned && !releaseFailed,
+            onConversationSelected = { id ->
                 dismissNavigationKeyboard()
-                viewModel.loadConversation(it)
+                scope.launch {
+                    if (viewModel.openFromDirectory(id)) setShowConversations(false)
+                }
             },
             onNewConversation = {
                 setShowConversations(false)
                 dismissNavigationKeyboard()
                 viewModel.newConversation()
             },
-            onConnectHost = if (state.modelCatalogLoaded && state.availableModels.none { it.source == ModelInfo.ModelSource.WebHost }) {
-                { dismissNavigationKeyboard(); pairingHost = true }
-            } else null,
+            onConnectHost = if (!canHandoff) ::chooseComputerConversation else null,
             onDeleteConversation = { viewModel.deleteConversation(it) },
             onRenameConversation = viewModel::renameConversation,
             pinnedConversationIds = pinnedConversationIds,
@@ -1322,6 +1402,7 @@ internal fun ChatScreen(
             onSearchChange = { conversationSearch = it },
             listState = conversationListState,
             previews = conversationPreviews,
+            computerNames = computerPairing?.namesByHost.orEmpty(),
             draftFor = { composerDrafts.forConversation(it).text.value },
             experts = conversationExperts,
             activity = conversationActivity,
@@ -1358,8 +1439,8 @@ internal fun ChatScreen(
                     ?: ov
             }
                 ?: state.hostDefaultModelName?.takeIf { it.isNotBlank() }
-                ?: state.hostDisplayName?.takeIf { it.isNotBlank() }
-                ?: stringResource(R.string.models_web_host)
+                // A computer is a destination, not a reported model profile.
+                ?: stringResource(R.string.onboarding_choose_model)
         }
         val efforts = state.availableReasoningEfforts
         val savingReasoning by viewModel.savingReasoningPreference.collectAsStateWithLifecycle()
@@ -1570,6 +1651,10 @@ internal fun ChatScreen(
             if (hostTarget != null && !disconnected) {
                 key(hostTarget) {
                     VerifyNodesStatusIndicator(hostTarget, viewModel, ::chooseHostConversation,
+                        chooseComputer = if (handoff?.held != true) ({
+                            chooseComputerConversation()
+                            preferredComputer = hostTarget.hostId
+                        }) else null,
                         conversationActive = state.processingState.isGenerating || state.activeResponseId != null) {
                         hostSheetInitialTab = 0
                         showHostWorkspaceSheet = true
@@ -1582,8 +1667,9 @@ internal fun ChatScreen(
                     Icon(Icons.Filled.MoreHoriz, stringResource(R.string.common_more), Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
                 }
                 DropdownMenu(expanded = showActions, onDismissRequest = { showActions = false }) {
-                    if (canHandoff && handoff?.held != true) {
+                    if (handoff?.held != true) {
                         DropdownMenuItem(text = { Text(stringResource(R.string.handoff_choose)) },
+                            enabled = !releasing,
                             leadingIcon = { Icon(Icons.Filled.Computer, null) }, modifier = Modifier.testTag("chat.handoff.menu"),
                             onClick = { showActions = false; chooseComputerConversation() })
                     }
@@ -1653,26 +1739,27 @@ internal fun ChatScreen(
         }
 
         if (handoff?.held == true) {
-            HandoffBanner(::returnToDirectory)
+            HandoffBanner(displayComputerName) {
+                returningChat = continuity.owns(state.conversationId.orEmpty())
+                returnToDirectory()
+            }
         } else if (isWebHostModel && !disconnected) {
-            val hostName = state.hostDisplayName?.takeIf { it.isNotBlank() } ?: stringResource(R.string.models_web_host)
-            val green = com.nola.ui.components.HostOnlineGreen
+            val hostName = displayComputerName ?: stringResource(R.string.models_web_host)
             val online = state.hostOnline == true
-            val statusColor = if (online) green else MaterialTheme.colorScheme.onSurfaceVariant
-            val pillBg = if (online) green.copy(alpha = if (NolaColors.isDark) 0.14f else 0.10f) else MaterialTheme.colorScheme.surfaceContainerHigh
-            val pillBorder = if (online) green.copy(alpha = if (NolaColors.isDark) 0.35f else 0.30f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            val statusColor = if (online) com.nola.ui.components.HostOnlineGreen else MaterialTheme.colorScheme.onSurfaceVariant
             Box(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
                 Surface(
                     onClick = { hostSheetInitialTab = 0; showHostWorkspaceSheet = true },
-                    shape = RoundedCornerShape(999.dp), color = pillBg, border = BorderStroke(1.dp, pillBorder),
+                    shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier.testTag("chat.host.status.pill"),
                 ) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(painterResource(R.drawable.nola_host), contentDescription = null, tint = statusColor, modifier = Modifier.size(14.dp))
                         Text(
-                            text = if (state.hostOnline == null) stringResource(R.string.models_web_host_checking)
-                                else "$hostName · ${stringResource(if (online) R.string.host_status_online else R.string.host_status_offline)}",
-                            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium, color = statusColor,
+                            text = if (online) "$hostName · ${stringResource(R.string.host_status_online)}"
+                                else stringResource(R.string.models_web_host_checking),
+                            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp),
                         )
                     }
@@ -1681,7 +1768,7 @@ internal fun ChatScreen(
         }
 
         if (showHostWorkspaceSheet && isWebHostModel) {
-                val hostName = state.hostDisplayName?.takeIf { it.isNotBlank() } ?: stringResource(R.string.models_web_host)
+                val hostName = displayComputerName ?: stringResource(R.string.models_web_host)
                 com.nola.ui.components.HostWorkspaceAndModelsSheet(
                     hostDisplayName = hostName, hostOnline = state.hostOnline == true, initialTab = hostSheetInitialTab,
                     currentWorkspaceRoot = state.hostWorkspaceRoot, isScratchWorkspace = state.hostWorkspaceIsScratch,
@@ -1705,7 +1792,24 @@ internal fun ChatScreen(
                 )
         }
 
-        if (!presentationReady && state.processingState == ProcessingState.BuildingContext) {
+        if (!openingBookmark && awaitingHandoffHistory && state.processingState == ProcessingState.Error) {
+            // Keep Return available, but never expose a new-chat editor over a failed read.
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                NolaEmptyState(
+                    icon = Icons.Rounded.ErrorOutline,
+                    title = stringResource(R.string.handoff_history_unavailable),
+                    message = state.hostConnectionErrorRes?.let { stringResource(it) },
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
+                    TextButton(
+                        onClick = { state.conversationId?.takeIf(continuity::owns)?.let(viewModel::loadConversation) },
+                        modifier = Modifier.testTag("chat.handoff.retryHistory"),
+                    ) { Text(stringResource(R.string.common_retry)) }
+                }
+            }
+            return@Column
+        }
+        if (awaitingHandoffHistory || (!presentationReady && state.processingState == ProcessingState.BuildingContext)) {
             Box(Modifier.weight(1f).fillMaxWidth().testTag("chat.conversation.loading"), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     CircularProgressIndicator()
@@ -1784,8 +1888,9 @@ internal fun ChatScreen(
                 }
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             androidx.compose.runtime.CompositionLocalProvider(
+                LocalReplyViewportHeight provides maxHeight,
                 LocalAndroidAttachmentPreview provides { req ->
                     inspectorPreview = req
                     inspector = ConversationInspector.Resources
@@ -1796,6 +1901,7 @@ internal fun ChatScreen(
             ChatTranscript(
             activeBot = activeBotConversation,
             state = state,
+            openingConversation = opening != null,
             streamingState = viewModel.streamingState,
             onEarlierHistory = viewModel::loadEarlierHistory,
             onExpertMention = { mentionDetails = it },
@@ -1855,7 +1961,7 @@ internal fun ChatScreen(
             onOpenModels = onOpenModels,
             onOpenHost = { pairingHost = true },
             onChooseConfiguredModel = { showModelMenu = true },
-            onMessageActions = { actionMessageId = it.id },
+            onMessageActions = { actionMessageId = it.presentationId },
             onResolveHostPermission = { request, allow, remember ->
                 if (hasCurrentDraftScope()) viewModel.resolvePermission(request, allow, remember)
             },
@@ -2055,13 +2161,12 @@ internal fun ChatScreen(
                     }
                 }
 
-                val hostPlaceholder = if (isWebHostModel) {
-                    state.hostDisplayName?.takeIf { it.isNotBlank() }?.let { hostName ->
-                        stringResource(R.string.chat_ask_host_placeholder, hostName)
-                    }
-                } else {
-                    null
-                }
+                // A handoff may target a different computer from the phone's default.
+                // Otherwise the persistent status row already names this destination.
+                val hostPlaceholder = if (isWebHostModel && displayComputerName != null &&
+                    (handoff?.held == true || disconnected)) {
+                    stringResource(R.string.chat_ask_host_placeholder, displayComputerName)
+                } else null
                 ChatComposerBar(
                 modifier = Modifier
                     .widthIn(max = ChatColumnMaxWidth)
@@ -2118,12 +2223,16 @@ internal fun ChatScreen(
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (isWebHostModel) {
                             ComposerToolbarPill(
-                                label = activeHostModelLabel,
+                                label = if (isExternalRuntime) activeHostModelLabel else stringResource(R.string.models_title),
                                 labelColor = if (isExternalRuntime) runtimeAccent else MaterialTheme.colorScheme.onSurface,
                                 showChevron = true,
                                 modifier = Modifier.testTag("chat.composer.runtime.pill"),
                                 onClick = { hostSheetInitialTab = 1; showHostWorkspaceSheet = true },
-                                leading = { Box(Modifier.size(6.dp).clip(CircleShape).background(if (isExternalRuntime) runtimeAccent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))) },
+                                leading = {
+                                    if (isExternalRuntime) Box(Modifier.size(6.dp).clip(CircleShape).background(runtimeAccent))
+                                    else Icon(painterResource(R.drawable.nola_models), null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                                },
                             )
                         }
                         if (isWebHostModel && !disconnected) {
@@ -2355,9 +2464,9 @@ internal fun ChatScreen(
         ChatMessageActionSheet(
             message = message, displayText = displayText, onDismiss = { actionMessageId = null },
             onCopy = {
-                (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
-                    .setPrimaryClip(ClipData.newPlainText(context.getString(R.string.chat_message_actions_title), displayText))
-                actionMessageId = null
+                if (context.copyReaderText(displayText, context.getString(R.string.chat_message_actions_title))) {
+                    actionMessageId = null
+                }
             },
             onSaveLearning = if (message.role == ChatRole.assistant && !state.processingState.isGenerating) {
                 { statement, appliesToFuture ->
@@ -2464,6 +2573,7 @@ internal fun ChatTranscript(
     scrollToMessageId: String? = null,
     onScrollToMessageConsumed: () -> Unit = {},
     scrollToBottomNonce: Int = 0,
+    openingConversation: Boolean = false,
 ) {
     val uiEntryUnavailable = stringResource(R.string.chat_ui_entry_unavailable)
     val effectiveOnUiSubmit: suspend (com.nola.data.local.UiSubmission) -> com.nola.ui.generative.UiSubmissionOutcome =
@@ -2471,7 +2581,7 @@ internal fun ChatTranscript(
     val timelineMessages = remember(
         state.messages, state.activeResponseId, state.journalResponse,
         state.processingState, state.currentResponse, state.thinking,
-        state.toolEvents, state.activeResponseStartedAt,
+        state.toolEvents, state.activeResponseStartedAt, state.replyProgress,
     ) { state.timelineMessages() }
     val currentTimelineIds = remember(timelineMessages) { timelineMessages.map { it.id } }
     var knownTimelineIds by remember(state.conversationId) { mutableStateOf<List<String>?>(null) }
@@ -2486,7 +2596,6 @@ internal fun ChatTranscript(
         state.coreTaskProjection.orderedTasks.associateBy { it.id }
     }
     val showEarlierHistory = onEarlierHistory != null && state.hasMoreHistory && state.historyBeforeOrdinal != null
-    var loadingEarlier by remember(state.conversationId) { mutableStateOf(false) }
     val rows = TranscriptLayout(state, timelineMessages.size, showEarlierHistory, uiSurfaceFailure != null)
     // Start the first populated layout at the tail, even if history arrives asynchronously.
     // Appends and pagination keep the existing viewport and drag state.
@@ -2501,6 +2610,54 @@ internal fun ChatTranscript(
     val permissionNavigation = rows.permission
     val currentPermissionNavigation by rememberUpdatedState(permissionNavigation)
     val permissionScope = rememberCoroutineScope()
+
+    // Keep the load alive when its header leaves composition. Both tapping
+    // and scrolling to the top use the same request and viewport anchor.
+    val historyScope = key(listState) { rememberCoroutineScope() }
+    var loadingEarlier by remember(listState) { mutableStateOf(false) }
+    var pendingAnchor by remember(listState) { mutableStateOf<ChatTimelineMotionPolicy.ItemKey?>(null) }
+    val canLoadEarlier = showEarlierHistory && !openingConversation && !state.processingState.isGenerating &&
+        state.compactionSourceStatus != CompactionSourceStatus.Loading
+    val loadEarlier by rememberUpdatedState<() -> Unit> {
+        if (canLoadEarlier && !loadingEarlier) {
+            followsLatest = false
+            loadingEarlier = true
+            pendingAnchor = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == rows.headerCount }
+                ?.key as? ChatTimelineMotionPolicy.ItemKey
+            historyScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                try {
+                    onEarlierHistory()
+                } finally {
+                    loadingEarlier = false
+                }
+            }
+        }
+    }
+    LaunchedEffect(listState, showEarlierHistory) {
+        if (!showEarlierHistory) return@LaunchedEffect
+        // LazyColumn also composes offscreen rows for prefetch. Only a
+        // visible header after the reader stops scrolling requests a page.
+        snapshotFlow {
+            !followsLatest && !userScrollSession && !listState.isScrollInProgress &&
+                listState.layoutInfo.run {
+                    visibleItemsInfo.any { it.key == "chat.history.loadEarlier" &&
+                        it.offset + it.size > viewportStartOffset && it.offset < viewportEndOffset }
+                }
+        }.collect { visible -> if (visible) loadEarlier() }
+    }
+    val anchor = pendingAnchor
+    if (anchor != null && timelineMessages.firstOrNull()?.presentationId != anchor.messageId) {
+        // When the header is first, LazyColumn would anchor that header
+        // instead of the first message. Preserve the message's pixel offset.
+        SideEffect {
+            val row = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == anchor }
+            if (row != null && !listState.isScrollInProgress && !userScrollSession && !followsLatest) {
+                val index = timelineMessages.indexOfFirst { it.presentationId == anchor.messageId }
+                if (index > 0) listState.requestScrollToItem(rows.headerCount + index, -row.offset)
+            }
+            pendingAnchor = null
+        }
+    }
 
     suspend fun scrollToLatestContent(animated: Boolean) {
         val lastIndex = listState.layoutInfo.totalItemsCount - 1
@@ -2540,6 +2697,7 @@ internal fun ChatTranscript(
         listState.interactionSource.interactions.collect { interaction ->
             if (interaction is androidx.compose.foundation.interaction.DragInteraction.Start) {
                 userScrollSession = true
+                pendingAnchor = null
                 explicitLiveFollow = false
                 followsLatest = false
                 reviewingPermission = false
@@ -2599,7 +2757,7 @@ internal fun ChatTranscript(
 
     // Follow measured overflow, including late Markdown/tool reflow. Text deltas
     // that fit the current viewport need no scroll or timed follow-up passes.
-    LaunchedEffect(listState, state.conversationId, state.compactionSourceStatus) {
+    LaunchedEffect(listState, state.compactionSourceStatus, state.activeResponseId, state.processingState.isGenerating, density) {
         if (state.compactionSourceStatus == CompactionSourceStatus.Loading) return@LaunchedEffect
         fun shouldFollow() = followsLatest && !userScrollSession && !reviewingPermission &&
             !listState.isScrollInProgress && listState.canScrollForward
@@ -2635,31 +2793,10 @@ internal fun ChatTranscript(
         val canScrollToBottom by remember(listState) {
             derivedStateOf { listState.canScrollForward }
         }
-        var revealedConversationId by remember { mutableStateOf<String?>(null) }
-        val activeConvId = state.conversationId
-        val isPresentationReady = rows.empty || activeConvId == null || revealedConversationId == activeConvId
-        LaunchedEffect(activeConvId, rows.empty) {
-            if (activeConvId == null) return@LaunchedEffect
-            if (rows.empty) {
-                revealedConversationId = activeConvId
-                return@LaunchedEffect
-            }
-            if (revealedConversationId == activeConvId) return@LaunchedEffect
-            androidx.compose.runtime.withFrameNanos { }
-            androidx.compose.runtime.withFrameNanos { }
-            kotlinx.coroutines.delay(90L)
-            revealedConversationId = activeConvId
-        }
-        val contentAlpha by androidx.compose.animation.core.animateFloatAsState(
-            targetValue = if (isPresentationReady) 1f else 0f,
-            animationSpec = tween(durationMillis = 160),
-            label = "chat-timeline-reveal",
-        )
-        val showLatest = isPresentationReady && !followsLatest && canScrollToBottom && timelineMessages.isNotEmpty()
+        val showLatest = !openingConversation && !followsLatest && canScrollToBottom && timelineMessages.isNotEmpty()
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = contentAlpha }
                 .nestedScroll(readerScroll)
                 .testTag("chat-transcript-list")
                 .semantics {
@@ -2673,7 +2810,7 @@ internal fun ChatTranscript(
                 else Alignment.Top,
             )
         ) {
-            if (rows.empty) {
+            if (rows.empty && !openingConversation) {
                 item(key = "empty-chat", contentType = "empty") {
                     ChatEmptyState(
                         hasModels = state.availableModels.isNotEmpty(),
@@ -2727,45 +2864,11 @@ internal fun ChatTranscript(
             } }
             if (showEarlierHistory) {
                 item(key = "chat.history.loadEarlier", contentType = "load_earlier") {
-                    LaunchedEffect(showEarlierHistory, followsLatest, timelineMessages.firstOrNull()?.id) {
-                        if (!followsLatest && !loadingEarlier && !state.processingState.isGenerating &&
-                            state.compactionSourceStatus != CompactionSourceStatus.Loading
-                        ) {
-                            loadingEarlier = true
-                            try {
-                                if (!listState.isScrollInProgress &&
-                                    listState.firstVisibleItemIndex < rows.headerCount &&
-                                    timelineMessages.isNotEmpty()
-                                ) {
-                                    listState.scrollToItem(rows.headerCount)
-                                }
-                                onEarlierHistory()
-                            } finally {
-                                loadingEarlier = false
-                            }
-                        }
-                    }
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         TextButton(
                             modifier = Modifier.testTag("chat.history.loadEarlier"),
-                            enabled = !loadingEarlier && !state.processingState.isGenerating &&
-                                state.compactionSourceStatus != CompactionSourceStatus.Loading,
-                            onClick = {
-                                followsLatest = false
-                                loadingEarlier = true
-                                permissionScope.launch {
-                                    try {
-                                        // Anchor the first message by its stable key even when
-                                        // status or error rows precede the history button.
-                                        if (listState.firstVisibleItemIndex < rows.headerCount && timelineMessages.isNotEmpty()) {
-                                            listState.scrollToItem(rows.headerCount)
-                                        }
-                                        onEarlierHistory()
-                                    } finally {
-                                        loadingEarlier = false
-                                    }
-                                }
-                            },
+                            enabled = canLoadEarlier && !loadingEarlier,
+                            onClick = loadEarlier,
                         ) { Text(stringResource(R.string.chat_task_details_earlier)) }
                     }
                 }
@@ -2773,22 +2876,13 @@ internal fun ChatTranscript(
             val lastAssistantMessageId = timelineMessages.lastOrNull { it.role == com.nola.domain.model.ChatRole.assistant }?.id
             items(
                 timelineMessages,
-                key = { ChatTimelineMotionPolicy.itemKey(state.conversationId, it.id) },
-                contentType = { message ->
-                    when {
-                        message.role == com.nola.domain.model.ChatRole.user -> "msg_user"
-                        message.canonicalParts.any {
-                            it is ConversationProjectionV1.Part.UiSurface ||
-                                it is ConversationProjectionV1.Part.Tool ||
-                                it is ConversationProjectionV1.Part.Task
-                        } -> "msg_assistant_rich"
-                        else -> "msg_assistant"
-                    }
-                },
+                key = { ChatTimelineMotionPolicy.itemKey(state.conversationId, it.presentationId) },
+                // New tools or surfaces do not change the identity of a live reply.
+                contentType = { if (it.role == ChatRole.user) "msg_user" else "msg_assistant" },
             ) { message ->
                 val isActiveResponse = message.id == state.activeResponseId
                 val shouldAnimateEntrance = remember(message.id) {
-                    state.processingState.isGenerating && message.id in appendedMessageIds
+                    message.role == ChatRole.user && state.processingState.isGenerating && message.id in appendedMessageIds
                 }
                 val entranceModifier = if (shouldAnimateEntrance) {
                     var entranceFinished by remember(message.id) { mutableStateOf(false) }
@@ -2843,70 +2937,61 @@ internal fun ChatTranscript(
                         CanonicalUiReference(part, uiSurfaces, onUiReadHistory, effectiveOnUiSubmit, onUiAccepted, onUiRestore, onUiPreview)
                     }
                     // Keep the same disclosure owner when a live row becomes history.
-                    val activityChoices = rememberActivityChoices(message.conversationId, message.id)
-                    if (isActiveResponse && streamingState != null) {
-                        ActiveStreamingMessageBubble(
-                            activityDisclosure = activityChoices,
-                            activeBot = activeBot,
-                            streamingState = streamingState,
-                            baseMessage = message,
-                            state = state,
-                            taskHandles = taskHandlesForMessage,
-                            onCancelTask = onCancelTask,
-                            loadTaskDetail = loadTaskDetail,
-                            taskRecovery = taskRecovery,
-                            onSendTaskGuidance = onSendTaskGuidance,
-                            onCompactionSourceRequested = onCompactionSourceRequested,
-                            onMessageActions = onMessageActions?.let { show -> { show(message) } },
-                            onResendEditedMessage = onResendEditedMessage,
-                            onQuote = onQuoteMessage,
-                            onExpertMention = onExpertMention,
-                            uiPartContent = uiPartRenderer,
-                        )
-                    } else {
-                        val historicalThinking = remember(message.id, message.meta) {
-                            if (isActiveResponse) "" else decodeAgentThinkingFromMeta(message.meta)
+                    val activityChoices = rememberActivityChoices(message.conversationId, message.presentationId)
+                    // Collect only inside the active lazy item. Keep MessageBubble at one
+                    // call site so a terminal projection does not recreate its TextViews.
+                    val live = if (isActiveResponse && streamingState != null) {
+                        streamingState.collectAsStateWithLifecycle().value.takeIf {
+                            it.isStreaming && state.processingState.isGenerating &&
+                                it.conversationId == state.conversationId && it.assistantMessageId == message.id
                         }
-                        MessageBubble(
-                            message = message,
-                            activityDisclosure = activityChoices,
-                            isConversationGenerating = state.processingState.blocksInput || state.executionTeardownPending,
-                            modifier = Modifier.widthIn(max = ChatColumnMaxWidth),
-                            isActiveResponse = isActiveResponse,
-                            revealOnFirstComposition = isActiveResponse || message.id == state.revealResponseId,
-                            isStreaming = isActiveResponse && state.processingState.isGenerating,
-                            isRetryingModel = isActiveResponse && state.traceProjection.phase == "model_retry",
-                            isCompactingContext = isActiveResponse && state.traceProjection.phase == "compacting",
-                            thinking = if (isActiveResponse) state.thinking else historicalThinking,
-                            thinkingEnabled = state.currentParameters.enableThinking,
-                            liveToolEvents = if (isActiveResponse) state.toolEvents else emptyList(),
-                            toolInteraction = if (isActiveResponse) state.toolInteraction else null,
-                            liveAnswerSources = if (isActiveResponse) state.answerSources else emptyList(),
-                            taskHandles = taskHandlesForMessage,
-                            taskGuidance = state.coreTaskProjection.guidance,
-                            conversationId = state.conversationId,
-                            botName = activeBot?.botName,
-                            botAvatarColor = activeBot?.botAvatarColor,
-                            botAvatarImage = activeBot?.botAvatarImage,
-                            onCancelTask = onCancelTask,
-                            loadTaskDetail = loadTaskDetail,
-                            taskRecovery = taskRecovery,
-                            onSendTaskGuidance = onSendTaskGuidance,
-                            onCompactionSourceRequested = onCompactionSourceRequested,
-                            onMessageActions = onMessageActions?.let { show -> { show(message) } },
-                            onResendEditedMessage = onResendEditedMessage,
-                            onRegenerate = onRegenerateForMessage,
-                            onQuote = onQuoteMessage,
-                            onExpertMention = onExpertMention,
-                            uiPartContent = uiPartRenderer,
-                        )
-                    }
+                    } else null
+                    val renderedMessage = if (live == null || message.canonicalParts.isNotEmpty() ||
+                        (live.currentResponse == message.text && live.replyProgress == message.replyProgress)) message
+                    else message.copy(text = live.currentResponse, replyProgress = live.replyProgress)
+                    val historicalThinking = if (isActiveResponse) "" else remember(message.meta) { decodeAgentThinkingFromMeta(message.meta) }
+                    MessageBubble(
+                        message = renderedMessage,
+                        activityDisclosure = activityChoices,
+                        isConversationGenerating = state.processingState.blocksInput || state.executionTeardownPending,
+                        modifier = Modifier.widthIn(max = ChatColumnMaxWidth),
+                        isActiveResponse = isActiveResponse,
+                        revealOnFirstComposition = isActiveResponse || message.id == state.revealResponseId,
+                        isStreaming = isActiveResponse && state.processingState.isGenerating,
+                        isRetryingModel = isActiveResponse && state.traceProjection.phase == "model_retry",
+                        isCompactingContext = isActiveResponse && state.traceProjection.phase == "compacting",
+                        thinking = if (isActiveResponse) live?.thinking ?: state.thinking else historicalThinking,
+                        thinkingFinished = live?.thinkingFinished ?: state.thinkingFinished,
+                        thinkingEnabled = state.currentParameters.enableThinking,
+                        liveToolEvents = if (isActiveResponse) live?.activeToolEvents ?: state.toolEvents else emptyList(),
+                        toolInteraction = if (isActiveResponse) state.toolInteraction else null,
+                        liveAnswerSources = if (isActiveResponse) state.answerSources else emptyList(),
+                        taskHandles = taskHandlesForMessage,
+                        taskGuidance = state.coreTaskProjection.guidance,
+                        conversationId = state.conversationId,
+                        botName = activeBot?.botName,
+                        botAvatarColor = activeBot?.botAvatarColor,
+                        botAvatarImage = activeBot?.botAvatarImage,
+                        onCancelTask = onCancelTask,
+                        loadTaskDetail = loadTaskDetail,
+                        taskRecovery = taskRecovery,
+                        onSendTaskGuidance = onSendTaskGuidance,
+                        onCompactionSourceRequested = onCompactionSourceRequested,
+                        onMessageActions = onMessageActions?.let { show -> { show(message) } },
+                        onResendEditedMessage = onResendEditedMessage,
+                        onRegenerate = onRegenerateForMessage,
+                        onQuote = onQuoteMessage,
+                        onExpertMention = onExpertMention,
+                        uiPartContent = uiPartRenderer,
+                    )
                     if (message.role == com.nola.domain.model.ChatRole.user) {
                         expertReplies[message.id].orEmpty().forEach { reply ->
-                            ConversationExpertReplyBubble(reply, Modifier.padding(top = 6.dp), onResolveHostPermission,
-                                onAllowAlwaysHostPermission,
-                                onResolveLocalPermission, onHostPermissionInstruction, onLocalPermissionInstruction,
-                                uiPartContent = { part -> CanonicalUiReference(part, uiSurfaces, onUiReadHistory, effectiveOnUiSubmit, onUiAccepted, onUiRestore, onUiPreview) })
+                            key(reply.submissionId) {
+                                ConversationExpertReplyBubble(reply, Modifier.padding(top = 6.dp), onResolveHostPermission,
+                                    onAllowAlwaysHostPermission,
+                                    onResolveLocalPermission, onHostPermissionInstruction, onLocalPermissionInstruction,
+                                    uiPartContent = { part -> CanonicalUiReference(part, uiSurfaces, onUiReadHistory, effectiveOnUiSubmit, onUiAccepted, onUiRestore, onUiPreview) })
+                            }
                         }
                         if (message.id in resumableExpertMessages) TextButton(onClick = { onResumeExpertMessage(message.id) },
                             enabled = resumingExpertMessage == null) { Text(stringResource(R.string.chat_resume_expert_message)) }
@@ -2988,18 +3073,6 @@ internal fun ChatTranscript(
             }
         }
         androidx.compose.animation.AnimatedVisibility(
-            visible = !isPresentationReady,
-            modifier = Modifier.align(Alignment.Center),
-            enter = fadeIn(tween(100)),
-            exit = fadeOut(tween(140)),
-        ) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(22.dp),
-                strokeWidth = 2.dp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        androidx.compose.animation.AnimatedVisibility(
             visible = showLatest,
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 10.dp),
             enter = fadeIn(com.nola.ui.components.nolaTween(NolaMotion.base)) + androidx.compose.animation.slideInVertically(com.nola.ui.components.nolaTween(NolaMotion.base)) { it / 3 },
@@ -3054,66 +3127,6 @@ internal fun ChatTranscript(
             )
         }
     }
-}
-
-@Composable
-private fun ActiveStreamingMessageBubble(
-    activityDisclosure: MutableState<CanonicalActivityDisclosureChoices>,
-    activeBot: com.nola.domain.model.Conversation?,
-    streamingState: kotlinx.coroutines.flow.StateFlow<StreamingTurnState>,
-    baseMessage: ConversationMessage,
-    state: ChatUiState,
-    taskHandles: List<AgentCoreTaskHandle>,
-    onCancelTask: (String) -> Unit,
-    loadTaskDetail: (suspend (AgentCoreTaskHandle, String, Long?) -> com.nola.domain.projection.ConversationProjectionWindowV1)?,
-    taskRecovery: (suspend (AgentCoreTaskHandle, String, com.nola.data.local.UnknownEffectRecoveryDecision?, Boolean) -> Pair<UnknownEffectRecoveryPresentation?, Boolean>)?,
-    onSendTaskGuidance: suspend (String, String) -> Boolean,
-    onCompactionSourceRequested: (CompactionSourceNavigator.Request) -> Unit,
-    onMessageActions: (() -> Unit)?,
-    onResendEditedMessage: ((ConversationMessage) -> Unit)?,
-    onQuote: ((String) -> Unit)?,
-    onExpertMention: ((InlineExpertMention) -> Unit)?,
-    uiPartContent: @Composable (com.nola.data.local.UiReferencePresentation) -> Unit,
-) {
-    val streaming by streamingState.collectAsStateWithLifecycle()
-    val matchesOwner = streaming.conversationId == state.conversationId && streaming.assistantMessageId == baseMessage.id
-    val liveText = if (matchesOwner && streaming.currentResponse.isNotEmpty()) streaming.currentResponse else baseMessage.text
-    val liveThinking = if (matchesOwner && streaming.thinking.isNotEmpty()) streaming.thinking else state.thinking
-    val liveTools = if (matchesOwner) streaming.activeToolEvents else state.toolEvents
-    val effectiveMessage = if (liveText == baseMessage.text) baseMessage else baseMessage.copy(text = liveText)
-    MessageBubble(
-        message = effectiveMessage,
-        activityDisclosure = activityDisclosure,
-        isConversationGenerating = state.processingState.blocksInput || state.executionTeardownPending,
-        modifier = Modifier.widthIn(max = ChatColumnMaxWidth),
-        isActiveResponse = true,
-        revealOnFirstComposition = true,
-        isStreaming = state.processingState.isGenerating || (matchesOwner && streaming.isStreaming),
-        isRetryingModel = state.traceProjection.phase == "model_retry",
-        isCompactingContext = state.traceProjection.phase == "compacting",
-        thinking = liveThinking,
-        thinkingEnabled = state.currentParameters.enableThinking,
-        liveToolEvents = liveTools,
-        toolInteraction = state.toolInteraction,
-        liveAnswerSources = state.answerSources,
-        taskHandles = taskHandles,
-        taskGuidance = state.coreTaskProjection.guidance,
-        conversationId = state.conversationId,
-        botName = activeBot?.botName,
-        botAvatarColor = activeBot?.botAvatarColor,
-        botAvatarImage = activeBot?.botAvatarImage,
-        onCancelTask = onCancelTask,
-        loadTaskDetail = loadTaskDetail,
-        taskRecovery = taskRecovery,
-        onSendTaskGuidance = onSendTaskGuidance,
-        onCompactionSourceRequested = onCompactionSourceRequested,
-        onMessageActions = onMessageActions,
-        onResendEditedMessage = onResendEditedMessage,
-        onRegenerate = null,
-        onQuote = onQuote,
-        onExpertMention = onExpertMention,
-        uiPartContent = uiPartContent,
-    )
 }
 
 @Composable
@@ -3241,7 +3254,6 @@ internal fun extractInsertedTextDelta(previousText: String, nextText: String): S
 }
 
 private const val MESSAGE_ATTACHMENTS_META_KEY = "nola.attachments"
-private const val MESSAGE_DISPLAY_TEXT_META_KEY = "nola.displayMessage"
 private const val MESSAGE_ATTACHMENTS_PAYLOAD_PREFIX = "nola-attachments-v1\n"
 
 internal fun attachmentMessageMeta(
@@ -3784,7 +3796,16 @@ internal fun ConversationExpertReplyBubble(reply: ChatViewModel.ConversationExpe
     val tint = color.background(dark)
     val narrow = LocalConfiguration.current.screenWidthDp < 360
     val bubblePadding = if (narrow) 12.dp else 14.dp
-    val compactWidth = expertReplyBubbleWidth(reply.text, bubblePadding)
+    val enteredLive = remember(reply.submissionId) { reply.isStreaming }
+    val compactWidth = if (!enteredLive && !reply.isStreaming && reply.message == null)
+        expertReplyBubbleWidth(reply.text, bubblePadding) else null
+    val interaction = when {
+        reply.localPermission?.capability == "user_question" -> ConversationProjectionV1.ActivityState.WaitingForInput
+        reply.hostPermission != null || reply.localPermission != null -> ConversationProjectionV1.ActivityState.WaitingForPermission
+        else -> null
+    }
+    val disclosure = rememberActivityChoices(reply.participant.contextConversationId, reply.submissionId)
+    val entrance = rememberReplyEntrance(reply.text.isNotBlank(), reply.isStreaming, reply.submissionId)
     Row(modifier.fillMaxWidth().padding(horizontal = nolaPageGutter())
         .testTag("expert.reply.${reply.submissionId}")
         .semantics { expertReplyStreaming = reply.isStreaming; expertReplyThinkingLength = expertThinkingLength(reply) },
@@ -3808,14 +3829,25 @@ internal fun ConversationExpertReplyBubble(reply: ChatViewModel.ConversationExpe
                 MessageBubble(message = reply.message, conversationId = reply.participant.contextConversationId,
                     contentPadding = PaddingValues(0.dp), assistantContainerColor = tint,
                     isActiveResponse = reply.isStreaming, isStreaming = reply.isStreaming,
+                    activityDisclosure = disclosure, toolInteraction = interaction, thinkingFinished = reply.thinkingFinished,
+                    replyEntrance = entrance,
                     thinking = reply.thinking, liveToolEvents = reply.toolEvents, uiPartContent = uiPartContent)
                 if (!reply.isStreaming && reply.state !in setOf("completed", "completed_with_warnings")) Text(label,
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else if (reply.text.isNotBlank()) {
-                StreamingText(reply.text, isStreaming = reply.isStreaming, modifier = bubble)
-                MessageCopyAction(reply.text)
-            } else Text(label, modifier = bubble, style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface)
+            } else {
+                Column(bubble) {
+                    CanonicalActivityCards(
+                        parts = emptyList(), isLive = reply.isStreaming, choices = disclosure.value,
+                        onChoicesChanged = { disclosure.value = it }, onReadText = {},
+                        hostEvents = reply.toolEvents, fallbackThinking = reply.thinking, thinkingFinished = reply.thinkingFinished,
+                        interaction = interaction, hasStreamingText = reply.text.isNotBlank(),
+                    )
+                    if (reply.text.isNotBlank()) StreamingText(reply.text, reply.isStreaming, modifier = entrance)
+                    else if (!reply.isStreaming && interaction == null) Text(label, style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface)
+                }
+                if (!reply.isStreaming && reply.text.isNotBlank()) MessageCopyAction(reply.text)
+            }
             reply.hostPermission?.let { HostPermissionCard(it, onResolveHostPermission, onHostPermissionInstruction, onAllowAlways = onAllowAlwaysHostPermission) }
             reply.localPermission?.takeIf { reply.permissionAction == null }?.let {
                 LocalPermissionCard(it, onResolveLocalPermission, onLocalPermissionInstruction)
@@ -4038,8 +4070,10 @@ fun MessageBubble(
     botName: String? = null,
     botAvatarColor: String? = null,
     botAvatarImage: String? = null,
-    activityDisclosure: MutableState<CanonicalActivityDisclosureChoices> = rememberActivityChoices(message.conversationId, message.id),
+    activityDisclosure: MutableState<CanonicalActivityDisclosureChoices> = rememberActivityChoices(message.conversationId, message.presentationId),
     toolInteraction: ConversationProjectionV1.ActivityState? = null,
+    thinkingFinished: Boolean = false,
+    replyEntrance: Modifier? = null,
 ) {
     var activityChoices by activityDisclosure
     val isUser = message.role == ChatRole.user
@@ -4050,8 +4084,6 @@ fun MessageBubble(
         isActiveResponse && liveToolEvents.isNotEmpty() -> liveToolEvents
         else -> remember(message.meta) { decodeHostToolEventsFromMeta(message.meta) }
     }
-    val hasCanonicalActivities = hasCanonicalTools || (visibleHostToolEvents.isEmpty() && thinkingEnabled &&
-        message.canonicalParts.any { it is ConversationProjectionV1.Part.Reasoning && !it.summary.isNullOrBlank() })
     val hasCanonicalSources = message.canonicalParts.any {
         it is ConversationProjectionV1.Part.Source || it is ConversationProjectionV1.Part.Citation || it is ConversationProjectionV1.Part.Attachment
     }
@@ -4066,10 +4098,13 @@ fun MessageBubble(
         isActiveResponse -> liveAnswerSources
         else -> archivedAnswerSources
     }
-    val visibleText = remember(message.role, message.canonicalParts, message.historicalParts, message.text,
-        message.meta?.get(MESSAGE_DISPLAY_TEXT_META_KEY)) {
-        visibleMessageDisplayText(message)
+    val messageState = message.meta?.get(com.nola.domain.projection.CONVERSATION_SURFACE_MESSAGE_STATE_META_KEY)
+    val presentation = remember(message.role, message.canonicalParts, message.historicalParts, message.text,
+        message.meta?.get(MESSAGE_DISPLAY_TEXT_META_KEY), messageState, message.replyProgress?.textBeforeToolsUtf16, isStreaming) {
+        messagePresentation(message, isStreaming)
     }
+    val visibleText = presentation.answer
+    val canonicalBlocks = presentation.blocks
     val filteredHistoricalParts = remember(message.historicalParts) {
         message.historicalParts.filterNot { part ->
             val history = part.projection
@@ -4077,12 +4112,9 @@ fun MessageBubble(
                 history.canonicalText?.let { text -> text.toByteArray(Charsets.UTF_8).size.toLong() == history.canonicalTextUTF8Bytes } == true
         }
     }
-    val canonicalBlocks = remember(message.canonicalParts) {
-        if (message.canonicalParts.isEmpty()) emptyList()
-        else canonicalMessageBlocks(message.canonicalParts.filterNot { it is ConversationProjectionV1.Part.Source || it is ConversationProjectionV1.Part.Citation })
-    }
     val expertPadding = if (LocalConfiguration.current.screenWidthDp < 360) 12.dp else 14.dp
-    val compactExpertWidth = if (assistantContainerColor != null && thinking.isBlank() &&
+    val enteredLive = remember(message.presentationId) { isStreaming }
+    val compactExpertWidth = if (assistantContainerColor != null && !enteredLive && !isStreaming && thinking.isBlank() &&
         !isRetryingModel && !isCompactingContext && visibleHostToolEvents.isEmpty() &&
         taskHandles.isEmpty() && answerSources.isEmpty() &&
         message.canonicalParts.all { it is ConversationProjectionV1.Part.Text }) {
@@ -4192,66 +4224,59 @@ fun MessageBubble(
             } else Modifier.fillMaxWidth().widthIn(max = 720.dp).padding(vertical = 2.dp)
             Box(Modifier.replyAttributionAccentBar(replyAttribution)) {
             Column(assistantContainerModifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (isRetryingModel || isCompactingContext) {
-                    Row(Modifier.padding(2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = MaterialTheme.colorScheme.primary)
-                        Text(stringResource(if (isCompactingContext) R.string.chat_context_compacting else R.string.chat_model_retrying), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                val activity = canonicalBlocks.firstOrNull { it is CanonicalMessageBlock.Activity } as? CanonicalMessageBlock.Activity
+                val firstProse = canonicalBlocks.firstOrNull {
+                    it is CanonicalMessageBlock.Part && it.part is ConversationProjectionV1.Part.Text
+                } as? CanonicalMessageBlock.Part
+                // A flat Host payload has no ordered Parts. Only the boundary in
+                // this exact receipt may move earlier prose into the disclosure.
+                val progress = if (message.canonicalParts.isEmpty()) message.replyProgress else null
+                val started = visibleText.isNotBlank()
+                val entrance = replyEntrance ?: rememberReplyEntrance(
+                    started, isStreaming || revealOnFirstComposition, message.presentationId)
+                val activityAtStart = activity == null || canonicalBlocks.firstOrNull() === activity
+                val renderActivity: @Composable () -> Unit = {
+                    CanonicalActivityCards(
+                        parts = activity?.parts.orEmpty(), isLive = isStreaming,
+                        choices = activityChoices, onChoicesChanged = { activityChoices = it }, onReadText = onReadText,
+                        thinkingEnabled = thinkingEnabled, hasStreamingText = activity?.hasAnswer ?: started, interaction = toolInteraction,
+                        hostEvents = visibleHostToolEvents, fallbackThinking = thinking, thinkingFinished = thinkingFinished,
+                        replyProgress = progress, hostPreamble = presentation.preamble,
+                        retryingModel = isRetryingModel, compacting = isCompactingContext, allowWaiting = taskHandles.isEmpty(),
+                        modifier = if (activity == null || !activityAtStart) Modifier else Modifier.testTag("chat.part.${activity.key}"),
+                    )
                 }
-                if (!hasCanonicalActivities && visibleHostToolEvents.isEmpty() && toolInteraction == null) {
-                    val waiting = isStreaming && visibleText.isBlank() &&
-                        !isRetryingModel && !isCompactingContext && taskHandles.isEmpty()
-                    if (thinkingEnabled && thinking.isNotBlank()) {
-                        Column(Modifier.fillMaxWidth()) {
-                            ReasoningActivityHeader(waiting, thinking, activityChoices.expanded) {
-                                activityChoices = activityChoices.toggle()
-                            }
-                            AnimatedVisibility(activityChoices.expanded, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
-                                com.nola.ui.components.ThinkingBody(thinking, finished = !waiting)
-                            }
+                if (activityAtStart) renderActivity()
+                if (message.canonicalParts.isEmpty()) {
+                    if (taskHandles.isNotEmpty()) AgentCoreTaskList(tasks = taskHandles, controls = emptyMap(),
+                        loadDetail = loadTaskDetail?.let { loader -> { task, before -> loader(task, message.id, before) } },
+                        recovery = taskRecovery?.let { action -> { task, decision, submit -> action(task, message.id, decision, submit) } },
+                        guidance = taskGuidance, onCancel = onCancelTask, onSendGuidance = onSendTaskGuidance, modifier = Modifier.fillMaxWidth())
+                }
+                // A plain Host delta and its canonical single-text equivalent share the
+                // same renderer, including its parsed blocks and scroll measurements.
+                val soleText = firstProse?.takeIf {
+                    activityAtStart && canonicalBlocks.size == (if (activity == null) 1 else 2)
+                }
+                if (message.canonicalParts.isEmpty() || soleText != null) {
+                    val body = (soleText?.part as? ConversationProjectionV1.Part.Text)?.disclosedMarkdown
+                        ?: visibleText
+                    if (body.isNotEmpty()) {
+                        val slot = if (soleText == null) Modifier else Modifier.testTag("chat.part.${soleText.key}")
+                        Column(slot) {
+                            StreamingText(body, isStreaming, revealOnFirstComposition, entrance)
                         }
-                    } else if (waiting) {
-                        ThinkingBlock("", finished = false, modifier = Modifier.heightIn(min = 48.dp))
                     }
-                }
-                if (visibleHostToolEvents.isNotEmpty()) {
-                    HostToolTimeline(visibleHostToolEvents, Modifier.fillMaxWidth(), activityDisclosure = activityDisclosure,
-                        interaction = toolInteraction) {
-                        if (thinkingEnabled) {
-                            val reasoning = message.canonicalParts.filterIsInstance<ConversationProjectionV1.Part.Reasoning>()
-                                .mapNotNull { it.summary }.joinToString("\n").ifBlank { thinking }
-                            if (reasoning.isNotBlank()) com.nola.ui.components.ThinkingBody(reasoning)
-                        }
-                    }
-                }
-                if (message.canonicalParts.isNotEmpty()) {
-                    val blocks = canonicalBlocks
-                    val blockHasStartedText = visibleText.isNotBlank()
-                    blocks.forEach { block ->
-                        val blockIsLive = block is CanonicalMessageBlock.Activity && (
-                            isActivityBlockLive(block, blocks, isStreaming) ||
-                                (isStreaming && !blockHasStartedText && block.parts.all { it is ConversationProjectionV1.Part.Reasoning })
-                        )
-                        if (block is CanonicalMessageBlock.Activity && (!hasCanonicalActivities || block.parts.none { part ->
-                            part is ConversationProjectionV1.Part.Tool || (thinkingEnabled && part is ConversationProjectionV1.Part.Reasoning &&
-                                (!part.summary.isNullOrBlank() || part.partId == visibleReasoningPlaceholderId(block.parts, blockIsLive)))
-                        })) return@forEach
+                } else {
+                    canonicalBlocks.forEach { block ->
+                        if (block is CanonicalMessageBlock.Activity && activityAtStart) return@forEach
                         key(block.key) {
                         Column(Modifier.testTag("chat.part.${block.key}")) { when (block) {
-                            is CanonicalMessageBlock.Activity -> CanonicalActivityCards(
-                                block.parts,
-                                blockIsLive,
-                                activityChoices,
-                                { activityChoices = it },
-                                onReadText,
-                                thinkingEnabled,
-                                hasStreamingText = blockHasStartedText,
-                                interaction = toolInteraction,
-                            )
+                            is CanonicalMessageBlock.Activity -> renderActivity()
                             is CanonicalMessageBlock.Part -> when (val part = block.part) {
                                 is ConversationProjectionV1.Part.Text -> if (part.disclosedMarkdown.isNotEmpty()) StreamingText(
                                     text = part.disclosedMarkdown, isStreaming = isStreaming, revealOnFirstComposition = revealOnFirstComposition,
-                                    modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp))
+                                    modifier = if (block == firstProse) entrance else Modifier)
                                 is ConversationProjectionV1.Part.UiSurface, is ConversationProjectionV1.Part.Historical -> {
                                     if (part is ConversationProjectionV1.Part.Historical) {
                                         HistoricalPartActions(listOf(part))
@@ -4280,15 +4305,8 @@ fun MessageBubble(
                             }
                         } }
                     } }
-                } else {
-                    if (taskHandles.isNotEmpty()) AgentCoreTaskList(tasks = taskHandles, controls = emptyMap(),
-                        loadDetail = loadTaskDetail?.let { loader -> { task, before -> loader(task, message.id, before) } },
-                        recovery = taskRecovery?.let { action -> { task, decision, submit -> action(task, message.id, decision, submit) } },
-                        guidance = taskGuidance, onCancel = onCancelTask, onSendGuidance = onSendTaskGuidance, modifier = Modifier.fillMaxWidth())
-                    if (message.text.isNotEmpty()) StreamingText(message.text, isStreaming = isStreaming,
-                        revealOnFirstComposition = revealOnFirstComposition, modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp))
                 }
-                if (message.meta?.get(com.nola.domain.projection.CONVERSATION_SURFACE_MESSAGE_STATE_META_KEY) == "failed" &&
+                if (messageState == "failed" &&
                     message.canonicalParts.none { it is ConversationProjectionV1.Part.Error && it.code == "run_failed" }
                 ) {
                     Text(
@@ -4511,11 +4529,14 @@ internal fun AgentCoreTaskCard(
                     AgentCoreTaskKind.Skill -> R.string.chat_task_skill
                     AgentCoreTaskKind.DataRefresh -> R.string.chat_task_data_refresh
                 })
+                val heading = if (task.isDeviceTask) task.taskHeading() ?: stringResource(R.string.verify_title)
+                    else task.lineage.title?.takeIf(String::isNotBlank) ?: fallbackTaskTitle
                 Text(
-                    numberedVerifyCheck(task.verifyCheckNumber) ?: task.lineage.title?.takeIf(String::isNotBlank) ?: fallbackTaskTitle,
+                    heading,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
+                TaskAssignmentInfo(task)
                 val routingTarget = formatTaskExecutionTarget(task.executionBackend, task.resolvedModel)
                 if (statusBadgeText != null || routingTarget != null) {
                     Row(
@@ -4660,13 +4681,6 @@ internal fun openAnswerSource(context: android.content.Context, source: AnswerSo
 }
 
 private enum class MessageActionSheetStep { Actions, TeachFeedback }
-
-internal fun visibleMessageDisplayText(message: ConversationMessage): String =
-    if (message.role == ChatRole.user) {
-        message.meta?.get(MESSAGE_DISPLAY_TEXT_META_KEY) ?: message.text
-    } else {
-        executionAnswer(message.canonicalParts.ifEmpty { message.historicalParts }, message.text)
-    }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -4885,54 +4899,34 @@ internal fun HostToolTimeline(
     events: List<HostAgentToolEvent>, modifier: Modifier = Modifier,
     activityDisclosure: MutableState<CanonicalActivityDisclosureChoices> = rememberActivityChoices("", events.firstOrNull()?.id.orEmpty()),
     interaction: ConversationProjectionV1.ActivityState? = null,
-    reasoning: @Composable () -> Unit = {},
 ) {
     if (events.isEmpty()) return
-    var choices by activityDisclosure
-    val calls = remember(events) { events.filterNot { it.isCompactionStatus() } }
-    if (calls.isEmpty()) {
-        Column(modifier) {
-            reasoning()
-            HostCompactionStatus(events.last())
-        }
-        return
-    }
-    Column(modifier) {
-        val single = calls.singleOrNull()
-        HostToolHeader(calls, choices.expanded, interaction) { choices = choices.toggle(single?.id) }
-        AnimatedVisibility(visible = choices.expanded, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
-            Column(Modifier.padding(start = 10.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                reasoning()
-                events.forEach { tool ->
-                    key(tool.id) {
-                        if (tool.isCompactionStatus()) {
-                            HostCompactionStatus(tool)
-                        } else {
-                            val details = single != null || tool.id in choices.detailsCallIds
-                            HostToolEventRow(tool, details, showHeader = single == null) { choices = choices.details(tool.id, !details) }
-                        }
-                    }
+    CanonicalActivityCards(emptyList(), events.any { it.hasUnfinishedStatus() }, activityDisclosure.value,
+        { activityDisclosure.value = it }, {}, hostEvents = events, interaction = interaction, modifier = modifier)
+}
+
+@Composable
+internal fun HostToolDetails(
+    events: List<HostAgentToolEvent>, choices: CanonicalActivityDisclosureChoices,
+    single: Boolean, onChoicesChanged: (CanonicalActivityDisclosureChoices) -> Unit,
+) {
+    events.forEach { tool ->
+        key(tool.id) {
+            if (tool.isCompactionStatus()) {
+                if (!tool.hasUnfinishedStatus()) {
+                    ReplyActivityLine(ReplyActivityLabel(LocalContext.current.hostCompactionLabel(tool)))
                 }
+            } else {
+                val details = single || tool.id in choices.detailsCallIds
+                HostToolEventRow(tool, details, showHeader = !single) { onChoicesChanged(choices.details(tool.id, !details)) }
             }
         }
     }
 }
 
-private fun HostAgentToolEvent.isCompactionStatus(): Boolean =
+internal fun HostAgentToolEvent.isCompactionStatus(): Boolean =
     toolName == COMPACTION_STATUS && !error && !sensitive &&
         hostToolStatusStringRes(status, error) in setOf(R.string.chat_host_tool_status_running, R.string.chat_host_tool_status_succeeded)
-
-@Composable
-private fun HostCompactionStatus(event: HostAgentToolEvent) {
-    val running = hostToolStatusStringRes(event.status, event.error) == R.string.chat_host_tool_status_running
-    val label = if (running) stringResource(R.string.execution_stage_compacting_live)
-    else LocalContext.current.compactionLabel(
-        event.args["tokens_before"]?.toString(),
-        event.args["tokens_after"]?.toString(),
-        event.resultSummary,
-    )
-    CanonicalCompactionPillRow(label, running)
-}
 
 @Composable
 private fun HostToolEventRow(tool: HostAgentToolEvent, expanded: Boolean, showHeader: Boolean, onToggle: () -> Unit) {
@@ -4950,7 +4944,7 @@ private fun HostToolEventRow(tool: HostAgentToolEvent, expanded: Boolean, showHe
 fun StreamingText(text: String, isStreaming: Boolean, revealOnFirstComposition: Boolean = false, modifier: Modifier = Modifier) {
     SmoothStreamingMarkdownRenderer(
         text = text,
-        modifier = modifier.testTag(CHAT_STREAMING_MARKDOWN_TEST_TAG).semantics { chatStreamingMarkdownSource = text }.padding(vertical = 2.dp),
+        modifier = modifier.testTag(CHAT_STREAMING_MARKDOWN_TEST_TAG).semantics { chatStreamingMarkdownSource = text },
         isStreaming = isStreaming, revealOnFirstComposition = revealOnFirstComposition,
     )
 }

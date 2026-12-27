@@ -5,13 +5,6 @@
 import SwiftUI
 import UIKit
 
-extension AgentCoreTaskHandle {
-    func verificationTitle(locale: Locale) -> String? {
-        guard let index = verifyCheckNumber, (1...16).contains(index) else { return nil }
-        return AppleWorkerText(locale)("numberedCheck", ["number": String(index)])
-    }
-}
-
 struct IOSCoordinatorWaitStatus: View {
     @Environment(\.locale) private var locale
     var showsHint = true
@@ -57,6 +50,7 @@ struct ChatCoreTaskProjectionView: View {
                                 Text(status(for: task.state)).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                             }
                         }
+                        AppleTaskAssignmentLabel(detail: task.assignmentDetail(locale: locale))
                         if let routingPill = task.routingPillText {
                             Text(routingPill)
                                 .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
@@ -92,7 +86,7 @@ struct ChatCoreTaskProjectionView: View {
                                       text: Binding(get: { guidanceDrafts[task.id] ?? "" }, set: { guidanceDrafts[task.id] = $0 }))
                                 .font(.caption).nolaInputFieldSurface().submitLabel(.send).onSubmit { sendGuidance(task.id) }
                             Button { sendGuidance(task.id) } label: {
-                                Image(systemName: "arrow.up.circle.fill").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                                Image(systemName: "arrow.up.circle.fill").nolaTouchTarget()
                             }
                             .buttonStyle(.borderless).disabled(guidanceText(for: task.id).isEmpty)
                             .accessibilityLabel(NSLocalizedString("chat.task.guidance.send", value: "Send guidance", comment: "Send task guidance"))
@@ -107,7 +101,7 @@ struct ChatCoreTaskProjectionView: View {
                             } label: {
                                 Label(NSLocalizedString("chat.task.open_result", value: "Open result", comment: "Open Core task result"),
                                       systemImage: "arrow.up.right.square")
-                                    .frame(minHeight: 44).contentShape(Rectangle())
+                                    .nolaTouchTarget()
                             }
                             .font(.caption.weight(.medium)).accessibilityIdentifier("chat.task.openResult.\(task.id)")
                         }
@@ -116,7 +110,7 @@ struct ChatCoreTaskProjectionView: View {
                            !task.state.isTerminal && !task.cancelRequested {
                             Button { onCancel(task.id) } label: {
                                 Text(NSLocalizedString("chat.task.cancel", value: "Cancel", comment: "Cancel Core task"))
-                                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                                    .nolaTouchTarget()
                             }
                             .font(.caption.weight(.medium)).buttonStyle(.borderless)
                         }
@@ -296,15 +290,21 @@ enum ChatExecutionProcessPolicy {
         !parts.contains { if case .task(_, _, let existingID, _, _, _, _, _, _) = $0 { return existingID == taskID }; return false }
     }
 
-    static func segments(_ parts: [IOSConversationProjectionV1.Part], hasToolEvents: Bool) -> [AppleMessagePartFlowSegment<IOSConversationProjectionV1.Part>] {
+    static func segments(_ parts: [IOSConversationProjectionV1.Part], progressIDs: Set<String> = [],
+                         needsActivity: Bool) -> [AppleMessagePartFlowSegment<IOSConversationProjectionV1.Part>] {
         var segments = AppleMessagePartFlow.segments(parts, id: \.partID, singleActivityRow: true, kind: {
-            switch $0 { case .reasoning: .reasoning; case .tool: .tool; default: .content }
+            switch $0 {
+            case .reasoning: .reasoning
+            case .tool: .tool
+            case .text(let text) where progressIDs.contains(text.partID): .progress
+            default: .content
+            }
         })
         // The transient call and the journal's first activity can arrive in
         // either order. Keep one stable, message-local row across that change.
         if let index = segments.firstIndex(where: { $0.kind == .process }) {
             segments[index] = .init(id: "activity", kind: .process, parts: segments[index].parts)
-        } else if hasToolEvents {
+        } else if needsActivity {
             segments.insert(.init(id: "activity", kind: .process, parts: []), at: 0)
         }
         return segments
@@ -314,10 +314,12 @@ enum ChatExecutionProcessPolicy {
 
 struct ChatCanonicalExecutionProcess: View {
     private enum ExpandedProcessEntry: Identifiable {
+        case progress(id: String, text: String)
         case reasoning(IOSConversationProjectionV1.Part, IOSConversationProjectionV1.ReasoningPart)
         case tool(HostAgentToolEvent, IOSConversationProjectionV1.ToolPart?, IOSExecutionStage, groupCount: Int)
         var id: String {
             switch self {
+            case .progress(let id, _): "p:\(id)"
             case .reasoning(let part, _): "r:\(part.partID)"
             case .tool(let event, _, _, _): "t:\(event.id)"
             }
@@ -328,49 +330,19 @@ struct ChatCanonicalExecutionProcess: View {
     let events: [HostAgentToolEvent]
     let activities: [AgentTraceActivity]
     let isLive: Bool
-    var hasStartedText: Bool = false
+    var activity: CorePresentationPolicy.ReplyActivity = .settled
     var currentToolCallID: String? = nil
     var additionalReasoning = ""
+    var progressText = ""
+    var previewOnly = false
+    var activeReasoning: String?
+    var activityTitle: String?
     var hasPendingUserQuestion = false
     var hasPendingPermission = false
     @Binding var expanded: Bool
     let toolExpanded: (String) -> Binding<Bool>
     let technicalExpanded: (String) -> Binding<Bool>
     let reader: (String) -> Binding<HostToolTextSnapshot?>
-    @State private var thinkingStartedAt: Date?
-    @State private var thinkingDurationSeconds: Int?
-    private var latestLiveThinkingSummary: String? {
-        // Keep the collapsed row at one stable height through tool updates.
-        guard isLive, !hasStartedText, events.isEmpty else { return nil }
-        for case .reasoning(let reasoning) in parts.reversed() where reasoning.state == .running {
-            if let summary = reasoning.summary, !summary.isEmpty { return summary }
-        }
-        return nil
-    }
-
-    private var isActivelyThinking: Bool { latestLiveThinkingSummary != nil }
-
-    private static let headingPrefixRegex = try? NSRegularExpression(pattern: #"(?m)^\s*#{1,6}\s+"#)
-    private static let boldRegex = try? NSRegularExpression(pattern: #"\*\*(.+?)\*\*"#)
-    private static let inlineCodeRegex = try? NSRegularExpression(pattern: #"`([^`]+)`"#)
-    private static let multiNewlineRegex = try? NSRegularExpression(pattern: #"\n{3,}"#)
-
-    private static func cleanLivePreview(_ raw: String) -> String {
-        var s = raw
-        if let re = headingPrefixRegex {
-            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
-        }
-        if let re = boldRegex {
-            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
-        }
-        if let re = inlineCodeRegex {
-            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
-        }
-        if let re = multiNewlineRegex {
-            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "\n\n")
-        }
-        return s.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
 
     // One keyed list for both streaming calls and their journal parts. A
     // stage refinement or another call must not reset the open payload tab.
@@ -394,6 +366,10 @@ struct ChatCanonicalExecutionProcess: View {
         }
         for part in parts {
             switch part {
+            case .text(let text):
+                guard text.isDisclosed else { continue }
+                flushTools()
+                result.append(.progress(id: text.partID, text: text.markdown))
             case .reasoning(let reasoning):
                 guard let summary = reasoning.summary, !summary.isEmpty else { continue }
                 flushTools()
@@ -410,39 +386,48 @@ struct ChatCanonicalExecutionProcess: View {
         return result
     }
 
-    private var activeReasoningID: String? {
-        let reasoning = parts.filter { if case .reasoning(let r) = $0 { return !(r.summary ?? "").isEmpty }; return false }
-        if isLive {
-            return reasoning.last(where: { if case .reasoning(let r) = $0 { return r.state == .running }; return false })?.partID ?? reasoning.last?.partID
+    private var latestReasoning: IOSConversationProjectionV1.ReasoningPart? {
+        var latest: IOSConversationProjectionV1.ReasoningPart?
+        for case .reasoning(let part) in parts.reversed() where part.summary?.isEmpty == false {
+            if part.state == .running { return part }
+            if latest == nil { latest = part }
         }
-        return reasoning.count == 1 ? reasoning.first?.partID : nil
+        return latest
     }
 
-    static func liveReasoningTail(_ raw: String, maxChars: Int = 1800, maxLines: Int = 14) -> String {
-        let tail = raw.suffix(maxChars)
-        let suffixStr = tail.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !suffixStr.isEmpty else { return "" }
-        let lines = suffixStr.split(separator: "\n", omittingEmptySubsequences: false)
-        if lines.count > maxLines { return "…\n" + lines.suffix(maxLines).joined(separator: "\n") }
-        return tail.startIndex != raw.startIndex ? ("…" + suffixStr) : suffixStr
+    private func progress(_ text: String) -> some View {
+        Text(verbatim: text).font(.callout).foregroundStyle(.primary)
+            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("chat.execution.progress")
+    }
+
+    private func reasoningText(_ summary: String, live: Bool) -> some View {
+        IOSActivityDetail(followsStreaming: live) {
+            Text(verbatim: summary).font(.callout).foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("chat.assistant.thinking")
+        }
     }
 
     @ViewBuilder private var expandedActivity: some View {
-        let currentReasoningID = activeReasoningID
+        let currentReasoningID = latestReasoning?.partID
         let byID = Dictionary(activities.map { ($0.spanId, $0) }, uniquingKeysWith: { _, newer in newer })
         VStack(alignment: .leading, spacing: 10) {
             if !additionalReasoning.isEmpty {
-                ChatBoundedReasoningScrollView(text: additionalReasoning, maxHeight: 200)
+                reasoningText(additionalReasoning, live: activity == .thinking)
             }
+            if !progressText.isEmpty { progress(progressText) }
             ForEach(expandedEntries) { entry in
                 switch entry {
+                case .progress(_, let text): progress(text)
                 case .reasoning(let part, let reasoning):
                     if let summary = reasoning.summary, !summary.isEmpty {
                         if part.partID == currentReasoningID {
-                            ChatActiveReasoningScrollView(summary: summary, isStreamingActive: isLive && reasoning.state == .running)
+                            reasoningText(summary, live: activity == .thinking && reasoning.state == .running)
                         } else {
                             DisclosureGroup {
-                                ChatBoundedReasoningScrollView(text: summary, maxHeight: 200)
+                                reasoningText(summary, live: false)
                             } label: {
                                 Text(L10n.chatThinkingProcess).font(.subheadline).foregroundStyle(.primary)
                             }
@@ -459,37 +444,44 @@ struct ChatCanonicalExecutionProcess: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            DisclosureGroup(isExpanded: $expanded) {
-                expandedActivity
-            } label: {
-                if events.isEmpty {
-                    thinkingHeader
-                } else {
+            if activity == .waiting {
+                IOSReplyWaitingDot()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(ReasoningMotion.answer)
+            } else if let activityTitle, parts.isEmpty && events.isEmpty && additionalReasoning.isEmpty && progressText.isEmpty {
+                AppleReplyActivityTitle(activityTitle, active: true)
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("chat.assistant.phase")
+                    .transition(ReasoningMotion.answer)
+            } else {
+                DisclosureGroup(isExpanded: $expanded) {
+                    if previewOnly {
+                        // During the closing animation keep the last summary on
+                        // screen. Never auto-open tool inputs or prior steps.
+                        let summary = activeReasoning ?? latestReasoning?.summary ?? additionalReasoning
+                        if !summary.isEmpty { reasoningText(summary, live: activity == .thinking) }
+                    } else {
+                        expandedActivity
+                    }
+                } label: {
                     HostToolActivityHeader(events: events, parts: parts, currentToolCallID: currentToolCallID,
                         hasPendingUserQuestion: hasPendingUserQuestion, hasPendingPermission: hasPendingPermission,
-                        isLive: isLive)
+                        isLive: isLive, activity: activity, activityTitle: activityTitle)
                 }
-            }
-            .disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true, toggleIdentifier: "chat.execution.process.toggle", showsChevron: events.isEmpty))
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("chat.execution.process")
-
-            if let summary = latestLiveThinkingSummary, !expanded {
-                liveThinkingPreview(summary)
+                .disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true, toggleIdentifier: "chat.execution.process.toggle",
+                                                             showsChevron: false, horizontalInset: 0))
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("chat.execution.process")
+                .transition(ReasoningMotion.answer)
             }
         }
-        .onChange(of: expanded && events.count == 1 ? events.first?.id : nil, initial: true) { _, singleID in
+        .animation(isLive ? ReasoningMotion.handoff : nil, value: activity == .waiting)
+        .onChange(of: expanded && !previewOnly && events.count == 1 ? events.first?.id : nil, initial: true) { _, singleID in
             // The only call opens with the activity. If another call arrives,
             // the first is still the one the reader deliberately opened.
             if let singleID, !toolExpanded(singleID).wrappedValue {
                 toolExpanded(singleID).wrappedValue = true
-            }
-        }
-        .onChange(of: isActivelyThinking, initial: true) { _, active in
-            if active { thinkingStartedAt = Date() }
-            else if let started = thinkingStartedAt {
-                thinkingDurationSeconds = max(1, Int(round(Date().timeIntervalSince(started))))
-                thinkingStartedAt = nil
             }
         }
     }
@@ -517,53 +509,6 @@ struct ChatCanonicalExecutionProcess: View {
         }
     }
 
-    private var thinkingHeader: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "sparkles").font(.footnote.weight(.medium)).accessibilityHidden(true)
-            if isActivelyThinking, let started = thinkingStartedAt {
-                TimelineView(.periodic(from: started, by: 1)) { context in
-                    let seconds = max(0, Int(context.date.timeIntervalSince(started)))
-                    Text(seconds > 0 ? String(format: String(localized: "chat.thinking.live_seconds"), seconds) : L10n.chatThinkingActive)
-                }
-            } else if let seconds = thinkingDurationSeconds, !isLive || hasStartedText {
-                Text(String(format: String(localized: "chat.thinking.thought_for_seconds"), seconds))
-            } else {
-                Text(isActivelyThinking ? L10n.chatThinkingActive : L10n.chatThinkingProcess)
-            }
-            Spacer(minLength: 0)
-        }
-        .font(.subheadline.weight(.medium).monospacedDigit())
-        .foregroundStyle(isActivelyThinking ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
-        .transaction { $0.animation = nil }
-    }
-
-    private func liveThinkingPreview(_ summary: String) -> some View {
-        // Slice to a bounded tail BEFORE running regexes and CoreText layout so long
-        // reasoning streams never starve the main thread or trigger Jetsam OOM / watchdog.
-        let tail = Self.liveReasoningTail(summary, maxChars: 1200, maxLines: 10)
-        let previewText = Self.cleanLivePreview(tail)
-        let needsTopMask = summary.utf8.count > 110 || previewText.split(separator: "\n", omittingEmptySubsequences: false).count > 3
-        let summaryByteCount = summary.utf8.count
-        return ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: previewText).font(.footnote).foregroundStyle(.secondary.opacity(0.9)).lineSpacing(3)
-                        .frame(maxWidth: .infinity, alignment: .leading).transaction { $0.animation = nil }
-                    Color.clear.frame(height: 1).id("ios-thinking-live-bottom")
-                }.padding(.top, 4).padding(.bottom, 2)
-            }
-            .frame(height: 74)
-            .mask(LinearGradient(stops: [.init(color: Color.black.opacity(needsTopMask ? 0 : 1), location: 0), .init(color: .black, location: 0.30), .init(color: .black, location: 1)],
-                                 startPoint: .top, endPoint: .bottom)
-                .animation(.easeOut(duration: 0.2), value: needsTopMask))
-            .padding(.leading, 12)
-            .overlay(alignment: .leading) { Rectangle().fill(DesignTokens.borderColor).frame(width: 2).padding(.leading, 7) }
-            .padding(.top, 2).padding(.bottom, 6)
-            .onChange(of: summaryByteCount) { _, _ in proxy.scrollTo("ios-thinking-live-bottom", anchor: .bottom) }
-            .onAppear { proxy.scrollTo("ios-thinking-live-bottom", anchor: .bottom) }
-        }
-        .transition(.opacity)
-    }
 }
 
 enum ChatResponseStatusPolicy {
@@ -614,181 +559,48 @@ enum ChatResponseStatusPolicy {
     }
 }
 
-private struct ChatReasoningScrollAtBottomObserver: ViewModifier {
-    let onAtBottomChange: (Bool) -> Void
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.onScrollGeometryChange(for: Bool.self) { max(0, $0.contentSize.height - $0.visibleRect.maxY) <= 24 } action: { _, isAtBottom in
-                onAtBottomChange(isAtBottom)
-            }
-        } else { content }
-    }
-}
-
-private struct ChatLegacyReasoningBottomSentinel: ViewModifier {
-    let cap: CGFloat; let contentHeight: CGFloat?; let onAtBottomChange: (Bool) -> Void
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) { content }
-        else {
-            content.onGeometryChange(for: Bool.self) {
-                max(0, $0.frame(in: .named("ios-live-thinking-scroll")).maxY - min(contentHeight ?? cap, cap)) <= 24
-            } action: { onAtBottomChange($0) }
-        }
-    }
-}
-
-private struct ChatActiveReasoningScrollView: View {
-    @Environment(\.colorScheme) private var colorScheme
-    let summary: String; let isStreamingActive: Bool
-    @State private var contentHeight: CGFloat? = nil
+/// A short detail uses its own typeset height. For long details the chat
+/// viewport, not the device or the number of lines, sets the reading area.
+struct IOSActivityDetail<Content: View>: View {
+    var followsStreaming = false
+    @ViewBuilder var content: () -> Content
+    @State private var contentHeight: CGFloat?
     @State private var followsBottom = true
-    @State private var isUserScrolling = false
-
-    private func handleAtBottomChange(_ isAtBottom: Bool) {
-        let next: Bool? = isUserScrolling ? isAtBottom : (isAtBottom ? true : nil)
-        if let next, followsBottom != next { followsBottom = next }
-    }
+    @State private var atBottom = true
+    @GestureState private var dragging = false
 
     var body: some View {
-        let cap: CGFloat = isStreamingActive ? 168 : 220
+        let lineHeight = UIFont.preferredFont(forTextStyle: .callout).lineHeight
         ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: isStreamingActive ? ChatCanonicalExecutionProcess.liveReasoningTail(summary) : summary)
-                        .font(.callout).lineSpacing(isStreamingActive ? 4.5 : 3.5).foregroundStyle(.secondary)
-                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, isStreamingActive ? 10 : 4).padding(.bottom, isStreamingActive ? 6 : 2)
-                        .accessibilityIdentifier("chat.assistant.thinking")
-                    Color.clear.frame(height: 1).id("ios-live-thinking-bottom")
-                        .modifier(ChatLegacyReasoningBottomSentinel(cap: cap, contentHeight: contentHeight, onAtBottomChange: handleAtBottomChange))
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: Int.self) {
-                    let h = $0.size.height
-                    guard h.isFinite, h >= 0 else { return 0 }
-                    return Int(min(ceil(h), cap))
-                } action: { h in
-                    let next = CGFloat(h); if contentHeight != next { contentHeight = next }
-                }
+            ScrollView(.vertical) {
+                content()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .id("detail")
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if height.isFinite { contentHeight = height }
+                    }
+                    .onGeometryChange(for: Bool.self) { geometry in
+                        guard let viewport = geometry.bounds(of: .scrollView) else { return true }
+                        return geometry.size.height - viewport.maxY <= lineHeight
+                    } action: { visible in
+                        atBottom = visible
+                        if visible { followsBottom = true }
+                    }
             }
-            .coordinateSpace(name: "ios-live-thinking-scroll")
-            .modifier(ChatReasoningScrollAtBottomObserver(onAtBottomChange: handleAtBottomChange))
-            .simultaneousGesture(DragGesture(minimumDistance: 4)
-                .onChanged { _ in isUserScrolling = true; followsBottom = false }
-                .onEnded { _ in isUserScrolling = false })
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: min(contentHeight ?? cap, cap))
-            .mask {
-                LinearGradient(stops: [.init(color: isStreamingActive ? .clear : .black, location: 0), .init(color: .black, location: 0.16), .init(color: .black, location: 1)],
-                               startPoint: .top, endPoint: .bottom)
+            .containerRelativeFrame(.vertical, alignment: .top) { viewport, _ in
+                min(contentHeight ?? lineHeight, max(lineHeight, viewport * NolaReplyMotion.detailFraction))
             }
-            .padding(.horizontal, isStreamingActive ? 12 : 0).padding(.vertical, isStreamingActive ? 4 : 0)
-            .background(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                .fill(DesignTokens.rowFillColor.opacity(isStreamingActive ? (colorScheme == .dark ? 0.55 : 0.72) : 0)))
-            .overlay {
-                RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                    .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme).opacity(isStreamingActive ? 1 : 0), lineWidth: 0.75)
+            .simultaneousGesture(DragGesture().updating($dragging) { _, state, _ in state = true })
+            .onChange(of: dragging) { _, active in
+                if !active { followsBottom = atBottom }
             }
-            .onAppear { if isStreamingActive { followsBottom = true; proxy.scrollTo("ios-live-thinking-bottom", anchor: .bottom) } }
-            .onChange(of: summary.count) { _, _ in
-                if isStreamingActive && followsBottom && !isUserScrolling { proxy.scrollTo("ios-live-thinking-bottom", anchor: .bottom) }
+            // Scroll only when a wrapped line changes the layout. A token
+            // appended on the same line leaves the reader's position alone.
+            .onChange(of: contentHeight) { _, _ in
+                if followsStreaming && followsBottom && !dragging { proxy.scrollTo("detail", anchor: .bottom) }
             }
-        }
-    }
-}
-
-private struct ChatBoundedReasoningScrollView: View {
-    let text: String; let maxHeight: CGFloat
-    var font: Font = .callout; var topPadding: CGFloat = 0; var disableAnimations: Bool = false
-    @State private var contentHeight: CGFloat? = nil
-
-    var body: some View {
-        ScrollView(.vertical) {
-            Text(verbatim: text).font(font).foregroundStyle(.secondary).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, topPadding)
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: Int.self) {
-                    let h = $0.size.height
-                    guard h.isFinite, h >= 0 else { return 0 }
-                    return Int(min(ceil(h), maxHeight))
-                } action: { h in
-                    let next = CGFloat(h); if contentHeight != next { contentHeight = next }
-                }
-                .transaction { if disableAnimations { $0.animation = nil } }
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: min(contentHeight ?? maxHeight, maxHeight))
-    }
-}
-
-enum ChatThinkingDisclosurePolicy {
-    static func initialExpanded(isFinished: Bool) -> Bool { !isFinished }
-    static func expandedAfterStatusChange(current: Bool, isFinished: Bool, userChangedExpansion: Bool = false) -> Bool {
-        if userChangedExpansion { return current }
-        return !isFinished
-    }
-}
-
-struct ChatThinkingProcessView: View {
-    let text: String; let isFinished: Bool; let isRetrieving: Bool
-    @State private var isExpanded: Bool
-    @State private var userChangedExpansion = false
-
-    init(text: String, isFinished: Bool, isRetrieving: Bool) {
-        self.text = text; self.isFinished = isFinished; self.isRetrieving = isRetrieving
-        _isExpanded = State(initialValue: ChatThinkingDisclosurePolicy.initialExpanded(isFinished: isFinished))
-    }
-
-    var body: some View {
-        DisclosureGroup(isExpanded: Binding(get: { isExpanded }, set: { isExpanded = $0; userChangedExpansion = true })) {
-            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                HStack(spacing: 8) {
-                    ProgressView().scaleEffect(0.65)
-                    Text(L10n.chatAIThinking).font(.footnote).foregroundColor(.secondary)
-                }.padding(.top, 6)
-            } else {
-                ChatBoundedReasoningScrollView(text: text, maxHeight: 240, font: .footnote, topPadding: 6, disableAnimations: true)
-            }
-        } label: {
-            HStack(spacing: 7) {
-                ChatThinkingStatusIcon(isFinished: isFinished)
-                Text(isFinished ? L10n.chatThinkingProcess : L10n.chatThinkingActive)
-                    .font(.footnote.weight(.semibold)).foregroundColor(.secondary)
-                Spacer(minLength: 0)
-            }.frame(minHeight: 44).contentShape(Rectangle())
-        }
-        .disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true))
-        .padding(.horizontal, 12).padding(.vertical, isExpanded ? 8 : 2)
-        .background(RoundedRectangle(cornerRadius: isExpanded ? 14 : 24, style: .continuous)
-            .fill(isExpanded ? DesignTokens.rowFillColor : DesignTokens.rowFillColor.opacity(0.55)))
-        .overlay(RoundedRectangle(cornerRadius: isExpanded ? 14 : 24, style: .continuous)
-            .strokeBorder(DesignTokens.borderColor.opacity(isExpanded ? 0.8 : 0.45), lineWidth: 0.5))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat.assistant.thinking")
-        .animation(ReasoningMotion.surface, value: isExpanded)
-        .onChange(of: isFinished) { _, finished in
-            let next = ChatThinkingDisclosurePolicy.expandedAfterStatusChange(
-                current: isExpanded, isFinished: finished, userChangedExpansion: userChangedExpansion)
-            withAnimation(ReasoningMotion.reveal) { isExpanded = next }
-        }
-    }
-}
-
-struct ChatThinkingStatusIcon: View {
-    let isFinished: Bool
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var isVisible = false
-    private var isPaused: Bool { scenePhase != .active || !isVisible }
-
-    var body: some View {
-        if isFinished {
-            Image(systemName: "text.bubble").font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 16, height: 16)
-        } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 20, paused: isPaused)) { context in
-                let phase = isPaused ? 1.0 : (sin(context.date.timeIntervalSinceReferenceDate * .pi / 1.2) + 1) / 2
-                Circle().fill(DesignTokens.primaryColor.opacity(0.65 + phase * 0.35)).frame(width: 8, height: 8).frame(width: 16, height: 16)
-            }
-            .onAppear { isVisible = true }.onDisappear { isVisible = false }
         }
     }
 }
@@ -815,7 +627,7 @@ struct IOSSkillSummary: View {
             Spacer(minLength: 4)
             Text(state == .running && !live ? NSLocalizedString("activity.status.incomplete", value: "Incomplete", comment: "Skill has no terminal result") : ChatExecutionProcessPolicy.activityTitle(state))
                 .font(.caption).foregroundStyle(DesignTokens.secondaryContentColor)
-            Button { showsDetails = true } label: { Image(systemName: "info.circle").frame(width: 44, height: 44) }
+            Button { showsDetails = true } label: { Image(systemName: "info.circle").nolaTouchTarget() }
                 .buttonStyle(.plain).foregroundStyle(DesignTokens.secondaryContentColor).accessibilityLabel(Text("chat.request.diagnostic_details"))
         }
         .sheet(isPresented: $showsDetails) {

@@ -55,6 +55,15 @@ internal class ChatRunSession(
     val trace = AgentTraceCoordinator(traceRepository)
     val v2DeltaCoalescer = V2StreamDeltaCoalescer()
     var configuration: WebAgentProvider.Config? = null
+        set(value) {
+            // A direct history read may publish only for the exact configuration
+            // that started it. Retire it before the next observer checks for work.
+            if (field !== value) {
+                directHistoryJob?.cancel()
+                directHistoryJob = null
+            }
+            field = value
+        }
     var initialKey: RemoteRunKey? = null
     var visibleHeads: List<JsonObject> = emptyList()
     var submission: RemoteSubmissionIntent? = null

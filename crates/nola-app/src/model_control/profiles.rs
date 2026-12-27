@@ -278,6 +278,9 @@ pub(crate) fn mutate(store: &Store, op: &str, payload: &Value, args: &Value) -> 
         let mut changes = Changes::default();
         let result = changes.prepare(tx, op, payload, args);
         if result.is_ok() {
+            let deleted = changes.writes.iter().filter(|row| !live(row)).filter_map(|row| row["id"].as_str());
+            let removed = changes.removals.iter().map(String::as_str).chain(deleted);
+            crate::product_settings::reset_removed_chat_default(tx, removed, now_ms())?;
             for id in changes.removals { tx.delete_module_record("model", &id)?; }
             for row in changes.writes {
                 let id = row.str_non_empty(&["id"]).ok_or_else(|| StoreError::Other("missing profile id".into()))?;
@@ -305,21 +308,22 @@ pub(super) fn remove_connection(tx: &StoreTx<'_>, id: &str, ts: i64) -> Result<u
     tx.delete_kv(&format!("model_conn_selections:{id}"))?;
     tx.delete_kv(&format!("model_catalog_refreshed:{id}"))?;
     tx.delete_module_record("model_assessments", id)?;
-    let mut count = 0;
-    for mut row in tx.list_module_records::<Value>("model")?.into_iter().filter(live) {
-        if source(&row)["connectionID"] == id {
-            disable(tx, &mut row, ts)?;
-            count += 1;
-        }
-    }
-    Ok(count)
+    let profiles = tx.list_module_records::<Value>("model")?.into_iter()
+        .filter(|row| live(row) && source(row)["connectionID"] == id);
+    disable_profiles(tx, profiles, ts)
 }
 
-fn disable(tx: &StoreTx<'_>, row: &mut Value, ts: i64) -> Result<(), StoreError> {
-    row["enabled"] = json!(false);
-    row["selected"] = json!(false);
-    row["deleted_at_ms"] = json!(ts);
-    write_changed(tx, row, ts)
+fn disable_profiles(tx: &StoreTx<'_>, profiles: impl Iterator<Item = Value>, ts: i64) -> Result<usize, StoreError> {
+    let mut removed = Vec::new();
+    for mut row in profiles {
+        row["enabled"] = json!(false);
+        row["selected"] = json!(false);
+        row["deleted_at_ms"] = json!(ts);
+        write_changed(tx, &mut row, ts)?;
+        removed.push(row["id"].take());
+    }
+    crate::product_settings::reset_removed_chat_default(tx, removed.iter().filter_map(Value::as_str), ts)?;
+    Ok(removed.len())
 }
 
 /// None refreshes already enabled profiles without changing membership or order.
@@ -405,9 +409,7 @@ pub(crate) fn synchronize(
         write_changed(tx, &mut row, ts)?;
     }
     if enabled.is_some() {
-        for mut row in existing.into_values().filter(live) {
-            disable(tx, &mut row, ts)?;
-        }
+        disable_profiles(tx, existing.into_values().filter(live), ts)?;
     }
     Ok(())
 }

@@ -182,7 +182,8 @@ class WebHostApiService @Inject constructor(
                     throw WebHostStatusException(status, code)
                 }
             }
-            if (path.substringBefore('?').endsWith("/handoff") || path.endsWith("/side-question") || path.contains("/transcript?")) {
+            if (path.substringBefore('?').endsWith("/handoff") || path.endsWith("/side-question") || path.contains("/transcript?") ||
+                (path == "chat/conversations" && body?.get("handoff_only") == JsonPrimitive(true))) {
                 throw WebHostStatusException(status, boundedWebHostErrorCode(decryptOrParseJsonObject(text, token)))
             }
             if (method == HttpMethod.Delete) error("WebHost v2 DELETE $path failed ($status)")
@@ -224,10 +225,19 @@ class WebHostApiService @Inject constructor(
         permission?.let { put("permissionProfile", it.wireValue) }
     }, pinnedCertificateSha256).nonBlankString("conversationId") ?: error("WebHost v2 returned no conversationId")
 
-    internal suspend fun computerConversations(host: WebAgentProvider.Config): List<ComputerConversation> =
-        decodeComputerConversations(postV2Json(host.hostBaseUrl, host.token, "chat/conversations", buildJsonObject {
-            put("operation", "list"); put("expected_host_id", host.expectedHostId); put("limit", 500)
-        }, host.pinnedCertificateSha256), host.expectedHostId)
+    internal suspend fun computerConversations(
+        host: WebAgentProvider.Config, offset: Int = 0, limit: Int = 500, expectedEpoch: String? = null,
+    ): ComputerConversationPage {
+        require(offset >= 0 && limit in 1..500 && host.expectedHostId.isNotBlank())
+        return decodeComputerConversations(postV2Json(host.hostBaseUrl, host.token, "chat/conversations", buildJsonObject {
+            put("operation", "list")
+            put("expected_host_id", host.expectedHostId)
+            put("handoff_only", true)
+            expectedEpoch?.let { put("expected_source_store_epoch", it) }
+            put("offset", offset)
+            put("limit", limit)
+        }, host.pinnedCertificateSha256), host.expectedHostId, offset)
+    }
 
     private fun JsonObject.requireHost(host: WebAgentProvider.Config): JsonObject = also {
         require(host.expectedHostId.isNotBlank() && it["source_host_id"] == JsonPrimitive(host.expectedHostId))
@@ -253,7 +263,11 @@ class WebHostApiService @Inject constructor(
         if (action == "renew") require(handoff === lease && lease.valid())
         val result = requestV2Json(HttpMethod.Post, host.hostBaseUrl, host.token,
             "chat/conversations/${encodeUrlSegment(lease.conversation)}/handoff",
-            buildJsonObject { put("action", action); put("expected_host_id", host.expectedHostId) },
+            buildJsonObject {
+                put("action", action)
+                put("expected_host_id", host.expectedHostId)
+                lease.storeEpoch?.let { put("expected_source_store_epoch", it) }
+            },
             host.pinnedCertificateSha256, explicitLease = lease)
         val status = HandoffStatus.decode(result.requireHost(host), lease.conversation)
         if (action == "release") require(!status.owned)

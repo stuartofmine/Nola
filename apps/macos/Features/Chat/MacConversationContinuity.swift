@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 nonisolated enum MacConversationSource: Sendable {
     case local(MacApplicationPort)
     case remote(AppleRemoteHostEndpoint, String)
+    case handoff(AppleHostConversationClient)
     case unavailable
 
     struct Directory: Decodable, Sendable {
@@ -27,6 +28,9 @@ nonisolated enum MacConversationSource: Sendable {
         switch self {
         case .unavailable: throw MacApplicationPortError.serviceUnavailable
         case .local: return nil
+        case .handoff(let client):
+            guard AppleRemoteHostAPI.sameOwner(client.owner, owner) else { throw AppleContinuityError.invalid }
+            return client
         case .remote(let endpoint, let host):
             return try AppleHostConversationClient(host: AppleContinuityHost(
                 endpoint: endpoint, hostID: host, displayName: ""), owner: owner)
@@ -108,6 +112,7 @@ final class MacConversationContinuity {
         let owner: String
         let source: MacConversationSource
         let prompt: String
+        var answered: (() -> Void)? = nil
     }
 
     private(set) var localHolds: Set<String> = []
@@ -198,16 +203,23 @@ final class MacConversationContinuity {
     func export(_ conversation: MacConversation, model: MacWorkspaceModel, locale: Locale) {
         let owner = conversation.id
         guard conversation.isPersisted, !locked(owner), !showingExport else { return }
-        let source = model.continuitySource(for: owner)
+        export(owner: owner, title: conversation.title, source: model.continuitySource(for: owner), locale: locale) {
+            [weak model] error in model?.conversationOperationError = error
+        }
+    }
+
+    func export(owner: String, title name: String, source: MacConversationSource, locale: Locale,
+                onFailure: @escaping (String) -> Void) {
+        guard !showingExport, !locked(owner) else { return }
         let panel = NSSavePanel()
         let text = AppleContinuityText(locale)
         panel.title = text("export")
         panel.allowedContentTypes = [.plainText]
-        let title = conversation.title.components(separatedBy: CharacterSet(charactersIn: "/:\\").union(.controlCharacters))
+        let title = name.components(separatedBy: CharacterSet(charactersIn: "/:\\").union(.controlCharacters))
             .joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         panel.nameFieldStringValue = String((title.isEmpty ? "Nola" : title).prefix(60)) + ".txt"
         showingExport = true
-        panel.begin { [weak self, weak model] response in
+        panel.begin { [weak self] response in
             guard let self else { return }
             guard response == .OK, let url = panel.url, !self.locked(owner) else { self.showingExport = false; return }
             Task { @MainActor in
@@ -215,7 +227,7 @@ final class MacConversationContinuity {
                 do {
                     try await source.export(owner, locale: locale.identifier, to: url)
                 } catch {
-                    model?.conversationOperationError = text("exportFailed")
+                    onFailure(text("exportFailed"))
                 }
             }
         }
@@ -399,6 +411,7 @@ struct MacSideQuestionSheet: View {
                 let result = try await item.source.ask(value, owner: item.owner, locale: locale.identifier)
                 try Task.checkCancellation()
                 answer = result
+                item.answered?()
             } catch {
                 if !Task.isCancelled { problem = AppleContinuityText(locale)("answerFailed") }
             }

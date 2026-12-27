@@ -265,6 +265,7 @@ private final class MacWorkspaceModelOwner: ObservableObject {
 struct MacChatWorkspaceView: View {
     private let forcesInspectorVisible: Bool
     private let remoteHost: any MacRemoteAgentRunning
+    private let hostConfigurationStore: MacRemoteHostConfigurationStore
     private let inspectorDependencies: MacInspectorDependencies
     private let previewRepository: MacCanonicalConversationRepository
     @Environment(\.macActivityApplicationClient) private var activityClient
@@ -286,6 +287,11 @@ struct MacChatWorkspaceView: View {
     @State private var activePeerTab: MacWorkspacePeerTab?
     @State private var connectionsSection: MacConnectionsSection = .sharing
     @State private var connectionsSectionRevision = 0
+    private struct HostChatsRequest: Identifiable {
+        let id = UUID()
+        let savedHostID: String?
+    }
+    @State private var hostChatsRequest: HostChatsRequest?
     @State private var verifyTabSession: AppleVerifySession?
     @State private var lastWorkerPanel: AppleVerifySession?
     @State private var selectingPickerExpertID: String?
@@ -427,7 +433,7 @@ struct MacChatWorkspaceView: View {
     @State private var sidebarDragStartWidth: CGFloat?
     @State private var inspectorDragStartWidth: CGFloat?
     @State private var showsCommandPalette = false
-    @State private var remoteHostConnectionState = MacRemoteHostConnectionState.initial
+    @State private var remoteHostConnectionState: MacRemoteHostConnectionState
     @State private var recheckingFailedHost = false
     @State private var executionBackendCatalog = MacExecutionBackendCatalogStore.shared
     @State private var externalModelPreferencesRevision = 0
@@ -470,11 +476,14 @@ struct MacChatWorkspaceView: View {
     init(initialConversationID: String? = nil, initialInspectorCaptureTab: String? = nil,
         forcesInspectorVisible: Bool = false, canonicalRepository: MacCanonicalConversationRepository,
         localAgentRuntime: any MacLocalAgentRuntime, remoteHost: any MacRemoteAgentRunning,
-        inspectorDependencies: MacInspectorDependencies, model injectedModel: MacWorkspaceModel? = nil) {
+        inspectorDependencies: MacInspectorDependencies, model injectedModel: MacWorkspaceModel? = nil,
+        hostConfigurationStore: MacRemoteHostConfigurationStore = .shared) {
         self.isMainChatWindow = initialConversationID == nil
         self.forcesInspectorVisible = forcesInspectorVisible
         _showsInspector = State(initialValue: forcesInspectorVisible)
         self.remoteHost = remoteHost
+        self.hostConfigurationStore = hostConfigurationStore
+        _remoteHostConnectionState = State(initialValue: hostConfigurationStore.isConfigured ? .unverified : .notConfigured)
         self.inspectorDependencies = inspectorDependencies
         self.previewRepository = canonicalRepository
         let roomExecution = MacRoomExecutionService(repository: canonicalRepository,
@@ -699,10 +708,10 @@ struct MacChatWorkspaceView: View {
         .environment(\.macMessageQuoteAction, MacMessageQuoteAction(enabled: model.selectedConversationID != nil
         ) { conversation, message in
             Task { @MainActor in
+                let selection = MacMessageTextSelection(message: message)
                 let rawText: String
-                if let reference = message.journalReference {
-                    rawText = (try? await MacJournalTextRead.markdown(reference, historicalFallback: message.text)) ?? message.text
-                } else { rawText = message.text }
+                do { rawText = try await selection.markdown() }
+                catch { messageEditError = error.localizedDescription; return }
                 let plain = message.role == .assistant ? MacMarkdownTextParser.plainText(rawText) : rawText
                 let lines = plain
                     .components(separatedBy: .newlines)
@@ -729,8 +738,8 @@ struct MacChatWorkspaceView: View {
                     model.syncConversationWorkspaceRoot(isScratch ? nil : updatedPath, conversationID: conversationID,
                         persistToCore: false)
                 }
-                if let activeID = MacRemoteHostConfigurationStore.shared.activeHostID() {
-                    MacRemoteHostConfigurationStore.shared.updateHostMetadata(id: activeID, workspaceRoot: updatedPath,
+                if let activeID = hostConfigurationStore.activeHostID() {
+                    hostConfigurationStore.updateHostMetadata(id: activeID, workspaceRoot: updatedPath,
                         modelCount: nil)
                 }
                 Task { await refreshRemoteHostConnection() }
@@ -1050,6 +1059,11 @@ struct MacChatWorkspaceView: View {
                     })
                 }
             ))
+        .sheet(item: $hostChatsRequest) { request in
+            MacHostChatsPanel(store: hostConfigurationStore, initialHostID: request.savedHostID) {
+                openConnectionsPeerTab(section: .remoteHost)
+            }
+        }
         .sheet(item: $expertChildPresentation) { presentation in
             MacExpertChildHistoryView(presentation: presentation,
                 execution: presentation.remoteIdentity == nil ? roomWorkspace.executionService : nil,
@@ -1444,6 +1458,8 @@ struct MacChatWorkspaceView: View {
             MacConnectionsWorkspacePage(
                 requestedSection: connectionsSection,
                 sectionRequestRevision: connectionsSectionRevision,
+                hostConfigurationStore: hostConfigurationStore,
+                onOpenHostChats: { openHostChats(savedHostID: $0) },
                 onSectionChanged: { section in
                     connectionsSection = section
                 }
@@ -1506,6 +1522,20 @@ struct MacChatWorkspaceView: View {
         case .automationConversation:
             openWorkspacePeerTab(tab)
         }
+    }
+
+    private func openHostChats(savedHostID: String? = nil) {
+        guard hostChatsRequest == nil else { return }
+        // Browsing another computer must not change the execution host,
+        // selected conversation or draft of the underlying workspace.
+        guard savedHostID != nil || hostConfigurationStore.listSavedHosts().contains(where: \.hasConversationIdentity) else {
+            openConnectionsPeerTab(section: .remoteHost)
+            return
+        }
+        composerFocusTask?.cancel()
+        composerFocused = false
+        activeOverlay = nil
+        hostChatsRequest = HostChatsRequest(savedHostID: savedHostID)
     }
 
     private func openConnectionsPeerTab(section: MacConnectionsSection = .sharing) {
@@ -1897,7 +1927,8 @@ struct MacChatWorkspaceView: View {
             openPluginPage: openPluginPageSummary, togglePluginPagePinned: togglePluginPagePinned,
             refreshPluginPages: { pluginRefresh += 1 },
             isConnectionsSelected: activePeerTab == .connections,
-            onOpenConnections: { openConnectionsPeerTab(section: .workerPairing) },
+            onOpenConnections: { openConnectionsPeerTab(section: connectionsSection) },
+            onOpenHostChats: { openHostChats() },
             onOpenSettings: { openSettings() }
         )
     }
@@ -2614,13 +2645,13 @@ struct MacChatWorkspaceView: View {
     }
 
     private func presentRemoteWorkspaceBrowser() {
-        guard let activeConfig = MacRemoteHostConfigurationStore.shared.load() else { return }
+        guard let activeConfig = hostConfigurationStore.load() else { return }
         remoteWorkspaceBrowserSession = RemoteWorkspaceBrowserSession(configuration: activeConfig)
     }
 
     private var remoteHostWorkspacePopoverContent: some View {
-        let savedHosts = MacRemoteHostConfigurationStore.shared.listSavedHosts()
-        let activeHostID = MacRemoteHostConfigurationStore.shared.activeHostID()
+        let savedHosts = hostConfigurationStore.listSavedHosts()
+        let activeHostID = hostConfigurationStore.activeHostID()
         let connectedReport: MacRemoteHostConnectionReport? = {
             if case .connected(let report) = remoteHostConnectionState { return report }
             return nil
@@ -2655,7 +2686,7 @@ struct MacChatWorkspaceView: View {
                 ForEach(savedHosts) { host in
                     let isSelected = model.executionHost == .remote && host.id == activeHostID
                     Button {
-                        _ = MacRemoteHostConfigurationStore.shared.selectActiveHost(id: host.id)
+                        _ = hostConfigurationStore.selectActiveHost(id: host.id)
                         model.selectExecutionHost(.remote)
                         activeRemoteWorkspaceRoot = host.lastWorkspaceRoot
                         activeRemoteWorkspaceIsScratch = false
@@ -2738,8 +2769,8 @@ struct MacChatWorkspaceView: View {
             activeRemoteWorkspaceIsScratch = result.isScratch
             model.syncConversationWorkspaceRoot(result.isScratch ? nil : result.workspaceRoot,
                 conversationID: conversationID, persistToCore: false)
-            if let activeID = MacRemoteHostConfigurationStore.shared.activeHostID() {
-                MacRemoteHostConfigurationStore.shared.updateHostMetadata(id: activeID, workspaceRoot: result.workspaceRoot,
+            if let activeID = hostConfigurationStore.activeHostID() {
+                hostConfigurationStore.updateHostMetadata(id: activeID, workspaceRoot: result.workspaceRoot,
                     modelCount: nil)
             }
             dismissRemoteHostWorkspacePopovers()

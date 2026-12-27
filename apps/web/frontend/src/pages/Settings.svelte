@@ -241,6 +241,7 @@
         { id: 'system', titleKey: 'settings.group.system', items: ['diagnostics', 'about'], pinnedBottom: true },
     ];
     let selected = $state<Category>('general');
+    const mobileCategories = categories.filter(category => category !== 'providers' && category !== 'connections');
     let narrow = $state(window.innerWidth <= 760);
     let overview = $state(!resolveSettingsCategory(pageLocation.read().searchParams.get('section')));
     const showMobileOverview = $derived(narrow && overview);
@@ -371,7 +372,7 @@
 <div class="settings-container">
 {#if narrow && !overview}<div class="settings-back"><button type="button" onclick={showOverview}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.settings')}</button></div>{/if}
 {#if !hostedInWorkspace || narrow}
-<header class="page-header" class:mobile-overview={showMobileOverview}><div><h1 id="settings-mobile-title">{t($locale, narrow && !overview ? `settings.category.${selected}` : 'shell.settings')}</h1></div></header>
+<header class="page-header" class:mobile-root-heading={showMobileOverview}><div><h1 id="settings-mobile-title">{t($locale, narrow && !overview ? `settings.category.${selected}` : 'shell.settings')}</h1></div></header>
 {:else}
 <h1 id="settings-mobile-title" class="sr-only">{t($locale, 'shell.settings')}</h1>
 {/if}
@@ -379,7 +380,12 @@
     {#if showMobileOverview}
     <div class="settings-overview-groups">
         <nav class="settings-overview" aria-label={t($locale, 'settings.sections')}>
-            {#each categories as category}<a href={category === 'connections' ? '/connections' : `/settings?section=${category}`} onclick={event => openCategory(event, category)}><PrototypeIcon name={categoryIcons[category]} /><span><strong>{t($locale, `settings.category.${category}`)}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>{/each}
+            {#each mobileCategories as category (category)}
+                <a href={`/settings?section=${category}`} onclick={event => openCategory(event, category)}>
+                    <PrototypeIcon name={categoryIcons[category]} /><span><strong>{t($locale, `settings.category.${category}`)}</strong></span>
+                    <span class="settings-chevron" aria-hidden="true">›</span>
+                </a>
+            {/each}
         </nav>
         <nav class="settings-overview" aria-label={t($locale, 'settings.workspace')}>
             <a href="/capabilities"><PrototypeIcon name="puzzle" /><span><strong>{t($locale, 'shell.quickNav.expertsSkills')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
@@ -730,9 +736,7 @@
     @media (max-width: 760px) {
         .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
         .settings-sidebar { display: none; }
-        .page-header.mobile-overview { padding: 4px 20px 22px; }
-        .page-header.mobile-overview h1 { font-size: 28px; line-height: 36px; font-weight: 650; }
-        .settings-layout.mobile-overview { padding: 0 20px 28px; }
+        .settings-layout.mobile-overview { padding: 0 var(--mobile-gutter, 16px) 28px; }
     }
     #agent-access, #messaging-settings { scroll-margin-top: 20px; }
     .settings-panels :global([data-workspace-id="agent-access"]), .settings-panels :global([data-workspace-id="messaging-settings"]) { scroll-margin-top: 20px; }
