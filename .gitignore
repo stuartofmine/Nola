@@ -23,6 +23,7 @@ apps/cli/target
 !/CODE_OF_CONDUCT.md
 !/SECURITY.md
 !/LICENSE
+!/LICENSING.md
 !/LICENSE.*
 !/.github/pull_request_template.md
 !/.github/ISSUE_TEMPLATE/*.md
