@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import Combine
 import SwiftUI
 import UIKit
 
@@ -152,12 +153,15 @@ enum IOSConversationDirectoryCache {
 
 struct ChatConversationsList: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.locale) private var locale
+    @State private var showHostConversations = false
+    @State private var openHostSetup = false
     @EnvironmentObject private var container: ServiceContainer
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage(AppleAppearancePreference.storageKey) private var appearance = "system"
     private var autoArchiveDays: Int { container.archiveDaysControl.value }
-    let onSelect: (UUID) -> Void
+    let onSelect: (UUID?) -> Void
     var onContinueExpert: (IOSExpertHistoryContinuation) -> Void = { _ in }
     @State private var expandedParents: Set<UUID> = []
     @State private var conversations: [IOSConversationDirectoryEntry]
@@ -174,13 +178,15 @@ struct ChatConversationsList: View {
     @State private var previewRefreshRevision = 0
     @State private var needsResponseOnly = false
     @State private var persistedWaitingIDs: Set<UUID> = []
+    @State private var questionOwners: Set<UUID> = []
     @State private var pinReadFailure: (host: String, retryAfter: ContinuousClock.Instant)?
     @State private var hostPins: [String: WebAgentProvider.ConversationPin] = [:]
     @State private var writingIDs: Set<UUID> = []
     @State private var archivedIDs: Set<String> = IOSConversationOrganizationStore.loadArchived()
     @State private var isArchivedSectionExpanded = false
+    @State private var isFilteredArchiveExpanded = true
 
-    init(search: Binding<String>, onSelect: @escaping (UUID) -> Void, onContinueExpert: @escaping (IOSExpertHistoryContinuation) -> Void = { _ in }) {
+    init(search: Binding<String>, onSelect: @escaping (UUID?) -> Void, onContinueExpert: @escaping (IOSExpertHistoryContinuation) -> Void = { _ in }) {
         self._search = search
         self.onSelect = onSelect
         self.onContinueExpert = onContinueExpert
@@ -281,11 +287,30 @@ struct ChatConversationsList: View {
 
     var body: some View {
         let (pinnedConversations, regularConversations, archivedConversations) = sections()
+        let archiveExpanded = needsResponseOnly || !query.isEmpty ? $isFilteredArchiveExpanded : $isArchivedSectionExpanded
         VStack(spacing: 0) {
             pinnedTopBar.padding(.horizontal, pageInset).padding(.top, 8).padding(.bottom, 6)
             List {
                 if showListControls {
                     listHeader.listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
+                }
+                if query.isEmpty && !needsResponseOnly {
+                    Button {
+                        dismissSearchKeyboard()
+                        showHostConversations = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Label(AppleContinuityText(locale)("hostConversations"), systemImage: "desktopcomputer")
+                                .font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
+                            Spacer()
+                            Image(systemName: "chevron.forward").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("chat.conversations.host")
+                    .listRowInsets(EdgeInsets(top: 0, leading: pageInset, bottom: 0, trailing: pageInset))
+                    .listRowBackground(Color.clear)
                 }
                 if let loadError {
                     Section {
@@ -332,24 +357,24 @@ struct ChatConversationsList: View {
                 if !archivedConversations.isEmpty {
                     Section {
                         Button {
-                            withAnimation(DesignTokens.disclosureAnimation) { isArchivedSectionExpanded.toggle() }
+                            withAnimation(DesignTokens.disclosureAnimation) { archiveExpanded.wrappedValue.toggle() }
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "archivebox").font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.secondaryContentColor)
                                 Text(String(format: NSLocalizedString("chat.conversations.section.archived_count", value: "Archived (%d)", comment: "Collapsible archived conversations section header"), archivedConversations.count))
                                     .font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor)
                                 Spacer()
-                                Image(systemName: (isArchivedSectionExpanded || !query.isEmpty) ? "chevron.down" : "chevron.right")
+                                Image(systemName: archiveExpanded.wrappedValue ? "chevron.down" : "chevron.right")
                                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                             }
-                            .padding(.vertical, 6).contentShape(Rectangle())
+                            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .listRowSeparator(.hidden).listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets(top: 10, leading: pageInset, bottom: 4, trailing: pageInset))
                         .accessibilityIdentifier("chat.conversations.archived.toggle")
 
-                        if isArchivedSectionExpanded || !query.isEmpty {
+                        if archiveExpanded.wrappedValue {
                             ForEach(archivedConversations, id: \.id) { conversationRow($0) }
                         }
                     }
@@ -368,7 +393,21 @@ struct ChatConversationsList: View {
         .toolbar(horizontalSizeClass == .compact ? .hidden : .visible, for: .navigationBar)
         .toolbarBackground(.hidden, for: .navigationBar)
         .task { await container.archiveDaysControl.refresh(from: container.applicationRuntime) }
+        .sheet(isPresented: $showHostConversations, onDismiss: {
+            guard openHostSetup else { return }
+            openHostSetup = false
+            NotificationCenter.default.post(name: .nolaOpenModelTab, object: IOSModelSetupSection.host)
+        }) {
+            IOSHostConversationPicker {
+                openHostSetup = true
+                showHostConversations = false
+            }
+            .environmentObject(container)
+        }
         .task { await refresh(automatic: true) }
+        .task(id: previewRefreshRevision) { await observeQuestions() }
+        .onChange(of: query) { _, _ in isFilteredArchiveExpanded = true }
+        .onChange(of: needsResponseOnly) { _, _ in isFilteredArchiveExpanded = true }
         .onChange(of: scenePhase) { oldPhase, _ in
             guard oldPhase == .background, conversations.contains(where: { $0.hostBaseURL != nil }) else { return }
             Task { await refresh(automatic: true) }
@@ -427,7 +466,7 @@ struct ChatConversationsList: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    if waiting(conversation.id) {
+                    if waiting(conversation.id), !questionOwners.contains(conversation.id) {
                         Image(systemName: "hand.raised.fill").font(.caption).foregroundStyle(DesignTokens.warningColor)
                             .accessibilityLabel(Text("workspace.today.needsResponse"))
                     }
@@ -459,13 +498,16 @@ struct ChatConversationsList: View {
                         Label(experts.count == 1 ? experts[0] : String(experts.count), systemImage: "person.2")
                             .font(.caption).lineLimit(1).frame(maxWidth: 100, alignment: .leading)
                     }
-                    if let draft = preview?.draft, !draft.isEmpty {
+                    if questionOwners.contains(conversation.id) {
+                        Label("activity.status.waiting_input", systemImage: "questionmark.bubble")
+                            .foregroundStyle(DesignTokens.primaryColor)
+                    } else if let draft = preview?.draft, !draft.isEmpty {
                         Text("chat.history.draft").foregroundStyle(DesignTokens.warningColor).fixedSize()
                         Text(verbatim: draft).lineLimit(1)
                     } else if let error = preview?.error {
                         Text(verbatim: error).font(.caption).lineLimit(3)
                             .accessibilityIdentifier("chat.conversation.previewError.\(conversation.id.uuidString.lowercased())")
-                    } else if let execution = container.chatManager.executionForConversation(conversation.id) {
+                    } else if let execution = container.chatManager.conversationExecutions[conversation.id] {
                         ChatConversationLivePreview(execution: execution, fallback: preview?.message ?? "")
                     } else if let preview {
                         Text(verbatim: preview.message.isEmpty ? String(localized: "chat.history.no_messages") : preview.message).lineLimit(1)
@@ -491,7 +533,7 @@ struct ChatConversationsList: View {
         let pinIcon = pinned ? "pin.slash" : "pin"
         let archiveLabel = archived ? String(localized: "chat.conversations.unarchive", defaultValue: "Unarchive") : String(localized: "chat.conversations.archive", defaultValue: "Archive")
         let archiveIcon = archived ? "tray.and.arrow.up" : "archivebox"
-        let isRunning = container.chatManager.executionForConversation(conversation.id)?.processingState.blocksInput == true
+        let isRunning = container.chatManager.conversationExecutions[conversation.id]?.processingState.blocksInput == true
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 4) {
                 Button {
@@ -575,6 +617,12 @@ struct ChatConversationsList: View {
 
     private func startConversation() {
         dismissSearchKeyboard()
+        // A first visit to the model guide is a draft, not a saved conversation.
+        // Keep configured chats on their existing canonical creation path.
+        if container.chatManager.getCurrentModel() == nil {
+            onSelect(nil)
+            return
+        }
         guard let id = container.chatManager.startConversation(title: nil, language: nil) else {
             loadError = String(localized: "chat.history.create_failed")
             return
@@ -674,9 +722,27 @@ struct ChatConversationsList: View {
         .padding(.horizontal, pageInset).padding(.vertical, 6).background(Color.clear)
     }
 
+    // Observe question availability even for rows hidden by the response
+    // filter. Streaming deltas must not re-filter the entire directory.
+    @MainActor private func observeQuestions() async {
+        let executions = container.chatManager.conversationExecutions
+        func update() {
+            let owners = Set<UUID>(executions.compactMap { $0.value.pendingV2UserQuestion == nil ? nil : $0.key })
+            if owners != questionOwners { questionOwners = owners }
+        }
+        update()
+        let changes = executions.values.map {
+            $0.$pendingV2UserQuestions.map(\.isEmpty).removeDuplicates().dropFirst()
+        }
+        for await _ in Publishers.MergeMany(changes).values {
+            guard !Task.isCancelled else { return }
+            update()
+        }
+    }
+
     private func waiting(_ id: UUID) -> Bool {
-        if persistedWaitingIDs.contains(id) { return true }
-        guard let execution = container.chatManager.executionForConversation(id) else { return false }
+        if persistedWaitingIDs.contains(id) || questionOwners.contains(id) { return true }
+        guard let execution = container.chatManager.conversationExecutions[id] else { return false }
         return execution.pendingHostPermissionRequest != nil
             || execution.localAgentPermissionRequest != nil
             || execution.remoteRunNeedsResume
@@ -762,7 +828,7 @@ private struct ChatConversationLivePreview: View {
         VStack(alignment: .leading, spacing: 3) {
             if execution.pendingHostPermissionRequest != nil || execution.localAgentPermissionRequest != nil {
                 Label(String(localized: "chat.history.awaiting_permission"), systemImage: "hand.raised").foregroundStyle(DesignTokens.primaryColor)
-            } else if execution.processingState.blocksInput {
+            } else if execution.pendingV2UserQuestion == nil, execution.processingState.blocksInput {
                 Label(String(localized: "chat.history.running"), systemImage: "ellipsis.circle").foregroundStyle(DesignTokens.primaryColor)
             }
             let preview = execution.currentResponse.isEmpty ? fallback : IOSConversationListPreview.flattenMarkdownPreview(execution.currentResponse)

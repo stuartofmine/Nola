@@ -90,10 +90,7 @@ fn gemini_thinking_family(model: &str) -> GeminiThinkingFamily {
             supports_medium,
         };
     }
-    GeminiThinkingFamily::Level {
-        supports_minimal: false,
-        supports_medium: true,
-    }
+    GeminiThinkingFamily::None
 }
 
 fn is_gemini_3_plus(model: &str) -> bool {
@@ -875,9 +872,15 @@ impl ProviderWireAdapter for GeminiAdapter {
                         .filter(|_| allows_tool_calls(acc.stop_reason))
                     {
                         if let Some(tc) = parse_gemini_function_call(fc, tool_calls.len()) {
+                            let args_str = serde_json::to_string(&tc.arguments)
+                                .unwrap_or_else(|_| "{}".into());
                             on_delta(ModelStreamDelta::ToolCallStart {
                                 call_id: tc.call_id.clone(),
                                 name: tc.name.clone(),
+                            });
+                            on_delta(ModelStreamDelta::ToolCallArgsDelta {
+                                call_id: tc.call_id.clone(),
+                                delta: args_str,
                             });
                             tool_calls.push(tc);
                         }

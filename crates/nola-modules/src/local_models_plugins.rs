@@ -270,6 +270,7 @@ pub fn find_binary_on_path(binary: &str) -> Option<PathBuf> {
         if let Some(home) = nola_tools::RuntimeManager::real_user_home() {
             for rel in [
                 ".local/bin", ".gemini/antigravity-cli/bin", ".claude/local", ".opencode/bin",
+                ".cursor/bin", ".kimi/bin", ".copilot/bin", ".goose/bin",
                 ".npm-global/bin", ".bun/bin", ".cargo/bin", ".volta/bin", ".asdf/shims", ".mise/shims",
                 "Library/pnpm", ".local/share/pnpm", "bin",
             ] { search_dirs.push(home.join(rel)); }
@@ -289,7 +290,7 @@ pub fn find_binary_on_path(binary: &str) -> Option<PathBuf> {
         for (env_k, rels) in [
             ("APPDATA", &["npm"][..]),
             ("LOCALAPPDATA", &["pnpm", r"Volta\bin", r"Microsoft\WinGet\Links", r"Programs\Antigravity\bin"]),
-            ("USERPROFILE", &[r".local\bin", r".cargo\bin", r".bun\bin", r".claude\local", r".opencode\bin", r".gemini\antigravity-cli\bin", r"scoop\shims", r"AppData\Roaming\npm"]),
+            ("USERPROFILE", &[r".local\bin", r".cargo\bin", r".bun\bin", r".claude\local", r".opencode\bin", r".gemini\antigravity-cli\bin", r".cursor\bin", r".kimi\bin", r".copilot\bin", r".goose\bin", r"scoop\shims", r"AppData\Roaming\npm"]),
         ] {
             if let Some(base) = std::env::var_os(env_k).filter(|v| !v.is_empty()).map(PathBuf::from) {
                 for r in rels { search_dirs.push(base.join(r)); }

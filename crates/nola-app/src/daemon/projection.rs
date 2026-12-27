@@ -123,9 +123,12 @@ pub(super) fn dispatch_projection_snapshot(
             .max(1);
         let has_more = full.bool_any(&["has_more"])
             .unwrap_or(false);
+        let seq = full.u64_any(&["event_sequence"]).unwrap_or_else(|| {
+            let scope_key = projection_event_scope_key("conversation", Some(&sess.id));
+            latest_projection_sequence(store, &scope_key)
+                .saturating_add(latest_projection_sequence(store, &sess.id))
+        });
         let payload = full.get("projection").cloned().unwrap_or(full);
-        let scope_key = projection_event_scope_key("conversation", Some(&sess.id));
-        let seq = latest_projection_sequence(store, &scope_key);
         return Ok(json!({
             "revision": rev,
             "cursor": {
@@ -149,24 +152,14 @@ pub(super) fn dispatch_projection_snapshot(
         }));
     }
 
-    let mut sessions = if scope_type == "root_conversations" {
+    // Use the same directory predicate before LIMIT as list_conversations.
+    // A busy scheduler must not crowd ordinary chats out of the projection.
+    let sessions = if scope_type == "root_conversations" {
         store.list_root_directory(200)
     } else {
-        store.list_sessions(200)
+        store.conversation_page(200, 0, false, false)
     }
     .storage_err()?;
-    // Automation execution sessions belong exclusively to Automation Center,
-    // never to the main chat conversation list.
-    sessions.retain(|s| {
-        !s.id.starts_with("automation:")
-            && !s.id.starts_with("auto-")
-            && store
-                .get_kv(&format!("conv_meta:{}", s.id))
-                .ok()
-                .flatten()
-                .and_then(|v| v.get("origin").and_then(Value::as_str).map(|o| o.eq_ignore_ascii_case("automation")))
-                != Some(true)
-    });
     let conversations: Vec<Value> = crate::web_api::sessions_to_conversation_json(store, &sessions);
     let records: Vec<Value> = sessions
         .iter()
@@ -260,7 +253,7 @@ pub(super) fn dispatch_projection_cursor_wait(
         } else {
             0
         };
-        proj.max(raw).max(after_seq)
+        proj.saturating_add(raw).max(after_seq)
     };
     let mut observed_epoch = projection_epoch();
     let mut seq = read_cursor_seq();

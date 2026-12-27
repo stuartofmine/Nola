@@ -40,6 +40,7 @@ fn ensure_work_owned_by_session(store: &Store, ctx: &ToolContext, work_id: &str)
 }
 
 pub fn register_orchestration_tools(registry: &mut ToolRegistry, store: Store) {
+    crate::continuity::register_history_tool(registry, store.clone());
     crate::verify_runtime::register_verification_tool(registry, store.clone());
     registry.register(Arc::new(DispatchExternalWorkTool { store: store.clone() }));
     registry.register(Arc::new(AwaitExternalWorkTool { store: store.clone() }));
@@ -57,7 +58,7 @@ impl ToolHandler for DispatchExternalWorkTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "dispatch_external_work".into(),
-                description: "Dispatch one or more tasks across Nola built-in models, saved Experts (expert_id), or external CLI agents (codex, claude_code, antigravity, opencode, dsh) with DAG depends_on, owned_paths conflict protection, and automatic Git worktree isolation for write tasks. This returns an orch_ ID. For paired worker nodes or target_os constraints use verify_work instead.".into(),
+                description: "Dispatch one or more tasks across Nola built-in models, saved Experts (expert_id), or supported external CLI agents with DAG depends_on, owned_paths conflict protection, and automatic Git worktree isolation for write tasks. This returns an orch_ ID. For paired worker nodes or target_os constraints use verify_work instead.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -76,7 +77,13 @@ impl ToolHandler for DispatchExternalWorkTool {
                                     "prompt": { "type": "string" },
                                     "role": { "type": "string", "enum": ["subagent", "expert"] },
                                     "expert_id": { "type": "string", "description": "Optional saved ExpertPeer ID; inherits its prompt, backend, isolation mode, and verify_cmd." },
-                                    "backend": { "type": "string", "enum": ["auto", "nola", "codex", "claude_code", "antigravity", "opencode", "dsh"] },
+                                    "backend": {
+                                        "type": "string",
+                                        "enum": std::iter::once("auto")
+                                            .chain(std::iter::once("nola"))
+                                            .chain(nola_types::SUPPORTED_EXTERNAL_AGENTS.iter().map(|s| s.canonical_id))
+                                            .collect::<Vec<_>>()
+                                    },
                                     "model": { "type": "string" },
                                     "model_tier": { "type": "string", "enum": ["inherit", "fast", "balanced", "strong"], "description": "Optional semantic model tier for Nola native workers (inherit, fast, balanced, strong)." },
                                     "reasoning_effort": { "type": "string", "enum": ["low", "medium", "high", "max"], "description": "Optional reasoning effort level for this work item." },

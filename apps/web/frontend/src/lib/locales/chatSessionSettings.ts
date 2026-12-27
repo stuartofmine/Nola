@@ -51,16 +51,47 @@ const catalogFailures: Record<Locale, string> = {
     fr: 'Catalogue indisponible ; les autorisations restent disponibles. Actualisez.', ja: 'モデル一覧を読み込めません。会話の権限は設定できます。再読み込みしてください。', ru: 'Каталог недоступен; права диалога доступны. Обновите страницу.',
     'zh-Hant': '模型目錄暫時無法使用；對話權限仍可設定。請重新整理重試。', ko: '모델 카탈로그를 사용할 수 없지만 대화 권한은 설정할 수 있습니다. 새로고침하여 다시 시도하세요.',
 };
+const noModel: Record<Locale, string> = {
+    'zh-Hans': '未配置模型', 'zh-Hant': '尚未設定模型', en: 'No model', ja: 'モデル未設定',
+    ko: '모델 미설정', de: 'Kein Modell', es: 'Sin modelo', fr: 'Aucun modèle', ru: 'Нет модели',
+};
 const configureModel: Record<Locale, string> = {
     'zh-Hans': '添加聊天模型', en: 'Add a chat model', de: 'Chatmodell hinzufügen',
     es: 'Añadir un modelo de chat', fr: 'Ajouter un modèle de chat',
     ja: 'チャットモデルを追加', ru: 'Добавить модель для чата',
     'zh-Hant': '新增聊天模型', ko: '채팅 모델 추가',
 };
+const setupChoices: Record<Locale, string> = {
+    'zh-Hans': '在这里添加模型，或从这台设备操作另一台电脑上的 Nola。草稿会保留在这里。',
+    'zh-Hant': '在這裡新增模型，或從這台裝置操作另一台電腦上的 Nola。草稿會保留在這裡。',
+    en: 'Add a model here or use this device to control Nola on another computer. Your draft stays here.',
+    de: 'Füge hier ein Modell hinzu oder steuere Nola auf einem anderen Computer von hier aus. Dein Entwurf bleibt hier.',
+    es: 'Añade un modelo aquí o controla Nola en otro equipo desde este dispositivo. El borrador se queda aquí.',
+    fr: 'Ajoutez un modèle ici ou pilotez Nola sur un autre ordinateur depuis cet appareil. Votre brouillon reste ici.',
+    ja: 'ここでモデルを追加するか、この端末から別のパソコンの Nola を操作できます。下書きはここに残ります。',
+    ko: '여기에서 모델을 추가하거나 이 기기로 다른 컴퓨터의 Nola를 제어하세요. 초안은 여기에 남습니다.',
+    ru: 'Добавьте модель здесь или управляйте Nola на другом компьютере с этого устройства. Черновик останется здесь.',
+};
+const setupMessages: Record<Locale, [string, string]> = {
+    'zh-Hans': ['选择模型，开始对话', '可以先写下问题。添加模型后，再回到这里发送。'],
+    'zh-Hant': ['選擇模型，開始對話', '可以先寫下問題。新增模型後，再回到這裡傳送。'],
+    en: ['Choose a model to start chatting', 'You can draft your message now. Add a model, then come back here to send it.'],
+    ja: ['モデルを選んでチャットを開始', '先にメッセージを書いておけます。モデルを追加したら、ここに戻って送信してください。'],
+    ko: ['모델을 선택해 대화를 시작하세요', '먼저 메시지를 작성해도 됩니다. 모델을 추가한 뒤 여기로 돌아와 보내세요.'],
+    de: ['Wähle ein Modell für den Chat', 'Du kannst deine Nachricht schon schreiben. Füge ein Modell hinzu und kehre zum Senden hierher zurück.'],
+    es: ['Elige un modelo para empezar', 'Ya puedes escribir tu mensaje. Añade un modelo y vuelve aquí para enviarlo.'],
+    fr: ['Choisissez un modèle pour discuter', 'Vous pouvez déjà rédiger votre message. Ajoutez un modèle, puis revenez ici pour l’envoyer.'],
+    ru: ['Выберите модель для чата', 'Можете написать сообщение сейчас. Добавьте модель и вернитесь сюда, чтобы отправить его.'],
+};
 export const chatSessionMessages: Record<Locale, Record<string, string>> = Object.fromEntries(
     Object.entries(translations).map(([language, values]): [string, Record<string, string>] => {
         if (values.length !== keys.length) throw new Error(`Incomplete chat session catalog: ${language}`);
-        return [language, { 'chatSession.configureModel': configureModel[language as Locale], 'chatSession.catalogFailed': catalogFailures[language as Locale], ...Object.fromEntries(keys.map((key, index) => [`chatSession.${key}`, values[index]])),
+        return [language, {
+            'chatSession.setupTitle': setupMessages[language as Locale][0],
+            'chatSession.setupHint': setupMessages[language as Locale][1],
+            'chatSession.setupChoices': setupChoices[language as Locale],
+            'chatSession.noModel': noModel[language as Locale],
+            'chatSession.configureModel': configureModel[language as Locale], 'chatSession.catalogFailed': catalogFailures[language as Locale], ...Object.fromEntries(keys.map((key, index) => [`chatSession.${key}`, values[index]])),
             ...Object.fromEntries(['retrieval', 'retrievalScope'].map((key, index) => [`chatSession.${key}`, retrievalMessages[language as Locale][index]])),
             ...Object.fromEntries(['memory', 'memoryOn', 'memoryOff', 'memoryScope'].map((key, index) => [`chatSession.${key}`, memoryMessages[language as Locale][index]])),
             ...Object.fromEntries(['seedClear', 'seedValue', 'invalidSeed'].map((key, index) => [`chatSession.${key}`, seedMessages[language as Locale][index]])) }];

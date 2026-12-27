@@ -12,6 +12,8 @@ datastore = "1.1.1"
 lifecycle = "2.8.4"
 navigation = "2.7.7"
 activity = "1.9.1"
+camera = "1.4.2"
+zxing = "3.5.3"
 core = "1.13.1"
 coroutines = "1.8.1"
 work = "2.9.1"
@@ -59,6 +61,13 @@ navigation-compose = { group = "androidx.navigation", name = "navigation-compose
 
 # Activity
 activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activity" }
+
+# Offline QR scanning (no Play Services or network model download).
+camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camera" }
+camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camera" }
+camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "camera" }
+guava-android = { group = "com.google.guava", name = "guava", version = "33.3.1-android" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 
 # Core
 core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "core" }

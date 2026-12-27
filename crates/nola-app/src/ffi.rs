@@ -95,6 +95,7 @@ struct ChildTurnGuard<'a> {
     assistant_id: &'a str,
     cancel: &'a Arc<AtomicBool>,
     claimed: bool,
+    permit: Option<crate::continuity::TurnPermit>,
 }
 
 impl<'a> ChildTurnGuard<'a> {
@@ -106,7 +107,8 @@ impl<'a> ChildTurnGuard<'a> {
         if !runtime.try_reserve_turn_wait_if_cancelling(conversation_id, Arc::clone(cancel), Duration::from_secs(3)) {
             return Err("conversation_busy".into());
         }
-        let mut guard = Self { runtime, store, conversation_id, run_id, assistant_id, cancel, claimed: false };
+        let mut guard = Self { runtime, store, conversation_id, run_id, assistant_id, cancel, claimed: false, permit: None };
+        guard.permit = Some(crate::continuity::TurnPermit::reserve(store, conversation_id).map_err(|(code,_)| code.to_owned())?);
         if cancel.load(Ordering::Acquire) { return Err("cancelled".into()); }
         let key = format!("current_run:{conversation_id}");
         let claimed = store.with_write_tx(|tx| {
@@ -148,6 +150,7 @@ impl Drop for ChildTurnGuard<'_> {
                 Ok(())
             });
         }
+        self.permit.take();
         self.runtime.release_turn_slot(self.conversation_id, self.cancel);
     }
 }
@@ -1290,8 +1293,13 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                             let _ = ev_s.send(ChildPumpEvent::ev(kind, serde_json::to_value(&agent_ev).ok()));
                         }) {
                             Ok(res) => {
-                                runtime.finish_turn_ok(&conv_id, &res.final_text, res.usage.clone(), cancel_w.load(Ordering::Relaxed));
-                                if let Some(payload) = deferred_completed {
+                                let artifact = runtime.finish_turn_ok(&conv_id, &res.final_text, res.usage, res.cancelled)
+                                    .ok_or_else(|| "inactive_request_owner".to_owned())?;
+                                if let Some(mut payload) = deferred_completed {
+                                    payload["cancelled"] = json!(artifact.cancelled);
+                                    payload["status"] = json!(nola_engine::runtime::turn_completion_status(
+                                        artifact.cancelled, res.stop_reason.as_deref(), &artifact.text, !artifact.ui_surfaces.is_empty(),
+                                    ));
                                     let _ = ev_tx_w.send(ChildPumpEvent::ev("turn_completed", Some(payload)));
                                 }
                                 Ok(())
@@ -1367,7 +1375,10 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                             Err(error) => runtime.finish_turn_error(&conv_id, error.clone()),
                             _ => unreachable!(),
                         }.ok_or_else(|| "inactive_request_owner".to_owned())?;
-                        if !artifact.text.is_empty() || !artifact.reasoning.is_empty() || (!cancelled && result.is_ok()) {
+                        let cancelled = artifact.cancelled;
+                        if !artifact.text.is_empty() || !artifact.reasoning.is_empty() || !artifact.tool_calls.is_empty()
+                            || !artifact.ui_surfaces.is_empty() || (!cancelled && result.is_ok())
+                        {
                             let mut msg = artifact.to_canonical_meta();
                             msg["id"] = json!(assistant_message_id);
                             msg["run_id"] = json!(run_id);

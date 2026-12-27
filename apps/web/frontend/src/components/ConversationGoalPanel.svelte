@@ -271,7 +271,7 @@
         {@const notes = goal.entries.filter(item => item.status !== 'needs_user')}
         {#if notes.length}
             <details class="detail">
-                <summary>{t($locale, 'chatInspector.goalWork')} · {notes.length}</summary>
+                <summary class="disclosure-toggle">{t($locale, 'chatInspector.goalWork')} · {notes.length}</summary>
                 {#each notes as row (row.id)}<p>{row.content}</p>{/each}
             </details>
         {/if}
@@ -312,10 +312,8 @@
     :is(button, input, textarea, summary):focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
     @media (hover: hover) { button:not(:disabled):not(.primary):hover { background: var(--surface-subtle); } }
     @media (pointer: coarse) { button, input { min-height: 44px; } input, textarea { font-size: 16px; } }
-    @media (prefers-reduced-motion: no-preference) {
-        button { transition: background-color 130ms, transform 130ms; }
-        button:not(:disabled):active { transform: scale(.97); }
-        form { animation: reveal 150ms ease-out; }
-        @keyframes reveal { from { opacity: 0; transform: translateY(-3px); } }
-    }
+    button { transition: background-color 130ms, transform 130ms; }
+    button:not(:disabled):active { transform: scale(.97); }
+    form { animation: reveal 150ms ease-out; }
+    @keyframes reveal { from { opacity: 0; transform: translateY(-3px); } }
 </style>

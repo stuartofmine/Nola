@@ -6,15 +6,19 @@
         canRetry,
         onretry,
         ondismiss,
+        reconnect = false,
+        busy = false,
     }: {
         formattedError: string;
         canRetry: boolean;
         onretry: () => void;
-        ondismiss: () => void;
+        ondismiss?: () => void;
+        reconnect?: boolean;
+        busy?: boolean;
     } = $props();
 </script>
 
-<div class="chat-error-strip" role="alert">
+<div class="chat-error-strip" class:host-recovery={reconnect} role="alert" aria-busy={busy}>
     <svg class="chat-error-icon" aria-hidden="true" viewBox="0 0 24 24">
         <circle cx="12" cy="12" r="9" />
         <path d="M12 8v4M12 16h.01" />
@@ -25,10 +29,12 @@
             type="button"
             class="chat-error-retry"
             onclick={onretry}
+            disabled={busy}
         >
-            {t($locale, 'chatOverview.retry')}
+            {t($locale, reconnect ? 'settings.connections.host.retry' : 'chatOverview.retry')}
         </button>
     {/if}
+    {#if ondismiss}
     <button
         type="button"
         class="chat-error-dismiss"
@@ -36,6 +42,7 @@
         aria-label={t($locale, 'shell.dismiss')}
         onclick={ondismiss}
     >×</button>
+    {/if}
 </div>
 
 <style>
@@ -49,6 +56,17 @@
         box-shadow: none;
         color: color-mix(in srgb, var(--danger) 85%, var(--content));
     }
+    .chat-error-strip.host-recovery {
+        align-items: center;
+        color: var(--content);
+        background: color-mix(in srgb, #e99a28 10%, transparent);
+        border-radius: 12px;
+        font-size: 14px;
+        line-height: 1.45;
+    }
+    .host-recovery .chat-error-icon { stroke: var(--content); margin-top: 0; }
+    .host-recovery .chat-error-retry { color: var(--content); font-weight: 600; min-height: 32px; }
+    .host-recovery .chat-error-retry:disabled { opacity: 0.6; cursor: progress; }
     .chat-error-icon {
         flex: none;
         width: 14px;

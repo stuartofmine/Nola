@@ -243,6 +243,8 @@
 "common.preview" = "Aperçu";
 "common.edit" = "Modifier";
 "common.copy" = "Copier";
+"common.copied" = "Copié";
+"model.picker.search" = "Rechercher des modèles";
 "common.delete" = "Supprimer";
 "common.save" = "Enregistrer";
 "prompt.content.title" = "Contenu du prompt";
@@ -297,7 +299,7 @@
 "chat.ai_thinking" = "L’IA réfléchit…";
 "chat.thinking.short" = "Processus de réflexion";
 "chat.thinking.process" = "Processus de réflexion";
-"model.no_available.title" = "Aucun modèle disponible";
+"model.no_available.title" = "Choisissez comment discuter";
 
 /* Auto-added missing keys (copied from en) - MT: needs review */
 "common.next" = "Suivant";
@@ -748,7 +750,7 @@
 "chat.answer.memory_updates" = "%d mises à jour de mémoire";
 "chat.history.delete.title" = "Supprimer cette conversation ?";
 "chat.history.empty.action" = "Nouvelle conversation";
-"chat.history.empty.message" = "Appuyez sur le bouton plus en haut pour démarrer une nouvelle conversation locale.";
+"chat.history.empty.message" = "Posez votre première question. Vous pourrez reprendre la discussion ici à tout moment.";
 "chat.history.empty.title" = "Aucune conversation pour l'instant";
 "chat.history.short" = "Histoire";
 "chat.host_skill.default_name" = "Compétence d'hôte";
@@ -789,7 +791,7 @@
 "chat.model.unconfigured" = "Modèle non configuré";
 "chat.model.web_backend" = "Hôte";
 "chat.more_settings.auto_compact_trigger" = "Déclencheur de compactage automatique";
-"chat.more_settings.execution.footer" = "Lorsqu'il est connecté à un hôte Web, iOS n'est que la surface de saisie et de confirmation. L'agent peut utiliser les fichiers autorisés, grep, bash, Chrome réel et les outils computer-use de bureau sur l'hôte. Captures, souris, clavier, presse-papiers, connexion, OAuth, changements d'identifiants, changements d'autorisation ou suppressions nécessitent une confirmation.";
+"chat.more_settings.execution.footer" = "Nola respecte les autorisations de l’appareil qui exécute la tâche.";
 "chat.host_tool.computer_screenshot_hint" = "Il s’agit d’une capture du bureau de l’hôte, pas de l’écran actuel de l’iPhone.";
 "chat.more_settings.execution.header" = "Fenêtre d'exécution, d'hôte et de contexte";
 "chat.more_settings.model_output.footer" = "Les valeurs par défaut avancées sont enregistrées pour le modèle sélectionné et s’appliquent à toutes les conversations qui l’utilisent.";
@@ -940,7 +942,7 @@
 "main.tab.data" = "Données";
 "model.center.cloud_models" = "Modèles cloud";
 "model.center.local_models" = "Modèles locaux";
-"model.center.host_models" = "Hôtes";
+"model.center.host_models" = "Ordinateur";
 "model.center.downloaded" = "Téléchargé";
 "model.center.parameters" = "Paramètres";
 "model.center.use" = "Utiliser";
@@ -1081,13 +1083,13 @@
 "scheduled.timeline.history" = "Historique d’exécution";
 
 /* Web Host and hybrid device UI */
-"chat.host_pairing.forget" = "Oublier l’association à l’hôte";
+"chat.host_pairing.forget" = "Oublier cet ordinateur";
 "chat.permission.action.read_calendar" = "Partager les événements du calendrier";
-"model.web_host.missing_token" = "Saisissez le jeton d’accès de cet hôte.";
+"model.web_host.missing_token" = "Pour une connexion manuelle, saisissez le jeton d’accès affiché sur votre ordinateur.";
 "chat.tool_activity.failed_format" = "%d échecs";
 "chat.attachments.partial_failure" = "%d fichiers sélectionnés n’ont pas pu être importés. Les autres sont prêts.";
 "chat.permission.action.location" = "Partager la position";
-"model.web_host.public_http_forbidden" = "Les adresses Web Host publiques nécessitent HTTPS. HTTP est limité à cet appareil ou à un réseau local privé.";
+"model.web_host.public_http_forbidden" = "Les adresses publiques exigent HTTPS. HTTP est réservé à cet appareil ou à un réseau privé.";
 "chat.hybrid.capabilities.hint" = "Seules les capacités sélectionnées sont présentées au modèle hôte. Chaque action nécessite toujours une confirmation.";
 "chat.permission.hybrid.request_reason" = "L’hôte associé demande une capacité de l’appareil. Le résultat sera renvoyé uniquement à cette session hôte.";
 "chat.tool_activity" = "Activité des outils";
@@ -1095,46 +1097,61 @@
 "chat.permission.action.read_clipboard" = "Lire le presse-papiers";
 "chat.model.group.host" = "Hôte";
 "chat.hybrid.files" = "Fichiers sélectionnés";
-"model.web_host.connection.footer" = "Nola vérifie l’hôte avant de stocker le jeton dans le trousseau de cet appareil.";
+"model.web_host.connection.footer" = "Nola vérifie l’ordinateur avant d’enregistrer le jeton dans le trousseau de cet appareil.";
 "chat.error.edit_retry" = "Modifier et réessayer";
 "model.web_host.connection" = "Connexion";
-"model.web_host.title" = "Connexion à l’hôte";
+"model.web_host.scan.direction" = "Donnez des instructions à l’ordinateur";
+"model.web_host.scan.role" = "Vous envoyez vos messages ici et Nola exécute les tâches sur l’ordinateur. Le jumelage ne permet pas à l’ordinateur de contrôler cet appareil.";
+"model.web_host.scan" = "Scanner le QR code";
+"model.web_host.photo" = "Choisir une photo";
+"model.web_host.scan.guide" = "Visez le QR code de jumelage mobile généré par Nola sur l’ordinateur. Vous confirmerez la connexion à l’étape suivante.";
+"model.web_host.scan.reading" = "Lecture du QR code…";
+"model.web_host.scan.invalid" = "Code mobile introuvable. Utilisez un seul QR code créé dans « Téléphone ou tablette » dans Nola sur l’ordinateur.";
+"model.web_host.scan.worker" = "Cette invitation est destinée à un ordinateur collaborateur. Choisissez « Téléphone ou tablette » et générez un nouveau code.";
+"model.web_host.scan.expired" = "L’invitation a expiré. Générez un nouveau code QR ou lien dans Nola sur l’ordinateur.";
+"model.web_host.scan.denied" = "L’accès à l’appareil photo est désactivé. Autorisez-le dans Réglages, choisissez une photo du code ou collez le lien de jumelage.";
+"model.web_host.scan.unavailable" = "Le scan par caméra est indisponible. Choisissez une photo du QR code ou collez le lien de jumelage.";
+"model.web_host.scan.invitation_id" = "N° d’invitation";
+"model.web_host.scan.choose_another" = "Utiliser un autre code";
+"model.web_host.scan.trust" = "Comparez ce numéro avec celui affiché sur l’ordinateur. Connectez-vous uniquement si les numéros correspondent et si vous faites confiance à cet ordinateur.";
+"model.web_host.scan.failed" = "Connexion impossible. Vérifiez le réseau des deux appareils. Si l’invitation a expiré ou a été révoquée, ouvrez « Connexions » dans Nola sur l’ordinateur, autorisez le contrôle par d’autres appareils et générez un nouveau code à scanner.";
+"model.web_host.title" = "Connexion à Nola sur un ordinateur";
 "chat.permission.hybrid.run_format" = "Exécuter %@ sur cet appareil";
 "chat.tool_activity.running_format" = "%d en cours";
-"model.web_host.connect.accessibility_hint" = "Valide cet hôte et associe son identité avant l’enregistrement.";
-"model.web_host.invalid_url" = "Saisissez une URL d’hôte HTTP ou HTTPS valide.";
+"model.web_host.connect.accessibility_hint" = "Vérifie l’ordinateur avant d’enregistrer la connexion.";
+"model.web_host.invalid_url" = "Collez un lien de jumelage ou saisissez l’adresse de l’ordinateur commençant par HTTP ou HTTPS.";
 "chat.model.group.device" = "Sur l’appareil";
 "chat.host_pairing.transport.encrypted_lan" = "Pont LAN chiffré";
-"chat.host_pairing.identity" = "Hôte associé";
+"chat.host_pairing.identity" = "Ordinateur jumelé";
 "chat.tool_activity.completed_format" = "%d terminés";
 "chat.error.dismiss" = "Fermer";
-"model.web_host.url" = "URL de l’hôte";
+"model.web_host.url" = "Lien de jumelage ou adresse de l’ordinateur";
 "chat.permission.action.read_file" = "Choisir et lire un fichier";
-"chat.host_pairing.forget.confirm.title" = "Oublier l’association à cet hôte ?";
-"chat.more_settings.hybrid_device_tools.hint" = "Chaque demande nécessite toujours une approbation. Les résultats de l’appareil ne peuvent revenir qu’à cette session hôte.";
-"chat.empty.mode.host" = "Connecté à votre Mac pour les outils de projet et les tâches longues.";
+"chat.host_pairing.forget.confirm.title" = "Oublier cet ordinateur ?";
+"chat.more_settings.hybrid_device_tools.hint" = "Le jumelage n’accorde aucun accès automatique. Vous validez chaque demande. Seule cette conversation reçoit les résultats.";
+"chat.empty.mode.host" = "Votre ordinateur est connecté. Vous pouvez utiliser les outils du projet et lancer des tâches longues.";
 "chat.hybrid.location" = "Position approximative";
-"chat.empty.mode.hybrid" = "Votre Mac peut coordonner le travail et demander des actions autorisées sur cet appareil.";
+"chat.empty.mode.hybrid" = "Votre ordinateur coordonne les tâches et demande votre autorisation avant d’agir sur cet appareil.";
 "chat.permission.action.write_file" = "Choisir et écrire un fichier";
 "model.center.configure_host" = "Configurer l’hôte";
 "chat.permission.action.create_calendar" = "Créer un événement";
 "chat.hybrid.clipboard" = "Presse-papiers";
-"model.web_host.connect" = "Connecter";
-"model.web_host.setup_payload" = "Configuration de connexion";
-"model.web_host.paste_setup" = "Coller la configuration de connexion";
-"model.web_host.invalid_setup" = "Copiez la configuration de connexion dans Nola sur l’hôte, puis collez-la ici.";
+"model.web_host.connect" = "Vérifier et connecter";
+"model.web_host.setup_payload" = "Lien ou configuration";
+"model.web_host.paste_setup" = "Coller le lien ou les paramètres";
+"model.web_host.invalid_setup" = "Sur votre ordinateur, copiez le lien de jumelage ou les paramètres de connexion dans Nola, puis collez-les ici.";
 "model.web_host.cancel_verification" = "Annuler la vérification";
 "model.web_host.error.forget" = "Impossible de supprimer le jumelage enregistré. Déverrouillez l’appareil et réessayez.";
-"model.web_host.error.rollback" = "Le jeton n’a pas pu être enregistré et la nouvelle identité de l’hôte n’a pas pu être supprimée. Oubliez ce jumelage et réessayez.";
+"model.web_host.error.rollback" = "Impossible d’enregistrer le jeton ou de supprimer la nouvelle identité de l’ordinateur. Oubliez cet ordinateur et réessayez.";
 "model.web_host.recheck" = "Vérifier à nouveau";
 "chat.permission.action.write_clipboard" = "Mettre à jour le presse-papiers";
 "chat.model.group.cloud" = "Cloud";
 "chat.host_pairing.transport" = "Sécurité du transport";
 "chat.host_pairing.transport.system_https" = "HTTPS système";
 "model.web_host.token" = "Jeton d’accès";
-"chat.more_settings.hybrid_device_tools" = "Autoriser l’hôte à demander des outils de l’appareil";
+"chat.more_settings.hybrid_device_tools" = "Autoriser l’ordinateur à demander l’accès aux fonctions de cet appareil";
 "chat.hybrid.calendar" = "Calendrier";
-"chat.host_pairing.forget.confirm.message" = "Nola effacera l’identité de l’hôte approuvé. Les conversations resteront sur cet appareil.";
+"chat.host_pairing.forget.confirm.message" = "Cet appareil supprimera le jumelage et le jeton d’accès. Vos conversations seront conservées. Un nouveau jumelage sera nécessaire pour vous reconnecter.";
 
 "chat.scope.current_conversation" = "Cette conversation";
 "chat.scope.across_conversations" = "Toutes les conversations";
@@ -1543,19 +1560,19 @@
 "chat.task.guidance.placeholder" = "Guider cette tâche";
 
 "chat.task.guidance.send" = "Envoyer les instructions";
-"model.web_host.setup" = "Avant la connexion";
-"model.web_host.setup.start" = "Sur le Mac, ouvrez « Réglages > Connexions » dans Nola et activez « Partager ce Mac comme Nola Server ».";
-"model.web_host.setup.copy" = "Copiez les informations de connexion sur le Mac et collez-les sur cet appareil. Utilisez un réseau privé de confiance ou HTTPS.";
-"model.web_host.checking" = "Vérification de l’hôte";
-"model.web_host.checking.detail" = "Vérification du jeton, du protocole d’autorisation et de l’identité de l’hôte avant l’enregistrement.";
-"model.web_host.error.protocol" = "Cet hôte utilise un protocole d’autorisation non pris en charge. Mettez Nola à jour sur l’hôte, puis réessayez.";
-"model.web_host.error.identity_changed" = "Cette adresse correspond désormais à un autre hôte. Oubliez l’association précédente avant de vous reconnecter.";
+"model.web_host.setup" = "Saisir l’adresse et le jeton";
+"model.web_host.setup.start" = "Dans Connexions sur l’ordinateur, autorisez les autres appareils à le contrôler et générez un code QR pour mobile.";
+"model.web_host.setup.copy" = "Générez un QR code et un lien pour téléphone ou tablette. Scannez le code ou collez le lien ici, puis confirmez. Ne les partagez pas.";
+"model.web_host.checking" = "Vérification de l’ordinateur…";
+"model.web_host.checking.detail" = "Nola enregistre le jumelage après avoir vérifié l’identité de l’ordinateur et les autorisations.";
+"model.web_host.error.protocol" = "Le protocole d’autorisation est incompatible. Mettez à jour Nola sur l’ordinateur et réessayez.";
+"model.web_host.error.identity_changed" = "Cette adresse désigne maintenant un autre ordinateur. Vérifiez son identité avant de supprimer l’ancien jumelage et de vous reconnecter.";
 "model.web_host.error.secure_storage" = "Le jeton d’accès n’a pas pu être stocké de manière sécurisée sur cet appareil.";
-"model.web_host.error.pairing" = "L’identité vérifiée de l’hôte n’a pas pu être enregistrée. Réessayez.";
-"model.web_host.error.timeout" = "L’hôte n’a pas répondu à temps. Vérifiez que les connexions d’appareils sont activées dans Nola sur votre Mac.";
-"model.web_host.error.unreachable" = "Impossible de joindre l’hôte. Vérifiez son adresse, le réseau et son état.";
-"model.web_host.error.unauthorized" = "Le jeton d’accès a été refusé. Copiez le jeton actuel depuis l’hôte et réessayez.";
-"model.web_host.error.generic" = "Impossible de vérifier l’hôte. Vérifiez les informations de connexion et réessayez.";
+"model.web_host.error.pairing" = "Impossible d’enregistrer l’identité de l’ordinateur. Réessayez.";
+"model.web_host.error.timeout" = "L’ordinateur n’a pas répondu à temps. Dans Nola sur l’ordinateur, vérifiez le partage sous « Connexions ».";
+"model.web_host.error.unreachable" = "Ordinateur inaccessible. Vérifiez l’adresse et le réseau et assurez-vous que Nola fonctionne sur l’ordinateur.";
+"model.web_host.error.unauthorized" = "Jeton d’accès refusé. Copiez le jeton actuel de Nola sur l’ordinateur et réessayez.";
+"model.web_host.error.generic" = "Impossible de vérifier l’ordinateur. Vérifiez les informations de connexion et réessayez.";
 
 "model.host.messaging.title" = "Canaux de messagerie";
 "model.host.messaging.summary" = "%1$lld sur %2$lld connectés · service en arrière-plan %3$@";
@@ -1608,7 +1625,7 @@
 
 "chat.model.host_unconfigured" = "Hôte non connecté";
 
-"chat.empty.mode.host_unconfigured" = "L’hôte n’est pas connecté. Associez-le pour utiliser les outils de projet et les tâches longues.";
+"chat.empty.mode.host_unconfigured" = "Connectez-vous à Nola sur votre ordinateur pour utiliser ses modèles, ses outils et ses projets.";
 
 "chat.empty.configure_host" = "Configurer l’hôte";
 
@@ -1618,9 +1635,9 @@
 
 "chat.model.host_unavailable" = "Hôte indisponible";
 
-"chat.empty.mode.host_checking" = "Connexion à l’hôte et chargement des capacités disponibles…";
+"chat.empty.mode.host_checking" = "Connexion à votre ordinateur et vérification des outils disponibles…";
 
-"chat.empty.mode.host_unavailable" = "L’hôte est temporairement indisponible. Vérifiez Nola sur votre Mac et le réseau.";
+"chat.empty.mode.host_unavailable" = "Ordinateur inaccessible. Vérifiez le réseau et assurez-vous que Nola est ouvert sur l’ordinateur avec le partage activé.";
 
 "chat.empty.retry_host" = "Réessayer";
 
@@ -1758,6 +1775,7 @@
 "chat.permission_state.checking" = "Vérification des autorisations de la tâche…";
 "chat.permission_state.active" = "Actives pour la tâche en cours";
 "chat.permission_state.failed" = "Enregistrement non confirmé. Votre choix est conservé pour réessayer.";
+"chat.permission_state.unavailable" = "Impossible de vérifier les autorisations de cette conversation. Vérifiez les réglages des autorisations et réessayez.";
 "room.model" = "Modèle";
 "room.older_messages" = "Messages précédents";
 "room.latest" = "Derniers messages";
@@ -1980,7 +1998,7 @@
 "model.setup.source" = "Model source";
 
 "model.setup.service" = "Service address";
-"model.setup.missing" = "Configurez un service, un modèle local ou un hôte pour commencer à discuter.";
+"model.setup.missing" = "Votre brouillon reste ici. Une fois la configuration terminée, revenez et touchez Envoyer.";
 
 "model.setup.discover" = "Discover models";
 
@@ -2000,8 +2018,8 @@
 "settings.navigation.appearance.detail" = "Thème et animations système";
 "settings.navigation.notifications" = "Notifications";
 "settings.navigation.notifications.detail" = "Rappels et réponses attendues";
-"settings.navigation.providers" = "Fournisseurs";
-"settings.navigation.providers.detail" = "Modèles locaux, API et hôte";
+"settings.navigation.providers" = "Modèles et connexions";
+"settings.navigation.providers.detail" = "Ajouter un modèle ou se connecter à Nola sur un ordinateur";
 "settings.navigation.agent" = "Agent et connexions";
 "settings.navigation.agent.detail" = "Gérer les Skills et MCP";
 "settings.navigation.memory" = "Données et mémoire";
@@ -2119,7 +2137,7 @@
 "mcp.permission.server_and_model" = "Serveur HTTP et modèle sélectionné";
 
 "execution.scope.local" = "Les outils s’exécutent localement avec les ressources et fichiers de cet appareil.";
-"execution.scope.host" = "Les outils et fichiers appartiennent au Host sélectionné ; la connexion n’accorde pas de droits locaux.";
+"execution.scope.host" = "Donnez vos instructions ici. Nola exécute la tâche sur l’ordinateur avec les fichiers et les outils de celui-ci.";
 "execution.scope.child" = "Les sous-tâches ont leur propre contexte et respectent les autorisations déléguées.";
 "execution.scope.noApprovalBridge" = "Pas de passerelle d’approbation Nola ; les droits natifs peuvent refuser les actions nécessitant une confirmation.";
 
@@ -2201,7 +2219,7 @@
 "model.setup.discard_title" = "Abandonner les modifications non enregistrées ?";
 "model.setup.discard" = "Abandonner les modifications";
 "model.setup.keep_editing" = "Continuer la modification";
-"model.web_host.saved_token_hint" = "Laissez ce champ vide pour utiliser le jeton enregistré de cet hôte.";
+"model.web_host.saved_token_hint" = "Laissez ce champ vide pour utiliser le jeton enregistré pour cet ordinateur.";
 
 "chat.context.import.invalid_text" = "Choisissez un fichier texte UTF-8 non vide de %d caractères maximum (192 Ko).";
 
@@ -2266,14 +2284,14 @@
 "a2ui.form.updated" = "Formulaire mis à jour. Confirmez à nouveau avant d’envoyer.";
 "a2ui.queue.not_executed" = "L’action n’a pas été exécutée car la demande a été refusée ou annulée.";
 "a2ui.queue.cancel_rejected" = "Supprimer l’action non exécutée";
-"chat.host.reconnect_bound" = "Reconnectez-vous à l’Hôte lié à cette conversation.";
+"chat.host.reconnect_bound" = "Pour poursuivre cette conversation, reconnectez-vous à l’ordinateur d’origine dans les réglages de connexion.";
 "chat.host.source_unavailable" = "Impossible de vérifier l’Hôte source.";
 
 "composer.command.goal" = "Objectif";
 "chat.composer.attach_photos" = "Photos";
 "model.center.start_blocked_hint" = "Arrêtez le modèle local en cours avant de démarrer celui-ci.";
-"model.web_host.forget_pairing" = "Oublier l’appairage précédent";
-"model.web_host.forget_pairing.footer" = "Efface l’identité mémorisée et le jeton enregistré pour cette adresse d’hôte afin de réappairer.";
+"model.web_host.forget_pairing" = "Oublier cet ordinateur";
+"model.web_host.forget_pairing.footer" = "Supprime le jumelage et le jeton enregistrés pour cet ordinateur. Vous devrez le jumeler à nouveau pour vous reconnecter.";
 "chat.context.mcp.empty" = "Aucun serveur MCP n’est encore configuré.";
 "chat.context.mcp.local.footer" = "Configurez et gérez les serveurs MCP locaux dans Bibliothèque > Capacités.";
 
@@ -2315,7 +2333,7 @@
 "model.download.source.modelscope" = "ModelScope (recommandé en Chine)";
 "model.execution.output_completion" = "Limite de génération (modèles récents)";
 "model.execution.output_standard" = "Limite standard";
-"model.setup.preset.custom" = "Personnalisé";
+"model.setup.preset.custom" = "Saisie manuelle";
 "model.setup.presets" = "Préréglages du fournisseur";
 "onboarding.capability.cloud.detail" = "Connectez OpenAI, Anthropic, DeepSeek, OpenRouter ou votre propre service.";
 "onboarding.capability.cloud.title" = "Fournisseurs d’API cloud";
@@ -2446,6 +2464,9 @@
 "chat.v2.question.placeholder" = "Saisissez votre réponse…";
 "chat.v2.question.submit" = "Envoyer";
 "chat.v2.question.skip" = "Ignorer";
+"chat.v2.question.unavailable" = "La question a changé ou la connexion est indisponible. Rouvrez la conversation pour vérifier.";
+"chat.v2.question.sending" = "Envoi…";
+"chat.v2.question.option_hint" = "Envoie immédiatement cette réponse.";
 
 "chat.attachment.operation.created" = "Créé";
 "chat.attachment.operation.updated" = "Mis à jour";
@@ -2495,6 +2516,8 @@
 "inspector.main_session.ready" = "Coordinateur prêt · Peut déléguer directement aux experts configurés";
 "inspector.subagent.default_title" = "Tâche du sous-agent";
 "inspector.subagent.delegated_from_main" = "@%@ · Délégué depuis la session principale";
+"model.host.transport.relay" = "Relais chiffré";
+"model.host.transport.lan" = "Réseau local";
 "model.host.transport.direct" = "Direct";
 "model.host.transport.tailcat" = "Tailcat";
 
@@ -2542,14 +2565,14 @@
 "model.host.roster.name_placeholder" = "Nom de l’hôte";
 "model.host.roster.remove" = "Supprimer";
 "model.host.roster.remove_title" = "Supprimer l’hôte ?";
-"model.host.roster.missing_credentials" = "Identifiants enregistrés introuvables pour cet hôte. Saisissez à nouveau le jeton d’accès.";
+"model.host.roster.missing_credentials" = "Les informations de connexion sont manquantes. Scannez un nouveau code ou saisissez l’adresse et le jeton de l’ordinateur.";
 "model.host.workspace.title" = "Répertoire de travail";
 "model.host.workspace.sandbox" = "Bac à sable";
-"model.host.models.empty" = "Aucun modèle configuré sur cet hôte pour le moment.";
+"model.host.models.empty" = "Ajoutez ou activez un modèle sur l’ordinateur.";
 "model.host.models.default_badge" = "Par défaut";
 "chat.host_workspace.default_label" = "Espace de travail";
 "chat.host_workspace.reset_default" = "Réinitialiser par défaut";
-"chat.host_workspace.models_section" = "Modèles de l’hôte";
+"chat.host_workspace.models_section" = "Modèles de l’ordinateur";
 "chat.host_workspace.recent_section" = "Répertoires récents";
 "chat.host_workspace.browse_section" = "Répertoires partageables";
 "chat.host_workspace.up" = "Parent";
@@ -2557,16 +2580,16 @@
 "chat.host_workspace.select" = "Utiliser";
 "chat.host_workspace.loading" = "Chargement des répertoires…";
 "chat.host_workspace.empty_dirs" = "Aucun répertoire partageable disponible. Configurez des répertoires racine partagés sur votre hôte.";
-"model.host.manager.title" = "Hôtes";
-"model.host.add_host" = "Ajouter un hôte";
-"model.host.lan.discover" = "Découvrir les hôtes LAN";
-"model.host.lan.scanning" = "Recherche d'hôtes LAN…";
-"model.host.lan.searching_hint" = "Recherche d'hôtes Nola sur votre réseau local…";
-"model.host.lan.none_found" = "Aucun hôte Nola trouvé sur ce réseau.";
+"model.host.manager.title" = "Mes ordinateurs";
+"model.host.add_host" = "Ajouter un ordinateur";
+"model.host.lan.discover" = "Rechercher un ordinateur sur ce réseau";
+"model.host.lan.scanning" = "Recherche en cours…";
+"model.host.lan.searching_hint" = "Recherche des ordinateurs où le partage est activé dans Nola…";
+"model.host.lan.none_found" = "Aucun ordinateur trouvé. Vérifiez que les deux appareils sont sur le même réseau ou collez un lien de jumelage ci-dessous.";
 "model.host.lan.select" = "Utiliser";
-"model.host.lan.section_title" = "Découverts sur le LAN";
+"model.host.lan.section_title" = "Ordinateurs sur ce réseau";
 "model.host.roster.current_section" = "Connexion actuelle";
-"model.host.roster.previous_section" = "Hôtes connectés";
+"model.host.roster.previous_section" = "Autres ordinateurs jumelés";
 "model.host.roster.reconnect" = "Reconnecter";
 "model.host.status.online" = "En ligne";
 "model.host.status.offline" = "Hors ligne";
@@ -2733,6 +2756,9 @@
 "chat.execution.stage.exploring.active" = "Exploration du code…";
 "chat.execution.stage.editing.active" = "Modification des fichiers…";
 "chat.execution.stage.command.active" = "Exécution des commandes de vérification…";
+"chat.execution.stage.building.active" = "Compilation du projet…";
+"chat.execution.stage.testing.active" = "Exécution des tests…";
+"chat.execution.stage.inspecting_device.active" = "Inspection de l’interface de l’appareil…";
 "chat.execution.stage.web.active" = "Recherche sur le web…";
 "chat.execution.stage.memory.active" = "Consultation de la mémoire…";
 "chat.execution.stage.delegating.active" = "Coordination des sous-tâches…";
@@ -2740,6 +2766,9 @@
 "chat.execution.stage.exploring.group" = "Exploration";
 "chat.execution.stage.editing.group" = "Modification";
 "chat.execution.stage.command.group" = "Commandes";
+"chat.execution.stage.building.group" = "Compilation";
+"chat.execution.stage.testing.group" = "Tests";
+"chat.execution.stage.inspecting_device.group" = "Inspection de l’appareil";
 "chat.execution.stage.web.group" = "Recherche web";
 "chat.execution.stage.memory.group" = "Mémoire";
 "chat.execution.stage.delegating.group" = "Délégation";
@@ -3039,15 +3068,15 @@
 "settings.about.created_by" = "Créé par Gao.";
 
 
-"model.subagent_routing.title" = "Sous-agents et routage par niveaux";
-"model.subagent_routing.subtitle" = "Attribuez des modèles dédiés aux sous-agents et aux niveaux rapide/puissant. Laissez sur Automatique pour hériter du modèle de la conversation active.";
-"model.subagent_routing.default_subagent" = "Modèle de sous-agent par défaut";
+"model.subagent_routing.title" = "Modèles des sous-agents";
+"model.subagent_routing.subtitle" = "Par défaut, les sous-agents utilisent le modèle de la conversation en cours. Modifiez uniquement les options qui nécessitent un autre modèle.";
+"model.subagent_routing.default_subagent" = "Modèle par défaut";
 "model.subagent_routing.fast_model" = "Modèle rapide";
-"model.subagent_routing.strong_model" = "Modèle puissant";
-"model.subagent_routing.default_subagent_hint" = "Utilisé par les sous-agents ponctuels lorsqu'aucun modèle ni niveau n'est indiqué.";
-"model.subagent_routing.fast_model_hint" = "Utilisé pour les tâches légères de niveau rapide.";
-"model.subagent_routing.strong_model_hint" = "Utilisé pour les tâches complexes de raisonnement et de vérification.";
-"model.subagent_routing.auto_inherit" = "Automatique (Hériter du modèle de la conversation)";
+"model.subagent_routing.strong_model" = "Modèle avancé";
+"model.subagent_routing.default_subagent_hint" = "Pour les sous-agents temporaires sans modèle ni niveau défini.";
+"model.subagent_routing.fast_model_hint" = "Pour les tâches simples comme la recherche ou la lecture de fichiers.";
+"model.subagent_routing.strong_model_hint" = "Pour la planification, les raisonnements complexes et la revue de code.";
+"model.subagent_routing.auto_inherit" = "Utiliser le modèle du chat";
 "model.subagent_routing.custom_value_format" = "%@ (Personnalisé)";
 "model.subagent_routing.configured_count_format" = "%d configuré(s)";
 "model.subagent_routing.load_failed" = "Impossible de charger les paramètres de routage des sous-agents.";
@@ -3122,7 +3151,7 @@
 "hub.action.deny" = "Refuser";
 "hub.action.open" = "Ouvrir";
 
-"model.setup.step_provider" = "Fournisseur";
+"model.setup.step_provider" = "Choisir un fournisseur";
 "model.setup.step_credentials" = "Accès";
 "model.setup.endpoint_title" = "Point d’accès et clé API";
 "model.setup.step_model" = "Modèle";
@@ -3194,3 +3223,30 @@
 
 "settings.preference.read_failed" = "Impossible de charger les réglages actuels. Réessayez.";
 "settings.preference.save_failed" = "Les modifications n’ont pas été enregistrées. Vérifiez les réglages actuels et réessayez.";
+"model.web_host.relay_detected" = "Code mobile détecté. Connexion en attente.";
+
+"model.host.active_badge" = "Par défaut";
+"model.host.use_default" = "Utiliser";
+"chat.host_sheet.models_preview_footer" = "Ouvrez une conversation pour changer de moteur et de modèle par discussion.";
+"chat.setup.title" = "Comment souhaitez-vous discuter ?";
+"chat.setup.add" = "Ajouter un modèle";
+"chat.setup.addBody" = "Utilisez un service en ligne ou exécutez un modèle sur cet appareil.";
+"chat.setup.host" = "Se connecter à Nola sur votre ordinateur";
+"chat.setup.hostBody" = "Retrouvez ses modèles, ses outils et ses projets.";
+"chat.setup.pickBody" = "Choisissez un de vos modèles avant d’envoyer un message.";
+"chat.setup.readFailed" = "Impossible de charger vos modèles. Réessayez.";
+"model.web_host.setup.lan" = "Sur un réseau local de confiance, vous pouvez aussi rechercher l’ordinateur et saisir son jeton ou coller les paramètres de connexion.";
+"model.web_host.clear_link" = "Annuler le jumelage";
+"model.setup.presets_unavailable" = "La liste des fournisseurs est indisponible. Vous pouvez saisir l’adresse manuellement.";
+"model.setup.key_needed" = "Saisissez la clé API du fournisseur pour voir les modèles disponibles.";
+"activity.guide.automations" = "Voir les automatisations";
+"activity.guide.detail" = "Dès qu’une tâche démarre, vous pouvez suivre sa progression, répondre aux demandes et consulter les résultats ici.";
+"activity.guide.running" = "Aucune tâche en cours";
+"activity.guide.background" = "Aucune exécution en arrière-plan ou planifiée pour le moment";
+"activity.guide.noMatches" = "Aucune activité correspondante";
+"activity.automationReadOnly" = "Exécution de l’automatisation · Lecture seule";
+"activity.automationNoMessages" = "Aucun message pour cette exécution pour le moment";
+"activity.automationUnavailable" = "Impossible de charger les messages de cette exécution";
+"activity.automationTabFallback" = "Session d’automatisation";
+"scheduled.timeline.firstSource" = "Ajoutez la source de données à consulter régulièrement. Après l’enregistrement, choisissez quand lancer la vérification.";
+"scheduled.timeline.noUpcomingRun" = "Ouvrez une automatisation pour vérifier qu’elle est activée et qu’un horaire est défini.";

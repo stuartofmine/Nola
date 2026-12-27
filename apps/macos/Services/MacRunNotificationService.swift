@@ -50,7 +50,7 @@ final class MacNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
         UserDefaults.standard.set(conversationID, forKey: Self.pendingConversationKey)
         DispatchQueue.main.async {
             MacMainChatNavigationHandoff.pendingSessionID = conversationID
-            if let mainChatWindow = NSApp.windows.first(where: { $0.identifier?.rawValue == "nola.main.chat" }) {
+            if let mainChatWindow = MacMainChatNavigationHandoff.findExistingMainChatWindow() {
                 if mainChatWindow.isMiniaturized { mainChatWindow.deminiaturize(nil) }
                 mainChatWindow.makeKeyAndOrderFront(nil)
                 NSApplication.shared.activate(ignoringOtherApps: true)

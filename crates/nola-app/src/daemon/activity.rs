@@ -328,8 +328,10 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
             };
             let finished = result["createdAt"].as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
                 .map(|d| d.timestamp_millis());
-            let created = run.i64_any(&["created_at_ms","started_at_ms","scheduled_for_ms"]).or(finished).unwrap_or_default();
-            let updated = run.i64_any(&["updated_at_ms","finished_at_ms","completed_at_ms"]).or(finished).unwrap_or(created);
+            let updated = run.i64_any(&["updated_at_ms","finished_at_ms","completed_at_ms"]).filter(|ms| *ms > 0).or(finished);
+            let created = run.i64_any(&["created_at_ms","started_at_ms","scheduled_for_ms"])
+                .filter(|ms| *ms > 0).or(finished).or(updated).unwrap_or_default();
+            let updated = updated.unwrap_or(created);
             let mut item = make_entry(&id, &id, owner, run.str_or(&["assistant_message_id"], ""), "automation", "automation",
                 section, action, title, &summary, status, run.bool_any(&["needs_response"]).unwrap_or(needs),
                 section == "running", 0, 0, created, updated);

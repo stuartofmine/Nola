@@ -105,7 +105,7 @@ struct AppleExpertDirectorySearchBar: View {
             #if os(macOS)
             Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(.secondary)
             TextField(
-                "",
+                placeholder,
                 text: $query,
                 prompt: Text(placeholder).foregroundColor(colorScheme == .dark ? Color.white.opacity(0.45) : Color.secondary)
             )
@@ -394,10 +394,10 @@ struct AppleResumableExpertMessageCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("room.pending_expert_message").font(.caption).foregroundStyle(.secondary)
+            Text(LocalizedStringKey("room.pending_expert_message")).font(.caption).foregroundStyle(.secondary)
             Text(previewText).font(.callout).lineLimit(3)
             if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red) }
-            Button("room.resume_complete_experts", action: onResume)
+            Button(LocalizedStringKey("room.resume_complete_experts"), action: onResume)
                 #if os(iOS)
                 .frame(minHeight: 44)
                 #endif

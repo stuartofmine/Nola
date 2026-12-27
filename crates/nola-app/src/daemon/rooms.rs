@@ -173,6 +173,64 @@ fn write_roster(tx: &nola_store::StoreTx<'_>, room: &AgentRoom, roster: Vec<Valu
     tx.set_kv(&format!("room_revision:{}", room.id), &json!(revision + 1))
 }
 
+fn reconcile_room_roster_tx(
+    tx: &nola_store::StoreTx<'_>,
+    room: &mut AgentRoom,
+    desired_expert_ids: &[String],
+    ts: i64,
+) -> Result<(), nola_store::StoreError> {
+    let revision = tx.get_kv(&format!("room_revision:{}", room.id))?.and_then(|v| v.as_i64()).unwrap_or(0);
+    let mut members: Vec<Value> = read_roster(tx, &room.id)?
+        .into_iter()
+        .filter(|entry| entry.is_object())
+        .collect();
+    for p in &mut members {
+        let keep = p["agent_id"].as_str().is_some_and(|aid| desired_expert_ids.iter().any(|d| d == aid));
+        if !keep {
+            p["active"] = json!(false);
+        }
+    }
+    let mut normalized_ids: Vec<String> = Vec::new();
+    for raw_target in desired_expert_ids {
+        let target = raw_target.trim();
+        if target.is_empty() || normalized_ids.iter().any(|x| x == target) {
+            continue;
+        }
+        normalized_ids.push(target.to_string());
+        if members.iter().any(|p| p["agent_id"] == target && p["active"] == true) {
+            continue;
+        }
+        if let Some(ex) = tx.get_module_record::<Value>("expert_peer", target)? {
+            let rev = ex.i64_any(&["revision"]).unwrap_or(1);
+            let (pid, cid, name) = (new_id(), new_id(), ex.str_or(&["name"], "Expert"));
+            tx.upsert_session(&Session {
+                id: cid.clone(),
+                title: name.into(),
+                workspace_root: room.workspace_root.clone(),
+                model_connection: None,
+                model_id: None,
+                created_at_ms: ts,
+                updated_at_ms: ts,
+            })?;
+            tx.set_kv(
+                &format!("conv_settings:{cid}"),
+                &json!(json!({"agentRoomOwner": {"room_id": room.id, "participant_id": pid, "agent_id": target}}).to_string()),
+            )?;
+            members.insert(0, json!({
+                "id": pid,
+                "agent_id": target,
+                "agent_revision": rev,
+                "display_name": name,
+                "description": ex.str_or(&["description"], ""),
+                "context_conversation_id": cid,
+                "active": true
+            }));
+        }
+    }
+    room.participant_expert_ids = normalized_ids;
+    write_roster(tx, room, members, revision)
+}
+
 pub(crate) fn delete_expert_and_prune_rooms(store: &Store, id: &str) -> Result<bool, nola_store::StoreError> {
     store.with_write_tx(|tx| {
         if !tx.delete_module_record("expert_peer", id)? { return Ok(false); }
@@ -464,17 +522,21 @@ pub(crate) fn dispatch_agent_room_command(store: &Store, suite: &ModulesSuite, a
         }
         "create" | "create_room" | "upsert_room" => {
             let (ts, id) = (now_ms(), pick_str_non_empty(&[input, payload], &["id"]).map(str::to_owned).unwrap_or_else(new_id));
-            let participant_expert_ids = pick_val(&[input, payload], &["participant_expert_ids", "participantExpertIds"]).and_then(Value::as_array)
+            let participant_expert_ids: Vec<String> = pick_val(&[input, payload], &["participant_expert_ids", "participantExpertIds"]).and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect()).unwrap_or_default();
-            let room = AgentRoom {
+            let mut room = AgentRoom {
                 id: id.clone(), name: pick_str_non_empty(&[input, payload], &["name", "title"]).unwrap_or("Agent Room").to_string(),
                 workspace_root: pick_str(&[input, payload], &["workspace_root"]).map(ToString::to_string).unwrap_or_else(|| suite.workspace_root.display().to_string()),
-                participant_expert_ids,
+                participant_expert_ids: participant_expert_ids.clone(),
                 session_id: pick_str(&[input, payload], &["session_id"]).map(ToString::to_string).unwrap_or_else(|| format!("room_{id}")),
                 created_at_ms: ts, updated_at_ms: ts,
             };
-            suite.upsert_record("agent_room", &room.id, &room).storage_err()?;
-            let _ = bump_room_revision(store, &room.id);
+            if participant_expert_ids.is_empty() {
+                suite.upsert_record("agent_room", &room.id, &room).storage_err()?;
+                let _ = bump_room_revision(store, &room.id);
+            } else {
+                store.with_write_tx(|tx| reconcile_room_roster_tx(tx, &mut room, &participant_expert_ids, ts)).storage_err()?;
+            }
             Ok(canonical_room_snapshot(store, &room))
         }
         "update_room" => {
@@ -483,9 +545,10 @@ pub(crate) fn dispatch_agent_room_command(store: &Store, suite: &ModulesSuite, a
             if let Some(name) = pick_str(&[input, payload], &["name", "title"]) { room.name = name.to_string(); }
             if let Some(ws) = pick_str(&[input, payload], &["workspace_root"]) { room.workspace_root = ws.to_string(); }
             let mut participants_changed = false;
+            let mut desired_participants = room.participant_expert_ids.clone();
             if let Some(arr) = pick_val(&[input, payload], &["participant_expert_ids", "participantExpertIds"]).and_then(Value::as_array) {
                 let next: Vec<String> = arr.iter().filter_map(|x| x.as_str().map(ToString::to_string)).collect();
-                if next != room.participant_expert_ids { room.participant_expert_ids = next; participants_changed = true; }
+                if next != room.participant_expert_ids { desired_participants = next; participants_changed = true; }
             }
             let prev_session_id = room.session_id.clone();
             if pick_bool(&[input, payload], &["detach"]).unwrap_or(false) { room.session_id.clear(); }
@@ -494,12 +557,12 @@ pub(crate) fn dispatch_agent_room_command(store: &Store, suite: &ModulesSuite, a
             }
             if !prev_session_id.is_empty() && room.session_id != prev_session_id { let _ = store.delete_kv(&format!("conv_room:{prev_session_id}")); }
             if !room.session_id.is_empty() && room.session_id != prev_session_id { let _ = store.set_kv(&format!("conv_room:{}", room.session_id), &json!(room.id)); }
-            room.updated_at_ms = now_ms();
-            suite.upsert_record("agent_room", id, &room).storage_err()?;
+            let ts = now_ms();
+            room.updated_at_ms = ts;
             if participants_changed {
-                let _ = store.set_kv(&format!("room_participants:{id}"), &json!(room.participant_expert_ids));
-                let next_rev = store.get_kv(&format!("room_revision:{id}")).ok().flatten().and_then(|v| v.as_u64()).unwrap_or(0).saturating_add(1);
-                let _ = store.set_kv(&format!("room_revision:{id}"), &json!(next_rev));
+                store.with_write_tx(|tx| reconcile_room_roster_tx(tx, &mut room, &desired_participants, ts)).storage_err()?;
+            } else {
+                suite.upsert_record("agent_room", id, &room).storage_err()?;
             }
             Ok(json!({"ok": true, "room": room}))
         }

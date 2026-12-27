@@ -46,14 +46,7 @@ export class TextReveal {
     private streaming = false;
     private completedAt: number | undefined;
 
-    update(text: string, visiblePrefix: number, streaming: boolean, now: number, reduceMotion = false): RevealView {
-        if (reduceMotion) {
-            this.text = this.settled = text;
-            this.streaming = streaming;
-            this.completedAt = undefined;
-            this.pieces = [];
-            return { settled: text, pieces: this.pieces };
-        }
+    update(text: string, visiblePrefix: number, streaming: boolean, now: number): RevealView {
         const finishing = this.streaming && !streaming;
         if (streaming) this.completedAt = undefined;
         else if (finishing) this.completedAt = now;

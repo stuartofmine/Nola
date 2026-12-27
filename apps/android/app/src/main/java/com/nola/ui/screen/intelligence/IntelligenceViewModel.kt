@@ -11,6 +11,7 @@ import com.nola.data.local.datastore.PreferenceDataStore
 import com.nola.data.local.datastore.isProfileEntry
 import com.nola.data.remote.api.*
 import com.nola.domain.model.*
+import com.nola.ui.screen.models.isRelayLogicalOrigin
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.security.MessageDigest
@@ -88,6 +89,10 @@ class IntelligenceViewModel @Inject constructor(
             try {
                 val host = prefs.pairedWebHost() ?: run { connect(); return@launch }
                 val changed = { context.getString(R.string.harness_changed) }
+                if (isRelayLogicalOrigin(host.address)) {
+                    _uiState.update { it.copy(errorMessage = context.getString(R.string.models_host_relay_manage)) }
+                    return@launch
+                }
                 check(address == host.address, changed)
                 check(webHostApi.getAgentSettings(host.address, host.token, host.pin).hostIdentity?.id == host.identity, changed)
                 val url = webHostApi.requestWebManagementUrl(host.address, host.token, "/capabilities?tab=plugins", host.pin)

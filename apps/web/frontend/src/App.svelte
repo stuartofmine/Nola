@@ -429,6 +429,9 @@
             else if ((history.state?.nolaWorkspaceIndex ?? 0) > 0) history.back();
             else window.dispatchEvent(new CustomEvent(workspaceNavigationEvent, {detail: viewportWidth > 760 ? '/chat' : '/conversations', cancelable: true}));
         }}><PrototypeIcon name="back" size={18} /></button>
+        {#if path === '/connections'}
+            <strong class="management-title">{t($locale, 'settings.connections.tabTitle')}</strong>
+        {/if}
         <div class="management-nav-links">
             {#if $desktopPluginCatalog.pages.length}
                 <nav class="management-plugin-links" aria-label={t($locale, 'plugin.pages')}>
@@ -442,7 +445,9 @@
                     {/each}
                 </nav>
             {/if}
-            <a href={viewportWidth > 760 ? '/chat' : '/conversations'}>{t($locale, 'chatInspector.list.conversations')}</a>
+            {#if viewportWidth > 760 || path !== '/connections'}
+                <a href={viewportWidth > 760 ? '/chat' : '/conversations'}>{t($locale, 'chatInspector.list.conversations')}</a>
+            {/if}
             {#if $unreadNotificationCount > 0}
                 <a href="/activity" class="notif-unread-badge" data-testid="notification-unread-badge" aria-label={t($locale, 'settings.notifications.inboxTitle')}>
                     {$unreadNotificationCount}
@@ -459,7 +464,7 @@
     <a href="/conversations" aria-label={t($locale, 'shell.conversations')} aria-current={path === '/conversations' ? 'page' : undefined}><PrototypeIcon name="chat" size={19} /><span>{t($locale, 'shell.mobileConversations')}</span></a>
     <a href="/activity" aria-current={['/activity', '/scheduled-actions', '/automations'].includes(path) ? 'page' : undefined}><PrototypeIcon name="clock" size={19} /><span>{t($locale, 'shell.mobileActivity')}</span></a>
     <a href="/data-sources" aria-label={t($locale, 'shell.information')} aria-current={path === '/data-sources' ? 'page' : undefined}><PrototypeIcon name="folder" size={19} /><span>{t($locale, 'shell.mobileInformation')}</span></a>
-    <a href="/settings" aria-current={['/settings', '/models', '/capabilities', '/model-test'].includes(path) ? 'page' : undefined}><PrototypeIcon name="settings" size={19} /><span>{t($locale, 'shell.settings')}</span></a>
+    <a href="/settings" aria-current={['/settings', '/models', '/capabilities', '/model-test', '/connections'].includes(path) ? 'page' : undefined}><PrototypeIcon name="settings" size={19} /><span>{t($locale, 'shell.settings')}</span></a>
 </nav>
 {/if}
 </div>
@@ -468,11 +473,18 @@
     .mobile-brand-bar { display: none; }
     @media(max-width:760px) {
         .workspace-content:has(.loading-detail, :global(.information-back), :global(.settings-back)) .mobile-brand-bar { display:none; }
-        .mobile-brand-bar { display:flex; align-items:center; justify-content:space-between; padding:calc(20px + env(safe-area-inset-top)) 20px 12px; min-height:80px; }
+        .mobile-brand-bar {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: calc(10px + env(safe-area-inset-top, 0px)) 20px 8px;
+        }
         .mobile-brand-actions { display:flex; align-items:center; gap:6px; }
-        .mobile-brand-bar a { display:flex; align-items:center; gap:14px; color:var(--content); }
+        .mobile-brand-bar a { display:flex; align-items:center; gap:9px; min-height:44px; color:var(--content); }
         .mobile-brand-bar strong { font-size:22px; font-weight:600; letter-spacing:-.5px; }
-        .nola-mark { font: bold 34px Georgia,serif; }
+        .nola-mark {
+            display: grid; place-items: center; width: 30px; height: 30px;
+            color: var(--canvas); background: var(--content); border-radius: 9px;
+            font: italic 600 20px/1 Georgia, serif;
+        }
         .mobile-brand-bar button { width:44px; height:44px; padding:10px; border:0; background:transparent; color:var(--muted); -webkit-tap-highlight-color:transparent; transition:transform 140ms var(--motion-spring), background-color 160ms ease; }
         .mobile-brand-bar button:active { transform:scale(0.93); }
         .mobile-brand-bar svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.5; }
@@ -481,68 +493,63 @@
 
     .mobile-primary-navigation { display: none; }
     @media (max-width: 760px) {
-        .with-mobile-navigation { display: flex; flex-direction: column; min-height: 100dvh; --mobile-navigation-clearance: calc(116px + env(safe-area-inset-bottom, 0px)); padding-bottom: var(--mobile-navigation-clearance); }
-        .with-mobile-navigation::after {
-            content: '';
-            position: fixed;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            height: calc(100px + env(safe-area-inset-bottom, 0px));
-            z-index: 25;
-            pointer-events: none;
-            background: linear-gradient(0deg, color-mix(in srgb, var(--canvas) 48%, transparent) 0%, transparent 100%);
+        .with-mobile-navigation {
+            --nav-bottom: max(12px, env(safe-area-inset-bottom, 0px));
+            --mobile-navigation-clearance: calc(6rem + var(--nav-bottom));
+            display: flex;
+            flex-direction: column;
+            min-height: 100dvh;
         }
-        .with-mobile-navigation .management-shell { flex: 1; min-height: 0; }
+        .with-mobile-navigation > .management-shell,
+        .with-mobile-navigation > .page-transition-shell { flex: 1 0 auto; min-height: 0; }
+        .with-mobile-navigation .management-shell :global(:focus-visible:not(dialog *)) {
+            scroll-margin-block-end: var(--mobile-navigation-clearance);
+        }
+        /* Keep the bottom bar in the document flow. Its actual height, including
+           wrapped labels, is reserved after the last row on every page. */
         .mobile-primary-navigation {
-            position: fixed;
-            left: 14px;
-            right: 14px;
-            bottom: max(12px, env(safe-area-inset-bottom, 0px));
+            position: sticky;
+            bottom: var(--nav-bottom);
             z-index: 30;
+            flex: none;
             display: grid;
-            grid-template-columns: repeat(4, minmax(48px, auto));
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            margin: 12px max(14px, env(safe-area-inset-right, 0px)) var(--nav-bottom) max(14px, env(safe-area-inset-left, 0px));
             gap: 2px;
             padding: 5px;
             border-radius: 999px;
-            background: color-mix(in srgb, var(--surface) 92%, transparent);
-            backdrop-filter: var(--glass-filter);
-            -webkit-backdrop-filter: var(--glass-filter);
-            border: 1px solid var(--glass-rim);
+            background: var(--surface);
+            border: 1px solid var(--hairline);
             box-shadow: var(--shadow-float);
         }
         .mobile-primary-navigation a {
-            min-width: 0;
-            min-height: 48px;
-            display: flex;
-            flex-direction: column;
-            gap: 3px;
-            align-items: center;
-            justify-content: center;
-            padding: 4px 3px;
-            font-size: 11.5px;
-            line-height: 15px;
-            color: var(--muted);
-            text-decoration: none;
-            border: 1px solid transparent;
-            border-radius: 999px;
-            -webkit-tap-highlight-color: transparent;
-            transition: transform 140ms var(--motion-spring), background-color 160ms ease, box-shadow 160ms ease;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            min-width: 0; min-height: 48px; gap: 3px; padding: 4px 2px;
+            font-size: var(--text-caption); line-height: 1.25; color: var(--muted);
+            text-decoration: none; text-align: center; white-space: normal;
+            border: 1px solid transparent; border-radius: 24px; outline-offset: -2px;
+            transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
         }
-        .mobile-primary-navigation a:active {
-            transform: scale(0.93);
-        }
+        .mobile-primary-navigation span { max-width: 100%; text-wrap: balance; hyphens: auto; overflow-wrap: anywhere; }
         .mobile-primary-navigation a[aria-current] {
-            color: var(--content);
-            font-weight: 600;
-            background: var(--glass-pill-bg);
-            border-color: var(--glass-pill-border);
-            box-shadow: var(--glass-pill-shadow);
+            color: var(--content); font-weight: 650;
+            background: var(--row-selected); box-shadow: none;
         }
+        .mobile-primary-navigation a:active { background: var(--control-active-bg); color: var(--content); }
     }
-
-    @media (max-width: 359px) { .mobile-primary-navigation { left: 10px; right: 10px; padding: 4px; } }
-    .mobile-primary-navigation span { max-width: 100%; text-align: center; hyphens: auto; overflow-wrap: anywhere; }
+    @media (max-width: 399px) {
+        /* Long labels can use the spare width beside a short neighbor. */
+        .mobile-primary-navigation { grid-template-columns: repeat(4, minmax(44px, auto)); }
+    }
+    @media (max-width: 359px) {
+        .mobile-primary-navigation { margin-inline: 10px; padding: 4px; }
+    }
+    @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+        .mobile-primary-navigation { box-shadow: none; border-color: var(--border); }
+    }
+    @media (prefers-contrast: more), (forced-colors: active) {
+        .mobile-primary-navigation a[aria-current] { border-color: currentColor; }
+    }
     .workspace-content:focus, #page-main:focus { outline: none; }
     .workspace-content.chat-route { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
     .workspace-content.chat-route > .page-transition-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -665,7 +672,9 @@
     .management-navigation button, .management-navigation a { min-height: 44px; display: flex; align-items: center; color: var(--muted); }
     .management-navigation button { min-width: 44px; justify-content: center; border: 0; background: transparent; }
     .management-navigation a { text-decoration: none; font-size: .875rem; }
-    .management-nav-links { display: flex; align-items: center; gap: 14px; overflow-x: auto; }
-    .management-plugin-links { display: flex; align-items: center; gap: 10px; }
+    .management-title { flex: 1 0 auto; font-size: 1rem; font-weight: 600; }
+    .management-nav-links { display: flex; align-items: center; gap: 14px; min-width: 0; }
+    .management-plugin-links { display: flex; align-items: center; gap: 10px; overflow-x: auto; }
+    .management-plugin-links a { white-space: nowrap; }
     .management-nav-links a[aria-current='page'] { color: var(--content); font-weight: 600; }
 </style>

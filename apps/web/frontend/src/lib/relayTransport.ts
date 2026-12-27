@@ -6,6 +6,8 @@
 // - visibilitychange lock-screen unlock catch-up via mobile.hello(last_seq)
 // - Transparently tunnels standard V2 HTTP & SSE calls through apiResponse()
 
+import { settingsSession } from './settingsSession';
+import { isLoopbackHostname } from './login';
 import {
     base32LowerNoPadDecode,
     base64StdDecode,
@@ -58,6 +60,10 @@ export interface RelayTransportStatus {
     lastError: string | null;
 }
 
+// Link failures are recoverable by reconnecting. Protocol, permission and
+// content errors must reach the caller without changing the Host indicator.
+export class RelayUnavailableError extends Error {}
+
 const te = new TextEncoder();
 const td = new TextDecoder();
 
@@ -70,7 +76,25 @@ function wsToHttpOrigin(wsUrl: string): string {
     return u.toString().replace(/\/$/, '');
 }
 
-function parseCapTicketPayload(ticket: string): { room_id: string; role: string; device_id: string; exp: number } {
+function validRelays(relays: string[]): boolean {
+    if (!relays.length || relays.length > 8) return false;
+    let privateRelay = false;
+    let publicNola = false;
+    for (const raw of relays) {
+        const url = new URL(raw);
+        const host = url.hostname;
+        const local = isLoopbackHostname(host) || host.endsWith('.local')
+            || /^(?:10[.]|192[.]168[.]|169[.]254[.]|172[.](?:1[6-9]|2[0-9]|3[01])[.])/.test(host) && /^[0-9.]+$/.test(host)
+            || /^\[(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/i.test(host);
+        if (!host || url.username || url.password || url.hash
+            || !(url.protocol === 'wss:' || local && url.protocol === 'ws:')) return false;
+        if (local) privateRelay = true;
+        if (host === 'relay.nola.top' || host.endsWith('.relay.nola.top')) publicNola = true;
+    }
+    return !(publicNola && privateRelay);
+}
+
+function parseCapTicketPayload(ticket: string): { v: number; room_id: string; role: string; device_id: string; exp: number } {
     const [payloadB64] = ticket.split('.');
     if (!payloadB64) throw new Error('Invalid cap_ticket');
     const raw = td.decode(base64UrlDecode(payloadB64));
@@ -79,16 +103,21 @@ function parseCapTicketPayload(ticket: string): { room_id: string; role: string;
 
 function parsePairingFromHash(hash: string): PersistedRelayPairing | null {
     const raw = hash.startsWith('#') ? hash.slice(1) : hash;
-    if (!raw || !raw.includes('r=') || !raw.includes('ct=') || !raw.includes('psk=')) return null;
+    if (!raw || raw.length > 8192) return null;
     const params = new URLSearchParams(raw);
+    for (const key of params.keys()) {
+        if (!['v', 'r', 'ct', 'pk', 'psk', 'relays', 'probe_ms'].includes(key) || params.getAll(key).length !== 1) return null;
+    }
     const v = Number(params.get('v'));
     const r = params.get('r')?.trim() ?? '';
     const ct = params.get('ct')?.trim() ?? '';
     const pk = params.get('pk')?.trim() ?? '';
     const psk = params.get('psk')?.trim() ?? '';
-    if (v !== RELAY_PROTO_VERSION || r.length !== 52 || !ct || !pk || !psk) return null;
+    if (v !== RELAY_PROTO_VERSION || !/^[a-z2-7]{52}$/.test(r) || !/^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]{86}$/.test(ct)
+        || !/^[A-Za-z0-9_-]{43}$/.test(pk) || !/^[A-Za-z0-9_-]{43}$/.test(psk)) return null;
     const payload = parseCapTicketPayload(ct);
-    if (payload.room_id !== r || payload.role !== 'mobile' || !payload.device_id) return null;
+    if (payload.v !== 1 || payload.room_id !== r || payload.role !== 'mobile' || !/^mob_[a-f0-9]{12}$/.test(payload.device_id)
+        || !Number.isSafeInteger(payload.exp) || payload.exp * 1000 <= Date.now()) return null;
     const relaysParam = params.get('relays')?.trim() ?? 'default';
     let relays: string[];
     if (!relaysParam || relaysParam === 'default') {
@@ -96,7 +125,7 @@ function parsePairingFromHash(hash: string): PersistedRelayPairing | null {
     } else {
         const decoded = td.decode(base64UrlDecode(relaysParam));
         relays = decoded.split(',').map(s => s.trim()).filter(Boolean);
-        if (!relays.length) return null;
+        if (!validRelays(relays)) return null;
     }
     const probeMs = params.has('probe_ms') ? Number(params.get('probe_ms')) : undefined;
     return {
@@ -112,24 +141,17 @@ function parsePairingFromHash(hash: string): PersistedRelayPairing | null {
     };
 }
 
-interface PendingUnary {
-    kind: 'unary';
+interface PendingRequest {
+    kind: 'unary' | 'stream';
     resolve: (res: Response) => void;
     reject: (err: Error) => void;
     timer: ReturnType<typeof setTimeout>;
+    detach: () => void;
+    controller?: ReadableStreamDefaultController<Uint8Array>;
     chunks?: Map<number, Uint8Array>;
     totalChunks?: number;
     chunkStatus?: number;
     chunkHeaders?: Record<string, string>;
-}
-
-interface PendingStream {
-    kind: 'stream';
-    resolve: (res: Response) => void;
-    reject: (err: Error) => void;
-    timer: ReturnType<typeof setTimeout>;
-    controller?: ReadableStreamDefaultController<Uint8Array>;
-    started: boolean;
 }
 
 class WebRelayClient {
@@ -145,7 +167,8 @@ class WebRelayClient {
     private lastError: string | null = null;
     private disposed = false;
     private connectPromise?: Promise<void>;
-    private pending = new Map<string, PendingUnary | PendingStream>();
+    private cancelHandshake?: () => void;
+    private pending = new Map<string, PendingRequest>();
     private inboundChain: Promise<void> = Promise.resolve();
     private probeTimer?: ReturnType<typeof setInterval>;
     private pingTimer?: ReturnType<typeof setInterval>;
@@ -193,9 +216,7 @@ class WebRelayClient {
                 b64: exported.b64,
                 pubB64: base64UrlEncode(kp.publicKeyRaw),
             };
-            try {
-                sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(this.pairing));
-            } catch { /* ignore private mode quota */ }
+            // Persist only after a verified response from the intended host.
         }
         const desktopKemPk = base64UrlDecode(this.pairing.desktopKemPkB64);
         const pairPsk = base64UrlDecode(this.pairing.pairPskB64);
@@ -235,12 +256,13 @@ class WebRelayClient {
             const url = this.pairing.relays[idx];
             try {
                 await this.connectSingle(idx, url, authToken);
+                if (this.disposed) throw new Error('Relay client disconnected');
                 this.activeRelayIndex = idx;
                 this.connected = true;
                 this.lastError = null;
                 this.emitStatus();
                 this.startTimers();
-                void this.sendMobileHello();
+                void this.sendMobileHello().catch(() => {});
                 return;
             } catch (err) {
                 lastErr = err instanceof Error ? err.message : String(err);
@@ -249,12 +271,13 @@ class WebRelayClient {
         }
         this.connected = false;
         this.emitStatus();
-        throw new Error(lastErr);
+        throw new RelayUnavailableError(lastErr);
     }
 
     private connectSingle(idx: number, wsUrl: string, authToken: string): Promise<void> {
         return new Promise((resolve, reject) => {
             let settled = false;
+            if (this.disposed) return reject(new Error('Relay client disconnected'));
             const ws = new WebSocket(wsUrl);
             ws.binaryType = 'arraybuffer';
             const timer = setTimeout(() => {
@@ -271,6 +294,7 @@ class WebRelayClient {
                 if (settled) return;
                 settled = true;
                 clearTimeout(timer);
+                this.cancelHandshake = undefined;
                 this.ws = ws;
                 this.natsBuf = localBuf;
                 ws.onmessage = ev => { void this.onWsMessage(ev.data); };
@@ -289,6 +313,7 @@ class WebRelayClient {
                 reject(new Error(msg));
             };
 
+            this.cancelHandshake = () => finishErr('Relay pairing cancelled');
             ws.onerror = () => finishErr(`WebSocket error on ${wsUrl}`);
             ws.onclose = () => finishErr(`WebSocket closed during auth on ${wsUrl}`);
             ws.onmessage = ev => {
@@ -357,20 +382,32 @@ class WebRelayClient {
         }
     }
 
+    private finishRequest(id: string, error?: Error) {
+        const entry = this.pending.get(id);
+        if (!entry) return;
+        this.pending.delete(id);
+        clearTimeout(entry.timer);
+        entry.detach();
+        if (error) {
+            if (entry.controller) entry.controller.error(error);
+            else entry.reject(error);
+        }
+    }
+
+    private cancelRequest(id: string, error?: Error) {
+        if (!this.pending.has(id)) return;
+        this.finishRequest(id, error);
+        if (this.connected) {
+            void this.publishEncrypted(`nola.r.${this.pairing.roomId}.cmd`, { kind: 'http.abort', req_id: id }).catch(() => {});
+        }
+    }
+
     private onWsClosed(ws: WebSocket) {
         if (this.ws !== ws) return;
         this.ws = undefined;
         this.connected = false;
         this.emitStatus();
-        for (const [reqId, entry] of this.pending.entries()) {
-            clearTimeout(entry.timer);
-            if (entry.kind === 'stream' && entry.started && entry.controller) {
-                try { entry.controller.error(new Error('Relay connection interrupted')); } catch { /* ignore */ }
-            } else {
-                entry.reject(new Error('Relay connection interrupted'));
-            }
-            this.pending.delete(reqId);
-        }
+        for (const id of this.pending.keys()) this.finishRequest(id, new RelayUnavailableError('Relay connection interrupted'));
         if (!this.disposed) {
             setTimeout(() => { void this.ensureConnected().catch(() => {}); }, 250);
         }
@@ -405,8 +442,11 @@ class WebRelayClient {
         packet.set(wireBytes, header.byteLength);
         packet.set(trailer, header.byteLength + wireBytes.byteLength);
         if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-            throw new Error('Relay WebSocket not open');
+            throw new RelayUnavailableError('Relay WebSocket not open');
         }
+        // Opening a socket and sealing the frame both yield. Navigation or
+        // cancellation during either step must not send the abandoned call.
+        if (payload.kind === 'http.request' && !this.pending.has(String(payload.req_id))) return;
         this.ws.send(packet);
     }
 
@@ -486,68 +526,55 @@ class WebRelayClient {
         const entry = this.pending.get(reqId);
         if (!entry) return;
 
-        if (kind === 'http.response') {
-            clearTimeout(entry.timer);
-            this.pending.delete(reqId);
-            const status = Number(msg.status ?? 200);
-            const headers = new Headers((msg.headers as Record<string, string>) ?? {});
-            const bytes = typeof msg.body_b64 === 'string' && msg.body_b64 ? base64StdDecode(msg.body_b64) : new Uint8Array(0);
-            entry.resolve(new Response(bytes as BodyInit, { status, headers }));
-            return;
-        }
-        if (kind === 'http.response_chunk' && entry.kind === 'unary') {
-            const idx = Number(msg.chunk_index ?? 0);
-            const total = Number(msg.total_chunks ?? 1);
-            if (!entry.chunks) {
-                entry.chunks = new Map();
-                entry.totalChunks = total;
-                entry.chunkStatus = Number(msg.status ?? 200);
-                entry.chunkHeaders = (msg.headers as Record<string, string>) ?? {};
-            }
-            const data = typeof msg.body_b64 === 'string' ? base64StdDecode(msg.body_b64) : new Uint8Array(0);
-            entry.chunks.set(idx, data);
-            if (entry.chunks.size >= (entry.totalChunks ?? 1)) {
-                clearTimeout(entry.timer);
-                this.pending.delete(reqId);
-                let totalLen = 0;
-                for (let i = 0; i < (entry.totalChunks ?? 1); i++) totalLen += entry.chunks.get(i)?.byteLength ?? 0;
-                const full = new Uint8Array(totalLen);
-                let off = 0;
-                for (let i = 0; i < (entry.totalChunks ?? 1); i++) {
-                    const part = entry.chunks.get(i);
-                    if (part) { full.set(part, off); off += part.byteLength; }
+        // SSE callers can also receive ordinary JSON (including errors),
+        // empty 204s and chunked responses. Only close a live stream on end,
+        // cancel or transport failure, never just because headers arrived.
+        try {
+            if (kind === 'http.response' || kind === 'http.response_chunk') {
+                const bytes = typeof msg.body_b64 === 'string' ? base64StdDecode(msg.body_b64) : new Uint8Array(0);
+                let body = bytes;
+                if (kind === 'http.response_chunk') {
+                    const idx = Number(msg.chunk_index);
+                    const total = Number(msg.total_chunks);
+                    if (!Number.isInteger(idx) || !Number.isInteger(total) || idx < 0 || idx >= total || total > 64
+                        || bytes.byteLength > 512 * 1024 || entry.totalChunks !== undefined && entry.totalChunks !== total) {
+                        throw new Error('Invalid relay response chunk');
+                    }
+                    entry.totalChunks = total;
+                    entry.chunks ??= new Map();
+                    if (idx === 0) {
+                        entry.chunkStatus = Number(msg.status ?? 200);
+                        entry.chunkHeaders = (msg.headers as Record<string, string>) ?? {};
+                    }
+                    entry.chunks.set(idx, bytes);
+                    if (entry.chunks.size < total) return;
+                    body = concatBytesInOrder(entry.chunks);
                 }
-                entry.resolve(new Response(full as BodyInit, { status: entry.chunkStatus ?? 200, headers: new Headers(entry.chunkHeaders) }));
+                const status = entry.chunkStatus ?? Number(msg.status ?? 200);
+                const headers = new Headers(entry.chunkHeaders ?? (msg.headers as Record<string, string>));
+                const empty = status === 204 || status === 205 || status === 304;
+                entry.resolve(new Response(empty ? null : body as BodyInit, { status, headers }));
+                this.finishRequest(reqId);
+            } else if (entry.kind === 'stream') {
+                if (kind === 'http.stream_start') {
+                    clearTimeout(entry.timer);
+                    const stream = new ReadableStream<Uint8Array>({
+                        start: ctrl => { entry.controller = ctrl; },
+                        cancel: () => this.cancelRequest(reqId),
+                    });
+                    entry.resolve(new Response(stream, {
+                        status: Number(msg.status ?? 200),
+                        headers: new Headers((msg.headers as Record<string, string>) ?? {}),
+                    }));
+                } else if (kind === 'http.stream_chunk' && entry.controller) {
+                    if (typeof msg.data_b64 === 'string' && msg.data_b64) entry.controller.enqueue(base64StdDecode(msg.data_b64));
+                } else if (kind === 'http.stream_end' && entry.controller) {
+                    entry.controller.close();
+                    this.finishRequest(reqId);
+                }
             }
-            return;
-        }
-        if (kind === 'http.stream_start' && entry.kind === 'stream') {
-            clearTimeout(entry.timer);
-            entry.started = true;
-            const status = Number(msg.status ?? 200);
-            const headers = new Headers((msg.headers as Record<string, string>) ?? {});
-            const stream = new ReadableStream<Uint8Array>({
-                start: ctrl => { entry.controller = ctrl; },
-                cancel: () => {
-                    this.pending.delete(reqId);
-                    void this.publishEncrypted(`nola.r.${this.pairing.roomId}.cmd`, { kind: 'http.abort', req_id: reqId }).catch(() => {});
-                },
-            });
-            entry.resolve(new Response(stream, { status, headers }));
-            return;
-        }
-        if (kind === 'http.stream_chunk' && entry.kind === 'stream') {
-            const data = typeof msg.data_b64 === 'string' ? base64StdDecode(msg.data_b64) : new Uint8Array(0);
-            if (data.byteLength > 0 && entry.controller) {
-                try { entry.controller.enqueue(data); } catch { /* stream closed */ }
-            }
-            return;
-        }
-        if (kind === 'http.stream_end' && entry.kind === 'stream') {
-            this.pending.delete(reqId);
-            if (entry.controller) {
-                try { entry.controller.close(); } catch { /* already closed */ }
-            }
+        } catch (error) {
+            this.finishRequest(reqId, error instanceof Error ? error : new Error('Invalid relay response'));
         }
     }
 
@@ -578,44 +605,21 @@ class WebRelayClient {
         const reqId = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
 
         return new Promise<Response>((resolve, reject) => {
-            const onAbort = () => {
-                const entry = this.pending.get(reqId);
-                if (entry) {
-                    clearTimeout(entry.timer);
-                    this.pending.delete(reqId);
-                }
-                void this.publishEncrypted(`nola.r.${this.pairing.roomId}.cmd`, { kind: 'http.abort', req_id: reqId }).catch(() => {});
-                reject(new DOMException('The operation was aborted.', 'AbortError'));
-            };
+            const onAbort = () => this.cancelRequest(reqId, new DOMException('The operation was aborted.', 'AbortError'));
+            const timer = setTimeout(() => this.cancelRequest(reqId, new RelayUnavailableError(`Relay request timeout: ${method} ${path}`)),
+                wantsStream ? 30_000 : 60_000);
+            this.pending.set(reqId, {
+                kind: wantsStream ? 'stream' : 'unary',
+                resolve,
+                reject,
+                timer,
+                detach: () => options.signal?.removeEventListener('abort', onAbort),
+            });
             if (options.signal?.aborted) {
-                onAbort();
+                this.finishRequest(reqId, new DOMException('The operation was aborted.', 'AbortError'));
                 return;
             }
             options.signal?.addEventListener('abort', onAbort, { once: true });
-
-            const timer = setTimeout(() => {
-                this.pending.delete(reqId);
-                options.signal?.removeEventListener('abort', onAbort);
-                reject(new Error(`Relay request timeout: ${method} ${path}`));
-            }, wantsStream ? 30_000 : 60_000);
-
-            if (wantsStream) {
-                this.pending.set(reqId, {
-                    kind: 'stream',
-                    resolve: res => { options.signal?.removeEventListener('abort', onAbort); resolve(res); },
-                    reject: err => { options.signal?.removeEventListener('abort', onAbort); reject(err); },
-                    timer,
-                    started: false,
-                });
-            } else {
-                this.pending.set(reqId, {
-                    kind: 'unary',
-                    resolve: res => { options.signal?.removeEventListener('abort', onAbort); resolve(res); },
-                    reject: err => { options.signal?.removeEventListener('abort', onAbort); reject(err); },
-                    timer,
-                });
-            }
-
             void this.publishEncrypted(subject, {
                 kind: 'http.request',
                 req_id: reqId,
@@ -625,26 +629,41 @@ class WebRelayClient {
                 body_b64: bodyB64,
                 stream: wantsStream,
             }).catch(err => {
-                clearTimeout(timer);
-                this.pending.delete(reqId);
-                options.signal?.removeEventListener('abort', onAbort);
-                reject(err instanceof Error ? err : new Error(String(err)));
+                this.finishRequest(reqId, err instanceof Error ? err : new Error(String(err)));
             });
         });
     }
 
     dispose() {
         this.disposed = true;
+        this.cancelHandshake?.();
+        this.cancelHandshake = undefined;
+        const socket = this.ws;
+        if (socket) this.onWsClosed(socket);
+        else for (const id of this.pending.keys()) this.finishRequest(id, new Error('Relay client disconnected'));
         clearInterval(this.pingTimer);
         clearInterval(this.probeTimer);
         if (typeof document !== 'undefined') {
             document.removeEventListener('visibilitychange', this.onVisibilityChange);
         }
-        try { this.ws?.close(); } catch { /* ignore */ }
+        try { socket?.close(); } catch { /* ignore */ }
         this.ws = undefined;
         this.connected = false;
         this.emitStatus();
     }
+}
+
+function concatBytesInOrder(chunks: Map<number, Uint8Array>) {
+    let size = 0;
+    for (const chunk of chunks.values()) size += chunk.byteLength;
+    const full = new Uint8Array(size);
+    let offset = 0;
+    for (let i = 0; i < chunks.size; i++) {
+        const part = chunks.get(i)!;
+        full.set(part, offset);
+        offset += part.byteLength;
+    }
+    return full;
 }
 
 function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
@@ -663,42 +682,123 @@ function findCrlf(buf: Uint8Array): number {
 }
 
 let activeClient: WebRelayClient | null = null;
+let transportRevision = 0;
 
-/**
- * Must run at startup BEFORE App.svelte mutates location.
- * Parses `#v=1&r=...&ct=...&pk=...&psk=...&relays=...`, saves to sessionStorage,
- * and IMMEDIATELY scrubs the secret fragment from the browser address bar/history.
- */
-export function bootstrapRelayFromLocationHash(): boolean {
-    if (typeof window === 'undefined') return false;
-    let pairing: PersistedRelayPairing | null = null;
-    if (window.location.hash) {
-        try {
-            pairing = parsePairingFromHash(window.location.hash);
-        } catch {
-            pairing = null;
-        }
-        if (pairing) {
-            try {
-                sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(pairing));
-            } catch { /* ignore private mode quota */ }
-            // RFC-002 Section 3.3: immediately scrub secret #fragment from URL & history.
-            window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
-        }
+// An opaque generation keeps late requests from a previously paired Host
+// out of the new Host's availability state. No device identity is exposed.
+export function relayTransportRevision(): number {
+    return transportRevision;
+}
+
+export type RelayInvitation = {
+    id: string;
+    expiresAt: number;
+    verify: (signal: AbortSignal) => Promise<void>;
+};
+
+function savedPairing(): PersistedRelayPairing | null {
+    try {
+        const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+        if (!raw) return null;
+        const saved: PersistedRelayPairing = JSON.parse(raw);
+        const ticket = parseCapTicketPayload(saved.capTicket);
+        if (saved.proto === RELAY_PROTO_VERSION && saved.role === 'mobile' && ticket.role === 'mobile'
+            && ticket.room_id === saved.roomId && ticket.device_id === saved.deviceId
+            && ticket.exp * 1000 > Date.now() && validRelays(saved.relays)) return saved;
+    } catch { /* unavailable or stale tab storage */ }
+    return null;
+}
+
+function activate(client: WebRelayClient) {
+    if (history.state?.nolaRelayReview) {
+        const state = {...history.state};
+        delete state.nolaRelayReview;
+        history.replaceState(state, '');
     }
-    if (!pairing) {
-        try {
-            const saved = sessionStorage.getItem(SESSION_STORAGE_KEY);
-            if (saved) pairing = JSON.parse(saved) as PersistedRelayPairing;
-        } catch {
-            pairing = null;
-        }
-    }
-    if (!pairing) return false;
     activeClient?.dispose();
-    activeClient = new WebRelayClient(pairing);
-    void activeClient.ensureConnected().catch(() => {});
-    return true;
+    ++transportRevision;
+    activeClient = client;
+    try { sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(client.pairing)); }
+    catch { /* Private browsing can still use the live connection. */ }
+}
+
+export function isRelayInvitationFragment(hash: string): boolean {
+    const fields = new URLSearchParams(hash.slice(1));
+    return fields.has('ct') || fields.has('psk') || fields.has('wt') || fields.has('v') && fields.has('r');
+}
+
+// A previous tab session is only a candidate. It must pass the same live
+// authenticated host check as a new invitation before mounting the app.
+export function previousRelayInvitation(): RelayInvitation | undefined {
+    const previous = savedPairing();
+    return previous?.clientKemSecret ? reviewPairing(previous) : undefined;
+}
+
+function reviewPairing(candidate: PersistedRelayPairing): RelayInvitation {
+    const expiresAt = parseCapTicketPayload(candidate.capTicket).exp * 1000;
+    return {
+        id: candidate.deviceId.slice(-6).toUpperCase(),
+        expiresAt,
+        async verify(signal) {
+            signal.throwIfAborted();
+            if (expiresAt <= Date.now()) throw new Error('Expired invitation');
+            const client = new WebRelayClient(candidate);
+            const cancel = () => client.dispose();
+            signal.addEventListener('abort', cancel, { once: true });
+            try {
+                const response = await client.apiResponse('/api/web/session', { signal });
+                const session = response.ok && settingsSession(await response.json());
+                if (!session || !session.authenticated || session.transportIngress !== 'relay') throw new Error('Host unavailable');
+                signal.throwIfAborted();
+                if (expiresAt <= Date.now()) throw new Error('Expired invitation');
+                activate(client);
+            } catch (error) {
+                client.dispose();
+                throw error;
+            } finally {
+                signal.removeEventListener('abort', cancel);
+            }
+        },
+    };
+}
+
+// Scrub even expired or malformed invitation fragments before routing. A new
+// invitation never replaces the user's working session before they confirm.
+export function bootstrapRelayFromLocationHash(): RelayInvitation | 'invalid' | 'closed' | 'cancelled' | null {
+    if (typeof window === 'undefined') return null;
+    const hash = location.hash;
+    if (isRelayInvitationFragment(hash)) {
+        const previous = savedPairing();
+        // Reloading the scrubbed review page must not silently reconnect the
+        // previous computer. Only the review flag belongs in browser history.
+        const state = previous ? {...history.state, nolaRelayReview: true} : history.state;
+        history.replaceState(state, '', location.pathname + location.search);
+        let pairing: PersistedRelayPairing | null;
+        try { pairing = parsePairingFromHash(hash); } catch { return 'invalid'; }
+        if (!pairing) return 'invalid';
+        if (previous?.capTicket === pairing.capTicket && previous.desktopKemPkB64 === pairing.desktopKemPkB64
+            && previous.pairPskB64 === pairing.pairPskB64) pairing.clientKemSecret = previous.clientKemSecret;
+        return reviewPairing(pairing);
+    }
+    if (hash === '#relay-closed') {
+        history.replaceState(history.state, '', location.pathname + location.search);
+        return 'closed';
+    }
+    const saved = savedPairing();
+    if (saved) {
+        if (history.state?.nolaRelayReview) return 'cancelled';
+        ++transportRevision;
+        activeClient = new WebRelayClient(saved);
+        void activeClient.ensureConnected().catch(() => {});
+    } else {
+        try {
+            if (sessionStorage.getItem(SESSION_STORAGE_KEY)) {
+                sessionStorage.removeItem(SESSION_STORAGE_KEY);
+                return 'invalid';
+            }
+        } catch { /* No saved relay session. */ }
+    }
+    return null;
 }
 
 export function isRelayTransportActive(): boolean {
@@ -711,6 +811,7 @@ export function getRelayTransportStatus(): RelayTransportStatus | null {
 
 export function disconnectRelayTransport(): void {
     activeClient?.dispose();
+    if (activeClient) ++transportRevision;
     activeClient = null;
     try { sessionStorage.removeItem(SESSION_STORAGE_KEY); } catch { /* ignore */ }
 }

@@ -5,7 +5,7 @@
     <string name="chat_permission_state_pending">Сохранено; ожидание текущей задачи</string>
     <string name="chat_permission_state_checking">Проверка разрешений задачи…</string>
     <string name="chat_permission_state_active">Действует для текущей задачи</string>
-    <string name="chat_permission_state_failed">Сохранение не подтверждено. Выбор оставлен для повтора.</string>
+    <string name="chat_permission_state_failed">Разрешения не подтверждены. Перед отправкой повторите попытку или выберите режим.</string>
     <string name="chat_context_estimated_request">Оценка следующего запроса</string>
     <string name="chat_context_measured_request">Измеренный контекст запроса</string>
     <string name="chat_cache_conversation_rate">Доля попаданий в кэш беседы</string>

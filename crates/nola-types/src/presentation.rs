@@ -9,6 +9,35 @@ pub const ARCHIVE_DAY_PRESETS: &[u16] = &[0, 3, 7, 14, 30, 90];
 pub const ARCHIVE_DAY_MS: i64 = 86_400_000;
 
 pub const EXTERNAL_WEB_SCHEMES: &[&str] = &["http", "https"];
+/// Compact captions can appear on a shared screen. Never quote a shell
+/// expression, arbitrary program name, path, description or positional argument.
+/// This table has no bearing on execution or approval.
+pub const COMMAND_PREVIEW_PROGRAMS: &[&str] = &[
+    "bash", "sh", "zsh", "fish", "pwsh", "powershell", "cmd", "git", "rg", "grep", "find",
+    "sed", "awk", "sort", "head", "tail", "cat", "pwd", "ls", "echo", "printf", "sleep",
+    "make", "cmake", "xcrun", "xcodebuild", "swift", "swiftc", "gradle", "gradlew", "adb",
+    "java", "javac", "go", "cargo", "rustc", "rustup", "node", "npm", "npx", "bun", "pnpm",
+    "yarn", "deno", "python", "python3", "pip", "pip3", "ruby", "dotnet", "docker", "curl",
+    "tar", "zip", "unzip",
+];
+
+pub fn command_program_preview(args: &serde_json::Value) -> Option<String> {
+    if args.get("sensitive").and_then(serde_json::Value::as_bool) == Some(true) {
+        return None;
+    }
+    let command = args.get("command").or_else(|| args.get("cmd"))?.as_str()?;
+    if command.len() > 8192 {
+        return None;
+    }
+    let mut words = command.split_whitespace();
+    let name = words.next()?.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    let program = name.strip_suffix(".exe").unwrap_or(&name);
+    if !COMMAND_PREVIEW_PROGRAMS.contains(&program) {
+        return None;
+    }
+    Some(if words.next().is_some() { format!("{program} …") } else { program.to_owned() })
+}
+
 pub const CREDENTIAL_KEYS: &[&str] = &[
     "password",
     "passwd",

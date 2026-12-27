@@ -28,7 +28,7 @@ use crate::adapter::{
 };
 use crate::streaming::{
     allows_tool_calls, build_continuation, for_each_sse_frame, json_headers, non_empty_string,
-    normalized_media_mime, owned_str, resolve_v1_endpoint, str_field, u64_field,
+    normalized_media_mime, owned_str, str_field, u64_field,
     validate_request_media, SseFrame, SseResponseAccumulator,
 };
 
@@ -323,6 +323,19 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                 params.tool_choice,
                 Some(nola_types::ToolChoice::Required | nola_types::ToolChoice::Named(_))
             );
+        let host = url::Url::parse(&route.endpoint)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+            .unwrap_or_default();
+        let is_official_anthropic = host == "api.anthropic.com";
+        let lower_model = route.model.to_ascii_lowercase();
+        let supports_output_effort = is_official_anthropic
+            && (lower_model.contains("opus-4-5")
+                || lower_model.contains("opus-4.5")
+                || lower_model.contains("-4-6")
+                || lower_model.contains("-4.6")
+                || lower_model.contains("-5"));
+
         if effort_norm.as_deref() == Some("none") {
             if route.capabilities.reasoning {
                 body.insert("thinking".into(), json!({"type": "disabled"}));
@@ -344,7 +357,25 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
             if route.capabilities.reasoning
                 && matches!(effort, "low" | "medium" | "high" | "max")
             {
-                body.insert("output_config".into(), json!({"effort": effort}));
+                if supports_output_effort {
+                    body.insert("output_config".into(), json!({"effort": effort}));
+                } else if !forces_tool_use {
+                    let budget = match effort {
+                        "low" => 4096usize,
+                        "medium" => 10240usize,
+                        _ => 24576usize,
+                    };
+                    let clamped_budget = budget.min(effective_max_tokens.saturating_sub(1024).max(1024));
+                    if effective_max_tokens <= clamped_budget {
+                        effective_max_tokens = clamped_budget.saturating_add(1024);
+                    }
+                    body.insert("max_tokens".into(), json!(effective_max_tokens));
+                    body.insert(
+                        "thinking".into(),
+                        json!({"type": "enabled", "budget_tokens": clamped_budget}),
+                    );
+                    explicit_thinking_enabled = true;
+                }
             }
         }
 
@@ -370,7 +401,7 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                     json!({
                         "name": t.name,
                         "description": t.description,
-                        "input_schema": t.parameters
+                        "input_schema": crate::streaming::sanitize_tool_parameters(&t.parameters)
                     })
                 })
                 .collect();
@@ -382,13 +413,17 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
         }
 
         let key = route.api_key.trim();
+        let mut base_headers: Vec<(&str, &str)> = vec![("anthropic-version", "2023-06-01")];
+        if params.anthropic_cache_ttl_1h {
+            base_headers.push(("anthropic-beta", "extended-cache-ttl-2025-04-11"));
+        }
         let headers = json_headers(
-            &[("anthropic-version", "2023-06-01")],
+            &base_headers,
             (!key.is_empty()).then(|| ("x-api-key", key.to_string())),
         );
 
         Ok(BuiltHttpRequest {
-            url: resolve_v1_endpoint(&route.endpoint, "/messages"),
+            url: crate::streaming::resolve_anthropic_endpoint(&route.endpoint, "/messages"),
             headers,
             body: Value::Object(body),
         })

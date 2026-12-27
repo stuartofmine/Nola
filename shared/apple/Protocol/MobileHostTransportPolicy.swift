@@ -29,10 +29,40 @@ nonisolated struct AppleHostConnectionSetup: Sendable {
     }
 
     static func isRelayPairingURL(_ raw: String) -> Bool {
+        extractRelayRoomID(raw) != nil
+    }
+
+    static func extractRelayRoomID(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let hashIdx = trimmed.firstIndex(of: "#") else { return false }
+        guard let hashIdx = trimmed.firstIndex(of: "#") else { return nil }
         let fragment = String(trimmed[trimmed.index(after: hashIdx)...])
-        return fragment.contains("v=1") && fragment.contains("r=") && fragment.contains("ct=") && fragment.contains("psk=")
+        var params: [String: String] = [:]
+        for part in fragment.split(separator: "&") {
+            let kv = part.split(separator: "=", maxSplits: 1)
+            if kv.count == 2 {
+                params[String(kv[0])] = String(kv[1])
+            }
+        }
+        guard params["v"] == "1",
+              let room = params["r"], !room.isEmpty,
+              let ct = params["ct"], !ct.isEmpty,
+              let psk = params["psk"], !psk.isEmpty else {
+            return nil
+        }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        guard room.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+        return room
+    }
+
+    static func relayLogicalOrigin(roomID: String) -> URL? {
+        let clean = roomID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !clean.isEmpty else { return nil }
+        return URL(string: "http://relay-\(clean).localhost")
+    }
+
+    static func isRelayLogicalOrigin(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        return host.hasPrefix("relay-") && host.hasSuffix(".localhost")
     }
 
     static func endpoint(_ raw: String) -> URL? {
@@ -84,7 +114,7 @@ nonisolated enum MobileHostTransportPolicy {
         if host == "localhost" || host == "localhost.localdomain" || host.hasSuffix(".localhost") {
             return true
         }
-        if host == "::1" || host == "0:0:0:0:0:0:0:1" || host.hasSuffix(".local") {
+        if host == "::1" || host == "0:0:0:0:0:0:0:1" || host.hasSuffix(".local") || host.hasSuffix(".ts.net") {
             return true
         }
         if host.contains(":"), isPrivateIPv6(host) {
@@ -98,6 +128,7 @@ nonisolated enum MobileHostTransportPolicy {
         }
         return parts[0] == 10
             || parts[0] == 127
+            || (parts[0] == 100 && (64...127).contains(parts[1]))
             || (parts[0] == 172 && (16...31).contains(parts[1]))
             || (parts[0] == 192 && parts[1] == 168)
             || (parts[0] == 169 && parts[1] == 254)

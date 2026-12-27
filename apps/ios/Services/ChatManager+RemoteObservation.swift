@@ -185,30 +185,48 @@ extension ChatManager {
         v2CompactionSummary = nil
     }
 
+    // Answers are bound to a paired host, even when a question was restored
+    // from a runtime snapshot and there is no longer an open submission.
+    var questionProvider: WebAgentProvider? {
+        guard let owner = currentConversationId, let model = selectedModelInfo, model.isWebBackend,
+              let provider = resolveWebProvider(conversationIDs: [owner.uuidString]),
+              provider.matchesUIHost(baseURL: model.baseURL, certificateSHA256: model.tlsCertificateSHA256) else { return nil }
+        return provider
+    }
+
     public func respondToV2UserQuestion(requestID: String, answer: String?) async throws {
-        if !isConversationExecution, let selectedExecution { try await selectedExecution.respondToV2UserQuestion(requestID: requestID, answer: answer); return }
-        if let continuation = coreAgentUserQuestionContinuations.removeValue(forKey: requestID) {
-            removePendingV2UserQuestion(requestID: requestID); continuation.resume(returning: answer); return
+        guard let owner = isConversationExecution ? self : selectedExecution,
+              let editor = owner.questionReplyEditor, editor.prompt == pendingV2UserQuestion,
+              editor.prompt.requestID == requestID else {
+            throw IOSApplicationRuntimeError.rejected(String(localized: "chat.v2.question.unavailable"))
         }
-        let existingIndex = pendingV2UserQuestions.firstIndex(where: { $0.requestID == requestID })
-        let existingPrompt = existingIndex.map { pendingV2UserQuestions[$0] }
-        let fallbackConversationID = existingPrompt?.conversationID ?? currentConversationId?.uuidString
-        guard let targetConversationID = v2SessionID ?? fallbackConversationID, !targetConversationID.isEmpty else {
-            throw IOSApplicationRuntimeError.rejected("No active conversation for user question")
+        try await owner.respondToV2UserQuestion(editor, answer: answer)
+    }
+
+    func respondToV2UserQuestion(_ editor: QuestionReplyEditor, answer: String?) async throws {
+        let prompt = editor.prompt
+        guard isConversationExecution, let owner = currentConversationId,
+              questionReplyEditor === editor, pendingV2UserQuestion == prompt, !editor.submitting,
+              !prompt.conversationID.isEmpty, !prompt.requestID.isEmpty else {
+            throw IOSApplicationRuntimeError.rejected(String(localized: "chat.v2.question.unavailable"))
         }
-        guard let provider = resolveWebProvider(conversationIDs: [targetConversationID, fallbackConversationID, currentConversationId?.uuidString]) else {
-            throw IOSApplicationRuntimeError.rejected("No paired Web Agent Host provider available")
+        if let continuation = coreAgentUserQuestionContinuations.removeValue(forKey: prompt.requestID) {
+            pendingV2UserQuestions.removeFirst()
+            continuation.resume(returning: answer)
+            return
         }
-        let requestGeneration = activeGenerationId
-        removePendingV2UserQuestion(requestID: requestID)
-        do {
-            try await provider.v2RespondUserInput(conversationID: targetConversationID, requestID: requestID, answer: answer)
-        } catch {
-            if activeGenerationId == requestGeneration, let existingPrompt, !pendingV2UserQuestions.contains(where: { $0.requestID == requestID }) {
-                pendingV2UserQuestions.insert(existingPrompt, at: min(existingIndex ?? 0, pendingV2UserQuestions.count))
-            }
-            throw error
+        guard let provider = questionProvider, provider.uiIntentSource == editor.source else {
+            throw IOSApplicationRuntimeError.rejected(String(localized: "chat.v2.question.unavailable"))
         }
+        // Keep the FIFO head, its editor and the in-flight guard until the host
+        // acknowledges this question. A late receipt cannot pop a newer card.
+        let generation = activeGenerationId
+        editor.submitting = true
+        defer { editor.submitting = false }
+        try await provider.v2RespondUserInput(conversationID: prompt.conversationID, requestID: prompt.requestID, answer: answer)
+        guard generation == activeGenerationId, owner == currentConversationId,
+              questionReplyEditor === editor, pendingV2UserQuestion == prompt else { return }
+        pendingV2UserQuestions.removeFirst()
     }
 
     @discardableResult

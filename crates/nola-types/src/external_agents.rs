@@ -10,11 +10,22 @@ use serde::{Deserialize, Serialize};
 pub enum ExternalAgentId {
     Codex,
     ClaudeCode,
+    #[serde(rename = "antigravity", alias = "antigravity_cli", alias = "antigravity-cli", alias = "agy")]
     Antigravity,
     #[serde(rename = "opencode", alias = "open_code", alias = "open-code")]
     OpenCode,
     #[serde(rename = "dsh", alias = "deepseek_harness", alias = "deepseek-harness")]
     Dsh,
+    #[serde(rename = "cursor_agent", alias = "cursor-agent", alias = "cursor_cli", alias = "cursor-cli", alias = "cursor")]
+    CursorAgent,
+    #[serde(rename = "kimi_code", alias = "kimi-code", alias = "kimi", alias = "kimi_cli", alias = "kimi-cli")]
+    KimiCode,
+    #[serde(rename = "qwen_code", alias = "qwen-code", alias = "qwen")]
+    QwenCode,
+    #[serde(rename = "copilot_cli", alias = "copilot-cli", alias = "github_copilot", alias = "copilot")]
+    CopilotCli,
+    #[serde(rename = "goose", alias = "goose_cli", alias = "goose-cli")]
+    Goose,
 }
 
 /// Vendor-recommended install command for an external agent CLI.
@@ -36,6 +47,8 @@ pub struct ExternalAgentSpec {
     pub supports_permission_bridge: bool,
     pub supports_cancel: bool,
     pub supports_resume: bool,
+    pub accent_light: &'static str,
+    pub accent_dark: &'static str,
 }
 
 impl ExternalAgentSpec {
@@ -80,6 +93,55 @@ impl ExternalAgentSpec {
             (ExternalAgentId::Dsh, _) => vec![InstallCommandSpec {
                 via: "npm",
                 command: "npm install -g @deepseek-ai/dsh@latest",
+            }],
+            (ExternalAgentId::CursorAgent, "windows") => vec![InstallCommandSpec {
+                via: "powershell",
+                command: r#"irm 'https://cursor.com/install?win32=true' | iex"#,
+            }],
+            (ExternalAgentId::CursorAgent, _) => vec![InstallCommandSpec {
+                via: "script",
+                command: "curl https://cursor.com/install -fsS | bash",
+            }],
+            (ExternalAgentId::KimiCode, "windows") => vec![InstallCommandSpec {
+                via: "powershell",
+                command: "irm https://code.kimi.com/kimi-code/install.ps1 | iex",
+            }],
+            (ExternalAgentId::KimiCode, _) => vec![InstallCommandSpec {
+                via: "script",
+                command: "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+            }],
+            (ExternalAgentId::QwenCode, _) => vec![InstallCommandSpec {
+                via: "npm",
+                command: "npm install -g @qwen-code/qwen-code@latest",
+            }],
+            (ExternalAgentId::CopilotCli, "macos") => vec![
+                InstallCommandSpec {
+                    via: "brew",
+                    command: "brew install copilot-cli",
+                },
+                InstallCommandSpec {
+                    via: "npm",
+                    command: "npm install -g @github/copilot@latest",
+                },
+            ],
+            (ExternalAgentId::CopilotCli, _) => vec![InstallCommandSpec {
+                via: "npm",
+                command: "npm install -g @github/copilot@latest",
+            }],
+            (ExternalAgentId::Goose, "macos") => vec![
+                InstallCommandSpec {
+                    via: "brew",
+                    command: "brew install block-goose-cli",
+                },
+                InstallCommandSpec {
+                    via: "script",
+                    command: "curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | bash",
+                },
+            ],
+            (ExternalAgentId::Goose, "windows") => Vec::new(),
+            (ExternalAgentId::Goose, _) => vec![InstallCommandSpec {
+                via: "script",
+                command: "curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | bash",
             }],
         }
     }
@@ -147,6 +209,8 @@ pub const SUPPORTED_EXTERNAL_AGENTS: &[ExternalAgentSpec] = &[
         supports_permission_bridge: true,
         supports_cancel: true,
         supports_resume: true,
+        accent_light: "#0d9488",
+        accent_dark: "#2dd4bf",
     },
     ExternalAgentSpec {
         id: ExternalAgentId::ClaudeCode,
@@ -158,17 +222,21 @@ pub const SUPPORTED_EXTERNAL_AGENTS: &[ExternalAgentSpec] = &[
         supports_permission_bridge: false,
         supports_cancel: true,
         supports_resume: true,
+        accent_light: "#c96442",
+        accent_dark: "#e88b68",
     },
     ExternalAgentSpec {
         id: ExternalAgentId::Antigravity,
         canonical_id: "antigravity",
-        display_name: "Antigravity",
+        display_name: "Antigravity CLI",
         binary_name: "agy",
         binary_env_override: Some("NOLA_AGY_BIN"),
-        aliases: &["antigravity", "agy"],
+        aliases: &["antigravity", "antigravity_cli", "antigravity-cli", "agy"],
         supports_permission_bridge: false,
         supports_cancel: true,
         supports_resume: true,
+        accent_light: "#4f46e5",
+        accent_dark: "#818cf8",
     },
     ExternalAgentSpec {
         id: ExternalAgentId::OpenCode,
@@ -180,6 +248,8 @@ pub const SUPPORTED_EXTERNAL_AGENTS: &[ExternalAgentSpec] = &[
         supports_permission_bridge: false,
         supports_cancel: true,
         supports_resume: true,
+        accent_light: "#6366f1",
+        accent_dark: "#a5b4fc",
     },
     ExternalAgentSpec {
         id: ExternalAgentId::Dsh,
@@ -191,6 +261,73 @@ pub const SUPPORTED_EXTERNAL_AGENTS: &[ExternalAgentSpec] = &[
         supports_permission_bridge: false,
         supports_cancel: true,
         supports_resume: true,
+        accent_light: "#4d6bfe",
+        accent_dark: "#7c94ff",
+    },
+    ExternalAgentSpec {
+        id: ExternalAgentId::CursorAgent,
+        canonical_id: "cursor_agent",
+        display_name: "Cursor Agent",
+        binary_name: "cursor-agent",
+        binary_env_override: Some("NOLA_CURSOR_AGENT_BIN"),
+        aliases: &["cursor_agent", "cursor-agent", "cursor_cli", "cursor-cli", "cursor"],
+        supports_permission_bridge: false,
+        supports_cancel: true,
+        supports_resume: true,
+        accent_light: "#0284c7",
+        accent_dark: "#38bdf8",
+    },
+    ExternalAgentSpec {
+        id: ExternalAgentId::KimiCode,
+        canonical_id: "kimi_code",
+        display_name: "Kimi Code",
+        binary_name: "kimi",
+        binary_env_override: Some("NOLA_KIMI_BIN"),
+        aliases: &["kimi_code", "kimi-code", "kimi", "kimi_cli", "kimi-cli"],
+        supports_permission_bridge: false,
+        supports_cancel: true,
+        supports_resume: true,
+        accent_light: "#0891b2",
+        accent_dark: "#22d3ee",
+    },
+    ExternalAgentSpec {
+        id: ExternalAgentId::QwenCode,
+        canonical_id: "qwen_code",
+        display_name: "Qwen Code",
+        binary_name: "qwen",
+        binary_env_override: Some("NOLA_QWEN_BIN"),
+        aliases: &["qwen_code", "qwen-code", "qwen"],
+        supports_permission_bridge: false,
+        supports_cancel: true,
+        supports_resume: true,
+        accent_light: "#7c3aed",
+        accent_dark: "#c084fc",
+    },
+    ExternalAgentSpec {
+        id: ExternalAgentId::CopilotCli,
+        canonical_id: "copilot_cli",
+        display_name: "GitHub Copilot CLI",
+        binary_name: "copilot",
+        binary_env_override: Some("NOLA_COPILOT_BIN"),
+        aliases: &["copilot_cli", "copilot-cli", "github_copilot", "copilot"],
+        supports_permission_bridge: false,
+        supports_cancel: true,
+        supports_resume: true,
+        accent_light: "#2563eb",
+        accent_dark: "#60a5fa",
+    },
+    ExternalAgentSpec {
+        id: ExternalAgentId::Goose,
+        canonical_id: "goose",
+        display_name: "Goose",
+        binary_name: "goose",
+        binary_env_override: Some("NOLA_GOOSE_BIN"),
+        aliases: &["goose", "goose_cli", "goose-cli"],
+        supports_permission_bridge: false,
+        supports_cancel: true,
+        supports_resume: true,
+        accent_light: "#d97706",
+        accent_dark: "#fbbf24",
     },
 ];
 
@@ -218,6 +355,11 @@ impl ExternalAgentId {
             Self::Antigravity => &SUPPORTED_EXTERNAL_AGENTS[2],
             Self::OpenCode => &SUPPORTED_EXTERNAL_AGENTS[3],
             Self::Dsh => &SUPPORTED_EXTERNAL_AGENTS[4],
+            Self::CursorAgent => &SUPPORTED_EXTERNAL_AGENTS[5],
+            Self::KimiCode => &SUPPORTED_EXTERNAL_AGENTS[6],
+            Self::QwenCode => &SUPPORTED_EXTERNAL_AGENTS[7],
+            Self::CopilotCli => &SUPPORTED_EXTERNAL_AGENTS[8],
+            Self::Goose => &SUPPORTED_EXTERNAL_AGENTS[9],
         }
     }
 

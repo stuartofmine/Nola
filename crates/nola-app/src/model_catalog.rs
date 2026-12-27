@@ -222,21 +222,35 @@ pub fn infer_model_capabilities(
 ) -> ModelCapabilities {
     if let Some(c) = declared { return c.clone(); }
     const REASONING_PREFIXES: &[&str] = &[
-        "o1-", "o3-", "o4-", "gpt-5", "gpt-6", "qwq", "claude-3-7", "claude-3.7",
-        "claude-4", "claude-opus-4", "claude-sonnet-4", "claude-5", "claude-opus-5",
-        "claude-sonnet-5", "claude-haiku-5", "claude-fable", "claude-mythos",
-        "gemini-2.5", "gemini-3", "gemini-4",
+        "o1-", "o3-", "o4-", "gpt-5", "gpt-6", "qwq", "qwen3", "qwen-3", "qwen3.5",
+        "claude-3-7", "claude-3.7", "claude-4", "claude-opus-4", "claude-sonnet-4",
+        "claude-5", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5",
+        "claude-fable", "claude-mythos", "gemini-2.5", "gemini-3", "gemini-4",
+        "glm-4.5", "glm-4.6", "glm-4.7", "glm-5", "minimax-m2", "grok-3-mini", "grok-4",
+        "gpt-oss", "doubao-seed", "seed-1", "magistral", "ernie-x1",
     ];
     const REASONING_SUBSTRS: &[&str] = &[
-        "deepseek-r1", "deepseek-reasoner", "deepseek-flash", "deepseek-v4", "thinking",
+        "deepseek-r1", "deepseek-reasoner", "deepseek-v3.2", "deepseek-flash",
+        "deepseek-v4", "kimi-k2.5", "kimi-k2-thinking", "thinking", "-r1",
+    ];
+    const VISION_SUBSTRS: &[&str] = &[
+        "gpt-4o", "gpt-4.1", "gpt-4-vision", "gpt-5", "gpt-6", "o3", "o4-mini",
+        "claude-3", "claude-4", "claude-5", "gemini-", "kimi-k2.5",
+        "qwen-vl", "qwen2-vl", "qwen2.5-vl", "qwen3-vl", "qvq",
+        "glm-4v", "glm-4.5v", "glm-4.6v", "pixtral", "mistral-small-3", "mistral-medium-3",
+        "grok-2-vision", "grok-4", "llama-3.2-11b-vision", "llama-3.2-90b-vision",
+        "llama-4", "gemma-3", "vision", "-vl",
     ];
     let lower = model_id.trim().to_ascii_lowercase();
     let base = lower.rsplit('/').next().unwrap_or(lower.as_str());
     let reasoning = matches!(base, "o1" | "o3" | "o4")
         || REASONING_PREFIXES.iter().any(|p| base.starts_with(p))
         || REASONING_SUBSTRS.iter().any(|s| base.contains(s));
+    let image_input = VISION_SUBSTRS.iter().any(|s| base.contains(s))
+        || !base.starts_with("deepseek-");
 
     ModelCapabilities {
+        image_input,
         image_generation: is_image_generation_model_id(model_id),
         reasoning,
         sampling_parameters: false,
@@ -511,10 +525,16 @@ pub fn validate_remote_endpoint_url(raw: &str) -> Value {
 pub fn discover_provider_models_catalog(
     endpoint: &str, wire_protocol: &str, api_key: &str,
 ) -> Result<Vec<Value>, String> {
+    discover_provider_models_catalog_with_headers(endpoint, wire_protocol, api_key, &BTreeMap::new())
+}
+
+pub fn discover_provider_models_catalog_with_headers(
+    endpoint: &str, wire_protocol: &str, api_key: &str, headers: &BTreeMap<String, String>,
+) -> Result<Vec<Value>, String> {
     let validated = validate_remote_endpoint_url(endpoint);
     if validated["valid"] != true { return Err("invalid remote endpoint URL".into()); }
     let base = validated["normalized"].as_str().unwrap_or(endpoint).trim_end_matches('/');
-    let (_, mut models) = crate::model_control::discovery::fetch(base, wire_protocol, api_key)?;
+    let (_, mut models) = crate::model_control::discovery::fetch_with_headers(base, wire_protocol, api_key, headers)?;
     enrich_catalog_with_known_metadata(&mut models, endpoint, true);
     Ok(models)
 }
@@ -585,6 +605,14 @@ pub fn infer_provider_from_endpoint(endpoint: &str) -> Option<&'static str> {
         ("openrouter.ai", "openrouter"),
         ("x.ai", "xai"),
         ("mistral.ai", "mistral"),
+        ("groq.com", "groq"),
+        ("together.xyz", "togetherai"),
+        ("fireworks.ai", "fireworks-ai"),
+        ("siliconflow.cn", "siliconflow"),
+        ("siliconflow.com", "siliconflow"),
+        ("volces.com", "volcengine"),
+        ("minimaxi.com", "minimax"),
+        ("minimax.io", "minimax"),
     ];
     if host == "chatgpt.com" { return Some("openai"); }
     for &(dom, prov) in SUFFIX_RULES {
@@ -595,7 +623,7 @@ pub fn infer_provider_from_endpoint(endpoint: &str) -> Option<&'static str> {
     match host.as_str() {
         "api.moonshot.cn" | "api.moonshot.ai" => Some("moonshotai"),
         "open.bigmodel.cn" | "api.z.ai" => Some("zhipuai"),
-        h if h.contains("dashscope.aliyuncs.com") => Some("alibaba"),
+        h if h.contains("dashscope.aliyuncs.com") || h.contains("dashscope-intl.aliyuncs.com") => Some("alibaba"),
         _ => None,
     }
 }
@@ -782,14 +810,23 @@ pub fn lookup_metadata_in_map(
     let normalized = model_id.trim().to_ascii_lowercase();
     if normalized.is_empty() { return None; }
     let bare = normalized.rsplit_once('/').map_or(normalized.as_str(), |(_, b)| b);
+    let last_two = normalized
+        .match_indices('/')
+        .rev()
+        .nth(1)
+        .map(|(idx, _)| &normalized[idx + 1..]);
     if let Some(provider) = infer_provider_from_endpoint(endpoint) {
         if let Some(m) = map.get(&format!("{provider}/{normalized}"))
+            .or_else(|| last_two.and_then(|s| map.get(&format!("{provider}/{s}"))))
             .or_else(|| (bare != normalized).then(|| map.get(&format!("{provider}/{bare}"))).flatten())
         {
             return Some(m.clone());
         }
     }
-    map.get(&normalized).or_else(|| map.get(bare)).cloned()
+    map.get(&normalized)
+        .or_else(|| last_two.and_then(|s| map.get(s)))
+        .or_else(|| map.get(bare))
+        .cloned()
 }
 
 /// Look up known metadata for `(endpoint, model_id)` using the Core compact cache.
@@ -915,25 +952,35 @@ pub fn enrich_catalog_entries_from_map(
     for entry in models.iter_mut() {
         let Some(obj) = entry.as_object_mut() else { continue };
         let Some(model_id) = obj.str_any(&["model_id", "id"]).map(ToString::to_string) else { continue };
-        let Some(meta) = lookup_metadata_in_map(map, endpoint, &model_id) else { continue };
-        if obj.get("context_window").is_none_or(Value::is_null) {
-            if let Some(cw) = meta.context_window { obj.insert("context_window".into(), json!(cw)); }
-        }
-        if obj.get("output_limit").is_none_or(Value::is_null) {
-            if let Some(ol) = meta.output_limit { obj.insert("output_limit".into(), json!(ol)); }
-        }
-        if obj.arr_any(&["modalities"]).is_none_or(Vec::is_empty) && !meta.modalities.is_empty() {
-            obj.insert("modalities".into(), json!(meta.modalities));
-        }
-        if obj.arr_any(&["reasoning_levels"]).is_none_or(Vec::is_empty) && !meta.reasoning_levels.is_empty() {
-            obj.insert("reasoning_levels".into(), json!(meta.reasoning_levels));
+        if let Some(meta) = lookup_metadata_in_map(map, endpoint, &model_id) {
+            if obj.get("context_window").is_none_or(Value::is_null) {
+                if let Some(cw) = meta.context_window { obj.insert("context_window".into(), json!(cw)); }
+            }
+            if obj.get("output_limit").is_none_or(Value::is_null) {
+                if let Some(ol) = meta.output_limit { obj.insert("output_limit".into(), json!(ol)); }
+            }
+            if obj.arr_any(&["modalities"]).is_none_or(Vec::is_empty) && !meta.modalities.is_empty() {
+                obj.insert("modalities".into(), json!(meta.modalities));
+            }
+            if obj.arr_any(&["reasoning_levels"]).is_none_or(Vec::is_empty) && !meta.reasoning_levels.is_empty() {
+                obj.insert("reasoning_levels".into(), json!(meta.reasoning_levels));
+            }
+            if obj.get("execution_capabilities").is_none_or(Value::is_null) {
+                let caps = build_execution_capabilities(
+                    &meta.modalities, meta.reasoning, &meta.reasoning_levels,
+                    meta.tool_calls, meta.sampling_parameters, meta.image_generation,
+                );
+                if !caps.is_null() { obj.insert("execution_capabilities".into(), caps); }
+            }
         }
         if obj.get("execution_capabilities").is_none_or(Value::is_null) {
-            let caps = build_execution_capabilities(
-                &meta.modalities, meta.reasoning, &meta.reasoning_levels,
-                meta.tool_calls, meta.sampling_parameters, meta.image_generation,
-            );
-            if !caps.is_null() { obj.insert("execution_capabilities".into(), caps); }
+            let inferred = infer_model_capabilities(&model_id, None);
+            obj.insert("execution_capabilities".into(), json!({
+                "toolCalls": inferred.tool_calls,
+                "imageInput": inferred.image_input,
+                "reasoning": inferred.reasoning,
+                "samplingParameters": inferred.sampling_parameters,
+            }));
         }
     }
 }
@@ -1058,7 +1105,9 @@ pub(crate) fn perform_text_generation_probe(
     };
     let response = client.with_max_retries(0).with_max_timeout_retries(0)
         .complete(&route, &req, false, &mut |_| {})?;
-    if response.content.trim().is_empty() {
+    let has_text = !response.content.trim().is_empty();
+    let has_reasoning = response.reasoning.as_deref().is_some_and(|r| !r.trim().is_empty());
+    if !has_text && !has_reasoning {
         return Err(nola_llm::LlmError::Wire("no visible text in probe response".into()));
     }
     Ok(())

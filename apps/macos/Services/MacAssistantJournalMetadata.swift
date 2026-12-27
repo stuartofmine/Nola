@@ -26,7 +26,8 @@ nonisolated enum MacJournalArtifactDestination: Equatable {
 }
 
 nonisolated enum MacJournalBodyPresentation: Hashable, Sendable {
-    case markdown, plain, structured(String)
+    case markdown, plain, structured(String), commandInput
+    case toolResult(summary: String), toolResultText(summary: String)
 
     static func toolField(_ field: String) -> Self {
         switch field {
@@ -37,14 +38,31 @@ nonisolated enum MacJournalBodyPresentation: Hashable, Sendable {
         }
     }
 
-    func display(_ text: String, complete: Bool) throws -> String {
-        guard case .structured(let key) = self else { return text }
+    func display(_ text: String, complete: Bool, commandDetails: ((AppleToolDisplayName.CommandDetails) -> Void)? = nil) throws -> String {
+        let key: String
+        switch self {
+        case .structured(let field): key = field
+        case .commandInput, .toolResult: key = "value"
+        case .toolResultText(let summary): return complete && text == summary ? "" : text
+        case .markdown, .plain: return text
+        }
         guard complete else { return "" }
         let decoded = try JSONDecoder().decode(MacCanonicalJSONValue.self, from: Data(text.utf8))
         guard case .object(let envelope) = decoded,
               Set(envelope.keys) == Set(["protocol_version", key]),
               envelope["protocol_version"] == .number(1), let value = envelope[key] else {
             throw MacRemoteHostError.invalidResponse
+        }
+        // Live v2 also stores its status summary in a two-field envelope.
+        // Keep distinct output and every extended result accessible.
+        if case .toolResult(let summary) = self, case .object(let fields) = value,
+           fields.count == 2, fields["summary"]?.journalString == summary, fields["is_error"]?.journalBool != nil {
+            return ""
+        }
+        if self == .commandInput, let command = AppleToolDisplayName.commandDetails(value),
+           commandDetails != nil || (command.note == nil && command.options == nil) {
+            commandDetails?(command)
+            return command.text
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -187,6 +205,8 @@ nonisolated enum MacAssistantJournalMetadata: Decodable, Sendable {
         let execution_source: MacCanonicalConversationProjectionV1.ToolExecutionSource
         let tool_call_id: String
         let capability_id: String
+        let execution_stage: AppleToolExecutionStageHint?
+        var executionStage: String? { execution_stage?.value }
         let title: MacJournalText
         let summary: MacJournalText?
         let origin: Origin

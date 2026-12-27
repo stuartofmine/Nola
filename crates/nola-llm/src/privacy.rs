@@ -795,17 +795,32 @@ impl PrivacyRedactor {
                     if let Some(cont) = continuation {
                         let mut mutated = false;
                         for item in &mut cont.items {
-                            // Preserve opaque `encrypted_content` untouched while still redacting
-                            // all sibling fields (`summary`, `content`, etc.) on reasoning items.
-                            let is_encrypted_reasoning = item
-                                .get("type")
-                                .and_then(Value::as_str)
-                                == Some("reasoning")
+                            // Never mutate provider-signed thinking/redacted blocks or opaque
+                            // cryptographic continuation blobs (`signature`, `thoughtSignature`,
+                            // `thought_signature`, `encrypted_content`, `redacted_thinking.data`):
+                            // these originated from the target provider in the active turn and
+                            // modifying a single byte invalidates server-side signature verification.
+                            let item_type = item.get("type").and_then(Value::as_str);
+                            let is_signed_provider_block = item.get("signature").is_some()
+                                || item.get("thoughtSignature").is_some()
+                                || item.get("thought_signature").is_some()
+                                || item_type == Some("redacted_thinking")
+                                || item.get("thought").and_then(Value::as_bool) == Some(true);
+                            if is_signed_provider_block {
+                                continue;
+                            }
+                            let is_encrypted_reasoning = item_type == Some("reasoning")
                                 && item.get("encrypted_content").is_some();
                             if is_encrypted_reasoning {
                                 if let Some(map) = item.as_object_mut() {
                                     for (key, value) in map.iter_mut() {
-                                        if key == "encrypted_content" {
+                                        if matches!(
+                                            key.as_str(),
+                                            "encrypted_content"
+                                                | "signature"
+                                                | "thoughtSignature"
+                                                | "thought_signature"
+                                        ) {
                                             continue;
                                         }
                                         if redact_tool_data(value, extra_secrets, options, 0) > 0 {
@@ -819,8 +834,6 @@ impl PrivacyRedactor {
                                 mutated = true;
                             }
                         }
-                        // If a signed Anthropic thinking block was modified by redaction, drop
-                        // continuation so Anthropic does not reject an invalidated signature.
                         if mutated
                             && cont.protocol == nola_types::ModelProtocol::AnthropicMessages
                         {

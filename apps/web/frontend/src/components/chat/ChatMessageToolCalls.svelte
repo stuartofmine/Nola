@@ -1,173 +1,185 @@
 <script lang="ts">
-    import { onDestroy } from 'svelte';
+    import { onDestroy, untrack } from 'svelte';
+    import { SvelteMap } from 'svelte/reactivity';
     import { formatToolArguments, formatToolInlinePreview } from '../../lib/chatHelpers';
     import { copyTextToClipboard } from '../../lib/clipboard';
-    import { computeExecutionElapsedMs, formatCompletedStageSummary, formatConcreteToolTitle, formatElapsedDuration, groupToolCallsByStage, resolveActiveStage, resolveAnchorToolCall } from '../../lib/executionStages';
+    import { classifyToolCallStage, formatElapsedDuration, toolCommand } from '../../lib/executionStages';
     import { locale, localizedToolName, t } from '../../lib/i18n';
+    import { localizedToolSummary } from '../../lib/toolSummary';
     import { pushToast } from '../../lib/toast';
     import type { V2ToolCall } from '../../lib/v2Chat';
 
-    let { toolCalls, isLive = false, hasContent = false, stage = null, startedAtMs = null, updatedAtMs = null, embedded = false, hasReasoningAbove = false }: {
-        toolCalls: V2ToolCall[]; isLive?: boolean; hasContent?: boolean; stage?: string | null; startedAtMs?: number | null; updatedAtMs?: number | null; embedded?: boolean; hasReasoningAbove?: boolean;
+    let { toolCalls, singleCall, onreveal }: {
+        toolCalls: V2ToolCall[];
+        singleCall?: V2ToolCall;
+        onreveal: (trigger: HTMLElement) => void;
     } = $props();
-
-    const runningTools = $derived(toolCalls.filter(tc => tc.status === 'running'));
-    const activeLive = $derived(isLive || runningTools.length > 0);
-    const activeStage = $derived(resolveActiveStage(toolCalls, stage, hasContent));
-    const stageGroups = $derived(groupToolCallsByStage(toolCalls));
-    const completedSummary = $derived(formatCompletedStageSummary(toolCalls, (k, p) => t($locale, k, p)) || t($locale, 'chatPage.execProcess'));
-    let nowMs = $state(Date.now());
-    $effect(() => { if (embedded || !activeLive) return; nowMs = Date.now(); const id = setInterval(() => { nowMs = Date.now(); }, 1000); return () => clearInterval(id); });
-
-    const elapsedText = $derived(formatElapsedDuration(computeExecutionElapsedMs(toolCalls, startedAtMs, updatedAtMs, nowMs, activeLive)));
-    const betweenTools = $derived(!runningTools.length && !hasContent && toolCalls.length > 0);
-    const activeToolDescription = $derived.by(() => {
-        if (betweenTools || activeStage === 'draftingReply') return '';
-        const anchor = resolveAnchorToolCall(toolCalls);
-        const args = anchor?.arguments && typeof anchor.arguments === 'object' && !Array.isArray(anchor.arguments) ? (anchor.arguments as Record<string, unknown>) : null;
-        return args && typeof args.description === 'string' ? args.description.trim().split('\n')[0].trim() : '';
-    });
-    const liveHeading = $derived(activeToolDescription || (betweenTools || activeStage === 'analyzing' ? t($locale, 'chatPage.thinkingLive') : t($locale, `chatPage.execStageLive_${activeStage}`)));
-    const activeTarget = $derived.by(() => {
-        if (activeToolDescription || betweenTools || activeStage === 'draftingReply') return '';
-        const anchor = resolveAnchorToolCall(toolCalls);
-        return anchor ? (formatToolInlinePreview(anchor, '') || localizedToolName($locale, anchor.name)) : '';
+    const labels = { command: 'chatPage.toolCommand', out: 'chatPage.toolOutputSummary', in: 'chatPage.toolInput' };
+    const statusLabels = {
+        running: 'chatPage.toolRunning', failed: 'chatPage.toolFailed', completed: 'chatPage.toolCompleted',
+        cancelled: 'chatPage.toolCancelled', unknown: 'chatPage.toolUnreported',
+    };
+    type Pane = keyof typeof labels;
+    // Opening a single call is already an explicit disclosure. Keep its keyed DOM
+    // and pane when more calls arrive. Never auto-open calls added to an open history.
+    const selected = new SvelteMap<string, Pane | 'auto'>();
+    const directId = untrack(() => {
+        const call = singleCall;
+        if (!call) return undefined;
+        selected.set(call.callId, initialPane(call));
+        return call.callId;
     });
 
-    let selectedPayload = $state<Record<string, 'in' | 'out'>>({}), copiedKey = $state<string | null>(null), expanded = $state(false);
-    let copyTimer: ReturnType<typeof setTimeout> | undefined, prevHasContent = false;
+    // Keep the input a reader opened while the tool was running, even when
+    // a result or error arrives. A fresh disclosure can prefer the result.
+    function initialPane(tc: V2ToolCall): Pane | 'auto' {
+        if (tc.status !== 'running') return 'auto';
+        return toolDetails(tc, toolCommand(tc), '').available[0] ?? 'auto';
+    }
+    let copiedKey = $state<string | null>(null);
+    let copyTimer: ReturnType<typeof setTimeout> | undefined;
     async function copyToolPayload(key: string, text: string) {
         if (!(await copyTextToClipboard(text))) { pushToast(t($locale, 'chatPage.copyFailed'), 'error'); return; }
-        clearTimeout(copyTimer); copiedKey = key; copyTimer = setTimeout(() => { if (copiedKey === key) copiedKey = null; }, 1800);
+        clearTimeout(copyTimer);
+        copiedKey = key;
+        copyTimer = setTimeout(() => { if (copiedKey === key) copiedKey = null; }, 1800);
     }
-    $effect(() => { if (hasContent && !prevHasContent && expanded) expanded = false; prevHasContent = hasContent; });
     onDestroy(() => clearTimeout(copyTimer));
+
+    // Keep the copy action scoped to the command. A short description is
+    // prose, while cwd, env and other execution options need the full input.
+    function toolDetails(tc: V2ToolCall, command: string, summary: string) {
+        const available: Pane[] = [];
+        if (command) available.push('command');
+        if (summary) available.push('out');
+        const args = tc.arguments;
+        let note = '';
+        if (args && typeof args === 'object') {
+            const fields = args as Record<string, unknown>;
+            const keys = Object.keys(fields);
+            if (command && keys.length === 2 && typeof fields.description === 'string'
+                && fields.description.length <= 1024 && new TextEncoder().encode(fields.description).length <= 1024) {
+                note = fields.description;
+            } else if (keys.length && (!command || keys.length > 1)) {
+                available.push('in');
+            }
+        } else if (args != null && args !== '') {
+            available.push('in');
+        }
+        return { available, note };
+    }
 </script>
 
-{#snippet toolCallsTimeline()}
-    <div class="tool-calls" class:embedded class:with-reasoning-gap={embedded && hasReasoningAbove}>
-        {#each stageGroups as group (group.id)}
-            {#if group.stage === 'compacting'}
-                <div class="tool-compaction-group" data-stage="compacting">
-                    {#each group.calls as tc (tc.callId)}
-                        {@const summary = (tc.summary ?? '').trim()}
-                        <div class="tool-compaction-row" data-status={tc.status} data-call-id={tc.callId}>
-                            <span class="tool-compaction-pill"><span class="tool-compaction-dot" aria-hidden="true"></span><span>{t($locale, 'chatPage.compactionRecord')}</span></span>
-                            {#if summary && summary !== t($locale, 'chatPage.compactionRecord')}<span class="tool-compaction-summary" title={summary}>{summary}</span>{/if}
-                        </div>
-                    {/each}
-                </div>
-            {:else}
-            <div class="tool-stage-group" data-stage={group.stage}>
-                {#if group.calls.length > 1}<div class="tool-stage-header"><span class="tool-stage-dot" class:running={group.runningCount > 0} aria-hidden="true"></span><span class="tool-stage-label">{t($locale, `chatPage.execStageGroup_${group.stage}`)}</span><span class="tool-stage-count">({group.calls.length})</span></div>{/if}
-                <div class="tool-stage-list">
-                    {#each group.calls as tc (tc.callId)}
-                        {@const createConflict = tc.name === 'write_file' && tc.status === 'failed' && tc.summary?.startsWith('already_exists:')}
-                        {@const skillDisabled = tc.name === 'skill_load' && tc.status === 'failed' && tc.summary?.startsWith('skill_disabled:')}
-                        {@const summary = createConflict ? t($locale, 'chatPage.existingFileKept') : skillDisabled ? t($locale, 'chatPage.skillDisabled') : (tc.summary ?? '').trim()}
-                        {@const inlinePreview = formatConcreteToolTitle(tc, $locale) || formatToolInlinePreview(tc, createConflict ? '' : summary)}
-                        {@const formattedArgs = formatToolArguments(tc.arguments)}
-                        {@const callDuration = tc.startedAtMs && tc.finishedAtMs && tc.finishedAtMs > tc.startedAtMs ? formatElapsedDuration(tc.finishedAtMs - tc.startedAtMs) : ''}
-                        {@const input = !!formattedArgs && (!summary || selectedPayload[tc.callId] === 'in')}
-                        {@const copyKey = tc.callId + (input ? ':in' : ':out')}
-                        <details class="tool-card" class:subagent-tool-card={tc.name === 'spawn_agent' || tc.name === 'delegate_expert' || tc.name === 'task_control'} data-status={tc.status} data-call-id={tc.callId} data-tool-name={tc.name}>
-                            <summary>
-                                <svg class="status-mark" viewBox="0 0 20 20" aria-hidden="true">{#if tc.status === 'completed'}<path d="m4 10 4 4 8-9" />{:else if tc.status === 'failed'}<circle cx="10" cy="10" r="7.5" /><path d="M10 6v5m0 3v.1" />{:else}<circle cx="10" cy="10" r="6" />{/if}</svg>
-                                <span class="tool-name" title={tc.name}>{localizedToolName($locale, tc.name)}</span>
-                                {#if inlinePreview}<span class="tool-inline-preview" title={inlinePreview}>{inlinePreview}</span>{/if}
-                                {#if callDuration}<span class="tool-duration">{callDuration}</span>{/if}
-                                <span class="tool-status">{t($locale, tc.status === 'running' ? 'chatPage.toolRunning' : tc.status === 'failed' ? 'chatPage.toolFailed' : tc.status === 'completed' ? 'chatPage.toolCompleted' : 'chatPage.toolUnreported')}</span>
-                                <svg class="nola-chevron disclosure-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
-                            </summary>
-                            {#if formattedArgs || summary}
-                                <div class="tool-detail-section">
-                                    <div class="tool-detail-head">
-                                        {#if summary && formattedArgs}
-                                            <button type="button" class="tool-switch" aria-pressed={!input} onclick={() => (selectedPayload[tc.callId] = 'out')}>{t($locale, 'chatPage.toolPreview')}</button>
-                                            <button type="button" class="tool-switch" aria-pressed={input} onclick={() => (selectedPayload[tc.callId] = 'in')}>{t($locale, 'chatPage.toolInput')}</button>
-                                        {:else}<span class="tool-detail-label">{t($locale, input ? 'chatPage.toolInput' : 'chatPage.toolPreview')}</span>{/if}
-                                        <button type="button" class="tool-copy-btn" class:copied={copiedKey === copyKey} aria-label={t($locale, copiedKey === copyKey ? 'chatInspector.copied' : 'chatInspector.copy')} title={t($locale, copiedKey === copyKey ? 'chatInspector.copied' : 'chatInspector.copy')} onclick={() => void copyToolPayload(copyKey, input ? formattedArgs : summary)}><svg viewBox="0 0 24 24" aria-hidden="true">{#if copiedKey === copyKey}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg></button>
-                                    </div>
-                                    {#if summary}<pre class="tool-summary" hidden={input}>{summary}</pre>{/if}
-                                    {#if formattedArgs}<pre class="interactive-args" hidden={!input}>{formattedArgs}</pre>{/if}
-                                </div>
-                            {/if}
-                        </details>
-                    {/each}
-                </div>
+<div class="tool-calls">
+    {#each toolCalls as tc (tc.callId)}
+        {@const stage = classifyToolCallStage(tc)}
+        {@const createConflict = tc.name === 'write_file' && tc.status === 'failed' && tc.summary?.startsWith('already_exists:')}
+        {@const skillDisabled = tc.name === 'skill_load' && tc.status === 'failed' && tc.summary?.startsWith('skill_disabled:')}
+        {@const summary = createConflict ? t($locale, 'chatPage.existingFileKept') : skillDisabled ? t($locale, 'chatPage.skillDisabled') : localizedToolSummary($locale, tc.name, tc.summary ?? '').trim()}
+        {#if stage === 'compacting'}
+            <div class="tool-compaction-row" data-stage={stage} data-status={tc.status} data-call-id={tc.callId}>
+                <span class="tool-compaction-pill"><span class="tool-compaction-dot" aria-hidden="true"></span><span>{t($locale, 'chatPage.compactionRecord')}</span></span>
+                {#if summary && summary !== t($locale, 'chatPage.compactionRecord')}<span class="tool-compaction-summary" title={summary}>{summary}</span>{/if}
             </div>
-            {/if}
-        {/each}
-    </div>
-{/snippet}
-
-{#if embedded}{@render toolCallsTimeline()}{:else}
-<div class="tool-history" data-live={activeLive ? 'true' : 'false'} data-open={expanded ? 'true' : 'false'}>
-    <button type="button" class="tool-history-heading" aria-expanded={expanded} onclick={() => { expanded = !expanded; }}>
-        {#if activeLive}
-            <span class="exec-live-dot" aria-hidden="true"></span>
-            <span class="exec-narrative">{liveHeading}</span>
-            {#if elapsedText}<span class="exec-meta">· {elapsedText}</span>{/if}
-            {#if activeTarget}<span class="exec-target-pill" title={activeTarget}>{activeTarget}</span>{/if}
         {:else}
-            <span class="exec-title">{completedSummary}</span>
-            {#if elapsedText}<span class="exec-meta">· {elapsedText}</span>{/if}
+            {@const command = toolCommand(tc)}
+            {@const preview = formatToolInlinePreview(tc)}
+            {@const duration = tc.startedAtMs && tc.finishedAtMs ? formatElapsedDuration(tc.finishedAtMs - tc.startedAtMs, $locale) : ''}
+            {@const pane = selected.get(tc.callId)}
+            {@const direct = !!pane && tc.callId === singleCall?.callId && tc.callId === directId}
+            <details class="tool-card" class:direct data-stage={stage} data-status={tc.status} data-call-id={tc.callId} data-tool-name={tc.name} open={!!pane}
+                ontoggle={event => {
+                    if (!event.currentTarget.open) selected.delete(tc.callId);
+                    else if (!pane) {
+                        selected.set(tc.callId, initialPane(tc));
+                        onreveal(event.currentTarget);
+                    }
+                }}>
+                <summary hidden={direct}>
+                    <svg class="status-mark" viewBox="0 0 20 20" aria-hidden="true">{#if tc.status === 'completed'}<path d="m4 10 4 4 8-9" />{:else if tc.status === 'failed'}<circle cx="10" cy="10" r="7.5" /><path d="M10 6v5m0 3v.1" />{:else if tc.status === 'cancelled'}<circle cx="10" cy="10" r="7.5" /><path d="M6 10h8" />{:else}<circle cx="10" cy="10" r="6" />{/if}</svg>
+                    <span class="tool-name" title={tc.name}>{localizedToolName($locale, tc.name)}</span>
+                    {#if preview}<span class="tool-inline-preview" class:command={!!command} title={preview}>{preview}</span>{/if}
+                    {#if duration}<span class="tool-duration">{duration}</span>{/if}
+                    <span class="tool-status">{t($locale, statusLabels[tc.status])}</span>
+                    <svg class="nola-chevron disclosure-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
+                </summary>
+                {#if pane}
+                    {@const { available, note } = toolDetails(tc, command, summary)}
+                    {@const active = pane !== 'auto' && available.includes(pane) ? pane : tc.status === 'failed' && summary ? 'out' : available[0]}
+                    {@const text = active === 'command' ? command : active === 'in' ? formatToolArguments(tc.arguments) : summary}
+                    {@const copyKey = tc.callId + ':' + active}
+                    {#if text}
+                        <div class="tool-detail-section">
+                            <div class="tool-detail-head">
+                                {#each available as value (value)}
+                                    {#if available.length > 1}
+                                        <button type="button" class="tool-switch" data-pane={value} title={t($locale, labels[value])} aria-pressed={active === value} onclick={event => {
+                                            selected.set(tc.callId, value);
+                                            onreveal(event.currentTarget);
+                                        }}>{t($locale, labels[value])}</button>
+                                    {:else}
+                                        <span class="tool-detail-label">{t($locale, labels[value])}</span>
+                                    {/if}
+                                {/each}
+                                <button type="button" class="tool-copy-btn" class:copied={copiedKey === copyKey}
+                                    aria-label={t($locale, copiedKey === copyKey ? 'chatInspector.copied' : 'chatInspector.copy')}
+                                    title={t($locale, copiedKey === copyKey ? 'chatInspector.copied' : 'chatInspector.copy')}
+                                    onclick={() => void copyToolPayload(copyKey, text)}>
+                                    <svg viewBox="0 0 24 24" aria-hidden="true">{#if copiedKey === copyKey}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                                </button>
+                            </div>
+                            <pre role="region" aria-label={t($locale, labels[active])} class:tool-summary={active === 'out'} class:interactive-args={active === 'in'} class:tool-command={active === 'command'}>{text}</pre>
+                            {#if active === 'command' && note}<p class="command-note">{note}</p>{/if}
+                        </div>
+                    {:else}
+                        <span class="tool-detail-label">{t($locale, tc.status === 'running' ? 'chatPage.toolPending' : 'chatPage.toolUnreported')}</span>
+                    {/if}
+                {/if}
+            </details>
         {/if}
-        <svg class="nola-chevron disclosure-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
-    </button>
-    <div class="tool-calls-collapse" data-open={expanded ? 'true' : 'false'} inert={!expanded}>{@render toolCallsTimeline()}</div>
+    {/each}
 </div>
-{/if}
 
 <style>
-    .tool-history-heading { list-style: none; display: flex; align-items: center; gap: 6px; min-width: 0; height: 36px; min-height: 36px; box-sizing: border-box; overflow: hidden; cursor: pointer; color: var(--muted); font-size: 13px; line-height: 20px; padding: 0; width: 100%; background: transparent; border: 0; text-align: left; }
-    .tool-history-heading .disclosure-chevron { margin-inline-start: auto; }
-    .tool-history[data-open='true'] > .tool-history-heading .disclosure-chevron, .tool-card[open] > summary .disclosure-chevron { transform: rotate(180deg); opacity: 0.9; }
-    .tool-calls-collapse { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 220ms cubic-bezier(0.25, 0.1, 0.25, 1), opacity 180ms ease; }
-    .tool-calls-collapse[data-open='true'] { grid-template-rows: 1fr; opacity: 1; } .tool-calls-collapse > .tool-calls { overflow: hidden; }
-    .exec-live-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--info); box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 22%, transparent); animation: exec-pulse 1.6s ease-in-out infinite; }
-    @keyframes exec-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.55; transform: scale(0.85); } }
-    .exec-narrative { font-weight: 550; color: var(--content); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; line-height: 20px; }
-    .exec-title { font-weight: 550; color: var(--content); white-space: nowrap; flex: none; }
-    .exec-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; flex: none; }
-    .exec-target-pill { max-width: 240px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface-subtle); font-family: var(--font-code, monospace); font-size: 11px; line-height: 18px; max-height: 22px; box-sizing: border-box; color: var(--muted); }
-    .tool-compaction-group, .tool-stage-group { display: flex; flex-direction: column; gap: 6px; }
+    .tool-card[open] > summary .disclosure-chevron { transform: rotate(180deg); }
+    .disclosure-chevron { flex: none; width: 14px; height: 14px; color: var(--muted); }
+    .tool-inline-preview.command { font-family: var(--font-code, monospace); }
+
     .tool-compaction-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--hairline); background: var(--surface-subtle); font-size: 12px; color: var(--muted); }
     .tool-compaction-pill { display: inline-flex; align-items: center; gap: 6px; flex: none; font-weight: 550; color: var(--content); white-space: nowrap; }
-    .tool-compaction-dot, .tool-stage-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
-    .tool-compaction-dot { background: var(--info); opacity: 0.85; } .tool-stage-dot { background: var(--outline); opacity: 0.75; } .tool-stage-dot.running { background: var(--info); opacity: 1; }
+    .tool-compaction-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--info); opacity: 0.85; }
     .tool-compaction-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11.5px; }
-    .tool-calls { display: flex; flex-direction: column; gap: 0; padding-block: 2px 6px; } .tool-calls.embedded { padding-block: 2px 4px; } .tool-calls.embedded.with-reasoning-gap { margin-top: 8px; }
-    .tool-stage-header { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.04em; color: var(--muted); padding-inline: 2px; margin-top: 8px; }
-    .tool-stage-count { font-weight: 500; font-variant-numeric: tabular-nums; opacity: 0.8; } .tool-stage-list, .tool-stage-group, .tool-history { min-width: 0; }
-    .tool-card { --tool-inset: 2px; --tool-end: 5px; --tool-icon: 17px; --tool-gap: 8px; --tool-body-inset: 8px; --tool-after: 6px; --state-color: var(--muted); position: relative; min-width: 0; font-size: var(--text-tool, 0.8125rem); line-height: 1.385; }
+    .tool-calls { display: flex; flex-direction: column; gap: 0; padding-block: 2px 6px; }
+    .tool-card { --tool-inset: 2px; --tool-end: 5px; --tool-icon: 17px; --tool-gap: 8px; --tool-body-inset: 8px; --tool-after: 6px; --state-color: var(--content); position: relative; min-width: 0; font-size: var(--text-tool, 0.8125rem); line-height: 1.385; }
     .tool-card[data-status='failed'] { --state-color: var(--danger); } .tool-card[data-status='completed'] { --state-color: var(--success); } .tool-card[data-status='running'] { --state-color: var(--info); }
-    .tool-card[open]::before { content: ''; position: absolute; inset-block: 33px var(--tool-after); inset-inline-start: calc(var(--tool-inset) + (var(--tool-icon) - 1px) / 2); width: 1px; background: var(--hairline); }
+    .tool-card[open]:not(.direct)::before { content: ''; position: absolute; inset-block: 33px var(--tool-after); inset-inline-start: calc(var(--tool-inset) + (var(--tool-icon) - 1px) / 2); width: 1px; background: var(--hairline); }
+    .tool-card > summary[hidden], .tool-calls:empty { display: none; }
     .status-mark { width: var(--tool-icon); height: var(--tool-icon); flex: none; fill: none; stroke: var(--state-color); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
     .tool-card[data-status='running'] .status-mark { stroke-dasharray: 27 11; animation: tool-turn 900ms linear infinite; }
     @keyframes tool-turn { to { transform: rotate(1turn); } }
-    .subagent-tool-card .tool-name { color: var(--info); }
-    .tool-card summary { list-style: none; cursor: pointer; color: var(--muted); display: flex; align-items: center; gap: var(--tool-gap); min-height: 39px; padding-inline: var(--tool-inset) var(--tool-end); border-radius: 8px; font-size: var(--text-tool, 0.8125rem); line-height: 1.385; }
+    .tool-card summary { width: 100%; list-style: none; cursor: pointer; color: var(--muted); display: flex; align-items: center; gap: var(--tool-gap); min-height: 39px; padding-inline: var(--tool-inset) var(--tool-end); border-radius: 8px; font-size: var(--text-tool, 0.8125rem); line-height: 1.385; }
     .tool-card summary::-webkit-details-marker { display: none; } .tool-card summary:hover { background: var(--surface-subtle); }
     .tool-detail-section { margin-block: 0 var(--tool-after); margin-inline: calc(var(--tool-inset) + var(--tool-icon) + var(--tool-gap)) var(--tool-end); min-width: 0; background: var(--surface-subtle); border-radius: 10px; padding: 0 12px var(--tool-body-inset); }
-    .tool-detail-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; row-gap: 0; border-bottom: 1px solid var(--hairline); }
-    .tool-detail-head button, .tool-detail-label { display: inline-flex; align-items: center; gap: 5px; padding: 0; min-height: 34px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; }
-    .tool-detail-head button { cursor: pointer; } .tool-detail-head button:hover, .tool-switch[aria-pressed='true'], .tool-detail-label { color: var(--content); }
+    .tool-detail-head { display: flex; align-items: center; gap: 14px; border-bottom: 1px solid var(--hairline); }
+    .tool-detail-head button, .tool-detail-label { display: inline-flex; align-items: center; gap: 5px; padding: 0; min-height: 34px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; }
+    .tool-detail-head button { cursor: pointer; box-shadow: none; color: var(--content); } .tool-detail-head button:hover, .tool-switch[aria-pressed='true'], .tool-detail-label { color: var(--content); }
     .tool-switch[aria-pressed='true'] { font-weight: 600; box-shadow: inset 0 -2px currentColor; }
-    .tool-copy-btn { margin-inline-start: auto; display: inline-grid; place-items: center; width: 30px; min-width: 30px; min-height: 30px; border-radius: 7px; transition: background-color 140ms ease, color 140ms ease; } .tool-copy-btn:hover, .tool-copy-btn:focus-visible { background: var(--composer-pill-hover-bg); } .tool-copy-btn.copied { color: var(--success); } .tool-copy-btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
-    @media (pointer: coarse) { .tool-copy-btn { width: 44px; min-width: 44px; min-height: 44px; } }
-    .tool-detail-section pre { margin: var(--tool-body-inset) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 var(--font-code, monospace); color: var(--content); max-height: min(32dvh, 240px); overflow-y: auto; overscroll-behavior: contain; tab-size: 2; }
-    .tool-detail-section pre[hidden] { display: none; }
+    .tool-detail-head .tool-copy-btn { margin-inline-start: auto; justify-content: center; width: 30px; min-width: 30px; border-radius: 7px; transition: background-color 140ms ease, color 140ms ease; }
+    .tool-copy-btn:hover, .tool-copy-btn:focus-visible { background: var(--composer-pill-hover-bg); }
+    .tool-copy-btn.copied { color: var(--success); }
+    .tool-copy-btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
+    @media (pointer: coarse), (max-width: 760px) { .tool-detail-head .tool-copy-btn { width: 44px; min-width: 44px; } }
+    .tool-detail-section pre { margin: var(--tool-body-inset) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 var(--font-code, monospace); color: var(--content); max-height: min(32dvh, 240px); overflow-y: auto; overscroll-behavior: contain; tab-size: 2; }
+    .direct .tool-detail-section { margin-inline: 0; }
+    .tool-detail-head .tool-switch { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tool-detail-head .tool-detail-label { font-weight: 600; }
+    .command-note { margin: 6px 0 0; font-size: 13px; color: var(--content); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
     .tool-card[data-status='failed'] .tool-summary { color: color-mix(in srgb, var(--danger) 72%, var(--content)); }
-    .tool-name { font-weight: 550; color: var(--content); overflow-wrap: anywhere; }
-    .tool-inline-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-caption, 0.75rem); line-height: 1.35; color: var(--muted); }
-    .tool-duration, .tool-status { font-size: 11.5px; font-variant-numeric: tabular-nums; flex: none; }
+    .tool-name { max-width: 38%; font-weight: 550; color: var(--content); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tool-inline-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 1.35; color: var(--content); }
+    .tool-duration, .tool-status { font-size: 13px; font-variant-numeric: tabular-nums; flex: none; }
     .tool-duration, .tool-name + .tool-status { margin-inline-start: auto; } .tool-status { color: var(--state-color); font-weight: 500; }
-    @supports (interpolate-size: allow-keywords) {
-        .tool-history, .tool-card { interpolate-size: allow-keywords; }
-        .tool-history::details-content, .tool-card::details-content { height: 0; overflow: clip; opacity: 0; transition: height 220ms ease, opacity 180ms ease, content-visibility 220ms allow-discrete; }
-        .tool-card[open]::details-content { height: auto; opacity: 1; }
-    }
-    @media (max-width: 600px) { .tool-card { --tool-gap: 6px; } .tool-card summary { min-height: 44px; } .tool-detail-section { padding-inline: 10px; } .tool-detail-head { gap: 0 10px; } .tool-detail-head button { min-height: 40px; } }
-    @media (prefers-reduced-motion: reduce) { .tool-history::details-content, .tool-card::details-content, .disclosure-chevron { transition: none; } .tool-card[data-status='running'] .status-mark { animation: none; } }
+    .tool-detail-section { animation: reveal-detail 140ms ease-out; }
+    @keyframes reveal-detail { from { opacity: 0; } }
+    @media (pointer: coarse), (max-width: 760px) { .tool-card { --tool-gap: 6px; } .tool-card summary { min-height: 44px; } .tool-detail-section { padding-inline: 10px; } .tool-detail-head { gap: 0 10px; } .tool-detail-head button { min-height: 44px; } .tool-duration { display: none; } }
 </style>

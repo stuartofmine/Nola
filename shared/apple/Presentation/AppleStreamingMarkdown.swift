@@ -576,16 +576,87 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
     private(set) var buffer = AppleStreamingMarkdownBuffer()
     private(set) var initialBlockCount = 0
     private(set) var hasStreamed = false
+    private let pacesBursts: Bool
     private var pending: AppleMarkdownRenderSnapshot?
+    private var targetSnapshot: AppleMarkdownRenderSnapshot
     private var scheduled: Task<Void, Never>?
     private var generation = 0
-    init(_ snapshot: AppleMarkdownRenderSnapshot) {
+    init(_ snapshot: AppleMarkdownRenderSnapshot, pacesBursts: Bool = false) {
         self.snapshot = snapshot
+        self.targetSnapshot = snapshot
+        self.pacesBursts = pacesBursts
         buffer.receive(snapshot.content, isStreaming: snapshot.isStreaming)
         initialBlockCount = buffer.renderBlocks(settleTail: false).count
         hasStreamed = snapshot.isStreaming
     }
+
+    static func nextPacedSlice(displayed: String, target: String) -> String {
+        guard target.hasPrefix(displayed) else { return target }
+        let start = target.index(target.startIndex, offsetBy: displayed.count)
+        let backlog = target.distance(from: start, to: target.endIndex)
+        guard backlog > 14 else { return target }
+        let minStep = backlog > 180 ? 32 : (backlog > 80 ? 20 : 10)
+        let maxStep = backlog > 180 ? 64 : (backlog > 80 ? 36 : 22)
+        let targetStep = min(maxStep, max(minStep, backlog / 4))
+        var cut = target.index(start, offsetBy: min(backlog, targetStep))
+        let searchLimit = target.index(start, offsetBy: min(backlog, targetStep + 8))
+        var probe = cut
+        while probe < searchLimit {
+            let ch = target[probe]
+            if ch == " " || ch == "\n" || ch == "," || ch == "." || ch == ";" || ch == ":"
+                || ch == "。" || ch == "，" || ch == "、" || ch == "；" || ch == "：" || ch == "！" || ch == "？" {
+                cut = target.index(after: probe)
+                break
+            }
+            probe = target.index(after: probe)
+        }
+        return String(target[..<cut])
+    }
+
+    private func commitSnapshot(_ next: AppleMarkdownRenderSnapshot) {
+        guard next != snapshot else { return }
+        var transaction = Transaction(animation: nil); transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            self.buffer.receive(next.content, isStreaming: next.isStreaming)
+            self.hasStreamed = self.hasStreamed || next.isStreaming
+            self.snapshot = next
+        }
+    }
+
     func submit(_ next: AppleMarkdownRenderSnapshot) {
+        if pacesBursts {
+            guard next != targetSnapshot || (!next.isStreaming && next != snapshot) else { return }
+            targetSnapshot = next
+            if !next.isStreaming {
+                generation += 1
+                scheduled?.cancel()
+                scheduled = nil
+                pending = nil
+                commitSnapshot(next)
+                return
+            }
+            guard scheduled == nil else { return }
+            let revision = generation
+            scheduled = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(nanoseconds: 22_000_000) } catch { return }
+                    guard let self, self.generation == revision, !Task.isCancelled else { return }
+                    let target = self.targetSnapshot
+                    if !target.isStreaming {
+                        self.scheduled = nil
+                        self.commitSnapshot(target)
+                        return
+                    }
+                    let nextContent = Self.nextPacedSlice(displayed: self.snapshot.content, target: target.content)
+                    self.commitSnapshot(.init(content: nextContent, isStreaming: true))
+                    if self.snapshot.content == target.content {
+                        self.scheduled = nil
+                        return
+                    }
+                }
+            }
+            return
+        }
         guard next != (pending ?? snapshot) else { return }
         pending = next
         guard scheduled == nil else { return }
@@ -596,13 +667,7 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
             self.scheduled = nil
             guard let latest = self.pending else { return }
             self.pending = nil
-            guard latest != self.snapshot else { return }
-            var transaction = Transaction(animation: nil); transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                self.buffer.receive(latest.content, isStreaming: latest.isStreaming)
-                self.hasStreamed = self.hasStreamed || latest.isStreaming
-                self.snapshot = latest
-            }
+            self.commitSnapshot(latest)
         }
     }
     func cancel() { generation += 1; scheduled?.cancel(); scheduled = nil; pending = nil }
@@ -653,8 +718,34 @@ struct AppleInlineAppendRevealState {
         switch AuthoritativeTextReconciliation.reconcile(authoritative: newText, accepted: text) {
         case .unchanged: return result
         case .replace:
+            var oldIdx = text.startIndex
+            var newIdx = newText.startIndex
+            var commonCount = 0
+            while oldIdx < text.endIndex && newIdx < newText.endIndex && text[oldIdx] == newText[newIdx] {
+                oldIdx = text.index(after: oldIdx)
+                newIdx = newText.index(after: newIdx)
+                commonCount += 1
+            }
+            let nextCount = newText.count
+            if result.hasStreamed && commonCount >= max(0, characterCount - 16) && nextCount > commonCount {
+                result.text = newText
+                result.characterCount = nextCount
+                result.segments = result.segments.compactMap { seg in
+                    guard seg.range.lowerBound < commonCount else { return nil }
+                    let clampedUpper = min(seg.range.upperBound, commonCount)
+                    return clampedUpper > seg.range.lowerBound
+                        ? Segment(id: seg.id, range: seg.range.lowerBound..<clampedUpper, startedAt: seg.startedAt)
+                        : nil
+                }
+                result.segments.append(.init(id: UUID(), range: commonCount..<nextCount, startedAt: now))
+                let floor = max(0, nextCount - AppleStreamingRevealTiming.maximumAnimatedCharacters)
+                result.segments = result.segments.suffix(128).compactMap { seg in
+                    seg.range.upperBound > floor ? Segment(id: seg.id, range: max(floor, seg.range.lowerBound)..<seg.range.upperBound, startedAt: seg.startedAt) : nil
+                }
+                return result
+            }
             result.text = newText
-            result.characterCount = newText.count
+            result.characterCount = nextCount
             result.segments = []
             return result
         case .append(let suffix):

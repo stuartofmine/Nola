@@ -166,7 +166,7 @@ final class MacWorkspaceModel {
         switch try canonicalRepository.conversationSourceOwner(conversationID: conversationID) {
         case .local: return true
         case .remote: return false
-        case .unavailable: throw MacApplicationPortError.rejected(String(localized: "The attachment source is not available."))
+        case .unavailable: throw MacApplicationPortError.rejected(String(localized: "Unable to verify the source Host for this conversation."))
         }
     }
 
@@ -405,6 +405,13 @@ final class MacWorkspaceModel {
         } catch { submissionResourceWaits[conversationID] = error.localizedDescription }
     }
 
+    let continuity = MacConversationContinuity()
+    var selectedHandoffLocked: Bool {
+        guard let id = selectedConversationID else { return false }
+        return continuity.locked(id) || continuity.needsRefresh(id)
+    }
+    private var temporarySideInput: (owner: String, text: String)?
+
     @ObservationIgnored let modelApplication: MacApplicationPort
     @ObservationIgnored private var localModelCatalogCache: (revision: Int, catalog: MacChatModelCatalog?, defaultJSON: String?, failed: Bool)?
     @ObservationIgnored private var localModelResolutionCache: (revision: Int, intent: MacChatModelIntent, resolution: MacChatModelResolution)?
@@ -492,6 +499,8 @@ final class MacWorkspaceModel {
     var selectedConversationID: String? {
         didSet {
             guard selectedConversationID != oldValue else { return }
+            temporarySideInput = nil
+            continuity.question = nil
             isTranscriptSearchVisible = false
             goalControlError = nil
             v2CompactionSummary = nil
@@ -593,7 +602,9 @@ final class MacWorkspaceModel {
     @ObservationIgnored private var journalFlushTask: Task<Void, Never>?
     private var journalMessageReferences: [String: [UUID: MacJournalMessageReference]] = [:]
     private var mentionsByConversation: [String: [AppleDraftMention]] = [:]
-    func draftMentions(_ owner: String) -> [AppleDraftMention] { mentionsByConversation[owner] ?? [] }
+    func draftMentions(_ owner: String) -> [AppleDraftMention] {
+        temporarySideInput?.owner == owner ? [] : mentionsByConversation[owner] ?? []
+    }
     private var draftsByConversation: [String: String] = [:]
     @ObservationIgnored private var draftRepository: MacConversationDraftRepository?
     @ObservationIgnored private var loadedDraftIDs = Set<String>()
@@ -616,7 +627,10 @@ final class MacWorkspaceModel {
     private(set) var remotePendingSubmission: MacRemoteSubmissionIntent?
     private var attachmentsByConversation: [String: [MacAttachment]] = [:]
     var draft: String {
-        get { selectedConversationID.flatMap { draftsByConversation[$0] } ?? "" }
+        get {
+            if let temporarySideInput, temporarySideInput.owner == selectedConversationID { return temporarySideInput.text }
+            return selectedConversationID.flatMap { draftsByConversation[$0] } ?? ""
+        }
         set {
             guard let selectedConversationID else { return }
             setDraft(newValue, conversationID: selectedConversationID)
@@ -694,18 +708,19 @@ final class MacWorkspaceModel {
     }
     private var pendingPermissionQueue: [PendingPermissionQueueEntry] = []
     private var userInputWaitsByConversation: [String: [MacRemoteUserInputRequest]] = [:]
-    private var deferredUserInputWaitIDs: Set<String> = []
-    @ObservationIgnored private var v2UserInputRequestIDs: Set<String> = []
-    @ObservationIgnored private var v2LocalUserInputRequestIDs: Set<String> = []
+    @ObservationIgnored private var userInputDrafts: [MacRemoteUserInputRequest: MacUserInputDraft] = [:]
+    private var deferredUserInputWaits: Set<MacRemoteUserInputRequest> = []
+    // A request ID may be reused on another Host or in another conversation.
+    @ObservationIgnored private var liveQuestionHosts: [MacRemoteUserInputRequest: MacExecutionHost] = [:]
     @ObservationIgnored private(set) var v2SessionIDByConversation: [String: String] = [:]
     private(set) var v2CompactionSummary: String?
 
     func dismissV2CompactionSummary() { v2CompactionSummary = nil }
     @ObservationIgnored private var userInputWaitReadRevisions: [String: UInt64] = [:]
-    @ObservationIgnored private var userInputSubmissionIntents: [String: MacUserInputSubmissionIntent] = [:]
+    @ObservationIgnored private var userInputSubmissionIntents: [MacRemoteUserInputRequest: MacUserInputSubmissionIntent] = [:]
     private var userInputWaitLoadErrors: [String: String] = [:]
     private(set) var userInputWaitErrors: [String: String] = [:]
-    var resolvingUserInputWaitIDs: Set<String> = []
+    private(set) var resolvingUserInputWaits: Set<MacRemoteUserInputRequest> = []
     private struct PermissionResolutionKey: Hashable {
         let conversationID: String
         let requestID: String
@@ -2213,7 +2228,7 @@ final class MacWorkspaceModel {
                 }
                 return
             }
-            if newValue == permissionMode, permissionModeDrafts[owner] == nil { return }
+            if newValue == permissionMode, permissionModeDrafts[owner] == nil, permissionConfigurationErrors[owner] == nil { return }
             if !conversation.isPersisted {
                 if committedPermissionModes[owner] == nil { committedPermissionModes[owner] = permissionMode }
                 permissionModeDrafts[owner] = newValue
@@ -2243,6 +2258,7 @@ final class MacWorkspaceModel {
                 conversations[index].permissionModeRawValue = newValue.rawValue
             }
             publishPermissionDisplayOwner(policyOwner, conversationID: owner)
+            snapshotReads[owner] = nil
             let policyRunID = policyOwner.runID
             permissionConfigurationErrors[owner] = nil
             modelConfigurationPendingOwners.insert(owner)
@@ -2270,29 +2286,33 @@ final class MacWorkspaceModel {
                 }
                 return
             }
-            if case .local = policyOwner {
-                let runtime = self.localAgentRuntime
-                Task { await runtime.updatePermissionMode(conversationID: owner, mode: newValue) }
-            }
-            let controlPatch = AppleConversationControlPatch(permissionProfile: newValue.rawValue)
-            let isRemoteHost = executionHost == .remote
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                do {
-                    _ = try await self.patchControlState(conversationID: owner, patch: controlPatch, isRemote: isRemoteHost)
-                } catch {
-                    if isRemoteHost {
-                        self.finishPermissionConfiguration(.failure(error), conversationID: owner, runID: policyRunID)
-                        return
+            // A local policy change is a single revision-checked Core write.
+            // A control patch or process frame before that would bypass its CAS.
+            do {
+                if case .inactive = policyOwner,
+                   try !isLocalConversationSource(owner) {
+                    Task { [weak self] in
+                        guard let self else { return }
+                        do {
+                            let saved = try await self.remoteHost.patchConversationControlState(
+                                conversationID: owner, patch: .init(permissionProfile: newValue.rawValue))
+                            guard saved.control.permissionProfile == newValue.rawValue else {
+                                throw MacRemoteHostError.invalidResponse
+                            }
+                            repository.enqueuePermissionConfiguration(conversationID: owner, expectedRevision: revision,
+                                expectedRunID: nil, expectedSourceHostID: nil, mode: newValue) { [weak self] result in
+                                self?.finishPermissionConfiguration(result, conversationID: owner, runID: nil)
+                            }
+                        } catch { self.finishPermissionConfiguration(.failure(error), conversationID: owner, runID: nil) }
                     }
-                    self.logger.log("Failed to sync permission profile to local runtime control state", level: .warn, category: "MacWorkspaceModel", metadata: ["conversation_id": owner, "error": error.localizedDescription])
+                    return
                 }
                 repository.enqueuePermissionConfiguration(conversationID: owner, expectedRevision: revision,
                     expectedRunID: policyRunID, expectedSourceHostID: nil, mode: newValue
                 ) { [weak self] result in
                     self?.finishPermissionConfiguration(result, conversationID: owner, runID: policyRunID)
                 }
-            }
+            } catch { finishPermissionConfiguration(.failure(error), conversationID: owner, runID: policyRunID) }
         }
     }
 
@@ -2335,7 +2355,7 @@ final class MacWorkspaceModel {
     func botContext(_ id: String) async throws -> AppleBotContextResponse {
         guard selectedConversationID == id else { throw CancellationError() }
         if isRemoteConversation(id) {
-            let config = try remoteHost.captureSubmissionTarget().configuration
+            let config = try composerSourceTarget(id).configuration
             let endpoint = AppleRemoteHostEndpoint(baseURL: config.baseURL, token: config.token, clientName: "nola-macos", useMobilePrefix: false)
             return try await .remote(endpoint, conversationID: id)
         }
@@ -2343,9 +2363,54 @@ final class MacWorkspaceModel {
         return try await Task.detached(priority: .utility) { try port.botContext(id) }.value
     }
 
+    private func composerSourceTarget(_ id: String) throws -> MacRemoteSubmissionTarget {
+        if let target = try uiRemoteTarget(conversationID: id) { return target }
+        // A new conversation has no admission yet.
+        return try remoteConversationTargets[id] ?? remoteHost.captureSubmissionTarget()
+    }
+
+    func continuitySource(for id: String) -> MacConversationSource {
+        guard isRemoteConversation(id) else { return .local(modelApplication) }
+        guard let config = try? composerSourceTarget(id).configuration, let host = config.expectedHostID, !host.isEmpty
+        else { return .unavailable }
+        return .remote(AppleRemoteHostEndpoint(baseURL: config.baseURL, token: config.token,
+                                              clientName: "nola-macos", useMobilePrefix: false), host)
+    }
+
+    func resumeAfterHandoff(_ owner: String) async {
+        guard selectedConversationID == owner else { return }
+        let revision = conversationLoadRevision
+        await hydrateRuntimeSnapshot(conversationID: owner)
+        guard !Task.isCancelled, selectedConversationID == owner, revision == conversationLoadRevision,
+              !(isRunning && activeConversationID == owner), let window = conversationWindow(for: owner) else { return }
+        do {
+            // The async window reader coalesces a simultaneous sidebar selection.
+            // Do not reload unrelated transcripts or reset their draft state.
+            try await window.select(conversationID: owner)
+            guard !Task.isCancelled, selectedConversationID == owner, revision == conversationLoadRevision,
+                  !(isRunning && activeConversationID == owner) else { return }
+            applyHistoryWindowProjection(window, conversationID: owner)
+            if let title = window.window?.projection.title,
+               let index = conversations.firstIndex(where: { $0.id == owner }), conversations[index].title != title {
+                conversations[index].title = title
+            }
+        } catch is CancellationError { return }
+        catch {
+            logger.log("Unable to read the returned chat", level: .error, category: "MacConversationStore",
+                       metadata: ["error": error.localizedDescription])
+            conversationOperationError = error.localizedDescription
+        }
+    }
+
+    func presentSideQuestion(owner: String, prompt: String) {
+        guard selectedConversationID == owner, !continuity.locked(owner) else { return }
+        temporarySideInput = nil
+        continuity.present(self, owner: owner, prompt: prompt)
+    }
+
     func composerQueue() -> AppleConversationQueue {
-        guard composerQueueIsRemote else { return .local(modelApplication) }
-        guard let config = try? remoteHost.captureSubmissionTarget().configuration else { return .unavailable }
+        guard composerQueueIsRemote, let id = selectedConversationID else { return .local(modelApplication) }
+        guard let config = try? composerSourceTarget(id).configuration else { return .unavailable }
         return .remote(AppleRemoteHostEndpoint(baseURL: config.baseURL, token: config.token, clientName: "nola-macos", useMobilePrefix: false))
     }
 
@@ -2357,6 +2422,7 @@ final class MacWorkspaceModel {
 
     private func finishPermissionConfiguration(_ result: Result<MacCanonicalConversationRepository.PermissionConfigurationReceipt, Error>,
                                                conversationID owner: String, runID: String?) {
+        snapshotReads[owner] = nil
         modelConfigurationPendingOwners.remove(owner)
         defer { resumeConfigurationWaitersIfSettled(owner) }
         switch result {
@@ -2459,7 +2525,7 @@ final class MacWorkspaceModel {
                 case .local(let runID):
                     self.permissionDisplayOwners[conversationID] = .local(runID)
                 case .remote(let identity):
-                    let target = try self.remoteConversationTargets[conversationID] ?? self.remoteHost.captureSubmissionTarget()
+                    let target = try self.remoteConversationTargets[conversationID] ?? self.remoteHost.captureSubmissionTarget(hostID: identity.source_host_id)
                     guard identity.source_host_id == target.configuration.expectedHostID,
                           identity.client_id == target.clientID else { throw MacRemoteHostError.invalidResponse }
                     self.permissionDisplayOwners[conversationID] = .remote(identity)
@@ -2491,7 +2557,7 @@ final class MacWorkspaceModel {
             return .local(runID)
         case "remote":
             guard let identity = snapshot.owner.identity else { throw MacApplicationPortError.invalidResponse }
-            let target = try remoteConversationTargets[conversationID] ?? remoteHost.captureSubmissionTarget()
+            let target = try remoteConversationTargets[conversationID] ?? remoteHost.captureSubmissionTarget(hostID: identity.source_host_id)
             guard identity.source_host_id == target.configuration.expectedHostID,
                   identity.client_id == target.clientID else { throw MacRemoteHostError.invalidResponse }
             return .remote(.init(identity: identity, target: target))
@@ -2535,6 +2601,7 @@ final class MacWorkspaceModel {
         do { policyOwner = try permissionConfigurationOwner(conversationID: owner) }
         catch { permissionConfigurationErrors[owner] = error; return false }
         publishPermissionDisplayOwner(policyOwner, conversationID: owner)
+        snapshotReads[owner] = nil
         modelConfigurationPendingOwners.insert(owner)
         if case .remote(let remoteOwner) = policyOwner {
             Task { [weak self] in
@@ -2548,9 +2615,8 @@ final class MacWorkspaceModel {
                         revision: self.remotePermissionCommitRevisions[owner] ?? current.configuration_revision)
                     // A source commit followed by a local CAS failure is reconciled by
                     // reads only. Refresh never replays either write or rebases a draft.
-                    repository.reloadPermissionConfiguration(conversationID: owner) { [weak self] result in
-                        self?.finishPermissionConfigurationReload(result, conversationID: owner, runID: policyOwner.runID)
-                    }
+                    self.reloadPermissionReceipt(repository, conversationID: owner, runID: policyOwner.runID,
+                                                 sourceMode: current.permission_profile)
                 } catch {
                     self.modelConfigurationPendingOwners.remove(owner)
                     self.permissionConfigurationErrors[owner] = error
@@ -2559,31 +2625,40 @@ final class MacWorkspaceModel {
             }
             return true
         }
-        repository.reloadPermissionConfiguration(conversationID: owner) { [weak self] result in
-            self?.finishPermissionConfigurationReload(result, conversationID: owner, runID: policyOwner.runID)
-        }
+        do {
+            if case .inactive = policyOwner, try !isLocalConversationSource(owner) {
+                Task { [weak self] in
+                    guard let self else { return }
+                    do {
+                        let source = try await self.remoteHost.fetchConversationRuntimeSnapshot(conversationID: owner)
+                        let mode = try MacPermissionMode.configured(source.control.permissionProfile)
+                        self.reloadPermissionReceipt(repository, conversationID: owner, runID: nil, sourceMode: mode)
+                    } catch { self.finishPermissionConfiguration(.failure(error), conversationID: owner, runID: nil) }
+                }
+            } else {
+                reloadPermissionReceipt(repository, conversationID: owner, runID: policyOwner.runID)
+            }
+        } catch { finishPermissionConfiguration(.failure(error), conversationID: owner, runID: policyOwner.runID) }
         return true
     }
 
-    private func finishPermissionConfigurationReload(_ result: Result<MacCanonicalConversationRepository.PermissionConfigurationReceipt, Error>,
-                                                     conversationID owner: String, runID: String?) {
-        modelConfigurationPendingOwners.remove(owner)
-        defer { resumeConfigurationWaitersIfSettled(owner) }
-        switch result {
-        case .success(let receipt):
-            committedPermissionModes[owner] = receipt.mode
-            permissionConfigurationErrors[owner] = nil
-            if permissionModeDrafts[owner] == receipt.mode {
-                permissionModeDrafts[owner] = nil
-                permissionCommitRevisions[owner] = receipt.revision
-                permissionCommitRunIDs[owner] = runID
+    private func reloadPermissionReceipt(_ repository: MacCanonicalConversationRepository,
+                                         conversationID owner: String, runID: String?, sourceMode: MacPermissionMode? = nil) {
+        repository.reloadPermissionConfiguration(conversationID: owner) { [weak self] result in
+            guard let self else { return }
+            let receipt = result.flatMap { local -> Result<MacCanonicalConversationRepository.PermissionConfigurationReceipt, Error> in
+                guard let index = self.conversations.firstIndex(where: { $0.id == owner }),
+                      (self.conversations[index].configurationRevision ?? 0) <= local.revision else {
+                    return .failure(MacCanonicalConversationRepository.ModelConfigurationConflict.staleSnapshot)
+                }
+                let mode = sourceMode ?? local.mode
+                if self.queuedPermissionModeByConversation[owner] == nil {
+                    self.permissionModeDrafts[owner] = nil
+                    self.conversations[index].permissionModeRawValue = mode.rawValue
+                }
+                return .success(.init(mode: mode, revision: local.revision))
             }
-            if let index = conversations.firstIndex(where: { $0.id == owner }) {
-                conversations[index].configurationRevision = receipt.revision
-            }
-        case .failure(let error):
-            permissionConfigurationErrors[owner] = error
-            rollbackPermissionModeDraft(owner: owner)
+            self.finishPermissionConfiguration(receipt, conversationID: owner, runID: runID)
         }
     }
 
@@ -2637,6 +2712,7 @@ final class MacWorkspaceModel {
         await planModePersistTasks[conversationID]?.value
         guard !Task.isCancelled, snapshotReads[conversationID] == readID else { return }
         let isRemote = isRemoteConversation(conversationID)
+        let questionRevision = userInputWaitReadRevisions[conversationID, default: 0]
         let port = modelApplication
         do {
             let snapshot: AppleConversationRuntimeSnapshot
@@ -2649,14 +2725,31 @@ final class MacWorkspaceModel {
             }
             guard !Task.isCancelled, snapshotReads[conversationID] == readID,
                   conversations.contains(where: { $0.id == conversationID }) else { return }
+            // Only adopt a mobile edit when the Mac still has the exact Core
+            // draft from before the handoff. Local unsaved edits take priority.
+            if continuity.needsRefresh(conversationID), snapshot.handoff?.active == false,
+               let old = runtimeSnapshotByConversation[conversationID]?.control.draftText,
+               old != snapshot.control.draftText, (draftsByConversation[conversationID] ?? "") == old,
+               pendingDraftSaveTasks[conversationID] == nil {
+                draftsByConversation[conversationID] = snapshot.control.draftText
+                mentionsByConversation[conversationID] = []
+            }
             runtimeSnapshotByConversation[conversationID] = snapshot
+            if let handoff = snapshot.handoff, handoff.active { continuity.update(handoff, remote: isRemote) }
+            if userInputWaitReadRevisions[conversationID, default: 0] == questionRevision {
+                reconcileLiveQuestions(snapshot, owner: conversationID, local: !isRemote)
+            }
             planModeByConversation[conversationID] = snapshot.control.planMode
             if let profile = MacPermissionMode(rawValue: snapshot.control.permissionProfile),
                permissionModeDrafts[conversationID] == nil, !modelConfigurationPendingOwners.contains(conversationID),
                queuedPermissionModeByConversation[conversationID] == nil,
-               let index = conversations.firstIndex(where: { $0.id == conversationID }),
-               snapshot.control.updatedAtMs > 0 || conversations[index].permissionModeRawValue == nil
-                   || profile == .allowAll { conversations[index].permissionModeRawValue = profile.rawValue }
+               let index = conversations.firstIndex(where: { $0.id == conversationID }) {
+                // The draft timestamp is unrelated to the permission policy.
+                committedPermissionModes[conversationID] = profile
+                if conversations[index].permissionModeRawValue != profile.rawValue {
+                    conversations[index].permissionModeRawValue = profile.rawValue
+                }
+            }
         } catch { return }
     }
 
@@ -2705,7 +2798,7 @@ final class MacWorkspaceModel {
 
     var selectedPermissionHasUncommittedChanges: Bool {
         guard let owner = selectedConversationID else { return false }
-        return selectedConversation?.isPersisted == true && permissionModeDrafts[owner] != nil
+        return permissionConfigurationErrors[owner] != nil || (selectedConversation?.isPersisted == true && permissionModeDrafts[owner] != nil)
     }
 
     var selectedPermissionConfigurationState: MacPermissionConfigurationState {
@@ -3168,7 +3261,7 @@ final class MacWorkspaceModel {
     /// actions belong to a conversation. Never turn another draft's Send into Stop.
     var selectedComposerState: MacComposerDisplayState {
         let ownsRun = selectedConversationID != nil && activeConversationID == selectedConversationID
-        let blocked = localRunRecovery?.conversationID == selectedConversationID && localRunRecovery != nil
+        let blocked = selectedHandoffLocked || (localRunRecovery?.conversationID == selectedConversationID && localRunRecovery != nil)
             || parkedLocalRecoveries[selectedConversationID ?? ""] != nil
             || parkedRemoteRecoveries[selectedConversationID ?? ""] != nil
             || remoteRunRecovery?.conversationID == selectedConversationID && remoteRunRecovery != nil
@@ -3182,10 +3275,11 @@ final class MacWorkspaceModel {
             ? rawReasoningPreference : "automatic"
         return MacComposerDisplayState(conversationID: selectedConversationID ?? "", draft: draft, attachments: attachments,
             isRunning: isRunning && ownsRun, isVisiblyRunning: isSelectedConversationVisiblyRunning,
+            draftRevision: selectedConversationID.map { draftRevision(for: $0) } ?? 0,
             reasoningOptions: availableReasoningOptions, reasoningPreference: effectiveReasoningPreference,
             permissionMode: permissionMode, isPlanMode: isPlanMode,
             permissionConfigurationState: selectedPermissionConfigurationState,
-            activePermissionMode: selectedPermissionActiveMode, isSubmissionBlocked: blocked,
+            activePermissionMode: selectedPermissionActiveMode, isSubmissionBlocked: blocked, isHandedOff: selectedHandoffLocked,
             submissionBlockReason: isRunning && !ownsRun
                     ? selectedConversationID.flatMap { submissionResourceWaits[$0] }
                 : hasFailedAttachments ? String(localized: "Remove failed attachments before sending.", table: "Chat")
@@ -3229,6 +3323,7 @@ final class MacWorkspaceModel {
 
     @discardableResult
     func stopComposerRun(conversationID: String) -> Bool {
+        guard !continuity.locked(conversationID) else { return false }
         guard conversationID == selectedConversationID, conversationID == activeConversationID,
               isSelectedConversationVisiblyRunning else { return false }
         stop()
@@ -3308,19 +3403,20 @@ final class MacWorkspaceModel {
 
     var selectedPendingUserInputRequest: MacRemoteUserInputRequest? {
         guard let selectedConversationID else { return nil }
-        return userInputWaitsByConversation[selectedConversationID, default: []]
-            .first { $0.isOpen && !deferredUserInputWaitIDs.contains($0.id) }
+        guard let first = userInputWaitsByConversation[selectedConversationID]?.first(where: \.isOpen),
+              !deferredUserInputWaits.contains(first) else { return nil }
+        return first
     }
 
     var hasDeferredUserInputWaits: Bool {
         guard let selectedConversationID else { return false }
         return userInputWaitsByConversation[selectedConversationID, default: []]
-            .contains { $0.isOpen && deferredUserInputWaitIDs.contains($0.id) }
+            .contains { $0.isOpen && deferredUserInputWaits.contains($0) }
     }
 
     func reopenUserInputWaits() {
         guard let selectedConversationID else { return }
-        for wait in userInputWaitsByConversation[selectedConversationID, default: []] { deferredUserInputWaitIDs.remove(wait.id) }
+        for wait in userInputWaitsByConversation[selectedConversationID, default: []] { deferredUserInputWaits.remove(wait) }
         Task { await refreshUserInputWaits(conversationID: selectedConversationID) }
     }
 
@@ -3337,7 +3433,63 @@ final class MacWorkspaceModel {
         userInputWaitErrors[selectedConversationID] = nil
     }
 
-    func deferUserInputWait(_ request: MacRemoteUserInputRequest) { deferredUserInputWaitIDs.insert(request.id) }
+    func userInputDraft(for request: MacRemoteUserInputRequest) -> MacUserInputDraft {
+        if let draft = userInputDrafts[request] { return draft }
+        let draft = MacUserInputDraft()
+        if userInputWaitsByConversation[request.conversationID]?.contains(request) == true {
+            userInputDrafts[request] = draft
+        }
+        return draft
+    }
+
+    func deferUserInputWait(_ request: MacRemoteUserInputRequest) {
+        guard request == selectedPendingUserInputRequest else { return }
+        deferredUserInputWaits.insert(request)
+    }
+
+    private func updateUserInputWaits(_ waits: [MacRemoteUserInputRequest], for owner: String) {
+        let previous = userInputWaitsByConversation[owner, default: []]
+        guard waits != previous else { return }
+        for old in previous where !waits.contains(old) {
+            userInputDrafts[old] = nil
+            deferredUserInputWaits.remove(old)
+            userInputSubmissionIntents[old] = nil
+            liveQuestionHosts[old] = nil
+        }
+        if previous.first != waits.first { userInputWaitErrors[owner] = nil }
+        userInputWaitsByConversation[owner] = waits
+        userInputWaitReadRevisions[owner, default: 0] &+= 1
+    }
+
+    private func retireLiveQuestions(in owner: String, matching id: String? = nil) {
+        guard let waits = userInputWaitsByConversation[owner] else { return }
+        let remaining = waits.filter { request in
+            liveQuestionHosts[request] == nil || (id != nil && request.id != id)
+        }
+        updateUserInputWaits(remaining, for: owner)
+    }
+
+    private func reconcileLiveQuestions(_ snapshot: AppleConversationRuntimeSnapshot, owner: String, local: Bool) {
+        guard AppleRemoteHostAPI.sameOwner(snapshot.conversationID, owner) else { return }
+        let known = userInputWaitsByConversation[owner, default: []]
+        let durable = known.filter { liveQuestionHosts[$0] == nil }
+        var seen = Set(durable.map(\.id))
+        let live = snapshot.pendingQuestions.compactMap { item -> MacRemoteUserInputRequest? in
+            guard AppleRemoteHostAPI.sameOwner(item.conversationID, owner),
+                  let prompt = item.question, !prompt.isEmpty, !item.id.isEmpty, seen.insert(item.id).inserted else { return nil }
+            let request = MacRemoteUserInputRequest.live(item.id, conversation: owner, run: item.runId,
+                                                        prompt: prompt, options: item.options ?? [])
+            // SSE may omit run_id. Preserve an already displayed identical
+            // request when gaining this metadata on reconnect.
+            let current = known.first {
+                $0.id == item.id && $0.questions == request.questions
+                    && ($0.runID == request.runID || $0.runID == owner || item.runId == nil)
+            } ?? request
+            liveQuestionHosts[current] = local ? .local : .remote
+            return current
+        }
+        updateUserInputWaits(durable + live, for: owner)
+    }
 
     private func isDefaultConversationTitle(_ title: String) -> Bool { MacConversationTitlePolicy.isDefault(title) }
 
@@ -3426,41 +3578,78 @@ final class MacWorkspaceModel {
         }
     }
 
-    func newConversation() {
+    private(set) var isCreatingConversation = false
+
+    /// UI entry point. Keep the old selection and its draft intact until Core
+    /// commits. Repeated clicks or shortcuts while the same request is live
+    /// should not create multiple empty rows or steal a later selection.
+    func requestNewConversation(
+        shouldSelect: @escaping () -> Bool = { true },
+        onCreated: @escaping (_ id: String, _ selected: Bool) -> Void = { _, _ in }
+    ) {
+        guard !isCreatingConversation else { return }
+        isCreatingConversation = true
+        let revision = conversationLoadRevision
+        let previousSearch = searchText
         let started = ProcessInfo.processInfo.systemUptime
         logger.log(.debug, "MacConversation", "Create requested")
-        let conversation: MacConversation
+        Task { @MainActor in
+            defer { isCreatingConversation = false }
+            do {
+                guard let canonicalRepository else { throw MacApplicationPortError.invalidResponse }
+                let conversation = try await canonicalRepository.createEmptyConversationAsync()
+                let select = (revision == conversationLoadRevision || selectedConversationID == nil)
+                    && searchText == previousSearch && shouldSelect()
+                installNewConversation(conversation, select: select, started: started)
+                onCreated(conversation.id, select)
+            } catch {
+                reportCreateFailure(error, started: started)
+            }
+        }
+    }
+
+    /// Synchronous bootstrap is used when the archive has no selected row.
+    func newConversation() {
+        guard !isCreatingConversation else { return }
+        let started = ProcessInfo.processInfo.systemUptime
+        logger.log(.debug, "MacConversation", "Create requested")
         do {
             guard let canonicalRepository else { throw MacApplicationPortError.invalidResponse }
-            conversation = try canonicalRepository.createEmptyConversation()
+            installNewConversation(try canonicalRepository.createEmptyConversation(), select: true, started: started)
         } catch {
-            let failure = error as NSError
-            logger.log(.error, "MacConversation", "Create failed", metadata: [
-                "errorDomain": failure.domain,
-                "errorCode": String(failure.code),
-                "durationMs": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
-            ])
-            conversationOperationError = error.localizedDescription
-            return
+            reportCreateFailure(error, started: started)
         }
-        searchText = ""
-        conversations.insert(conversation, at: 0)
-        messagesByConversation[conversation.id] = []
-        newlyCreatedEmptyConversationID = conversation.id
-        selectedConversationID = conversation.id
-        logger.log(.debug, "MacConversation", "Created and selected", metadata: [
-            "conversationId": conversation.id,
+    }
+
+    private func reportCreateFailure(_ error: Error, started: TimeInterval) {
+        let failure = error as NSError
+        logger.log(.error, "MacConversation", "Create failed", metadata: [
+            "errorDomain": failure.domain,
+            "errorCode": String(failure.code),
             "durationMs": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
         ])
-        // This transaction created an empty owner; there is no historical
-        // transcript to block the newly selected composer on.
+        conversationOperationError = error.localizedDescription
+    }
+
+    private func installNewConversation(_ conversation: MacConversation, select: Bool, started: TimeInterval) {
+        // An archive refresh may already have seen this committed row.
+        if !conversations.contains(where: { $0.id == conversation.id }) {
+            conversations.insert(conversation, at: 0)
+            messagesByConversation[conversation.id] = []
+            draftsByConversation[conversation.id] = ""
+            attachmentsByConversation[conversation.id] = []
+            loadedDraftIDs.insert(conversation.id)
+        }
+        logger.log(.debug, "MacConversation", "Created", metadata: [
+            "conversationId": conversation.id, "selected": String(select),
+            "durationMs": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
+        ])
+        guard select else { return }
+        searchText = ""
+        newlyCreatedEmptyConversationID = conversation.id
+        selectedConversationID = conversation.id
         clearLoadingIndicator()
-        draftsByConversation[conversation.id] = ""
-        attachmentsByConversation[conversation.id] = []
-        loadedDraftIDs.insert(conversation.id)
         selectedPromptTemplateID = conversation.promptTemplateID
-        // An outstanding request belongs to its original conversation. The
-        // selectedPendingRemotePermission projection hides it in this new one.
     }
 
     func ensureConversationPresent(id: String) {
@@ -3601,6 +3790,7 @@ final class MacWorkspaceModel {
     }
 
     func renameConversation(id conversationID: String, to value: String) {
+        guard !continuity.locked(conversationID) else { return }
         guard let index = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
         let title = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }
@@ -3615,6 +3805,7 @@ final class MacWorkspaceModel {
     }
 
     func togglePinned(_ conversation: MacConversation) {
+        guard !continuity.locked(conversation.id) else { return }
         guard let index = conversations.firstIndex(where: { $0.id == conversation.id }) else { return }
         conversations[index].isPinned.toggle()
         scheduleArchiveSave(conversationID: conversation.id)
@@ -3625,6 +3816,7 @@ final class MacWorkspaceModel {
     }
 
     func deleteConversation(_ conversation: MacConversation) {
+        guard !continuity.locked(conversation.id) else { return }
         guard activeConversationID != conversation.id, deletingConversationIDs.insert(conversation.id).inserted else { return }
         conversationOperationError = nil
         Task {
@@ -3671,10 +3863,10 @@ final class MacWorkspaceModel {
         permissionResolutionErrors[conversation.id] = nil
         if let removedWaits = userInputWaitsByConversation.removeValue(forKey: conversation.id) {
             for wait in removedWaits {
-                v2UserInputRequestIDs.remove(wait.id)
-                v2LocalUserInputRequestIDs.remove(wait.id)
-                deferredUserInputWaitIDs.remove(wait.id)
-                userInputSubmissionIntents[wait.id] = nil
+                userInputDrafts[wait] = nil
+                liveQuestionHosts[wait] = nil
+                deferredUserInputWaits.remove(wait)
+                userInputSubmissionIntents[wait] = nil
             }
         }
         userInputWaitLoadErrors[conversation.id] = nil
@@ -3688,7 +3880,10 @@ final class MacWorkspaceModel {
         if selectedConversationID == conversation.id {
             if let next = conversations.first {
                 selectedConversationID = next.id
-            } else { newConversation() }
+            } else {
+                selectedConversationID = nil
+                newConversation()
+            }
         }
         prunePendingPermissions(for: conversation.id)
         syncActivePermissionForSelectedConversation()
@@ -4102,11 +4297,38 @@ final class MacWorkspaceModel {
         }
     }
 
-    func submitQueuedText(_ text: String, conversationID: String, accepted: @escaping @Sendable () -> Void) -> Bool {
+    /// Only the confirmed outcome of this exact run can resume automatic sending.
+    /// A disconnected stream or a dismissed permission request has no such authority.
+    var composerQueueCompletion: (runID: String, accepted: Bool, successful: Bool)? {
+        guard let identity = runCoordinator.identity, identity.conversationID == selectedConversationID,
+              let id = identity.runID else { return nil }
+        let accepted = runCoordinator.submissionTicket?.phase == .accepted
+        guard case .confirmedTerminal(let status) = runCoordinator.state else { return (id, accepted, false) }
+        let successful = (status == .answered || status == .actionCompleted)
+            && runCoordinator.cancellationRequestedGenerationID != runCoordinator.generationID
+        return (id, accepted, successful)
+    }
+
+    func submitQueuedText(_ item: AppleQueuedMessageItem, conversationID: String,
+                          acknowledged: @escaping @MainActor @Sendable (AppleConversationQueueResponse?) -> Void) -> Bool {
         guard selectedConversationID == conversationID, !isRunning, !selectedComposerState.isSubmissionBlocked else { return false }
-        send(preassignedSubmissionID: nil, preassignedText: text)
-        guard isRunning, activeConversationID == conversationID, let ticket = runCoordinator.submissionTicket else { return false }
-        ticket.onAcceptance(accepted)
+        let queue = composerQueue(), port = modelApplication
+        let id = UUID().uuidString
+        send(preassignedSubmissionID: id, queuedMessageID: item.id, preassignedText: item.content)
+        guard isRunning, activeConversationID == conversationID, let ticket = runCoordinator.submissionTicket,
+              ticket.identity.submissionID == id else { return false }
+        ticket.onAcceptance {
+            Task.detached(priority: .userInitiated) {
+                let response: AppleConversationQueueResponse?
+                if case .local = queue {
+                    response = try? port.queueAdmission(.commit, conversationID: conversationID, itemID: item.id, submissionID: id)
+                } else {
+                    // Also refresh older hosts which do not consume on admission.
+                    response = try? await queue.apply(.remove(item.id), to: conversationID)
+                }
+                await acknowledged(response)
+            }
+        }
         return true
     }
 
@@ -4322,8 +4544,9 @@ final class MacWorkspaceModel {
         }
     }
 
-    private func send(preassignedSubmissionID: String?, queuedUserCommandID: String? = nil, canonicalUserMessageID: String? = nil, preassignedText: String? = nil, isInPlaceResend: Bool = false, defersSubmissionOverlay: Bool = false, editedMentions: AppleExpertMentions? = nil, selectedExperts: [AppleMainExpertSelectionEntry] = [], expertSelectionSourceEpoch: String? = nil) {
-        guard !selectedModelConfigurationPending, !selectedWorkspaceSaveFailed else { return }
+    private func send(preassignedSubmissionID: String?, queuedUserCommandID: String? = nil, queuedMessageID: String? = nil, canonicalUserMessageID: String? = nil, preassignedText: String? = nil, isInPlaceResend: Bool = false, defersSubmissionOverlay: Bool = false, editedMentions: AppleExpertMentions? = nil, selectedExperts: [AppleMainExpertSelectionEntry] = [], expertSelectionSourceEpoch: String? = nil) {
+        guard !selectedHandoffLocked, preassignedText != nil || temporarySideInput == nil else { return }
+        guard !selectedModelConfigurationPending, !selectedPermissionHasUncommittedChanges, !selectedWorkspaceSaveFailed else { return }
         parkUnselectedLocalRecovery()
         parkUnselectedRemoteRecovery()
         restoreSelectedLocalRecovery()
@@ -4425,8 +4648,13 @@ final class MacWorkspaceModel {
         runReasoningConfiguration.outputLimit = runModelParameters.maxOutputTokens
         let runReasoningPreference: String
         if runExecutionBackend != "nola" {
-            let preferredExternal = MacAssistantPreferences.preferredExternalReasoningEffort(for: runExecutionBackend)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            runReasoningPreference = (preferredExternal?.isEmpty == false && preferredExternal != "automatic") ? preferredExternal! : "automatic"
+            let convOverrideEffort = conversationModelOverride.reasoningPreference?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let convOverrideEffort, !convOverrideEffort.isEmpty, convOverrideEffort != "automatic" {
+                runReasoningPreference = convOverrideEffort
+            } else {
+                let preferredExternal = MacAssistantPreferences.preferredExternalReasoningEffort(for: runExecutionBackend)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                runReasoningPreference = (preferredExternal?.isEmpty == false && preferredExternal != "automatic") ? preferredExternal! : "automatic"
+            }
         } else {
             let raw = runModelParameters.reasoningPreference ?? "automatic"
             runReasoningPreference = (raw == "automatic" || runReasoningConfiguration.options.contains(raw)) ? raw : "automatic"
@@ -4518,7 +4746,7 @@ final class MacWorkspaceModel {
         let pendingAttribution = AppleReplyAttribution.resolve(backendID: runExecutionBackend,
             modelID: MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend) ? runModelID : externalModelID)
         let pendingAssistantMessage = MacChatMessage(id: assistantMessageID, role: .assistant, text: "", createdAt: .now,
-            presentation: .processing(), deliveryState: .running, replyAttribution: pendingAttribution.isDefaultNola ? nil : pendingAttribution)
+            presentation: .processing(), deliveryState: .running, replyAttribution: pendingAttribution)
         if !defersSubmissionOverlay {
             var presentationOverlay = presentationOverlays[selectedConversationID] ?? MacConversationPresentationOverlay()
             presentationOverlay.beginSubmission(MacPendingSubmissionOverlay(submissionID: submissionID, userMessage: message, assistantMessage: pendingAssistantMessage))
@@ -4537,6 +4765,7 @@ final class MacWorkspaceModel {
             let titleSource = text.isEmpty ? attachmentNames.first ?? "" : text
             if !isInPlaceResend, let title = MacConversationTitlePolicy.automaticTitle(
                 currentTitle: conversations[index].title, conversationID: selectedConversationID,
+                botName: conversations[index].botReplyIdentity?.name,
                 messages: overlayMessages(conversationID: selectedConversationID), latestSource: titleSource
             ), (try? canonicalRepository?.adoptMessageTitle(conversationID: selectedConversationID, title: title)) == true {
                 conversations[index].title = title
@@ -4615,7 +4844,8 @@ final class MacWorkspaceModel {
             workspaceSelection: bookmarkStore.captureSubmissionSelection(conversationID: selectedConversationID, selectedURL: workspaceURL),
             externalSessionID: externalSessionID(conversationID: selectedConversationID, backend: runExecutionBackend),
             remoteTarget: runRemoteTarget, expectedParentMessageID: submittedParentMessageID,
-            queuedUserCommandID: queuedUserCommandID, canonicalUserMessageID: canonicalUserMessageID, ownsComposerDraft: preassignedText == nil, mentions: submittedMentions)
+            queuedUserCommandID: queuedUserCommandID, queuedMessageID: queuedMessageID,
+            canonicalUserMessageID: canonicalUserMessageID, ownsComposerDraft: preassignedText == nil, mentions: submittedMentions)
         localRecoverySelection = runRemoteTarget == nil ? (submissionID, snapshot.workspaceSelection) : nil
         preparingSubmission = snapshot
         runCoordinator.replaceTask(Task {
@@ -4725,7 +4955,17 @@ final class MacWorkspaceModel {
     func draftRevision(for owner: String) -> UInt64 { draftEditRevisions[owner] ?? 0 }
 
     func setDraft(_ value: String, conversationID: String, mentions: [AppleDraftMention] = []) {
-        guard conversations.contains(where: { $0.id == conversationID }) else { return }
+        guard !continuity.locked(conversationID), conversations.contains(where: { $0.id == conversationID }) else { return }
+        // Keep a side question (including its slash completions) out of the durable main draft.
+        if selectedConversationID == conversationID, value.first == "/",
+           (value.count <= 4 && "/btw".hasPrefix(value.lowercased())) || ComposerCommand.parse(value)?.command == .btw {
+            temporarySideInput = (conversationID, value)
+            return
+        }
+        if temporarySideInput?.owner == conversationID {
+            temporarySideInput = nil
+            if value.isEmpty { return }
+        }
         if (mentionsByConversation[conversationID] ?? []) != mentions { mentionsByConversation[conversationID] = mentions }
         let existing = draftsByConversation[conversationID] ?? ""
         if existing != value {
@@ -4783,6 +5023,7 @@ final class MacWorkspaceModel {
     }
 
     private func persistDraft(conversationID: String, textChanged: Bool = true, attachmentsChanged: Bool = false) {
+        guard !continuity.locked(conversationID) else { return }
         guard let conversation = conversations.first(where: { $0.id == conversationID }), let draftRepository else { return }
         if textChanged { editedDraftTextIDs.insert(conversationID) }
         if attachmentsChanged { editedDraftAttachmentIDs.insert(conversationID) }
@@ -5467,14 +5708,17 @@ final class MacWorkspaceModel {
             case let .summary(conversationID, item):
                 guard selectedConversationID == conversationID else { return }
                 let status: (MacAgentActivity.State, String) = switch item.status {
+                case "running" where item.waiting_for_coordinator == true:
+                    (.running, AppleWorkerText(.current)("job.waitingForCoordinator"))
                 case "running": (.running, String(localized: "Running"))
                 case "failed", "interrupted": (.failed, String(localized: "Failed"))
                 case "completed": (.completed, String(localized: "Completed"))
-                case "stopped": (.completed, String(localized: "Cancelled"))
-                default: (.pending, item.status)
+                case "stopped", "cancelled": (.completed, String(localized: "Cancelled"))
+                case "queued": (.pending, String(localized: "Queued"))
+                default: (.pending, String(localized: "Waiting"))
                 }
                 let detail = [status.1, item.summary].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-                updateActivity(title: item.title, detail: detail, state: status.0)
+                updateActivity(title: item.displayTitle(locale: .current) ?? item.title, detail: detail, state: status.0)
             case let .failure(_, _, detail):
                 updateActivity(title: String(localized: "Couldn’t load remote task updates", table: "Chat"), detail: detail,
                     state: .failed)
@@ -5863,15 +6107,16 @@ final class MacWorkspaceModel {
     }
 
     func resolveUserInput(request: MacRemoteUserInputRequest, answers: [MacUserInputAnswer], decline: Bool = false) {
-        guard request.isOpen, !resolvingUserInputWaitIDs.contains(request.id) else { return }
+        guard request.isOpen, request == selectedPendingUserInputRequest,
+              !resolvingUserInputWaits.contains(request) else { return }
         let conversationID = request.conversationID
         userInputWaitErrors[conversationID] = nil
-        if v2UserInputRequestIDs.contains(request.id) {
-            let usesLocalRuntime = v2LocalUserInputRequestIDs.contains(request.id)
-            resolvingUserInputWaitIDs.insert(request.id)
+        if let source = liveQuestionHosts[request] {
+            let usesLocalRuntime = source == .local
+            resolvingUserInputWaits.insert(request)
             let answerText = Self.serializeV2UserInputAnswers(request: request, answers: answers, decline: decline)
             Task {
-                defer { resolvingUserInputWaitIDs.remove(request.id) }
+                defer { resolvingUserInputWaits.remove(request) }
                 do {
                     if usesLocalRuntime {
                         try await localAgentRuntime.respondUserInput(conversationID: conversationID, requestID: request.id,
@@ -5880,14 +6125,10 @@ final class MacWorkspaceModel {
                         try await remoteHost.v2RespondUserInput(conversationID: conversationID, requestID: request.id,
                             answer: answerText)
                     }
-                    userInputWaitErrors[conversationID] = nil
-                    v2UserInputRequestIDs.remove(request.id)
-                    v2LocalUserInputRequestIDs.remove(request.id)
-                    var waits = userInputWaitsByConversation[conversationID, default: []]
-                    waits.removeAll { $0.id == request.id }
-                    userInputWaitsByConversation[conversationID] = waits
-                    userInputWaitReadRevisions[conversationID, default: 0] &+= 1
+                    guard userInputWaitsByConversation[conversationID]?.contains(request) == true else { return }
+                    retireLiveQuestions(in: conversationID, matching: request.id)
                 } catch {
+                    guard userInputWaitsByConversation[conversationID]?.contains(request) == true else { return }
                     userInputWaitErrors[conversationID] = error.localizedDescription
                     guard selectedConversationID == conversationID else { return }
                     updateActivity(title: request.header, detail: error.localizedDescription, state: .failed)
@@ -5897,31 +6138,30 @@ final class MacWorkspaceModel {
         }
         guard let databaseURL = canonicalRepository?.databaseURL else { return }
         let intent: MacUserInputSubmissionIntent
-        if let previous = userInputSubmissionIntents[request.id],
+        if let previous = userInputSubmissionIntents[request],
            previous.matches(request: request, answers: answers, decline: decline) {
             intent = previous
         } else {
             intent = MacUserInputSubmissionIntent(commandID: UUID().uuidString,
                 request: request, answers: answers, decline: decline)
-            userInputSubmissionIntents[request.id] = intent
+            userInputSubmissionIntents[request] = intent
         }
-        resolvingUserInputWaitIDs.insert(request.id)
+        resolvingUserInputWaits.insert(request)
         Task {
-            defer { resolvingUserInputWaitIDs.remove(request.id) }
+            defer { resolvingUserInputWaits.remove(request) }
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
                     try MacApplicationPort.pooled(databaseURL: databaseURL).respondToUserInputWait(
                         request, commandID: intent.commandID, answers: intent.answers, decline: intent.decline)
                 }.value
                 userInputWaitErrors[conversationID] = nil
-                userInputSubmissionIntents[request.id] = nil
+                userInputSubmissionIntents[request] = nil
                 // The receipt is authoritative even if the following read is
                 // unavailable. Never resurrect this wait from an old UI cache.
                 var waits = userInputWaitsByConversation[conversationID, default: []]
                 waits.removeAll { $0.id == result.wait.id }
                 if result.wait.isOpen { waits.append(result.wait) }
-                userInputWaitsByConversation[conversationID] = waits
-                userInputWaitReadRevisions[conversationID, default: 0] &+= 1
+                updateUserInputWaits(waits, for: conversationID)
                 await refreshUserInputWaits(conversationID: conversationID)
                 // A conflict refreshes the canonical question; it must not resume
                 // a replaced Run or convert a stale click into another answer.
@@ -5950,8 +6190,8 @@ final class MacWorkspaceModel {
             guard !Task.isCancelled, userInputWaitReadRevisions[conversationID] == revision else { return false }
             let existing = userInputWaitsByConversation[conversationID, default: []]
             let sqliteIDs = Set(waits.map(\.id))
-            let activeInMemoryV2 = existing.filter { v2UserInputRequestIDs.contains($0.id) && !sqliteIDs.contains($0.id) }
-            userInputWaitsByConversation[conversationID] = waits + activeInMemoryV2
+            let activeInMemoryV2 = existing.filter { liveQuestionHosts[$0] != nil && !sqliteIDs.contains($0.id) }
+            updateUserInputWaits(waits + activeInMemoryV2, for: conversationID)
             userInputWaitLoadErrors[conversationID] = nil
             return true
         } catch {
@@ -6012,6 +6252,17 @@ final class MacWorkspaceModel {
         assistantMessageID: UUID, generationID: UInt64
     ) async {
         var currentAssistantMessageID = assistantMessageID
+        // A rejected dispatch must leave the original text in its original
+        // position. After an uncertain disconnect wait for canonical evidence.
+        var reservedQueueItem: String?
+        defer {
+            if let id = reservedQueueItem, [.preparing, .abandoned, .rejectedBeforeDispatch, .rejectedBeforeAdmission].contains(submissionTicket.phase) {
+                let port = modelApplication
+                Task.detached(priority: .userInitiated) {
+                    _ = try? port.queueAdmission(.release, conversationID: conversationID, itemID: id, submissionID: submissionID)
+                }
+            }
+        }
         var currentCanonicalAssistantMessageID = snapshot.canonicalAssistantMessageID
         var response = assistantText(conversationID: conversationID, messageID: assistantMessageID)
         var assembler = MacSemanticStreamAssembler(existingText: response, identitySeed: assistantMessageID.uuidString)
@@ -6097,6 +6348,21 @@ final class MacWorkspaceModel {
             let initialGoalStatus = (try? modelApplication.goalControlObservation(conversationID: conversationID))?.status
             observedGoalExecution = request.goalControl != nil || (
                 initialGoalStatus.map { $0 == "running" || $0 == "paused" || $0 == "needs_user" } ?? false)
+            if let id = snapshot.queuedMessageID {
+                let port = modelApplication
+                do {
+                    _ = try await Task.detached(priority: .userInitiated) {
+                        try port.queueAdmission(.reserve, conversationID: conversationID, itemID: id,
+                                                submissionID: submissionID, content: prompt)
+                    }.value
+                } catch MacApplicationServiceError.queuedMessageStale {
+                    throw MacLocalAgentRuntimeError.submissionRejected(code: "queued_message_stale", message: AppleQueueCopy.stale)
+                } catch {
+                    throw MacLocalAgentRuntimeError.submissionRejected(code: "queue_unavailable", message: AppleQueueCopy.failure)
+                }
+                reservedQueueItem = id
+                try submissionTicket.checkPreparation()
+            }
             let stream = await localAgentRuntime.run(request)
             for try await event in stream {
                 guard generationID == activeGenerationID else { return }
@@ -6235,7 +6501,7 @@ final class MacWorkspaceModel {
         status: MacRunCoordinator.TerminalStatus, failureDetail: String?, createIfMissing: Bool) {
         let isCancelled = status == .cancelled
         let deliveryState: MacChatMessage.DeliveryState = isCancelled ? .cancelled : .failed
-        let terminalTraceState: MacAssistantTrace.State = isCancelled ? .cancelled : .failed
+        let terminalTraceState: MacAssistantTrace.State = isCancelled ? .cancelled : status == .incomplete ? .incomplete : .failed
         mutateRenderedMessage(conversationID: conversationID, messageID: messageID,
             createAssistantIfMissing: createIfMissing
         ) { message in
@@ -6335,6 +6601,10 @@ final class MacWorkspaceModel {
         do {
             guard let archive = try await canonicalRepository.loadAsync(conversationID: conversationID, windowed: true),
                   generationID == activeGenerationID, isPresentationAttached else { return }
+            if let window = conversationWindow(for: conversationID), !window.isViewingHistory {
+                try? await window.returnToLatest()
+            }
+            guard generationID == activeGenerationID, isPresentationAttached else { return }
             let previousRendered = renderedMessages(conversationID: conversationID)
             let reconciled = MacConversationPresentationOverlay
                 .preservingCompletedText(in: archive.messages, previous: previousRendered)
@@ -6703,8 +6973,7 @@ final class MacWorkspaceModel {
         canonicalAssistantMessageID: String, assistantMessageID: UUID, generationID: UInt64) async {
         guard generationID == activeGenerationID, runCoordinator.identity?.conversationID == suspension.conversationID,
               runCoordinator.identity?.runID == suspension.runID else { return }
-        userInputWaitsByConversation[suspension.conversationID] = suspension.waits
-        userInputWaitReadRevisions[suspension.conversationID, default: 0] &+= 1
+        updateUserInputWaits(suspension.waits, for: suspension.conversationID)
         noteLocalTransportInterruption(conversationID: suspension.conversationID,
             canonicalAssistantMessageID: canonicalAssistantMessageID, assistantMessageID: assistantMessageID,
             generationID: generationID, isAwaitingInput: true)
@@ -7238,7 +7507,8 @@ final class MacWorkspaceModel {
                 assistantMessageID: "\(submissionID):assistant", prompt: prompt, contextComponents: contextComponents,
                 modelID: modelID, modelProviderID: modelProviderID, modelIntent: modelIntent, memoryEnabled: memoryEnabled,
                 executionBackend: executionBackend, externalSessionID: snapshot.externalSessionID,
-                submission: MacRemoteSubmissionControl(queuedUserCommandID: snapshot.queuedUserCommandID, target: target, ticket: submissionTicket,
+                submission: MacRemoteSubmissionControl(queuedUserCommandID: snapshot.queuedUserCommandID,
+                    queuedMessageID: snapshot.queuedMessageID, target: target, ticket: submissionTicket,
                     beforeDispatch: { [weak self] in
                         guard let self, generationID == self.activeGenerationID,
                               let repository = self.canonicalRepository else { throw CancellationError() }
@@ -7246,7 +7516,7 @@ final class MacWorkspaceModel {
                             userMessage: snapshot.userMessage, assistantMessage: snapshot.assistantMessage,
                             runID: snapshot.submissionID,
                             sourceHostID: target.configuration.expectedHostID ?? "", clientID: target.clientID,
-                            queuedUserCommandID: snapshot.queuedUserCommandID)
+                            queuedUserCommandID: snapshot.queuedUserCommandID, queuedMessageID: snapshot.queuedMessageID)
                         if let index = self.conversations.firstIndex(where: { $0.id == conversationID }) {
                             self.conversations[index].isPersisted = true
                         }
@@ -7274,7 +7544,7 @@ final class MacWorkspaceModel {
             guard generationID == activeGenerationID else { return }
             if !runCoordinator.canFinish(generationID: generationID) {
             if submissionTicket.phase == .preparing || submissionTicket.phase == .abandoned
-                || submissionTicket.phase == .rejectedBeforeDispatch {
+                || submissionTicket.phase == .rejectedBeforeDispatch || submissionTicket.phase == .rejectedBeforeAdmission {
                 abandonPreparedSubmission(snapshot, generationID: generationID)
                 if !(error is CancellationError) {
                     updateActivity(title: String(localized: "Response failed", table: "Chat"),
@@ -7661,6 +7931,10 @@ final class MacWorkspaceModel {
         }
         messagesByConversation[conversationID] = promotedMessages
         presentationOverlays[conversationID] = nil
+        if let window = conversationWindow(for: conversationID), !window.isViewingHistory {
+            try? await window.returnToLatest()
+        }
+        guard generationID == activeGenerationID, isPresentationAttached else { return }
         markConversationResident(conversationID)
         if let index = conversations.firstIndex(where: { $0.id == conversationID }) {
             conversations[index].title = projection.title
@@ -7744,16 +8018,17 @@ final class MacWorkspaceModel {
                     v2PendingReasoningDelta += delta
                     if (isFirstReasoning || v2PendingReasoningDelta.count >= 512) && !MacTranscriptScrollActivity.isScrolling(in: conversationID) { flushPendingV2Deltas() } else { scheduleV2DeltaFlush() }
                 }
-            case .toolStarted(_, let name):
+            case .toolStarted(_, let name, let arguments):
                 flushPendingV2Deltas()
-                recordAssistantTool(event, state: .running, fallbackTitle: name, conversationID: conversationID, messageID: assistantMessageID)
-            case .toolFinished(_, let name, _, _):
+                recordAssistantTool(event, state: .running, fallbackTitle: name, arguments: arguments,
+                    conversationID: conversationID, messageID: assistantMessageID)
+            case .toolFinished(_, let name, _, _, let cancelled):
                 flushPendingV2Deltas()
-                applyCompletedToolEvent(event, fallbackTitle: name, conversationID: conversationID, messageID: assistantMessageID)
+                applyCompletedToolEvent(event, fallbackTitle: name, cancelled: cancelled,
+                    conversationID: conversationID, messageID: assistantMessageID)
             case .compacted(let summary):
                 flushPendingV2Deltas()
                 if conversationID == selectedConversationID { v2CompactionSummary = summary }
-                updateActivity(title: String(localized: "Context compacted"), detail: summary, state: .completed)
             case .uiSurface:
                 // A2UI surfaces render exclusively inline via canonical message/journal parts.
                 flushPendingV2Deltas()
@@ -7780,20 +8055,21 @@ final class MacWorkspaceModel {
                         usesLocalRuntime: permissionUsesLocalRuntime, trace: nil, createdAt: Date()
                     ))
                 }
-            case .userQuestion(let requestID, _, _):
+            case .userQuestion:
                 flushPendingV2Deltas()
-                if let userInputRequest = event.userInputRequest, cancellationRequestedGenerationID != generationID {
-                    v2UserInputRequestIDs.insert(requestID)
-                    if permissionUsesLocalRuntime { v2LocalUserInputRequestIDs.insert(requestID) }
-                    else { v2LocalUserInputRequestIDs.remove(requestID) }
+                if let userInputRequest = event.userInputRequest, cancellationRequestedGenerationID != generationID,
+                   AppleRemoteHostAPI.sameOwner(userInputRequest.conversationID, conversationID) {
+                    liveQuestionHosts[userInputRequest] = permissionUsesLocalRuntime ? .local : .remote
                     var waits = userInputWaitsByConversation[conversationID, default: []]
                     if let existingIndex = waits.firstIndex(where: { $0.id == userInputRequest.id }) {
                         waits[existingIndex] = userInputRequest
                     } else { waits.append(userInputRequest) }
-                    userInputWaitsByConversation[conversationID] = waits
-                    userInputWaitReadRevisions[conversationID, default: 0] &+= 1
+                    updateUserInputWaits(waits, for: conversationID)
                 }
-            case .turnCompleted(let sessionID, let finalText):
+            case .userQuestionResolved(let requestID):
+                retireLiveQuestions(in: conversationID, matching: requestID)
+            case .turnCompleted(let sessionID, let finalText, let cancelled, let incomplete):
+                retireLiveQuestions(in: conversationID)
                 flushPendingV2Deltas()
                 if !sessionID.isEmpty { v2SessionIDByConversation[conversationID] = sessionID }
                 if !finalText.isEmpty {
@@ -7802,9 +8078,15 @@ final class MacWorkspaceModel {
                         if message.text.isEmpty || finalText.count >= message.text.count { message.text = finalText }
                     }
                 }
-                confirmActiveRunTerminal(conversationID: conversationID, generationID: generationID, status: .answered)
-                succeeded = true
+                let status: MacRunCoordinator.TerminalStatus = cancelled ? .cancelled : incomplete ? .incomplete : .answered
+                if status != .answered {
+                    markRenderedMessageTerminal(conversationID: conversationID, messageID: assistantMessageID,
+                        status: status, failureDetail: nil, createIfMissing: false)
+                }
+                confirmActiveRunTerminal(conversationID: conversationID, generationID: generationID, status: status)
+                succeeded = status == .answered
             case .turnFailed(let message):
+                retireLiveQuestions(in: conversationID)
                 flushPendingV2Deltas()
                 let detail = message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? String(localized: "Response failed", table: "Chat") : message
@@ -7816,6 +8098,7 @@ final class MacWorkspaceModel {
                 confirmActiveRunTerminal(conversationID: conversationID, generationID: generationID, status: .failed)
                 succeeded = false
             case .turnCancelled(let reason):
+                retireLiveQuestions(in: conversationID)
                 flushPendingV2Deltas()
                 markRenderedMessageTerminal(conversationID: conversationID, messageID: assistantMessageID,
                     status: .cancelled, failureDetail: nil, createIfMissing: false)
@@ -7979,8 +8262,7 @@ final class MacWorkspaceModel {
                existing.revision > userInputRequest.revision { return }
             waits.removeAll { $0.id == userInputRequest.id }
             if userInputRequest.isOpen { waits.append(userInputRequest) }
-            userInputWaitReadRevisions[conversationID, default: 0] &+= 1
-            userInputWaitsByConversation[conversationID] = waits
+            updateUserInputWaits(waits, for: conversationID)
             return
         }
         if event.trace == nil {
@@ -8308,6 +8590,11 @@ final class MacWorkspaceModel {
                     // idle subscriptions otherwise wait inside the service.
                     if window.isLoading { try await Task.sleep(for: .milliseconds(50)) }
                     if !shouldPublishCurrentWindow { continue }
+                    if window.messages.isEmpty,
+                       !window.isViewingHistory,
+                       !(messagesByConversation[conversationID] ?? []).isEmpty {
+                        try await window.returnToLatest()
+                    }
                 }
                 guard let projection = window.window?.projection else { continue }
                 retryPolicy.reset()
@@ -8455,12 +8742,14 @@ final class MacWorkspaceModel {
     }
 
     private func recordAssistantTool(_ event: MacLocalAgentEvent, state: MacAssistantTrace.State, fallbackTitle: String,
-        conversationID: String, messageID: UUID) {
+        arguments: String? = nil, conversationID: String, messageID: UUID) {
         let rawTitle = event.title ?? fallbackTitle
         let rawDetail = event.detail ?? event.text
         mutateAssistantPresentation(conversationID: conversationID, messageID: messageID) {
-            $0.upsertTool(externalID: event.toolCallID ?? event.eventID, title: MacToolPresentationPolicy.displayTitle(
-                    for: rawTitle, arguments: rawDetail), detail: rawDetail, state: state)
+            // Keep the protocol name for wait resolution, stage classification
+            // and language changes. MacToolPresentationPolicy localizes at display.
+            $0.upsertTool(externalID: event.toolCallID ?? event.eventID, title: rawTitle,
+                detail: rawDetail, state: state, arguments: arguments, result: state.isTerminal ? rawDetail : nil)
         }
     }
 
@@ -8473,9 +8762,9 @@ final class MacWorkspaceModel {
         }
     }
 
-    func applyCompletedToolEvent(_ event: MacLocalAgentEvent, fallbackTitle: String, conversationID: String, messageID: UUID
-    ) {
-        let state: MacAssistantTrace.State = event.isError ? .failed : .completed
+    private func applyCompletedToolEvent(_ event: MacLocalAgentEvent, fallbackTitle: String, cancelled: Bool,
+                                         conversationID: String, messageID: UUID) {
+        let state: MacAssistantTrace.State = cancelled ? .cancelled : (event.isError ? .failed : .completed)
         recordAssistantTool(event, state: state, fallbackTitle: fallbackTitle, conversationID: conversationID,
             messageID: messageID)
         let deliverableURLs = event.trace?.payload.resources?.compactMap { resource -> URL? in
@@ -8485,7 +8774,7 @@ final class MacWorkspaceModel {
         } ?? []
         attachAssistantArtifacts(deliverableURLs, conversationID: conversationID, messageID: messageID)
         updateActivity(title: event.title ?? fallbackTitle, detail: event.detail ?? event.text,
-            state: event.isError ? .failed : .completed)
+            state: cancelled ? .cancelled : (event.isError ? .failed : .completed))
     }
 
     func markLocalAgentSessionAvailable(conversationID: String) {

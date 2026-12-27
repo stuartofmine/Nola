@@ -15,6 +15,9 @@ struct ChatEmptyStateCard: View {
     let hostConnectionPhase: ChatHostConnectionPhase
     let onSuggestion: (String) -> Void
     let onPrimaryAction: () -> Void
+    let onOpenHost: (() -> Void)?
+    let loadingModels: Bool
+    let modelCatalogFailed: Bool
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -49,93 +52,138 @@ struct ChatEmptyStateCard: View {
     }
 
     var body: some View {
-        if selectedModel?.isWebBackend == true, hostConnectionPhase == .unavailable {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(DesignTokens.dangerColor)
-                    .frame(width: 6, height: 6)
-                Text(emptyStateDescription ?? NSLocalizedString("chat.empty.mode.host_unavailable", value: "Nola Server is currently unavailable.", comment: "Unavailable host empty chat description"))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .accessibilityIdentifier("chat.empty.description")
-                Spacer(minLength: 4)
-                Button(action: onPrimaryAction) {
-                    Text(primaryActionTitle)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(DesignTokens.primaryColor)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
-            .frame(maxWidth: 960, alignment: .leading)
-        } else {
-        VStack(alignment: .leading, spacing: 24) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(NSLocalizedString("chat.empty.greeting", value: "Where shall we start?", comment: "Chat empty greeting"))
+        VStack(alignment: .leading, spacing: 20) {
+            if loadingModels {
+                ProgressView().frame(maxWidth: .infinity)
+            } else if modelCatalogFailed {
+                Label("chat.setup.readFailed", systemImage: "exclamationmark.circle")
+                    .font(.body).fixedSize(horizontal: false, vertical: true)
+                Button("common.retry", action: onPrimaryAction)
+                    .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_pill))
+            } else if !hasModels && selectedModel == nil {
+                Text("chat.setup.title")
                     .font(.title2.weight(.semibold))
-                    .tracking(-0.6)
-                    .foregroundStyle(DesignTokens.contentColor)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                if let emptyStateDescription {
-                    Text(emptyStateDescription)
-                        .font(.subheadline)
-                        .lineSpacing(3)
-                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                    .accessibilityAddTraits(.isHeader)
+                VStack(spacing: 12) {
+                    setupOption("chat.setup.add", description: "chat.setup.addBody", icon: "cpu",
+                                identifier: "chat.configureModel", action: onPrimaryAction)
+                    if let onOpenHost {
+                        setupOption("chat.setup.host", description: "chat.setup.hostBody", icon: "desktopcomputer",
+                                    identifier: "chat.connectHost", action: onOpenHost)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("chat.empty.greeting")
+                        .font(.title2.weight(.semibold))
+                        .tracking(-0.6)
                         .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("chat.empty.description")
-                }
-            }
-
-            if hasModels && modelIsReady {
-                let items = suggestions
-                ViewThatFits(in: .horizontal) {
-                    if horizontalSizeClass == .regular && typeSize <= .large {
-                        HStack(alignment: .top, spacing: 12) {
-                            ForEach(items) { item in
-                                suggestionButton(item, verticalCard: true)
-                                    .frame(minWidth: 180)
-                            }
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    VStack(spacing: 10) {
-                        ForEach(items) { item in
-                            suggestionButton(item, verticalCard: false)
-                                .padding(.horizontal, 14)
-                                .hubGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), showShadow: false)
-                        }
+                    if let emptyStateDescription {
+                        Text(emptyStateDescription)
+                            .font(.body)
+                            .lineSpacing(3)
+                            .foregroundStyle(modelIsReady ? DesignTokens.secondaryContentColor : DesignTokens.contentColor)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("chat.empty.description")
                     }
                 }
-            } else if selectedModel?.isWebBackend == true,
-                      hostConnectionPhase == .checking || hostConnectionPhase == .notApplicable {
-                HStack(spacing: 8) {
+                if modelIsReady {
+                    suggestionsView
+                } else if selectedModel?.isWebBackend == true,
+                          hostConnectionPhase == .checking || hostConnectionPhase == .notApplicable {
                     ProgressView()
                         .controlSize(.small)
-                    Text(NSLocalizedString("chat.empty.host_checking", value: "Checking connection", comment: "Checking host action"))
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .accessibilityLabel(Text("chat.empty.host_checking"))
+                        .accessibilityIdentifier("chat.empty.host_checking")
+                } else if hostConnectionPhase != .unavailable || selectedModel?.isWebBackend != true {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 14) { recoveryActions }
+                        VStack(alignment: .leading, spacing: 8) { recoveryActions }
+                    }
                 }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("chat.empty.host_checking")
-            } else {
-                Button(action: onPrimaryAction) {
-                    Label(primaryActionTitle, systemImage: "plus")
-                        .font(.callout.weight(.semibold))
-                        .padding(.horizontal, 18)
-                        .frame(minHeight: 42)
-                }
-                .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_pill))
             }
         }
+        .foregroundStyle(DesignTokens.contentColor)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 18)
         .padding(.vertical, 24)
         .frame(maxWidth: 960, alignment: .leading)
+    }
+
+    private func setupOption(
+        _ title: LocalizedStringKey, description: LocalizedStringKey, icon: String,
+        identifier: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(alignment: .center, spacing: 12) {
+                if !typeSize.isAccessibilitySize {
+                    Image(systemName: icon)
+                        .font(.title3.weight(.medium))
+                        .frame(width: 32, height: 36)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(title).font(.body.weight(.semibold))
+                    Text(description).font(.subheadline)
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(DesignTokens.contentColor)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.nolaTactileCard)
+        .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), showShadow: false)
+        .accessibilityIdentifier(identifier)
+    }
+
+    @ViewBuilder
+    private var recoveryActions: some View {
+        Button(action: onPrimaryAction) {
+            Label(primaryActionTitle, systemImage: hostConnectionPhase == .unavailable ? "arrow.clockwise" : "cpu")
+                .font(.callout.weight(.semibold))
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+        }
+        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_pill))
+        if hostConnectionPhase == .unavailable, let onOpenHost {
+            Button(action: onOpenHost) {
+                Text("chat.empty.configure_host")
+                    .foregroundStyle(DesignTokens.contentColor)
+                    .font(.callout.weight(.medium))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var suggestionsView: some View {
+        let items = suggestions
+        return ViewThatFits(in: .horizontal) {
+            if horizontalSizeClass == .regular && typeSize <= .large {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(items) { item in
+                        suggestionButton(item, verticalCard: true)
+                            .frame(minWidth: 180)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(spacing: 10) {
+                ForEach(items) { item in
+                    suggestionButton(item, verticalCard: false)
+                        .padding(.horizontal, 14)
+                        .hubGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), showShadow: false)
+                }
+            }
         }
     }
 
@@ -189,21 +237,21 @@ struct ChatEmptyStateCard: View {
     }
 
     private var emptyStateDescription: String? {
-        guard let selectedModel else { return L10n.chatEmptySubtitle }
+        guard let selectedModel else { return String(localized: "chat.setup.pickBody") }
         if selectedModel.isWebBackend {
             switch hostConnectionPhase {
             case .checking, .notApplicable:
-                return NSLocalizedString("chat.empty.mode.host_checking", value: "Connecting to Nola Server and reading available capabilities…", comment: "Checking host empty chat description")
+                return String(localized: "chat.empty.mode.host_checking")
             case .unavailable:
-                return NSLocalizedString("chat.empty.mode.host_unavailable", value: "Nola Server is currently unavailable. Check that Nola on your Mac is running and reachable.", comment: "Unavailable host empty chat description")
+                return nil
             case .unconfigured:
-                return NSLocalizedString("chat.empty.mode.host_unconfigured", value: "Nola Server is not connected yet. Pair with your Mac to use project tools and longer-running tasks.", comment: "Unconfigured host empty chat description")
+                return String(localized: "chat.empty.mode.host_unconfigured")
             case .connected:
                 break
             }
             return hybridDeviceToolsEnabled
-                ? NSLocalizedString("chat.empty.mode.hybrid", value: "Your Mac can coordinate work and request approved actions on this device.", comment: "Hybrid empty chat description")
-                : NSLocalizedString("chat.empty.mode.host", value: "Connected to your Mac for project tools and longer-running work.", comment: "Host empty chat description")
+                ? String(localized: "chat.empty.mode.hybrid")
+                : String(localized: "chat.empty.mode.host")
         }
         return L10n.chatEmptySubtitle
     }
@@ -214,7 +262,6 @@ struct ChatEmptyStateCard: View {
     }
 
     private var primaryActionTitle: String {
-        if !hasModels { return NSLocalizedString("model.setup.title", value: "Configure model", comment: "Configure model") }
         if selectedModel?.isWebBackend == true {
             if hostConnectionPhase == .unavailable {
                 return NSLocalizedString("chat.empty.retry_host", value: "Retry connection", comment: "Retry host from empty chat")

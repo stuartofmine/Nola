@@ -8,7 +8,9 @@ import com.nola.core.NolaJson
 import com.nola.core.bool
 import com.nola.core.long
 import com.nola.core.str
+import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.datastore.PreferenceDataStore
+import com.nola.data.local.security.SecureTokenStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
@@ -25,6 +27,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
 private val NATIVE_TAILCAT_ERRORS = mapOf(
@@ -102,9 +106,17 @@ class NolaTailcatTransport internal constructor(
     private val observeLifecycle: Boolean,
     private val networkRefreshDebounceMs: Long,
     initialForeground: Boolean,
+    private val runtime: AndroidApplicationRuntime? = null,
+    private val secureTokenStore: SecureTokenStore? = null,
 ) {
     @Inject
-    constructor(direct: HttpClient, preferences: PreferenceDataStore, @ApplicationContext context: Context) : this(
+    constructor(
+        direct: HttpClient,
+        preferences: PreferenceDataStore,
+        runtime: AndroidApplicationRuntime,
+        secureTokenStore: SecureTokenStore,
+        @ApplicationContext context: Context,
+    ) : this(
         direct = direct,
         readSettings = {
             TailcatHostSettings(preferences.webHostBaseUrl.first(), preferences.webHostToken.first(), preferences.webHostIdentity.first(), preferences.webHostCertificateSha256.first())
@@ -115,6 +127,8 @@ class NolaTailcatTransport internal constructor(
         networkInterfaces = TailcatNetworkInterfaces(context.applicationContext),
         nativeRuntime = ReflectiveTailcatNativeRuntime(NolaTailcatTransport::class.java.classLoader),
         nowMs = System::currentTimeMillis, observeLifecycle = true, networkRefreshDebounceMs = 250L, initialForeground = initialProcessForegroundState(),
+        runtime = runtime,
+        secureTokenStore = secureTokenStore,
     )
 
     @Volatile private var foreground = initialForeground
@@ -137,6 +151,8 @@ class NolaTailcatTransport internal constructor(
     }
 
     private val entries = ConcurrentHashMap<String, Entry>()
+    private val relayMutex = Mutex()
+    private val relayTunnels = mutableMapOf<String, AndroidApplicationRuntime.RelayClientTunnelInfo>()
     private val guard = Any()
     @Volatile private var networkSnapshot: String? = null
     @Volatile private var transientPairing: TransientPairing? = null
@@ -252,7 +268,31 @@ class NolaTailcatTransport internal constructor(
         return client
     }
 
-    private fun invalidateEndpoint(origin: String, endpoint: String) {
+    internal suspend fun useVerifiedRelay(info: AndroidApplicationRuntime.RelayClientTunnelInfo) = relayMutex.withLock {
+        val previous = relayTunnels.put(info.logicalOrigin, info)
+        if (previous != null) discardUnpairedRelay(previous)
+    }
+
+    internal fun discardUnpairedRelay(info: AndroidApplicationRuntime.RelayClientTunnelInfo) {
+        // Core can return the current tunnel for a repeated invitation. Never stop it on a failed retry.
+        scope.launch {
+            relayMutex.withLock {
+                if (relayTunnels[info.logicalOrigin]?.tunnelId != info.tunnelId) {
+                    runtime?.stopRelayClientTunnel(info.tunnelId)
+                }
+            }
+        }
+    }
+
+    internal suspend fun forgetRelayTunnel(logicalOrigin: String) {
+        val key = originOf(logicalOrigin) ?: return
+        relayMutex.withLock { relayTunnels.remove(key) }?.let(::discardUnpairedRelay)
+    }
+
+    private suspend fun invalidateEndpoint(origin: String, endpoint: String) {
+        relayMutex.withLock {
+            if (relayTunnels[origin]?.localOrigin == endpoint) relayTunnels.remove(origin) else null
+        }?.let(::discardUnpairedRelay)
         val removed = synchronized(guard) { entries[origin]?.takeIf { it.resolvedEndpoint == endpoint }?.also { entries.remove(origin, it) } }
         if (removed != null) scope.launch { close(removed) }
     }
@@ -300,10 +340,28 @@ class NolaTailcatTransport internal constructor(
 
     internal suspend fun endpoint(request: HttpRequestBuilder): String? {
         val urlString = request.url.buildString()
-        if (!available || request.url.protocol.name != "http") return null
+        if (request.url.protocol.name != "http") return null
         val actual = URI(urlString)
-        if (!actual.rawPath.startsWith("/api/mobile/")) return null
         val actualOrigin = originOf(urlString) ?: return null
+        val hostLower = actual.host?.lowercase().orEmpty()
+        if (hostLower.startsWith("relay-") && hostLower.endsWith(".localhost")) {
+            // A cold reconnect must not repopulate the cache after a concurrent removal.
+            return relayMutex.withLock {
+                relayTunnels[actualOrigin]?.let { return@withLock it.localOrigin }
+                val pairingUrl = secureTokenStore?.readRelayPairingUrl(actualOrigin)
+                    ?: throw IOException("Missing saved relay pairing credentials")
+                val started = runtime?.startRelayClientTunnel(pairingUrl)
+                    ?: throw IOException("Relay runtime unavailable")
+                if (started.logicalOrigin != actualOrigin) {
+                    discardUnpairedRelay(started)
+                    throw IOException("Saved relay destination changed")
+                }
+                relayTunnels[actualOrigin] = started
+                started.localOrigin
+            }
+        }
+        if (!available) return null
+        if (!actual.rawPath.startsWith("/api/mobile/")) return null
         val draft = transientPairing
         val cfg = if (draft != null && draft.origin == actualOrigin && draft.pin.isEmpty()) {
             Configuration(draft.origin, draft.token, draft.host)

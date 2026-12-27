@@ -651,6 +651,8 @@ impl ToolHandler for RequestUserInputTool {
                 json!({"question": question, "answer": answer}),
                 "Received user input",
             ),
+            None if ctx.cancel.as_deref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) =>
+                ToolExecutionResult::err_structured("cancelled", "Question cancelled", None),
             None => ToolExecutionResult::err_structured(
                 "interactive_unavailable",
                 "no interactive user input channel is attached; proceed autonomously with best judgment",

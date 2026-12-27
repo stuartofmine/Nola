@@ -54,7 +54,6 @@ internal fun acceptHostPermissionEvent(
         existingQueue + request
     }
     return state.copy(
-        toolEvents = transitionHostToolPermission(state.toolEvents, request, "permission_required"),
         hostPermissionQueue = nextQueue,
         processingState = ProcessingState.Streaming,
         thinkingFinished = true,

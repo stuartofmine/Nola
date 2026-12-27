@@ -216,7 +216,8 @@ nonisolated public struct AgentRunProjection: Sendable, Equatable {
         activities.map {
             HostAgentToolEvent(
                 id: $0.spanId, name: $0.toolName ?? "tool", argsPreview: $0.arguments?.agentTraceDisplayText ?? "",
-                status: $0.hostToolStatus, display: $0.summary ?? "", text: $0.result?.agentTraceDisplayText ?? $0.detail ?? ""
+                status: $0.hostToolStatus, display: $0.summary ?? "", text: $0.result?.agentTraceDisplayText ?? $0.detail ?? "",
+                textIsCoreSummary: $0.finishedSequence != nil && $0.result == nil && $0.detail != nil && $0.detail == $0.summary
             )
         }
     }
@@ -346,30 +347,27 @@ nonisolated public enum AgentTraceAdapter {
             context.adopt(trace); return [trace]
         case .coreTaskUpdated, .corePermissionProjectionUpdated, .coreMemoryRuntimeProjectionUpdated,
              .contextUsageUpdated, .submissionReceipt, .assistantJournalCommitted, .assistantRunTerminalSealed,
-             .delegatedPermissionRequest, .externalSessionStarted, .v2StreamReset, .v2TextDelta, .v2ReasoningDelta, .v2TurnCompleted:
+             .delegatedPermissionRequest, .externalSessionStarted, .v2StreamReset, .v2TextDelta, .v2ReasoningDelta,
+             .v2UserQuestionResolved, .v2UiSurface, .v2TurnCompleted:
             return []
         case .v2SessionStarted(let sessionId):
             return [context.makeEvent(kind: .runStarted, status: .running, payload: .init(summary: sessionId.isEmpty ? "session_started" : sessionId))]
-        case .v2ToolStarted(let callID, let name):
-            let span = callID.isEmpty ? UUID().uuidString : callID
-            return [context.makeEvent(kind: .toolStarted, status: .running, spanId: span, payload: .init(summary: name, toolName: name, callId: span))]
-        case .v2ToolFinished(let callID, let name, let isError, let summary):
-            let span = callID.isEmpty ? UUID().uuidString : callID
-            return [context.makeEvent(kind: .toolCompleted, status: isError ? .failed : .succeeded, spanId: span, payload: .init(summary: summary.isEmpty ? name : summary, toolName: name, callId: span))]
-        case .v2PermissionRequested(let requestID, let tool, let reason, _, _, _, _):
-            let span = requestID.isEmpty ? UUID().uuidString : requestID
-            return [context.makeEvent(kind: .toolPermissionRequested, status: .waiting, spanId: span, payload: .init(summary: reason.isEmpty ? tool : reason, toolName: tool, callId: span, permissionRequestId: span))]
+        case .v2ToolStarted(let callID, let name, let arguments):
+            guard !callID.isEmpty else { return [] }
+            return [context.makeEvent(kind: .toolStarted, status: .running, spanId: callID,
+                payload: .init(summary: name, toolName: name, callId: callID, arguments: arguments.map(AgentCoreJSONValue.string)))]
+        case .v2ToolFinished(let callID, let name, let isError, let summary, let cancelled):
+            guard !callID.isEmpty else { return [] }
+            let status: AgentTraceStatus = cancelled ? .cancelled : (isError ? .failed : .succeeded)
+            return [context.makeEvent(kind: .toolCompleted, status: status, spanId: callID,
+                payload: .init(summary: summary.isEmpty ? name : summary, detail: summary, toolName: name, callId: callID))]
+        case .v2PermissionRequested:
+            // A V2 request identifies the interaction, never a second tool call.
+            // The pending request card owns its lifetime until Core accepts it.
+            return []
         case .v2UserQuestion(let requestID, let question, let options):
             let span = requestID.isEmpty ? UUID().uuidString : requestID
             return [context.makeEvent(kind: .phaseChanged, status: .waiting, spanId: span, payload: .init(phase: "awaiting_user_input", summary: question, detail: options.isEmpty ? nil : options.joined(separator: ", "), callId: span))]
-        case .v2UiSurface(let snapshot):
-            var surfaceID = "ui_surface"; var summary = "ui_surface"
-            if case .object(let root) = snapshot {
-                if case .object(let identity)? = root["identity"], case .string(let sid)? = identity["surface_id"], !sid.isEmpty { surfaceID = sid }
-                if case .string(let s)? = root["summary"], !s.isEmpty { summary = s }
-                else if case .string(let p)? = root["phase"], !p.isEmpty { summary = p }
-            }
-            return [context.makeEvent(kind: .toolProgress, status: .running, spanId: surfaceID, payload: .init(summary: summary, toolName: "intelligent_ui", callId: surfaceID, result: snapshot))]
         case .v2Compacted(let summary):
             return [context.makeEvent(kind: .contextCompacted, status: .running, payload: .init(phase: "compacting", summary: summary.isEmpty ? "context_compacted" : summary))]
         case .trace(let trace):

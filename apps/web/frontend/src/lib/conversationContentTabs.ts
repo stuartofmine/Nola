@@ -9,11 +9,14 @@ const pageTitles: Record<string, string> = {
     '/plugin-page': 'plugin.pages',
     '/conversations': 'chatConversations.listTitle',
     '/workspace-review': 'chatInspector.review',
-    '/bots': 'botEditor.title',
+    '/device-collaboration': 'settings.connections.tabTitle',
+    '/connections': 'settings.connections.tabTitle',
+    '/automation-session': 'settings.connections.automationTabFallback',
+    '/bots': 'shell.nav.bots',
     '/experts': 'rooms.manageExperts',
     '/models': 'shell.nav.models', '/model-test': 'modelTest.title', '/capabilities': 'shell.quickNav.expertsSkills',
     '/activity': 'chatInspector.list.activity', '/data-sources': 'shell.information',
-    '/settings': 'shell.settings', '/scheduled-actions': 'activity.automations', '/automations': 'activity.automations',
+    '/settings': 'shell.settings', '/scheduled-actions': 'shell.nav.automation', '/automations': 'shell.nav.automation',
 };
 export function managementContentPath(href: string, origin: string): {path: string; titleKey: string} | null {
     try {
@@ -22,11 +25,33 @@ export function managementContentPath(href: string, origin: string): {path: stri
         const dataTitles: Record<string, string> = {knowledge: 'chatKnowledge.knowledgePoints',
             sources: 'data_sources.tab.sources', memory: 'data_sources.tab.memory', plans: 'data_sources.tab.plans',
             activity: 'shell.informationActivity', usage: 'data_sources.tab.usage'};
-        const titleKey = url.pathname === '/capabilities' && url.searchParams.get('tab') === 'plugins' ? 'plugin.title' : url.pathname === '/data-sources' ? dataTitles[url.searchParams.get('tab') ?? ''] ?? pageTitles[url.pathname] : pageTitles[url.pathname];
+        const titleKey = url.pathname === '/capabilities' && url.searchParams.get('tab') === 'plugins'
+            ? 'plugin.title'
+            : url.pathname === '/workspace-review' && url.searchParams.get('verify') === '1'
+                ? 'settings.connections.deviceTasksTabTitle'
+                : url.pathname === '/data-sources'
+                    ? dataTitles[url.searchParams.get('tab') ?? ''] ?? pageTitles[url.pathname]
+                    : pageTitles[url.pathname];
         return {path: url.pathname + url.search + url.hash, titleKey};
     } catch { return null; }
 }
+export function isConnectionsPage(path: string): boolean {
+    const pathname = path.split(/[?#]/, 1)[0];
+    return pathname === '/connections' || pathname === '/device-collaboration';
+}
+
 export function openPageContentTab(state: ConversationContentTabs, path: string, titleKey: string): ConversationContentTabs {
+    // Opening a specific direction from chat must supersede the last selected
+    // section. Keep a single mounted panel so active invitations stay visible.
+    if (isConnectionsPage(path)) {
+        const page = state.items.find(item => item.kind === 'page' && isConnectionsPage(item.path));
+        if (page?.kind === 'page') {
+            const next = path.includes('?') && path !== page.path
+                ? updatePageContentLocation(state, page.key, path)
+                : state;
+            return {...next, selected: page.key};
+        }
+    }
     const key = JSON.stringify(['page', path]);
     // An editor can change its section without changing its object identity.
     // Opening its original address must select that editor, never duplicate its key.

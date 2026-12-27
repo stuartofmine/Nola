@@ -1006,13 +1006,13 @@ impl ToolHandler for ConversationRecallTool {
     fn spec(&self) -> ToolSpec {
         deferred_spec(
             "conversation_recall",
-            "Search historical conversation transcripts using FTS5 ('search') or read an ordered event sequence window ('read_range'), even after context compaction.",
+            "Recall this conversation after compaction. Search with FTS5 or read an event range. For a user-provided ID of another conversation, use conversation_history.",
             json!({
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["search", "read_range"] },
                     "query": { "type": "string", "description": "Search query (for action=search)" },
-                    "scope_id": { "type": "string", "description": "Session/conversation ID (optional for search; defaults to current session for read_range)" },
+                    "scope_id": { "type": "string", "description": "Defaults to the current session. Supplying a different ID requires permission." },
                     "session_id": { "type": "string", "description": "Alias for scope_id" },
                     "from_seq": { "type": "integer", "description": "Starting event sequence number inclusive (for action=read_range, default 1)" },
                     "limit": { "type": "integer", "description": "Maximum events to return (default 20, max 100)" }
@@ -1034,39 +1034,75 @@ impl ToolHandler for ConversationRecallTool {
             None if args.get("from_seq").is_some() => "read_range",
             None => "",
         };
-        let scope_arg = a.str_any_trimmed(&["scope_id", "session_id"]);
+        let scope_id = nola_types::conversation_access::history_target("conversation_recall", &args)
+            .unwrap_or(&ctx.session_id);
         let limit = a.usize("limit", 20).clamp(1, 100);
-
+        let cross = scope_id != ctx.session_id;
+        let permitted = || !scope_id.is_empty() && (!cross ||
+            nola_store::conversation_access::can_read_history(&self.suite.store, &ctx.session_id, scope_id)
+                .unwrap_or(false));
+        let unavailable = || err_tool("history_unavailable", crate::notifications::pick9([
+            "请检查会话 ID 和访问权限。",
+            "請檢查對話 ID 和存取權限。",
+            "Check the conversation ID and access.",
+            "会話 ID とアクセス権を確認してください。",
+            "대화 ID와 접근 권한을 확인하세요.",
+            "Prüfe die Chat-ID und die Zugriffsrechte.",
+            "Comprueba el ID de conversación y los permisos.",
+            "Vérifiez l’identifiant de la conversation et vos droits d’accès.",
+            "Проверьте ID и права доступа к диалогу.",
+        ], ctx.locale));
+        if !permitted() { return unavailable(); }
+        let finish = |events: Vec<nola_types::SessionEvent>, mut payload: Value| {
+            let mut items = Vec::new();
+            let mut left = 16 * 1024;
+            for mut event in events {
+                if cross {
+                    // Retain the existing event envelope for v2 clients. Never
+                    // pass another chat's raw journal, reasoning or tool inputs.
+                    if !matches!(event.kind.as_str(), "chat_user" | "user_message" | "messaging_inbound"
+                        | "assistant_message" | "chat_assistant" | "turn_completed") {
+                        continue;
+                    }
+                    let Some(text) = event.payload["content"].as_str().or_else(|| event.payload["text"].as_str())
+                        .filter(|s| !s.trim().is_empty()) else { continue };
+                    event.payload = json!({"content":nola_llm::PrivacyRedactor::redact_text(text)});
+                }
+                let mut size = serde_json::to_vec(&event).map_or(usize::MAX, |v| v.len());
+                if size > left && items.is_empty() {
+                    let text = event.payload["content"].as_str().unwrap_or_default();
+                    let clipped: String = text.chars().take(2048).collect();
+                    event.payload = json!({"content":clipped,"truncated":true});
+                    size = serde_json::to_vec(&event).map_or(usize::MAX, |v| v.len());
+                }
+                if size > left { payload["truncated"] = json!(true); break; }
+                left -= size;
+                items.push(event);
+            }
+            if !permitted() { return unavailable(); }
+            let count = items.len();
+            payload["scope_id"] = json!(scope_id);
+            payload["count"] = json!(count);
+            payload["events"] = json!(items);
+            ok_json(payload, crate::notifications::pick9([
+                "会话历史", "對話歷史", "Conversation history", "会話履歴", "대화 기록",
+                "Chatverlauf", "Historial de conversación", "Historique de conversation", "История диалога",
+            ], ctx.locale))
+        };
         match action {
             "search" => {
-                let Some(query) = a.str_trimmed("query") else {
-                    return err_tool("missing_param", "missing non-empty 'query' for conversation_recall search");
+                let Some(query) = a.str_trimmed("query").filter(|s| s.len() <= 1024) else {
+                    return err_tool("missing_param", "missing or oversized query for conversation_recall");
                 };
-                match self.suite.store.search_events_fts(scope_arg, query, limit) {
-                    Ok(events) => {
-                        let count = events.len();
-                        ok_json(
-                            json!({"action": "search", "query": query, "scope_id": scope_arg, "count": count, "events": events}),
-                            format!("Recalled {count} conversation event(s) matching '{query}'"),
-                        )
-                    }
+                match self.suite.store.search_events_fts(Some(scope_id), query, limit) {
+                    Ok(events) => finish(events, json!({"action": "search", "query": query})),
                     Err(e) => err_tool("recall_error", e.to_string()),
                 }
             }
             "read_range" => {
-                let scope_id = scope_arg.unwrap_or(ctx.session_id.as_str());
-                if scope_id.trim().is_empty() {
-                    return err_tool("missing_param", "missing 'scope_id' for conversation_recall read_range");
-                }
                 let from_seq = args.get("from_seq").and_then(Value::as_i64).unwrap_or(1).max(1);
                 match self.suite.store.read_event_range(scope_id, from_seq, limit) {
-                    Ok(events) => {
-                        let count = events.len();
-                        ok_json(
-                            json!({"action": "read_range", "scope_id": scope_id, "from_seq": from_seq, "count": count, "events": events}),
-                            format!("Read {count} event(s) from '{scope_id}' starting at seq {from_seq}"),
-                        )
-                    }
+                    Ok(events) => finish(events, json!({"action": "read_range", "from_seq": from_seq})),
                     Err(e) => err_tool("recall_error", e.to_string()),
                 }
             }

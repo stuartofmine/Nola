@@ -16,12 +16,35 @@ nonisolated struct MacWorkerInfo: Decodable, Equatable, Sendable {
     }
 
     static func invoke(_ action: String, data: Data?, environment: MacAppEnvironment = .shared) throws -> MacWorkerInfo {
+        let reply = try command(action, data: data, environment: environment)
+        return try JSONDecoder().decode(Self.self, from: reply)
+    }
+
+    nonisolated struct Activity: Decodable, Equatable, Sendable {
+        let connected: Bool
+        let busy: Int
+    }
+
+    /// Only used when the Mac is a worker without a running Host. Skip
+    /// process creation entirely on machines without a service heartbeat.
+    static func activity(environment: MacAppEnvironment) async -> Activity? {
+        await Task.detached(priority: .utility) {
+            let heartbeat = environment.configDirectory.appendingPathComponent("worker-service/heartbeat.json")
+            guard let values = try? heartbeat.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
+                  values.isRegularFile == true, let modified = values.contentModificationDate,
+                  modified.timeIntervalSinceNow > -35 else { return nil as Activity? }
+            let data = try? command("status", data: nil, environment: environment, activityOnly: true)
+            return data.flatMap { try? JSONDecoder().decode(Activity.self, from: $0) }
+        }.value
+    }
+
+    private static func command(_ action: String, data: Data?, environment: MacAppEnvironment, activityOnly: Bool = false) throws -> Data {
         guard let binary = MacAgentHostExecutableLocator.resolve() else { throw CocoaError(.fileNoSuchFile) }
         try environment.prepare()
         let process = Process(), input = Pipe(), output = Pipe()
         process.executableURL = binary
         process.environment = environment.launchAgentEnvironment(projectURL: environment.scratchWorkspaceURL)
-        process.arguments = ["worker", action, "--desktop"] + (data == nil ? [] : ["--stdin"])
+        process.arguments = ["worker", action, "--desktop"] + (activityOnly ? ["--activity-only"] : data == nil ? [] : ["--stdin"])
         process.currentDirectoryURL = environment.scratchWorkspaceURL
         process.standardInput = input
         process.standardOutput = output
@@ -49,7 +72,7 @@ nonisolated struct MacWorkerInfo: Decodable, Equatable, Sendable {
         let reply = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw CocoaError(.executableRuntimeMismatch) }
-        return try JSONDecoder().decode(Self.self, from: reply)
+        return reply
     }
 }
 
@@ -57,7 +80,6 @@ struct MacWorkerSettings: View {
     var environment: MacAppEnvironment = .shared
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var workerLabel: AppleWorkerText { AppleWorkerText(locale) }
     @State private var status: MacWorkerInfo?
     @State private var preview: MacWorkerInfo?
@@ -65,7 +87,6 @@ struct MacWorkerSettings: View {
     @State private var code = ""
     @State private var slots = 1
     @State private var scope = "models"
-    @State private var editing = false
     @State private var busy = false
     @State private var checking = false
     @State private var readFailed = false
@@ -86,7 +107,12 @@ struct MacWorkerSettings: View {
     }
 
     var body: some View {
-        Section {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Label(workerLabel("workerTitle"), systemImage: "desktopcomputer")
+                    .font(.system(size: 16.5, weight: .semibold))
+                if busy { ProgressView().controlSize(.small) }
+            }
             if let status {
                 Group {
                     if status.installed {
@@ -112,14 +138,11 @@ struct MacWorkerSettings: View {
                     }
                 }
             }
-        } header: {
-            HStack(spacing: 8) {
-                Text(workerLabel("workerTitle"))
-                if busy { ProgressView().controlSize(.small) }
-            }
         }
-        .animation(reduceMotion ? nil : MacDesignTokens.Motion.reveal, value: editing)
-        .animation(reduceMotion ? nil : MacDesignTokens.Motion.reveal, value: preview != nil)
+        .font(.system(size: 15))
+        .foregroundStyle(.primary)
+        .controlSize(.large)
+        .animation(MacDesignTokens.Motion.reveal, value: preview != nil)
         .confirmationDialog(workerLabel("workerRemove"), isPresented: $removing, titleVisibility: .visible) {
             Button(workerLabel("workerRemove"), role: .destructive) { Task { await perform("uninstall") } }
             Button(workerLabel("workerCancel"), role: .cancel) {}
@@ -132,12 +155,12 @@ struct MacWorkerSettings: View {
                 return
             }
             while !Task.isCancelled {
-                if !removing && preview == nil && (!editing || readFailed) { await refresh() }
+                if !removing && preview == nil { await refresh() }
                 do { try await Task.sleep(for: .seconds(pollInterval)) }
                 catch { return }
             }
         }
-        .onDisappear { code = ""; preview = nil; editing = false }
+        .onDisappear { code = ""; preview = nil }
     }
 
     private var pollInterval: Int {
@@ -146,51 +169,49 @@ struct MacWorkerSettings: View {
         return 30
     }
 
-    @ViewBuilder
+    private var pairingPath: String {
+        let relayLabel = AppleRelayText(locale)
+        return [relayLabel("connections.tabTitle"), relayLabel("connections.nav.workerPairing"),
+                relayLabel("connections.share.kind.workerTitle")].joined(separator: " → ")
+    }
+
     private var entry: some View {
-        if !editing {
-            HStack(spacing: 12) {
-                Image(systemName: "tray.and.arrow.down").font(.title3)
-                    .foregroundStyle(.secondary).accessibilityHidden(true)
-                Text(workerLabel("workerIntro")).font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 2)
-                Button(workerLabel("enterCode")) { editing = true }
-                    .buttonStyle(MacActionButtonStyle())
-                    .accessibilityIdentifier("worker.receiver.enter")
-            }.padding(.vertical, 4)
-        } else {
-            Text(workerLabel("workerIntro")).font(.callout).foregroundStyle(.secondary)
-            TextField(workerLabel("workerHost"), text: $address, prompt: Text(verbatim: "192.168.1.2:42351"))
-                .font(.body.monospaced())
-                .focused($focus, equals: .address)
-                .onSubmit { focus = .code }
-                .onAppear { focus = .address }
-                .onChange(of: address) { _, value in
-                    if value.count > 128 { address = String(value.prefix(128)) }
-                }
-                .accessibilityIdentifier("worker.receiver.address")
-            SecureField(workerLabel("codeLabel"), text: $code, prompt: Text(verbatim: "0000 0000"))
-                .monospacedDigit()
-                .focused($focus, equals: .code)
-                .onChange(of: code) { _, value in
-                    code = String(value.lazy.filter { $0.isASCII && $0.isNumber }.prefix(8))
-                }
-                .onSubmit { if ready { Task { await perform("preview") } } }
-                .accessibilityIdentifier("worker.receiver.code")
-            HStack {
-                Spacer()
-                cancelButton
-                Button(workerLabel("reviewPair")) { Task { await perform("preview") } }
-                    .buttonStyle(.nolaProminent).disabled(!ready)
-                    .accessibilityIdentifier("worker.receiver.preview")
+        VStack(alignment: .leading, spacing: 14) {
+            Text(workerLabel("workerIntro", ["path": pairingPath])).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(workerLabel("workerHost")).fontWeight(.semibold)
+                TextField(workerLabel("workerHost"), text: $address, prompt: Text(verbatim: "192.168.1.2:42351"))
+                    .labelsHidden()
+                    .font(.system(size: 15, design: .monospaced))
+                    .focused($focus, equals: .address)
+                    .onSubmit { focus = .code }
+                    .onChange(of: address) { _, value in
+                        if value.count > 128 { address = String(value.prefix(128)) }
+                    }
+                    .accessibilityIdentifier("worker.receiver.address")
             }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(workerLabel("codeLabel")).fontWeight(.semibold)
+                SecureField(workerLabel("codeLabel"), text: $code, prompt: Text(verbatim: "0000 0000"))
+                    .labelsHidden()
+                    .monospacedDigit()
+                    .focused($focus, equals: .code)
+                    .onChange(of: code) { _, value in
+                        code = String(value.lazy.filter { $0.isASCII && $0.isNumber }.prefix(8))
+                    }
+                    .onSubmit { if ready { Task { await perform("preview") } } }
+                    .accessibilityIdentifier("worker.receiver.code")
+            }
+            Button(workerLabel("reviewPair")) { Task { await perform("preview") } }
+                .buttonStyle(.nolaProminent)
+                .disabled(!ready)
+                .accessibilityIdentifier("worker.receiver.preview")
         }
+        .textFieldStyle(.roundedBorder)
     }
 
     private var cancelButton: some View {
         Button(workerLabel("workerCancel")) {
-            if preview == nil { editing = false }
             preview = nil
             code = ""
             error = ""
@@ -228,12 +249,12 @@ struct MacWorkerSettings: View {
         VStack(alignment: .leading, spacing: 6) {
             Label(workerLabel("workerPin"), systemImage: "lock.shield")
                 .font(.callout.weight(.semibold))
-            Text(verbatim: info.fingerprint ?? "").font(.callout.monospaced())
+            Text(verbatim: info.fingerprint ?? "").font(.system(size: 14, design: .monospaced))
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("worker.receiver.fingerprint")
             if preview != nil {
-                Text(workerLabel("checkPin")).font(.callout).foregroundStyle(.secondary)
+                Text(workerLabel("checkPin")).font(.body)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }.padding(.vertical, 3)
@@ -254,10 +275,12 @@ struct MacWorkerSettings: View {
             VStack(alignment: .leading, spacing: 6) {
                 if scope != "commands" {
                     Text(workerLabel(source + "Note"))
-                        .foregroundStyle(source == "delegated" ? Color.orange : Color.secondary)
+                        .foregroundStyle(.primary)
+                        .padding(source == "delegated" ? 10 : 0)
+                        .background(Color.orange.opacity(source == "delegated" ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 10))
                 }
-                Text(workerLabel("workerAuto")).foregroundStyle(.secondary)
-            }.font(.callout).fixedSize(horizontal: false, vertical: true)
+                Text(workerLabel("workerAuto")).foregroundStyle(.primary)
+            }.font(.body).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 cancelButton
@@ -279,7 +302,6 @@ struct MacWorkerSettings: View {
             if status != next { status = next }
             readFailed = false
             if next.installed {
-                editing = false
                 code = ""
                 preview = nil
                 if error == "workerStartFailed" && next.connected { error = "" }
@@ -309,7 +331,7 @@ struct MacWorkerSettings: View {
                 guard let pin = result.fingerprint, pin.count == 64, pin.allSatisfy(\.isHexDigit),
                       let source = result.source, ["worker", "host", "delegated"].contains(source),
                       result.host?.isEmpty == false else { throw URLError(.badServerResponse) }
-                guard editing, !code.isEmpty else { return }
+                guard !code.isEmpty else { return }
                 preview = result
                 slots = result.slots ?? 1
                 scope = "models"
@@ -319,7 +341,6 @@ struct MacWorkerSettings: View {
             if action == "install" {
                 preview = nil
                 code = ""
-                editing = false
                 do { status = try await MacWorkerInfo.request("start", environment: environment) }
                 catch { self.error = "workerStartFailed" }
             }

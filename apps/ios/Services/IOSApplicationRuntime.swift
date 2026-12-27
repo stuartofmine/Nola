@@ -248,9 +248,62 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             if let handle { nola_core_application_free(handle) }
             handle = nil; throw error
         }
+        installRelayTransportHooks()
         #else
         throw IOSApplicationRuntimeError.applicationUnavailable
         #endif
+    }
+
+    private func installRelayTransportHooks() {
+        NolaRelayClientTransport.tunnelStarter = { [weak self] pairingURL in
+            guard let self else { throw IOSApplicationRuntimeError.applicationUnavailable }
+            struct StartCmd: Encodable, Sendable {
+                let type = "relay_client_start"
+                let pairing_url: String
+            }
+            struct StartResult: Decodable, Sendable {
+                let tunnel_id: String
+                let local_origin: String
+                let logical_origin: String?
+                let local_access_token: String
+                let room_id: String
+            }
+            // Core waits synchronously for its default-QoS network thread. Suspend
+            // the caller instead of blocking a user-initiated Swift executor thread.
+            try Task.checkCancellation()
+            let res: StartResult = try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .default).async(qos: .default, flags: .enforceQoS) {
+                    continuation.resume(with: Result {
+                        try self.executeMutation(StartCmd(pairing_url: pairingURL))
+                    })
+                }
+            }
+            guard !res.tunnel_id.isEmpty, !res.local_access_token.isEmpty,
+                  res.room_id == AppleHostConnectionSetup.extractRelayRoomID(pairingURL),
+                  let localURL = AppleHostConnectionSetup.endpoint(res.local_origin),
+                  localURL.scheme == "http", localURL.host == "127.0.0.1", localURL.port != nil,
+                  localURL.path.isEmpty || localURL.path == "/",
+                  let logicalURL = AppleHostConnectionSetup.relayLogicalOrigin(roomID: res.room_id),
+                  res.logical_origin == nil || res.logical_origin == logicalURL.absoluteString else {
+                throw IOSApplicationRuntimeError.invalidResponse
+            }
+            return NolaRelayTunnelEndpoint(
+                tunnelID: res.tunnel_id,
+                localOrigin: localURL,
+                logicalOrigin: logicalURL,
+                localAccessToken: res.local_access_token,
+                roomID: res.room_id
+            )
+        }
+        NolaRelayClientTransport.tunnelStopper = { [weak self] tunnelID in
+            guard let self else { return }
+            struct StopCmd: Encodable, Sendable {
+                let type = "relay_client_stop"
+                let tunnel_id: String?
+            }
+            struct StopResult: Decodable, Sendable { let ok: Bool? }
+            let _: StopResult? = try? await self.executeMutationAsync(StopCmd(tunnel_id: tunnelID))
+        }
     }
 
     deinit {
@@ -468,6 +521,23 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             default: throw IOSApplicationRuntimeError.outcomePending(requestID)
             }
         }
+        // Like a connection invitation, an ephemeral question must never
+        // enter the replay journal or hold up an active chat's interactions.
+        // This instance owns a stable handle for the duration of the call.
+        // Core serializes mutations and validates the original request ID.
+        let sideQuestion: Bool
+        if type == "slash_command_execute" {
+            let input = ["input", "command", "text"].compactMap {
+                (arguments[$0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            }.first { !$0.isEmpty }
+            sideQuestion = input.flatMap { ComposerCommand.parse($0)?.command } == .btw
+        } else { sideQuestion = type == "conversation_side_question" }
+        if type == "relay_client_start" || sideQuestion {
+            guard !requestID.isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
+            let receipt = try transmitEnvelope(envelopeInput)
+            try validateUnknownEffectReceipt(receipt, envelope: envelopeInput)
+            return try checkedMutationReceipt(receipt, requestID: requestID)
+        }
         lock.lock(); defer { lock.unlock() }
         let journal = try pendingCommandJournal.beginTransaction()
         defer { journal.close() }
@@ -503,9 +573,16 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             pending.removeValue(forKey: activeID)
             try journal.save(pending)
         }
+        return try checkedMutationReceipt(receipt, requestID: activeID)
+        #else
+        throw IOSApplicationRuntimeError.applicationUnavailable
+        #endif
+    }
+
+    private func checkedMutationReceipt(_ receipt: [String: Any], requestID: String) throws -> [String: Any] {
         switch receipt["status"] as? String {
         case "committed": return receipt
-        case "accepted": throw IOSApplicationRuntimeError.outcomePending(activeID)
+        case "accepted": throw IOSApplicationRuntimeError.outcomePending(requestID)
         case "conflict":
             guard let conflict = receipt["conflict"] as? [String: Any],
                   let scope = conflict["scope_id"] as? String,
@@ -515,13 +592,14 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             }
             throw IOSApplicationRuntimeError.revisionConflict(scope: scope, expected: expected.uint64Value, actual: actual.uint64Value)
         case "rejected":
-            throw IOSApplicationRuntimeError.rejected((receipt["error"] as? [String: Any])?["message"] as? String ?? "Command rejected")
+            guard let failure = AppleApplicationErrorReceipt.validated(receipt["error"]) else {
+                throw IOSApplicationRuntimeError.invalidResponse
+            }
+            if failure.code == IOSStaleQueuedMessage.code { throw IOSStaleQueuedMessage() }
+            throw IOSApplicationRuntimeError.rejected(failure.message)
         default:
             throw IOSApplicationRuntimeError.invalidResponse
         }
-        #else
-        throw IOSApplicationRuntimeError.applicationUnavailable
-        #endif
     }
 
     private func commandFingerprint(_ envelope: [String: Any]) throws -> Data {
@@ -1197,12 +1275,12 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         return try executeMutation(AppleDynamicRPCCommand(type: "slash_command_execute", ["conversation_id": conversationID, "input": input, "locale": locale]))
     }
 
-    func enqueueConversationMessage(conversationID: String, content: String, mode: String = "queue") throws -> AppleConversationQueueResponse {
-        try executeMutation(AppleDynamicRPCCommand(type: "conversation_queue_enqueue", ["conversation_id": conversationID, "content": content, "mode": mode]))
+    func enqueueConversationMessage(conversationID: String, content: String, mode: String = "queue", expectedRunID: String? = nil) throws -> AppleConversationQueueResponse {
+        try executeMutation(AppleDynamicRPCCommand(type: "conversation_queue_enqueue", ["conversation_id": conversationID, "content": content, "mode": mode, "expected_run_id": expectedRunID]))
     }
 
-    func steerQueuedMessageNow(conversationID: String, itemID: String) throws -> AppleConversationQueueResponse {
-        try executeMutation(AppleDynamicRPCCommand(type: "conversation_queue_steer_now", ["conversation_id": conversationID, "item_id": itemID]))
+    func steerQueuedMessageNow(conversationID: String, itemID: String, expectedRunID: String? = nil) throws -> AppleConversationQueueResponse {
+        try executeMutation(AppleDynamicRPCCommand(type: "conversation_queue_steer_now", ["conversation_id": conversationID, "item_id": itemID, "expected_run_id": expectedRunID]))
     }
 
     func removeQueuedMessage(conversationID: String, itemID: String) throws -> AppleConversationQueueResponse {

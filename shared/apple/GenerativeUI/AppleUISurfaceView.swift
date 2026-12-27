@@ -346,6 +346,7 @@ struct AppleUIHistoryView<JSON: JournalJSONValue>: View {
                 AppleUISurfaceView(snapshot: snapshot, submit: { _ in .rejected(String(localized: "a2ui.history.readOnly", defaultValue: "Historical forms are read-only.")) }, accepted: { _ in })
             }
         }
+        .disclosureGroupStyle(AppleFullRowDisclosureStyle())
         .task(id: expanded ? reference : nil) {
             guard expanded else { return }
             loading = true; failure = nil; defer { loading = false }

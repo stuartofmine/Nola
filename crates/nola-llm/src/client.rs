@@ -622,6 +622,9 @@ impl LlmClient {
         let runtime = transport::runtime()?;
         let mut last_err = None;
         let mut did_repetitive_resample = false;
+        let mut did_compat_downgrade = false;
+        let mut compat_strips: Vec<&'static str> = Vec::new();
+        let mut swap_max_tokens_to_completion = false;
         let mut timeout_retries_used = 0usize;
         for attempt in 0..=self.max_retries {
             check_cancelled(cancel)?;
@@ -650,14 +653,31 @@ impl LlmClient {
             }
             let mut built =
                 adapter.build_request_with_params(route, &sanitized, &call_params.generation, stream)?;
+            if let Some(obj) = built.body.as_object_mut() {
+                for key in &compat_strips {
+                    obj.remove(*key);
+                    if *key == "thinkingConfig" {
+                        if let Some(gc) = obj.get_mut("generationConfig").and_then(Value::as_object_mut) {
+                            gc.remove("thinkingConfig");
+                        }
+                    } else if *key == "cache_control" {
+                        strip_cache_control_recursive(obj);
+                    }
+                }
+                if swap_max_tokens_to_completion {
+                    if let Some(v) = obj.remove("max_tokens") {
+                        obj.insert("max_completion_tokens".into(), v);
+                    }
+                }
+            }
             if !route.headers.is_empty() {
                 for (k, v) in &route.headers {
                     let key_lc = k.trim().to_ascii_lowercase();
                     if key_lc.is_empty()
                         || key_lc == "content-type"
-                        || key_lc == "authorization"
-                        || key_lc == "x-api-key"
-                        || key_lc == "x-goog-api-key"
+                        || key_lc == "host"
+                        || key_lc == "content-length"
+                        || key_lc == "transfer-encoding"
                         || k.contains('\r')
                         || k.contains('\n')
                         || v.contains('\r')
@@ -665,10 +685,22 @@ impl LlmClient {
                     {
                         continue;
                     }
-                    built
-                        .headers
-                        .entry(k.trim().to_string())
-                        .or_insert_with(|| v.trim().to_string());
+                    // Allow explicit user auth headers (`Authorization`, `x-api-key`, `x-goog-api-key`)
+                    // to override default adapter auth (e.g. Anthropic Bearer gateways or Vertex proxies).
+                    if matches!(key_lc.as_str(), "authorization" | "x-api-key" | "x-goog-api-key") {
+                        built.headers.retain(|existing_k, _| {
+                            !matches!(
+                                existing_k.to_ascii_lowercase().as_str(),
+                                "authorization" | "x-api-key" | "x-goog-api-key"
+                            )
+                        });
+                        built.headers.insert(k.trim().to_string(), v.trim().to_string());
+                    } else {
+                        built
+                            .headers
+                            .entry(k.trim().to_string())
+                            .or_insert_with(|| v.trim().to_string());
+                    }
                 }
             }
             inject_opencode_routing_headers(&built.url, route, &mut built.headers);
@@ -821,6 +853,19 @@ impl LlmClient {
                     let body = transport::wait(runtime, self.request_timeout, cancel, resp.text())
                         .unwrap_or_default();
                     check_cancelled(cancel)?;
+                    if !did_compat_downgrade
+                        && matches!(status, 400 | 422)
+                        && attempt < self.max_retries
+                        && detect_compat_downgrade(
+                            &body,
+                            &mut compat_strips,
+                            &mut swap_max_tokens_to_completion,
+                        )
+                    {
+                        did_compat_downgrade = true;
+                        last_err = Some(LlmError::Status { status, body });
+                        continue;
+                    }
                     let retryable = is_retryable_status(status);
                     last_err = Some(LlmError::Status { status, body });
                     if !retryable || attempt == self.max_retries {
@@ -903,4 +948,68 @@ impl LlmClient {
             let _ = std::fs::write(path, bytes);
         }
     }
+}
+
+fn strip_cache_control_recursive(obj: &mut serde_json::Map<String, Value>) {
+    obj.remove("cache_control");
+    for v in obj.values_mut() {
+        match v {
+            Value::Object(m) => strip_cache_control_recursive(m),
+            Value::Array(arr) => {
+                for item in arr {
+                    if let Value::Object(m) = item {
+                        strip_cache_control_recursive(m);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn detect_compat_downgrade(
+    error_body: &str,
+    compat_strips: &mut Vec<&'static str>,
+    swap_max_tokens_to_completion: &mut bool,
+) -> bool {
+    let lower = error_body.to_ascii_lowercase();
+    let mentions_reject = lower.contains("unsupported")
+        || lower.contains("not supported")
+        || lower.contains("not permitted")
+        || lower.contains("unknown parameter")
+        || lower.contains("unknown field")
+        || lower.contains("unknown name")
+        || lower.contains("unexpected field")
+        || lower.contains("extra inputs")
+        || lower.contains("unrecognized")
+        || lower.contains("invalid parameter")
+        || lower.contains("not allowed");
+    if !mentions_reject {
+        return false;
+    }
+    let mut changed = false;
+    if lower.contains("max_tokens")
+        && lower.contains("max_completion_tokens")
+        && !*swap_max_tokens_to_completion
+    {
+        *swap_max_tokens_to_completion = true;
+        changed = true;
+    }
+    for (needle, key) in [
+        ("stream_options", "stream_options"),
+        ("reasoning_effort", "reasoning_effort"),
+        ("enable_thinking", "enable_thinking"),
+        ("output_config", "output_config"),
+        ("prompt_cache_key", "prompt_cache_key"),
+        ("cache_control", "cache_control"),
+        ("thinkinglevel", "thinkingConfig"),
+        ("thinkingconfig", "thinkingConfig"),
+        ("thinking", "thinking"),
+    ] {
+        if lower.contains(needle) && !compat_strips.contains(&key) {
+            compat_strips.push(key);
+            changed = true;
+        }
+    }
+    changed
 }

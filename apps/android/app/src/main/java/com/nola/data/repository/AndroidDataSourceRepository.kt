@@ -7,6 +7,7 @@ import io.ktor.http.charset
 import io.ktor.utils.io.readRemaining
 import io.ktor.utils.io.core.readBytes
 
+import com.nola.data.local.CanonicalDataSourceSelection
 import com.nola.data.local.datastore.MemoryProfileDataStore
 import com.nola.domain.model.CustomDataSourceConfig
 import com.nola.domain.model.DataSourceReadMethod
@@ -455,6 +456,8 @@ class AndroidDataSourceReader @Inject constructor(
     }
 }
 
+internal data class AutomationSourceChoice(val id: String, val name: String, val localOnly: Boolean)
+
 @Singleton
 class AndroidDataSourceRepository @Inject constructor(
     private val store: MemoryProfileDataStore,
@@ -517,14 +520,25 @@ class AndroidDataSourceRepository @Inject constructor(
         }
     }
 
+    private fun CanonicalDataSourceSelection?.allows(source: CustomDataSourceConfig): Boolean =
+        this != null && enabled && sourceRevision == source.canonicalRevision && (usable || shouldRefresh)
+
     internal fun selectedSources(conversationId: String, cloud: Boolean): List<CustomDataSourceConfig> {
         val selected = store.resolveDataSources(conversationId, cloud).associateBy { it.sourceId }
-        return store.dataSources(emptySet()).filter { source ->
-            val selection = selected[source.id]
-            selection?.enabled == true && selection.sourceRevision == source.canonicalRevision &&
-                (selection.usable || selection.shouldRefresh)
-        }
+        return store.dataSources(emptySet()).filter { selected[it.id].allows(it) }
     }
+
+    // Each run gets a new conversation. An opt-in for an existing chat never grants access here.
+    internal suspend fun automationChoices(): List<AutomationSourceChoice> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val local = store.resolveDefaultDataSources(disclosesToCloud = false).associateBy { it.sourceId }
+            if (local.isEmpty()) return@withContext emptyList()
+            val available = store.dataSources(emptySet()).filter { local[it.id].allows(it) }
+            if (available.isEmpty()) return@withContext emptyList()
+            val cloud = store.resolveDefaultDataSources(disclosesToCloud = true).associateBy { it.sourceId }
+            available.map { AutomationSourceChoice(it.id, it.name, !cloud[it.id].allows(it)) }
+                .sortedBy { it.name.lowercase() }
+        }
 
     suspend fun sourcesForConversation(
         conversationId: String,

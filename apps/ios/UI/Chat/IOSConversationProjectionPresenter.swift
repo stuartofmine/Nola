@@ -44,7 +44,6 @@ nonisolated enum IOSConversationProjectionPresenter {
             default: return nil
             }
         }.joined()
-        let tools = projected.parts.compactMap(toolEvent)
         let currentToolCallID = projected.parts.compactMap { part -> String? in
             guard part.partID == surface?.currentActivityPartID,
                   case .tool(let value) = part
@@ -81,7 +80,6 @@ nonisolated enum IOSConversationProjectionPresenter {
             includeInContext: true,
             thinking: reasoning,
             thinkingFinished: projected.state != .running && projected.state != .pending,
-            hostToolEvents: tools,
             tracePhase: ownsActivePart ? activeRun?.displayKey : nil,
             canonicalParts: projected.parts,
             sourceReferences: sourceReferences(from: projected.parts),
@@ -111,13 +109,20 @@ nonisolated enum IOSConversationProjectionPresenter {
         case .cancelled: status = .cancelled
         case .failed: status = .failed
         }
+        let arguments = value.input.displayText
+        let result = value.output?.displayText ?? value.outputPreview ?? ""
+        if let presentation, presentation.name == value.capabilityID,
+           presentation.argsPreview == arguments, presentation.display == value.title,
+           presentation.status == status, presentation.text == result {
+            return presentation
+        }
         return HostAgentToolEvent(
             id: value.toolCallID,
             name: value.capabilityID,
-            argsPreview: value.input.displayText,
+            argsPreview: arguments,
             status: status,
             display: value.title,
-            text: value.output?.displayText ?? value.outputPreview ?? "",
+            text: result,
             screenshotURL: presentation?.screenshotURL, finalURL: presentation?.finalURL,
             pageTitle: presentation?.pageTitle, downloadURL: presentation?.downloadURL,
             downloadFilename: presentation?.downloadFilename, screenshotWarning: presentation?.screenshotWarning,
@@ -134,12 +139,17 @@ nonisolated enum IOSConversationProjectionPresenter {
             guard case .tool(let tool) = part else { return nil }
             return tool
         }
-        var result = events.map { event in
-            guard let tool = tools.first(where: { $0.toolCallID == event.id }) else { return event }
-            return toolEvent(from: tool, preservingPresentationFrom: event)
+        if events.isEmpty { return tools.map { toolEvent(from: $0) } }
+        // Deltas and snapshots can describe the same call. Keep a single row
+        // in Core order, with uncommitted events following the canonical parts.
+        var byID = Dictionary(events.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
+        var result = [HostAgentToolEvent]()
+        result.reserveCapacity(max(events.count, tools.count))
+        for tool in tools {
+            result.append(toolEvent(from: tool, preservingPresentationFrom: byID.removeValue(forKey: tool.toolCallID)))
         }
-        for tool in tools where !result.contains(where: { $0.id == tool.toolCallID }) {
-            result.append(toolEvent(from: tool))
+        for event in events where !byID.isEmpty {
+            if let latest = byID.removeValue(forKey: event.id) { result.append(latest) }
         }
         return result
     }

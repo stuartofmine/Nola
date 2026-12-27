@@ -104,6 +104,7 @@ struct MacExtensionsCenterView: View {
     }
     @State private var pendingRemoval: MacExtensionItem?
     @State private var mcpEditorMode: MacMCPServerEditorMode?
+    @State private var mcpOpenRequest: UUID?
     @State private var isGitHubSkillInstallPresented = false
     private var hasRemovedBuiltInSkills: Bool { catalog.hasRemovedBuiltInSkills }
     @State private var workspaceURL: URL?
@@ -341,6 +342,7 @@ struct MacExtensionsCenterView: View {
     private var addMCPButton: some View {
         toolbarActionButton(macExtensionsText("mac.extensions.action.add_mcp", "Add MCP"),
                             symbol: "plus", id: "mac.extensions.action.add_mcp") {
+            mcpOpenRequest = nil
             mcpEditorMode = .add
         }
     }
@@ -502,12 +504,16 @@ struct MacExtensionsCenterView: View {
     }
 
     private func openMCPEditor(for item: MacExtensionItem) {
+        let request = UUID()
+        mcpOpenRequest = request
         Task {
             do {
-                let draft = try await MacExtensionsService.shared.managedMCPDraft(forItemID: item.id, store: store)
-                    ?? MacManagedMCPServerDraft(displayName: item.title)
+                guard let draft = try await MacExtensionsService.shared.managedMCPDraft(forItemID: item.id, store: store)
+                else { throw MacExtensionsServiceError.contentUnavailable }
+                guard mcpOpenRequest == request, mcpEditorMode == nil else { return }
                 mcpEditorMode = .edit(item: item, draft: draft)
             } catch {
+                guard mcpOpenRequest == request, mcpEditorMode == nil else { return }
                 errorMessage = error.localizedDescription
             }
         }
@@ -526,7 +532,7 @@ struct MacExtensionsCenterView: View {
                 }
             }
             if item.id.hasPrefix("managed-mcp:") {
-                return { _ = try await MacExtensionsService.shared.deleteManagedMCPServer(itemID: item.id, store: store) }
+                return { _ = try await MacExtensionsService.shared.deleteManagedMCPServer(item, store: store) }
             }
             if let id = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id) {
                 return { try await Task.detached(priority: .userInitiated) { try MacBuiltInSkillRegistry.remove(id, store: store) }.value }
@@ -1047,8 +1053,12 @@ private struct MacChromeExtensionManagerView: View {
 
 @MainActor
 private enum MacExtensionDocumentCache {
-    static var documents: [String: MacExtensionDocument] = [:]
-    static var builtInOverrides: [String: Bool] = [:]
+    struct Key: Hashable {
+        let database: URL
+        let id: String
+    }
+    static var documents: [Key: MacExtensionDocument] = [:]
+    static var builtInOverrides: [Key: Bool] = [:]
 }
 
 private struct MacExtensionDetail: View {
@@ -1062,7 +1072,10 @@ private struct MacExtensionDetail: View {
     let onRemove: () -> Void
     var onSaved: () -> Void = {}
 
+    private let cacheKey: MacExtensionDocumentCache.Key
     @State private var document: MacExtensionDocument?
+    @State private var needsReload = false
+    @State private var loadID = UUID()
     @State private var draft: String
     @State private var savedContent: String
     @State private var isLoading = false
@@ -1091,11 +1104,13 @@ private struct MacExtensionDetail: View {
         self.onEnabledChange = onEnabledChange
         self.onRemove = onRemove
         self.onSaved = onSaved
-        let cached = MacExtensionDocumentCache.documents[item.id]
+        let key = MacExtensionDocumentCache.Key(database: store.databaseURL, id: item.id)
+        cacheKey = key
+        let cached = MacExtensionDocumentCache.documents[key]
         _document = State(initialValue: cached)
         _draft = State(initialValue: cached?.content ?? "")
         _savedContent = State(initialValue: cached?.content ?? "")
-        _hasBuiltInOverride = State(initialValue: MacExtensionDocumentCache.builtInOverrides[item.id] ?? false)
+        _hasBuiltInOverride = State(initialValue: MacExtensionDocumentCache.builtInOverrides[key] ?? false)
     }
 
     private var hasUnsavedChanges: Bool {
@@ -1122,7 +1137,12 @@ private struct MacExtensionDetail: View {
                 }
             }.padding(.horizontal, 22).padding(.vertical, 15)
             Divider()
-            if let visibleErrorMessage {
+            if needsReload {
+                MacMCPReloadNotice(message: errorMessage, busy: isSaving) {
+                    Task { await reloadDocument() }
+                }
+                .padding(.horizontal, 22).padding(.vertical, MacDesignTokens.Spacing.sm)
+            } else if let visibleErrorMessage {
                 MacInlineNotice(title: macExtensionsText("mac.extensions.error.title", "Extensions Error"), message: visibleErrorMessage, kind: .failure,
                                 dismiss: { errorMessage = nil; externalErrorMessage = nil })
                     .padding(.horizontal, 22).padding(.vertical, MacDesignTokens.Spacing.sm).transition(.opacity.combined(with: .move(edge: .top)))
@@ -1155,8 +1175,10 @@ private struct MacExtensionDetail: View {
                                               onCloseAttemptWithWindow: { window in requestExit { window.performClose(nil) } }).frame(width: 0, height: 0))
         .onAppear { navigation.leaveHandler = requestExit }
         .onDisappear { navigation.leaveHandler = nil; exitState.cancel() }
-        .task(id: item.installedSkillID != nil && item.isEnabled) {
-            if !(item.source == .connectedHost && item.mcpSummary != nil) { await loadDocument(preservingDraft: item.installedSkillID != nil) }
+        .task(id: item) {
+            if !(item.source == .connectedHost && item.mcpSummary != nil) {
+                await loadDocument(preservingDraft: true)
+            }
         }
         .confirmationDialog(macExtensionsText("mac.extensions.detail.discard_title", "Discard unsaved changes?"),
                             isPresented: Binding(get: { exitState.needsConfirmation }, set: { if !$0 { exitState.cancel() } }), titleVisibility: .visible) {
@@ -1222,7 +1244,7 @@ private struct MacExtensionDetail: View {
                             if isSaving { ProgressView().controlSize(.small) } else { Text(macExtensionsText("mac.extensions.detail.save", "Save")) }
                         }
                         .buttonStyle(.nolaProminent)
-                        .keyboardShortcut("s", modifiers: .command).disabled(!hasUnsavedChanges || isSaving)
+                        .keyboardShortcut("s", modifiers: .command).disabled(!hasUnsavedChanges || isSaving || needsReload)
                     }
                 }
                 .padding(.horizontal, 16).frame(height: 44)
@@ -1238,7 +1260,7 @@ private struct MacExtensionDetail: View {
                         isMonospaced: true,
                         fillsHeight: true,
                         showsChrome: false
-                    )
+                    ).disabled(isSaving)
                 } else {
                     ScrollView([.horizontal, .vertical]) {
                         Text(draft.isEmpty ? macExtensionsText("mac.extensions.detail.no_content", "No content available.") : draft)
@@ -1310,24 +1332,43 @@ private struct MacExtensionDetail: View {
         }
     }
 
+    private func reloadDocument() async {
+        guard !isSaving else { return }
+        isSaving = true
+        defer { isSaving = false }
+        await loadDocument()
+    }
+
+    private func cache(_ document: MacExtensionDocument) {
+        // MCP contents can include private headers. Never retain those beyond the editor.
+        if item.kind != .mcp { MacExtensionDocumentCache.documents[cacheKey] = document }
+    }
+
     private func loadDocument(preservingDraft: Bool = false) async {
+        let request = UUID()
+        loadID = request
         isLoading = document == nil
-        defer { isLoading = false }
+        defer { if loadID == request { isLoading = false } }
         do {
             let loaded = try await MacExtensionsService.shared.document(for: item, store: store)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, loadID == request else { return }
             if preservingDraft && hasUnsavedChanges {
                 // Toggling enabled changes the record revision while leaving the draft open.
                 if loaded.content == savedContent {
                     document = loaded
-                    MacExtensionDocumentCache.documents[item.id] = loaded
+                    cache(loaded)
+                    needsReload = false
+                } else if item.mcpRevision != nil {
+                    needsReload = true
                 }
                 return
             }
+            needsReload = false
+            errorMessage = nil
             document = loaded
             draft = loaded.content
             savedContent = loaded.content
-            MacExtensionDocumentCache.documents[item.id] = loaded
+            cache(loaded)
             if let skillID = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id) {
                 let store = self.store
                 let overridePresent = await Task.detached(priority: .userInitiated) {
@@ -1335,29 +1376,32 @@ private struct MacExtensionDetail: View {
                 }.value
                 guard !Task.isCancelled else { return }
                 hasBuiltInOverride = overridePresent
-                MacExtensionDocumentCache.builtInOverrides[item.id] = overridePresent
+                MacExtensionDocumentCache.builtInOverrides[cacheKey] = overridePresent
             }
-        } catch MacExtensionsServiceError.contentUnavailable {
-            document = nil
-            MacExtensionDocumentCache.documents.removeValue(forKey: item.id)
         } catch {
-            document = nil
+            guard !Task.isCancelled, loadID == request else { return }
+            if !hasUnsavedChanges { document = nil }
+            MacExtensionDocumentCache.documents.removeValue(forKey: cacheKey)
             errorMessage = error.localizedDescription
         }
     }
 
     private func saveDocument() async {
-        guard hasUnsavedChanges, !isSaving else { return }
+        guard hasUnsavedChanges, !isSaving, !needsReload else { return }
+        loadID = UUID()
         isSaving = true
+        errorMessage = nil
         defer { isSaving = false }
+        let submitted = draft
         do {
-            let saved = try await MacExtensionsService.shared.save(draft, for: item, expectedRevision: document?.canonicalSkillRevision, store: store)
+            let saved = try await MacExtensionsService.shared.save(submitted, for: item, expectedRevision: document?.canonicalRevision, store: store)
             document = saved
+            if draft == submitted { draft = saved.content }
             savedContent = saved.content
-            MacExtensionDocumentCache.documents[item.id] = saved
+            cache(saved)
             if item.source == .builtIn {
                 hasBuiltInOverride = true
-                MacExtensionDocumentCache.builtInOverrides[item.id] = true
+                MacExtensionDocumentCache.builtInOverrides[cacheKey] = true
             }
             onSaved()
             showsSavedConfirmation = true
@@ -1368,6 +1412,8 @@ private struct MacExtensionDetail: View {
                 guard feedbackID == feedback else { return }
                 showsSavedConfirmation = false
             }
+        } catch MacExtensionsServiceError.configurationChanged {
+            needsReload = true
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1400,13 +1446,6 @@ private struct MacExtensionDetail: View {
         } catch {
             errorMessage = error.localizedDescription
         }
-    }
-}
-
-extension OpenSettingsAction {
-    func openHostConnections() {
-        UserDefaults.standard.set("connections", forKey: "nola.mac.settings.category")
-        self()
     }
 }
 
@@ -1496,14 +1535,17 @@ struct MacExpertsAndSkillsCenterView: View {
         Task { @MainActor in
             defer { openingPlugins = false }
             do {
-                guard await remoteHost.isConfigured() else { openSettings.openHostConnections(); return }
+                guard await remoteHost.isConfigured() else {
+                    MacMainChatNavigationHandoff.openConnectionsTabInMainWorkspace(section: .remoteHost, openWindow: nil)
+                    return
+                }
                 openURL(try await remoteHost.requestWebManagementURL(target: "/capabilities?tab=plugins"))
             } catch { pluginError = error.localizedDescription }
         }
     }
 }
 
-private enum MacMCPServerEditorMode: Identifiable {
+enum MacMCPServerEditorMode: Identifiable {
     case add
     case edit(item: MacExtensionItem, draft: MacManagedMCPServerDraft)
 
@@ -1515,13 +1557,41 @@ private enum MacMCPServerEditorMode: Identifiable {
     }
 }
 
-private struct MacMCPServerEditorSheet: View {
+private struct MacMCPReloadNotice: View {
+    let message: String?
+    let busy: Bool
+    let reload: () -> Void
+    @State private var confirmsReload = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Label(message ?? MacExtensionsServiceError.configurationChanged.localizedDescription,
+                  systemImage: "exclamationmark.arrow.circlepath")
+                .font(.subheadline).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(String(localized: "Reload")) { confirmsReload = true }
+                .buttonStyle(MacActionButtonStyle()).disabled(busy)
+                .accessibilityIdentifier("mac.mcp.editor.reload")
+        }
+        .padding(12)
+        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 10))
+        .confirmationDialog(macExtensionsText("mac.extensions.detail.discard_title", "Discard unsaved changes?"),
+                            isPresented: $confirmsReload, titleVisibility: .visible) {
+            Button(String(localized: "Keep Editing"), role: .cancel) {}
+            Button(macExtensionsText("mac.extensions.detail.discard", "Discard Changes"), role: .destructive, action: reload)
+        }
+    }
+}
+
+@MainActor
+struct MacMCPServerEditorSheet: View {
     let store: MacApplicationPort
     let mode: MacMCPServerEditorMode
     let onSaved: () -> Void
     let onCancel: () -> Void
 
-    private let originalDraft: MacManagedMCPServerDraft
+    @State private var originalDraft: MacManagedMCPServerDraft
+    @State private var needsReload = false
     @State private var confirmsDiscard = false
     @State private var draft: MacManagedMCPServerDraft
     @State private var isSaving = false
@@ -1537,11 +1607,12 @@ private struct MacMCPServerEditorSheet: View {
         self.store = store
         self.onSaved = onSaved
         self.onCancel = onCancel
-        originalDraft = switch mode {
+        let initial = switch mode {
         case .add: MacManagedMCPServerDraft()
         case .edit(_, let existing): existing
         }
-        _draft = State(initialValue: originalDraft)
+        _originalDraft = State(initialValue: initial)
+        _draft = State(initialValue: initial)
     }
 
     private var title: String {
@@ -1576,7 +1647,13 @@ private struct MacMCPServerEditorSheet: View {
             }
             .formStyle(.grouped).scrollContentBackground(.hidden).disabled(isSaving)
 
-            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(MacDesignColor.danger) }
+            if needsReload {
+                MacMCPReloadNotice(message: errorMessage, busy: isSaving, reload: loadLatest)
+            } else if let errorMessage {
+                Label(errorMessage, systemImage: "exclamationmark.circle")
+                    .font(.subheadline).foregroundStyle(MacDesignColor.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             HStack {
                 if isSaving { ProgressView().controlSize(.small) }
@@ -1590,7 +1667,7 @@ private struct MacMCPServerEditorSheet: View {
                     .buttonStyle(.nolaProminent)
                     .accessibilityIdentifier("mac.mcp.editor.save")
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(isSaving || draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.commandOrURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSaving || needsReload || draft == originalDraft || draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.commandOrURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .confirmationDialog(macExtensionsText("mac.extensions.detail.discard_title", "Discard unsaved changes?"),
@@ -1598,13 +1675,31 @@ private struct MacMCPServerEditorSheet: View {
             Button(String(localized: "Keep Editing"), role: .cancel) {}
             Button(macExtensionsText("mac.extensions.detail.discard", "Discard Changes"), role: .destructive, action: onCancel)
         }
-        .padding(20).frame(width: 460).frame(minHeight: 340, idealHeight: 420)
+        .padding(20).frame(minWidth: 460, idealWidth: 540, minHeight: 400, idealHeight: 510)
         .background(MacDesignColor.canvas)
         .interactiveDismissDisabled(isSaving || draft != originalDraft)
     }
 
+    private func loadLatest() {
+        guard !isSaving, case .edit(let item, _) = mode else { return }
+        isSaving = true
+        Task {
+            defer { isSaving = false }
+            do {
+                guard let latest = try await MacExtensionsService.shared.managedMCPDraft(forItemID: item.id, store: store)
+                else { throw MacExtensionsServiceError.contentUnavailable }
+                originalDraft = latest
+                draft = latest
+                needsReload = false
+                errorMessage = nil
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
     private func save() {
-        guard !isSaving else { return }
+        guard !isSaving, !needsReload, draft != originalDraft else { return }
         isSaving = true
         errorMessage = nil
         let capturedDraft = draft
@@ -1616,15 +1711,14 @@ private struct MacMCPServerEditorSheet: View {
                 case .edit(let item, _):
                     _ = try await MacExtensionsService.shared.updateManagedMCPServer(itemID: item.id, draft: capturedDraft, store: store)
                 }
-                await MainActor.run {
-                    isSaving = false
-                    onSaved()
-                }
+                isSaving = false
+                onSaved()
+            } catch MacExtensionsServiceError.configurationChanged {
+                isSaving = false
+                needsReload = true
             } catch {
-                await MainActor.run {
-                    isSaving = false
-                    errorMessage = error.localizedDescription
-                }
+                isSaving = false
+                errorMessage = error.localizedDescription
             }
         }
     }

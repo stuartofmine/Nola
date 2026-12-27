@@ -2,7 +2,18 @@ package com.nola.data.repository
 
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.extractJsonArray
+import com.nola.domain.model.ModelWireProtocol
+import com.nola.domain.model.RemoteModelEndpointURL
 import kotlinx.serialization.json.*
+
+internal data class ModelProviderPreset(
+    val id: String,
+    val title: String,
+    val endpoint: String,
+    val protocol: ModelWireProtocol,
+    val requiresKey: Boolean,
+    val suggestedModels: List<String>,
+)
 
 data class ModelAccountSummary(val id: String, val name: String, val source: String, val state: String)
 data class ModelConnectionSummary(val id: String, val name: String, val address: String,
@@ -11,6 +22,25 @@ data class ModelConnectionInventory(val connections: List<ModelConnectionSummary
 
 /** Only public Core projections cross this boundary. Credential references are not UI fields. */
 class ModelConnectionRepository(private val runtime: AndroidApplicationRuntime) {
+    internal fun providerPresets(): List<ModelProviderPreset> {
+        val presets = runtime.query("model_provider_presets").extractJsonArray("presets").map { row ->
+            val item = row.jsonObject
+            val id = item.getValue("id").jsonPrimitive.content
+            val address = item.getValue("endpoint").jsonPrimitive.content
+            require(id.isNotBlank() && if (id == "custom") address.isEmpty() else RemoteModelEndpointURL.isValid(address))
+            ModelProviderPreset(
+                id = id,
+                title = item.getValue("title").jsonPrimitive.content,
+                endpoint = address,
+                protocol = requireNotNull(ModelWireProtocol.fromWireValue(item.getValue("wire").jsonPrimitive.content)),
+                requiresKey = item.getValue("requires_api_key").jsonPrimitive.boolean,
+                suggestedModels = item.getValue("suggested_models").jsonArray.map { it.jsonPrimitive.content }.distinct(),
+            )
+        }
+        require(presets.any { it.id == "custom" } && presets.distinctBy { it.id }.size == presets.size)
+        return presets
+    }
+
     fun load(): ModelConnectionInventory {
         fun read(type: String, vararg keys: String) = runtime.execute(buildJsonObject {
             put("type", "model"); put("command", buildJsonObject { put("type", type) })

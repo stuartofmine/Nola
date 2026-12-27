@@ -18,9 +18,10 @@ use crate::verify_runtime::{
     create_verify_run, decide_verify_approval, dispatch_selected_run, get_verify_run_snapshot,
     issue_scoped_worker_token, try_list_verify_runs_json, parse_dispatch_specs, pull_worker_job_scoped,
     record_worker_blob, renew_worker_job, resolve_run_blob_path, try_summarize_nodes_json,
-    upsert_worker_heartbeat_scoped, WorkerScope, verify_worker_bundle_access, CreateVerifyRunInput,
+    verify_worker_bundle_access, CreateVerifyRunInput,
     VerifySelection, VerifyWorkerTokenRecord, WORKER_TOKEN_PREFIX,
 };
+use crate::verify_runtime::worker_protocol::{dispatch_job_rpc, str_vec, worker_heartbeat, JobEndpoint};
 
 use super::auth::{header_value, respond_api_json};
 use super::static_assets::{percent_decode_path, respond_json};
@@ -85,16 +86,6 @@ fn respond_binary_file(req: Request, path: &PathBuf, content_type: &str) {
     }
 }
 
-fn str_vec(val: &Value) -> Vec<String> {
-    val.as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 pub(super) fn handle_worker_route(
     req: Request,
     store: &Store,
@@ -134,6 +125,19 @@ pub(super) fn handle_worker_route(
         let _ = respond_json(req, 401, &json!({ "ok": false, "error": "invalid_worker_token" }));
         return;
     };
+    // An invitation issued for a relay peer must prove that pairing at the
+    // bridge. Its embedded token alone is not a separate LAN credential.
+    match store.with_read_snapshot(crate::relay::worker_token_ids) {
+        Ok(ids) if !ids.contains(&worker.token_id) => {}
+        Ok(_) => {
+            let _ = respond_json(req, 403, &json!({"ok": false, "error": "worker_token_scope_denied"}));
+            return;
+        }
+        Err(_) => {
+            let _ = respond_json(req, 503, &json!({"ok": false, "error": "storage_error"}));
+            return;
+        }
+    }
     if worker.secure_source.is_some() {
         if req.secure() && method==&Method::Post && path=="/api/workers/session" {
             let body=serde_json::from_slice(raw_body).unwrap_or(Value::Null);
@@ -166,21 +170,8 @@ fn dispatch_authenticated_worker_route(
             respond_verify_result(req,crate::verify_runtime::model::bind_runner(store,worker,id,&body));
         }
         (Method::Post, "/api/workers/heartbeat") => {
-            let caps = str_vec(&body["capabilities"]);
-            let max_slots = body["max_slots"].as_u64().unwrap_or(1) as usize;
-            let busy_slots = body["busy_slots"].as_u64().unwrap_or(0) as usize;
-            let lockfile_hashes = str_vec(&body["lockfile_hashes"]);
-            let res = body.get("task_scope").map(|scope| serde_json::from_value::<WorkerScope>(scope.clone()))
-                .transpose().map_err(|_| ("invalid_params", "Unknown worker task scope".into()))
-                .and_then(|scope| upsert_worker_heartbeat_scoped(store, worker, caps, max_slots,
-                    busy_slots, lockfile_hashes,
-                    if worker.os=="windows" && (body["command_sandbox"]!="srt-win-v1" || max_slots!=1 || worker.secure_source.is_none()) {
-                        WorkerScope::Models
-                    } else { scope.unwrap_or_default() }, body["model_source"].as_str()))
-                .map(|(node, cancel_job_ids)| {
-                    json!({ "ok": true, "node": node, "cancel_job_ids": cancel_job_ids })
-                });
-            respond_verify_result(req, res);
+            let result = worker_heartbeat(store, worker, &body, worker.secure_source.is_some());
+            respond_verify_result(req, result);
         }
         (Method::Post, "/api/workers/jobs/pull") => {
             let source=body["model_source"].as_str();
@@ -191,7 +182,11 @@ fn dispatch_authenticated_worker_route(
             }
             let slot_id = body["slot_id"].as_u64().unwrap_or(0) as usize;
             let lockfile_hashes = str_vec(&body["lockfile_hashes"]);
-            let res = pull_worker_job_scoped(store, worker, slot_id, &lockfile_hashes, body["lease_protocol"] == 2, body["model_source"].as_str(),body["task_scope"].as_str().unwrap_or("all"))
+            let res = pull_worker_job_scoped(
+                store, worker, slot_id, &lockfile_hashes, body["lease_protocol"] == 2,
+                body["model_source"].as_str(), body["task_scope"].as_str().unwrap_or("all"),
+                body["question_protocol"] == 1,
+            )
                 .and_then(|job| {
                     let mut payload=crate::verify_runtime::model::pull_payload(store,job);
                     if matches!(body["runner_protocol"].as_u64(),Some(1..=3)) {
@@ -201,9 +196,10 @@ fn dispatch_authenticated_worker_route(
                 });
             respond_verify_result(req, res);
         }
-        (Method::Post, p) if p.starts_with("/api/workers/jobs/") && p.ends_with("/model") => {
-            let job_id = p.trim_start_matches("/api/workers/jobs/").trim_end_matches("/model");
-            let result = crate::verify_runtime::model::host_infer(store, worker, job_id, body["lease_id"].as_str().unwrap_or_default(), &body["model_config"]);
+        (Method::Post, p) if p.starts_with("/api/workers/jobs/")
+            && (p.ends_with("/model") || p.ends_with("/question")) => {
+            let (job_id, action) = p["/api/workers/jobs/".len()..].rsplit_once('/').unwrap_or_default();
+            let result = dispatch_job_rpc(store, worker, JobEndpoint::Http { job_id, action }, &body);
             respond_verify_result(req, result);
         }
         (Method::Post, p) if p.starts_with("/api/workers/jobs/") && p.ends_with("/renew") => {
@@ -295,20 +291,27 @@ fn dispatch_authenticated_worker_route(
 }
 
 fn respond_verify_result(req: Request, res: Result<Value, (&'static str, String)>) {
-    respond_verify_result_api(req, res, None);
+    match res {
+        Ok(value) => {
+            let no_store = Header::from_bytes("Cache-Control", "no-store").unwrap();
+            let _ = super::auth::respond_api_json_with_headers(req, 200, &value, vec![no_store], None);
+        }
+        Err(err) => respond_verify_result_api(req, Err(err), None),
+    }
 }
 
 pub(super) fn handle_verify_control_route(
     req: Request,
-    tls: &super::worker_tls::Listener,
-    relay_bridge: &crate::relay::desktop_bridge::DesktopRelayBridge,
-    store: &Store,
-    default_workspace: &PathBuf,
+    state: &super::WebServerState,
     method: &Method,
     path: &str,
     body: &Value,
     crypto_tok: Option<&str>,
 ) {
+    let store = &state.store;
+    let tls = &state.worker_tls;
+    let relay_bridge = &state.relay_bridge;
+    let default_workspace = &state.suite.workspace_root;
     match (method, path) {
         (Method::Get, "/api/verify/tokens") => {
             let result = tls.invite.lock()
@@ -367,7 +370,9 @@ pub(super) fn handle_verify_control_route(
             respond_verify_result_api(req, res, crypto_tok);
         }
         (Method::Get, "/api/verify/nodes") => {
-            respond_verify_result_api(req, try_summarize_nodes_json(store), crypto_tok);
+            let sharing = !state.loopback || state.tailcat.ingress || relay_bridge.is_connected();
+            let result = try_summarize_nodes_json(store, sharing, &state.conversation_runtime);
+            respond_verify_result_api(req, result, crypto_tok);
         }
         (Method::Get, "/api/verify/runs") => {
             let conv = req

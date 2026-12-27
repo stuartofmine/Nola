@@ -201,9 +201,9 @@
         flex-direction: column;
         gap: 8px;
     }
-    .worktrees-panel.compact { padding-top: 10px; }
+    .worktrees-panel.compact { padding: 0 12px 12px; }
     .wt-head, .wt-form { min-width: 0; }
-    .wt-form label { display: grid; gap: 4px; min-width: 0; color: var(--muted); font-size: 12px; }
+    .wt-form label { display: grid; gap: 4px; min-width: 0; color: var(--content); font-size: 13px; overflow-wrap: anywhere; }
     .wt-form input { min-width: 0; }
     .wt-branch { overflow-wrap: anywhere; }
     .wt-path { white-space: pre-wrap; }
@@ -218,11 +218,9 @@
     }
     .wt-head h3 {
         margin: 0;
-        font-size: 12px;
+        font-size: 13px;
         font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.03em;
-        color: var(--muted);
+        color: var(--content);
     }
     .wt-form {
         display: flex;
@@ -236,10 +234,11 @@
         border-radius: var(--radius-control);
         background: var(--input-bg);
         color: var(--content);
-        font-size: 12px;
+        font-size: 13px;
     }
     .wt-btn {
-        min-height: 28px;
+        min-height: var(--control-hit-size);
+        max-width: 100%;
         min-width: 0;
         padding: 4px 12px;
         font-size: 12px;
@@ -327,8 +326,6 @@
         font-size: 12px;
     }
     @media (pointer: coarse), (max-width: 760px) {
-        .wt-btn {
-            min-height: 44px;
-        }
+        .wt-form input { font-size: 16px; }
     }
 </style>

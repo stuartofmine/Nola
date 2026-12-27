@@ -50,6 +50,7 @@ struct IOSConversationInspector: View {
     var embeddedInNavigationStack: Bool = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.locale) private var locale
     @State private var facts: IOSInspectorProgressFacts?
     @State private var plan: IOSInspectorProgressFacts.Plan?
     @State private var loadedOwner: String?
@@ -223,7 +224,17 @@ struct IOSConversationInspector: View {
                         }
                         if !currentTasks.isEmpty {
                             Section(goalText("inspector.section.tasks", "Tasks")) {
-                                ForEach(currentTasks) { inspectorStatusRow(title: taskDisplayTitle($0), state: $0.state) }
+                                ForEach(currentTasks) { task in
+                                    if task.isActive, task.waiting_for_coordinator == true {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            Text(taskDisplayTitle(task)).font(.body)
+                                            IOSCoordinatorWaitStatus()
+                                        }
+                                        .listRowBackground(DesignTokens.cardBackgroundColor)
+                                    } else {
+                                        inspectorStatusRow(title: taskDisplayTitle(task), state: task.state)
+                                    }
+                                }
                             }
                         }
                     }
@@ -481,7 +492,9 @@ struct IOSConversationInspector: View {
     private var canStartNewGoal: Bool { facts?.goal_projection?.canStart ?? true }
 
     private func taskDisplayTitle(_ task: AppleInspectorTaskList.Item) -> String {
-        for candidate in [task.current_step, task.title, task.lineage?.title] {
+        let step = task.isActive && task.waiting_for_coordinator == true ? nil : task.current_step
+        let title = task.displayTitle(locale: locale)
+        for candidate in [task.verify_check_number != nil ? title : step, title, task.lineage?.title] {
             if let text = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { return text }
         }
         switch AgentCoreTaskKind(rawValue: task.kind ?? "") ?? .tool {

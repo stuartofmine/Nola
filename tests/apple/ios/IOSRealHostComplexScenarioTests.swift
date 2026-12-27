@@ -10,6 +10,7 @@ import EventKit
 import UniformTypeIdentifiers
 import Vision
 import SwiftUI
+import SQLite3
 import XCTest
 @testable import Nola
 
@@ -682,6 +683,219 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalConversationExportsCompleteUTF8Transcript() async throws {
+        #if targetEnvironment(simulator)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let runtime = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("transcript.db"))
+        let store = try LocalConversationStore(applicationRuntime: runtime)
+        let id = try store.createConversation(title: "真实导出", language: "zh-Hans").id
+        let longText = String(repeating: "接力 💬 café\n", count: 5_000) + "结尾标记"
+        let reply = "已核对完整会话。"
+        try store.importMessages(conversationId: id, messages: [
+            ConversationMessage(conversationId: id, role: .user, text: longText),
+            ConversationMessage(conversationId: id, role: .assistant, text: reply)
+        ], source: .externalArchive)
+        let source = IOSConversationSource.local(runtime, id.uuidString)
+        let state = try await source.status()
+        XCTAssertFalse(state.active)
+        XCTAssertFalse(state.owned)
+        let export = try await source.transcript(locale: "zh-Hans")
+        XCTAssertGreaterThan(export.count, 65_536)
+        let file = dir.appendingPathComponent("会话.txt")
+        try export.write(to: file, options: .atomic)
+        let text = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(text.contains(id.uuidString))
+        XCTAssertTrue(text.contains(longText))
+        XCTAssertTrue(text.contains(reply))
+        XCTAssertEqual(text.components(separatedBy: "结尾标记").count, 2)
+        XCTAssertEqual(try store.getMessages(conversationId: id, limit: 10).count, 2)
+        #else
+        throw XCTSkip("Requires an isolated simulator database")
+        #endif
+    }
+
+    /// Queue plain text, then bind an expert to the same visible text before
+    /// consuming Core's receipt. The new draft must survive a switch and reopen.
+    @MainActor
+    func testQueuedDraftReceiptPreservesNewExpertWithSameText() async throws {
+        #if targetEnvironment(simulator)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let runtime = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("draft.db"))
+        let store = try LocalConversationStore(applicationRuntime: runtime)
+        let owner = try store.createConversation(title: "排队草稿", language: "zh-Hans").id
+        let service = IOSAgentRoomService(runtime: runtime)
+        let directory = try service.createAgent(name: "审核", description: "核对报告", defaults: .object([:]),
+                                                directory: service.directory())
+        let agent = try XCTUnwrap(directory.agents.first { $0.name == "审核" })
+        let expert = AppleMainExpertSelectionEntry(agentID: agent.id, agentRevision: agent.revision)
+        let prefix = "@\(agent.name) "
+        let text = prefix + "请核对报告。"
+        var drafts = ConversationComposerDraftStore(repository: FileConversationDraftRepository.scoped(to: runtime))
+        drafts.select(owner)
+        drafts.current.text = text
+        let ticket = drafts.textSubmissionTicket()
+        let queue = AppleConversationQueue.local(runtime)
+        async let receipt = queue.apply(.enqueue(text), to: owner.uuidString)
+
+        var draft = drafts.current
+        let insertion = AppleDraftMention.insertion(text: draft.text, range: NSRange(location: 0, length: prefix.utf16.count),
+            name: agent.name, expert: expert, mentions: draft.mentions, sourceID: nil, epoch: nil)
+        XCTAssertEqual(insertion.text, text)
+        draft.text = insertion.text
+        draft.mentions = insertion.mentions
+        drafts.current = draft
+        drafts.select(nil)
+        let result = try await receipt
+        let item = try XCTUnwrap(result.item)
+        XCTAssertEqual(item.content, text)
+        XCTAssertEqual(result.queuedMessages, [item])
+        XCTAssertFalse(drafts.acknowledgeSubmittedText(ticket))
+        drafts.select(owner)
+        XCTAssertEqual(drafts.current.mentions, insertion.mentions)
+        try drafts.validateForSubmission()
+        var reopened = ConversationComposerDraftStore(repository: FileConversationDraftRepository.scoped(to: runtime))
+        reopened.select(owner)
+        XCTAssertNil(reopened.persistenceError)
+        XCTAssertEqual(reopened.current.text, text)
+        XCTAssertEqual(try AppleDraftMention.selected(reopened.current.mentions, sourceID: nil, epoch: nil), [expert])
+        let snapshot = try runtime.conversationRuntimeSnapshot(conversationID: owner.uuidString)
+        XCTAssertEqual(snapshot.control.draftText, text)
+        XCTAssertEqual(snapshot.queuedMessages, [item])
+
+        // A side question typed over an existing draft is editor-only. No
+        // keystroke may overwrite the persistent draft or its Core mirror.
+        let side = "/btw 这条问题不能出现在原会话中"
+        for index in side.indices {
+            var editor = reopened.current
+            editor.text = String(side[...index])
+            editor.mentions = []
+            reopened.current = editor
+        }
+        try reopened.validateForSubmission()
+        let persisted = try XCTUnwrap(FileConversationDraftRepository.scoped(to: runtime).load(.conversation(owner)))
+        XCTAssertEqual(persisted.text, text)
+        XCTAssertEqual(persisted.mentions, insertion.mentions)
+        let unchanged = try runtime.conversationRuntimeSnapshot(conversationID: owner.uuidString)
+        XCTAssertEqual(unchanged.control.draftText, text)
+        XCTAssertEqual(unchanged.queuedMessages, [item])
+        var restored = ConversationComposerDraftStore(repository: FileConversationDraftRepository.scoped(to: runtime))
+        restored.select(owner)
+        XCTAssertEqual(restored.current.text, text)
+        XCTAssertEqual(restored.current.mentions, insertion.mentions)
+        try restored.validateForSubmission()
+        #else
+        throw XCTSkip("Requires an isolated simulator database")
+        #endif
+    }
+
+    /// A real embedded turn blocks on request_user_input. Close it from the
+    /// main actor while the Rust receiver is waiting, then reuse the session.
+    @MainActor
+    func testEmbeddedTurnCloseDuringPollAndResume() async throws {
+        #if targetEnvironment(simulator)
+        let env = ProcessInfo.processInfo.environment
+        guard let endpoint = env["NOLA_IOS_PUMP_MODEL_ENDPOINT"], URL(string: endpoint)?.host == "127.0.0.1",
+              let model = env["NOLA_IOS_PUMP_MODEL_ID"], !model.isEmpty else {
+            throw XCTSkip("Requires an isolated loopback model supporting tools")
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let runtime = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("turn.db"))
+        let store = try LocalConversationStore(applicationRuntime: runtime)
+        let owner = try store.createConversation(title: "取消并继续", language: "zh-Hans").id.uuidString
+        func start(_ prompt: String, queuedID: String? = nil) throws -> AppleCoreAgentTurnPump {
+            let turn = IOSCanonicalAgentTurnIdentity(userMessageID: UUID())
+            var request: [String: Any] = [
+                "conversation_id": owner, "run_id": turn.submissionID, "user_message_id": turn.userMessageID,
+                "assistant_message_id": turn.assistantMessageID, "prompt": prompt, "resume": true, "stream": true,
+                "publish_live_journal": true, "persist_user_message": true, "permission_profile": "cautious",
+                "mobile_safe_builtins": true, "route": ["protocol": "openai_chat", "endpoint": endpoint,
+                    "model": model, "context_window": 16_384, "max_output_tokens": 512, "api_key": "isolated-e2e"]
+            ]
+            if let queuedID { request["queued_message_id"] = queuedID }
+            return try XCTUnwrap(runtime.withIntelligenceHandle { AppleCoreAgentTurnPump(application: $0, request: request) })
+        }
+        func next(_ pump: AppleCoreAgentTurnPump, kind: String, field: String) async throws -> String {
+            let event = await Task.detached { () -> (String, String?) in
+                let deadline = ContinuousClock.now.advanced(by: .seconds(75))
+                while ContinuousClock.now < deadline {
+                    guard let row = pump.poll(), let name = row["kind"] as? String else { continue }
+                    if name == kind {
+                        if field == "canonical_error" { return (name, (row[field] as? [String: Any])?["code"] as? String) }
+                        return (name, row[field] as? String)
+                    }
+                    if ["eof", "turn_failed", "turn_completed", "approval_request", "user_question"].contains(name) {
+                        return (name, nil)
+                    }
+                }
+                return ("timeout", nil)
+            }.value
+            return try XCTUnwrap(event.1, "Expected \(kind), received \(event.0)")
+        }
+        let first = try start("请立即且只调用一次 request_user_input 工具，问题为“报告使用哪种格式？”，选项为“Markdown”和“纯文本”。必须通过工具等待我的选择。收到答案后仅复述答案。")
+        defer { first.close() }
+        let requestID = try await next(first, kind: "user_question", field: "request_id")
+        let marker = "OK-\(Int.random(in: 1000...9999))"
+        let prompt = "上一个请求已经取消。请只回复 \(marker)，不要调用工具。"
+        let queued = try XCTUnwrap(runtime.enqueueConversationMessage(conversationID: owner, content: prompt, mode: "queue").item)
+        XCTAssertThrowsError(try runtime.steerQueuedMessageNow(conversationID: owner, itemID: queued.id, expectedRunID: "")) { error in
+            XCTAssertTrue(error is IOSStaleQueuedMessage, "The app must identify and refresh a stale queue")
+        }
+        let polling = expectation(description: "An active Core receiver is waiting for events")
+        let pending = Task.detached {
+            polling.fulfill()
+            let kind = first.poll(waitMs: 8_000)?["kind"] as? String
+            return (kind, ContinuousClock.now)
+        }
+        await fulfillment(of: [polling], timeout: 5)
+        try await Task.sleep(for: .milliseconds(150))
+        let started = ContinuousClock.now
+        first.close()
+        first.cancel()
+        first.close()
+        XCTAssertLessThan(started.duration(to: .now), .milliseconds(500))
+        let (event, receivedAt) = await pending.value
+        XCTAssertGreaterThanOrEqual(receivedAt, started)
+        XCTAssertNotNil(event)
+        XCTAssertNotEqual(event, "idle")
+        XCTAssertLessThan(started.duration(to: .now), .seconds(5))
+        XCTAssertFalse(first.respond(["request_id": requestID, "answer": "Markdown"]))
+        XCTAssertEqual(first.poll()?["kind"] as? String, "eof")
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while try runtime.conversationRuntimeSnapshot(conversationID: owner).activeRunID != nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let settled = try runtime.conversationRuntimeSnapshot(conversationID: owner)
+        XCTAssertNil(settled.activeRunID)
+        XCTAssertTrue(settled.pendingInteractions.isEmpty)
+        XCTAssertEqual(settled.queuedMessages, [queued])
+        let history = try runtime.loadConversationProjectionV1(id: owner)
+        XCTAssertTrue(history.messages.flatMap(\.parts).contains {
+            if case .tool(let tool) = $0 { return tool.capabilityID == "request_user_input" && tool.state == .cancelled }
+            return false
+        })
+        let stale = try start(prompt + "?", queuedID: queued.id)
+        defer { stale.close() }
+        let code = try await next(stale, kind: "turn_failed", field: "canonical_error")
+        XCTAssertEqual(code, "queued_message_stale")
+        XCTAssertEqual(try runtime.conversationRuntimeSnapshot(conversationID: owner).queuedMessages, [queued])
+        let second = try start(prompt, queuedID: queued.id)
+        defer { second.close() }
+        let reply = try await next(second, kind: "turn_completed", field: "final_text")
+        XCTAssertTrue(reply.contains(marker))
+        XCTAssertTrue(try runtime.conversationRuntimeSnapshot(conversationID: owner).queuedMessages.isEmpty)
+        XCTAssertFalse(try runtime.removeQueuedMessage(conversationID: owner, itemID: queued.id).removed)
+        #else
+        throw XCTSkip("Requires an isolated simulator database")
+        #endif
+    }
+
+    @MainActor
     func testDirectModelDataSourceToolsAndScope() async throws {
         guard let cfg = loadBootstrapEnv(), URL(string: cfg.model_url)?.host == "127.0.0.1" else {
             throw XCTSkip("Requires the isolated mobile E2E model endpoint")
@@ -992,6 +1206,81 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
     }
 
     @MainActor
+    func testAutomationHistoryOpensWithoutChangingChat() async throws {
+        struct TabsHost: View {
+            @State private var tab = NolaTab.chat.rawValue
+            var body: some View { IOSMainTabs(selectedTabRawValue: $tab) }
+        }
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbURL = dir.appendingPathComponent("run-history.db")
+        let runtime = try IOSApplicationRuntime(databaseURL: dbURL)
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let owner = UUID()
+        let runs = ["automation:review:conversation", "auto-web-review"]
+        for id in runs + [owner.uuidString] {
+            try runtime.createConversation(id: id, title: "Morning Review", settingsJSON: "{}",
+                createdAtMs: now, updatedAtMs: now)
+        }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
+            sqlite3_close(db)
+            return XCTFail("Cannot open isolated run history")
+        }
+        let sql = """
+            BEGIN IMMEDIATE;
+            INSERT INTO events(scope,seq,kind,payload_json,created_at_ms)
+            SELECT id,1,'user_message',json_object('id','request','content','Review release notes'),\(now)
+                FROM sessions WHERE id IN ('automation:review:conversation','auto-web-review');
+            INSERT INTO events(scope,seq,kind,payload_json,created_at_ms)
+            SELECT id,2,'assistant_message',json_object('id','reply','content','Report completed'),\(now)+1
+                FROM sessions WHERE id IN ('automation:review:conversation','auto-web-review');
+            INSERT INTO event_watermarks SELECT id,1,2 FROM sessions WHERE id IN ('automation:review:conversation','auto-web-review');
+            COMMIT;
+            """
+        let result = sqlite3_exec(db, sql, nil, nil, nil)
+        let error = String(cString: sqlite3_errmsg(db))
+        sqlite3_close(db)
+        guard result == SQLITE_OK else { return XCTFail(error) }
+        let container = ServiceContainer(applicationRuntime: runtime)
+        container.chatManager.currentConversationId = owner
+        let rows = try IOSWorkspaceReadFacts.conversationDirectory(runtime: runtime)
+        XCTAssertEqual(rows.map(\.canonicalID), [owner.uuidString])
+        for (scheme, id) in zip([ColorScheme.light, .dark], runs) {
+            let window = UIWindow(windowScene: scene)
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            window.rootViewController = UIHostingController(rootView: TabsHost()
+                .environmentObject(container).environment(\.colorScheme, scheme))
+            window.isHidden = false
+            defer { window.isHidden = true }
+            try await Task.sleep(for: .milliseconds(400))
+            NotificationCenter.default.post(name: .nolaOpenChatTab, object: id)
+            try await Task.sleep(for: .milliseconds(700))
+            var visible = false
+            for _ in 0..<6 {
+                let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let text = try await Self.displayedText(XCTUnwrap(image.cgImage))
+                if text.contains("reportcompleted") {
+                    visible = true
+                    let shot = XCTAttachment(image: image)
+                    shot.name = "automation-history-\(scheme)"
+                    shot.lifetime = .keepAlways
+                    add(shot)
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            XCTAssertTrue(visible, "Expected to see the run result in the read-only history")
+            XCTAssertEqual(container.chatManager.currentConversationId, owner)
+        }
+    }
+
+    @MainActor
     func testTimelineFirstPaintWithoutGesture() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1023,7 +1312,10 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                     selectedModel: nil, hybridDeviceToolsEnabled: false, hostConnectionPhase: .notApplicable,
                     pendingHostPermissionRequest: nil, onLoadCompactionSource: { _ in .exhausted },
                     onSuggestion: { _ in }, onPrimaryAction: {}, onHostPermissionDecision: { _, _ in },
-                    readingPositions: positions, hasEarlierHistory: true)
+                    readingPositions: positions, hasEarlierHistory: true, onLoadEarlier: {
+                        XCTFail("Opening a timeline must not request an offscreen page of history")
+                        return false
+                    })
                     .environmentObject(container).environment(\.colorScheme, scheme)
                 window.rootViewController = UIHostingController(rootView: page)
                 window.isHidden = false
@@ -1575,7 +1867,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             if let ev = WebAgentProvider.parseSSEObject(obj) {
                 switch ev {
                 case .v2TextDelta(let delta): turn1Text += delta
-                case .v2TurnCompleted: sawTurn1Completed = true
+                case .v2TurnCompleted(_, _, let cancelled, let incomplete): sawTurn1Completed = !cancelled && !incomplete
                 case .error(let msg): turn1Errors.append(msg)
                 default: break
                 }
@@ -1631,7 +1923,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                         scope: "once"
                     )
                 case .v2TextDelta(let delta): turn2Text += delta
-                case .v2TurnCompleted: sawTurn2Completed = true
+                case .v2TurnCompleted(_, _, let cancelled, let incomplete): sawTurn2Completed = !cancelled && !incomplete
                 case .error(let msg): turn2Errors.append(msg)
                 default: break
                 }

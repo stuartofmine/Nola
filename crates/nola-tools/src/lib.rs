@@ -28,6 +28,7 @@ pub mod runtime_manager;
 pub mod sandbox;
 pub mod search;
 pub mod shell_pipeline;
+pub mod turn_activity;
 pub mod web;
 pub mod web_search;
 pub mod workspace_isolation;
@@ -87,11 +88,18 @@ pub struct ToolContext {
     pub lsp: Arc<LspPool>,
     pub network_allowed: bool,
     pub interactive_user_input: bool,
+    #[cfg(target_os = "macos")]
+    desktop: Arc<computer::CodexSession>,
+    /// Broker permissions are separate from the permission for the tool action.
+    #[cfg(target_os = "macos")]
+    pub desktop_approval: Option<computer::DesktopApproval>,
     pub permission_profile: PermissionProfile,
     pub sandbox_mode: SandboxMode,
     pub code_mode_dispatcher: Option<CodeModeDispatcher>,
     pub available_tool_names: Vec<String>,
     pub cancel: Option<Arc<AtomicBool>>,
+    /// Installed only by a live agent loop. Standalone tools return immediately.
+    pub turn_activities: Option<Arc<turn_activity::TurnActivities>>,
 }
 
 impl ToolContext {
@@ -139,10 +147,15 @@ impl ToolContext {
             lsp: Arc::new(LspPool::default()),
             network_allowed: true,
             interactive_user_input: false,
+            #[cfg(target_os = "macos")]
+            desktop: Arc::default(),
+            #[cfg(target_os = "macos")]
+            desktop_approval: None,
             permission_profile: PermissionProfile::WorkspaceAuto,
             sandbox_mode: SandboxMode::Auto,
             code_mode_dispatcher: None,
             available_tool_names: Vec::new(),
+            turn_activities: None,
             cancel: None,
         }
     }
@@ -158,6 +171,12 @@ impl ToolContext {
 
     pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
         self.session_id = session_id.into();
+        // Even a nested turn in the same conversation owns a separate broker.
+        #[cfg(target_os = "macos")]
+        {
+            self.desktop = Arc::default();
+            self.desktop_approval = None;
+        }
         self
     }
 

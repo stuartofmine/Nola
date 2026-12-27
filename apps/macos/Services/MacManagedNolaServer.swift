@@ -165,7 +165,15 @@ nonisolated struct MacManagedNolaServerInfo: Equatable, Sendable {
         AppleRemoteHostEndpoint(baseURL: origin, token: accessToken, clientName: "nola-macos", useMobilePrefix: true)
     }
 
+    /// The browser on this Mac can still use a local URL. Never export it as another device's host.
+    var canConnectDirectly: Bool {
+        let host = origin.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) ?? ""
+        return !host.isEmpty && !AppleRemoteHostURL.isLoopbackHost(host)
+            && !["0.0.0.0", "::", "0:0:0:0:0:0:0:0"].contains(host)
+    }
+
     var connectionSetupText: String? {
+        guard canConnectDirectly else { return nil }
         let payload: [String: Any] = [
             "type": "nola.server.connection", "protocol_version": 1,
             "origin": origin.absoluteString, "client_api": clientAPI.absoluteString,
@@ -240,6 +248,13 @@ final class MacManagedNolaServer {
     private(set) var state: MacManagedNolaServerState = .stopped {
         didSet { if case .failed = state { defaults.set(false, forKey: Self.enabledKey) } }
     }
+
+    /// The Core identity belongs to a store. Another server on the same Mac may use its own store and port.
+    func isManagedHost(_ endpoint: URL, hostID: String?) -> Bool {
+        guard case .ready(let info) = state else { return false }
+        return hostID == info.hostID || AppleHostConnectionSetup.sameEndpoint(endpoint, info.origin)
+    }
+
     private var process: Process?
     private var stdinPipe: Pipe?
     @ObservationIgnored private var stdoutReadHandle: FileHandle?
@@ -248,7 +263,7 @@ final class MacManagedNolaServer {
     @ObservationIgnored private var stderrTask: Task<Void, Never>?
     @ObservationIgnored private var pendingStop: Task<Void, Never>?
     private var launchRevision = 0
-    private let environment: MacAppEnvironment
+    let environment: MacAppEnvironment
     private let executableOverride: URL?
     private let bindAddress: String
     private let port: Int

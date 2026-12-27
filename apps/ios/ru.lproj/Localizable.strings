@@ -59,6 +59,8 @@
 "common.cancel" = "Отмена";
 "common.close" = "Закрыть";
 "common.copy" = "Копировать";
+"common.copied" = "Скопировано";
+"model.picker.search" = "Поиск моделей";
 "common.delete" = "Удалить";
 "common.description" = "Описание";
 "common.done" = "Готово";
@@ -112,7 +114,7 @@
 "model.management.local.offline_note" = "Полностью офлайн после загрузки — плата не взимается.";
 "model.management.local.title" = "Локальные AI‑модели";
 "model.management.title" = "Управление моделями";
-"model.no_available.title" = "Модели недоступны";
+"model.no_available.title" = "Как начать диалог?";
 "model.not_downloaded" = "Не загружено - пожалуйста, загрузите из Управления моделями";
 "model.not_selected" = "Модель не выбрана";
 "model.notes.delete_space" = "Вы можете удалить модели в любое время, чтобы освободить место";
@@ -731,7 +733,7 @@
 "chat.answer.memory_updates" = "%d обновлений памяти";
 "chat.history.delete.title" = "Удалить этот разговор?";
 "chat.history.empty.action" = "Новый разговор";
-"chat.history.empty.message" = "Нажмите кнопку «плюс» вверху, чтобы начать новый локальный разговор.";
+"chat.history.empty.message" = "Задайте первый вопрос. Вы сможете в любой момент вернуться сюда и продолжить.";
 "chat.history.empty.title" = "Пока нет разговоров";
 "chat.history.short" = "История";
 "chat.host_skill.default_name" = "Навык хозяина";
@@ -772,7 +774,7 @@
 "chat.model.unconfigured" = "Модель не настроена";
 "chat.model.web_backend" = "Хост";
 "chat.more_settings.auto_compact_trigger" = "Автоматический компактный триггер";
-"chat.more_settings.execution.footer" = "При подключении к Web-хосту iOS является только поверхностью ввода и подтверждения. Агент может использовать авторизованные файлы, grep, bash, настоящий Chrome и desktop computer-use tools на хосте. Скриншоты, мышь, клавиатура, буфер обмена, вход, OAuth, изменение учетных данных, изменение разрешений или удаление требуют подтверждения.";
+"chat.more_settings.execution.footer" = "Nola учитывает разрешения на устройстве, которое выполняет задачу.";
 "chat.host_tool.computer_screenshot_hint" = "Это снимок рабочего стола хоста, а не текущего экрана iPhone.";
 "chat.more_settings.execution.header" = "Окно выполнения, хоста и контекста";
 "chat.more_settings.model_output.footer" = "Расширенные параметры по умолчанию сохраняются для выбранной модели и применяются ко всем диалогам с ней.";
@@ -923,7 +925,7 @@
 "main.tab.data" = "Данные";
 "model.center.cloud_models" = "Облачные модели";
 "model.center.local_models" = "Локальные модели";
-"model.center.host_models" = "Хосты";
+"model.center.host_models" = "Компьютер";
 "model.center.downloaded" = "Загружено";
 "model.center.parameters" = "Параметры";
 "model.center.use" = "Использовать";
@@ -1064,13 +1066,13 @@
 "scheduled.timeline.history" = "История запусков";
 
 /* Web Host and hybrid device UI */
-"chat.host_pairing.forget" = "Забыть сопряжение с хостом";
+"chat.host_pairing.forget" = "Забыть этот компьютер";
 "chat.permission.action.read_calendar" = "Поделиться событиями календаря";
-"model.web_host.missing_token" = "Введите токен доступа для этого хоста.";
+"model.web_host.missing_token" = "Для подключения вручную введите токен доступа, указанный на компьютере.";
 "chat.tool_activity.failed_format" = "Ошибок: %d";
 "chat.attachments.partial_failure" = "Не удалось импортировать выбранные файлы: %d. Остальные готовы.";
 "chat.permission.action.location" = "Поделиться местоположением";
-"model.web_host.public_http_forbidden" = "Для публичных адресов Web Host требуется HTTPS. HTTP разрешён только на этом устройстве или в частной локальной сети.";
+"model.web_host.public_http_forbidden" = "Для общедоступных адресов требуется HTTPS. HTTP можно использовать только на этом устройстве или в частной сети.";
 "chat.hybrid.capabilities.hint" = "Хост-модели доступны только выбранные возможности. Каждое действие по-прежнему требует подтверждения.";
 "chat.permission.hybrid.request_reason" = "Сопряжённый хост запрашивает функцию устройства. Результат будет возвращён только в этот сеанс хоста.";
 "chat.tool_activity" = "Активность инструментов";
@@ -1078,46 +1080,61 @@
 "chat.permission.action.read_clipboard" = "Прочитать буфер обмена";
 "chat.model.group.host" = "Хост";
 "chat.hybrid.files" = "Выбранные файлы";
-"model.web_host.connection.footer" = "Nola проверяет хост перед сохранением токена в связке ключей этого устройства.";
+"model.web_host.connection.footer" = "Nola проверяет компьютер, затем сохраняет токен в связке ключей этого устройства.";
 "chat.error.edit_retry" = "Изменить и повторить";
 "model.web_host.connection" = "Подключение";
-"model.web_host.title" = "Подключение к хосту";
+"model.web_host.scan.direction" = "Отправляйте команды компьютеру";
+"model.web_host.scan.role" = "Вы пишете здесь, а Nola выполняет задачи на компьютере. Сопряжение не даёт компьютеру права управлять этим устройством.";
+"model.web_host.scan" = "Сканировать QR-код";
+"model.web_host.photo" = "Выбрать фото";
+"model.web_host.scan.guide" = "Наведите камеру на QR-код для мобильного устройства в Nola на компьютере. Затем подтвердите подключение.";
+"model.web_host.scan.reading" = "Чтение QR-кода…";
+"model.web_host.scan.invalid" = "Код для мобильного устройства не найден. Используйте один QR-код из раздела «Телефон или планшет» в Nola на компьютере.";
+"model.web_host.scan.worker" = "Это приглашение для рабочего узла. Выберите «Телефон или планшет» и создайте новый код.";
+"model.web_host.scan.expired" = "Срок действия приглашения истёк. Создайте новый QR-код или ссылку в Nola на компьютере.";
+"model.web_host.scan.denied" = "Доступ к камере отключён. Разрешите его в настройках, выберите фото кода или вставьте ссылку для сопряжения.";
+"model.web_host.scan.unavailable" = "Сканирование камерой недоступно. Выберите фото QR-кода или вставьте ссылку для сопряжения.";
+"model.web_host.scan.invitation_id" = "Номер приглашения";
+"model.web_host.scan.choose_another" = "Выбрать другой код";
+"model.web_host.scan.trust" = "Сверьте номер с тем, что показан на компьютере. Подключайтесь, только если номера совпадают и вы доверяете компьютеру.";
+"model.web_host.scan.failed" = "Не удалось подключиться. Проверьте сеть на обоих устройствах. Если приглашение истекло или отозвано, откройте «Подключения» в Nola на компьютере, разрешите управление с других устройств и создайте новый QR-код для сканирования.";
+"model.web_host.title" = "Подключиться к Nola на компьютере";
 "chat.permission.hybrid.run_format" = "Выполнить %@ на этом устройстве";
 "chat.tool_activity.running_format" = "Выполняется: %d";
-"model.web_host.connect.accessibility_hint" = "Проверяет хост и связывает его идентификатор перед сохранением.";
-"model.web_host.invalid_url" = "Введите допустимый URL хоста с HTTP или HTTPS.";
+"model.web_host.connect.accessibility_hint" = "Проверяет компьютер перед сохранением подключения.";
+"model.web_host.invalid_url" = "Вставьте ссылку для сопряжения или укажите адрес компьютера, начинающийся с HTTP или HTTPS.";
 "chat.model.group.device" = "На устройстве";
 "chat.host_pairing.transport.encrypted_lan" = "Зашифрованный LAN-мост";
-"chat.host_pairing.identity" = "Сопряжённый хост";
+"chat.host_pairing.identity" = "Сопряжённый компьютер";
 "chat.tool_activity.completed_format" = "Завершено: %d";
 "chat.error.dismiss" = "Закрыть";
-"model.web_host.url" = "URL хоста";
+"model.web_host.url" = "Ссылка или адрес компьютера";
 "chat.permission.action.read_file" = "Выбрать и прочитать файл";
-"chat.host_pairing.forget.confirm.title" = "Забыть сопряжение с этим хостом?";
-"chat.more_settings.hybrid_device_tools.hint" = "Каждый запрос по-прежнему требует одобрения. Результаты устройства могут возвращаться только в этот сеанс хоста.";
-"chat.empty.mode.host" = "Подключено к Mac для проектных инструментов и длительных задач.";
+"chat.host_pairing.forget.confirm.title" = "Забыть этот компьютер?";
+"chat.more_settings.hybrid_device_tools.hint" = "Сопряжение не даёт автоматического доступа. Каждый запрос требует подтверждения. Результаты поступают только в этот чат.";
+"chat.empty.mode.host" = "Компьютер подключён. Можно использовать инструменты проекта и запускать длительные задачи.";
 "chat.hybrid.location" = "Приблизительное местоположение";
-"chat.empty.mode.hybrid" = "Mac может координировать работу и запрашивать разрешённые действия на этом устройстве.";
+"chat.empty.mode.hybrid" = "Компьютер координирует задачи и запрашивает разрешение на действия на этом устройстве.";
 "chat.permission.action.write_file" = "Выбрать и записать файл";
 "model.center.configure_host" = "Настроить хост";
 "chat.permission.action.create_calendar" = "Создать событие";
 "chat.hybrid.clipboard" = "Буфер обмена";
-"model.web_host.connect" = "Подключить";
-"model.web_host.setup_payload" = "Данные подключения";
-"model.web_host.paste_setup" = "Вставить данные подключения";
-"model.web_host.invalid_setup" = "Скопируйте данные подключения в Nola на хосте и вставьте их здесь.";
+"model.web_host.connect" = "Проверить и подключиться";
+"model.web_host.setup_payload" = "Ссылка или настройки подключения";
+"model.web_host.paste_setup" = "Вставить ссылку или настройки";
+"model.web_host.invalid_setup" = "Скопируйте ссылку для сопряжения или настройки подключения из Nola на компьютере и вставьте сюда.";
 "model.web_host.cancel_verification" = "Отменить проверку";
 "model.web_host.error.forget" = "Не удалось удалить данные сопряжения. Разблокируйте устройство и попробуйте ещё раз.";
-"model.web_host.error.rollback" = "Не удалось сохранить токен и удалить новый идентификатор хоста. Удалите сопряжение и повторите попытку.";
+"model.web_host.error.rollback" = "Не удалось сохранить токен и удалить новые данные идентификации компьютера. Забудьте этот компьютер и повторите попытку.";
 "model.web_host.recheck" = "Проверить снова";
 "chat.permission.action.write_clipboard" = "Обновить буфер обмена";
 "chat.model.group.cloud" = "Облако";
 "chat.host_pairing.transport" = "Безопасность транспорта";
 "chat.host_pairing.transport.system_https" = "Системный HTTPS";
 "model.web_host.token" = "Токен доступа";
-"chat.more_settings.hybrid_device_tools" = "Разрешить хосту запрашивать инструменты устройства";
+"chat.more_settings.hybrid_device_tools" = "Разрешить компьютеру запрашивать доступ к функциям устройства";
 "chat.hybrid.calendar" = "Календарь";
-"chat.host_pairing.forget.confirm.message" = "Nola удалит доверенный идентификатор хоста. Диалоги останутся на этом устройстве.";
+"chat.host_pairing.forget.confirm.message" = "На этом устройстве будут удалены данные сопряжения и токен доступа. Чаты сохранятся. Для подключения потребуется повторное сопряжение.";
 
 "chat.scope.current_conversation" = "Этот диалог";
 "chat.scope.across_conversations" = "Между диалогами";
@@ -1526,19 +1543,19 @@
 "chat.task.guidance.placeholder" = "Дать указание задаче";
 
 "chat.task.guidance.send" = "Отправить указание";
-"model.web_host.setup" = "Перед подключением";
-"model.web_host.setup.start" = "На Mac откройте в Nola «Настройки > Подключения» и включите «Использовать этот Mac как Nola Server».";
-"model.web_host.setup.copy" = "Скопируйте параметры подключения на Mac и вставьте их на этом устройстве. Используйте доверенную частную сеть или HTTPS.";
-"model.web_host.checking" = "Проверка хоста";
-"model.web_host.checking.detail" = "Перед сохранением проверяются токен, протокол разрешений и идентификатор хоста.";
-"model.web_host.error.protocol" = "Хост использует неподдерживаемый протокол разрешений. Обновите Nola на хосте и повторите попытку.";
-"model.web_host.error.identity_changed" = "Теперь этот адрес соответствует другому хосту. Удалите прежнюю привязку перед повторным подключением.";
+"model.web_host.setup" = "Ввести адрес и токен";
+"model.web_host.setup.start" = "В разделе «Подключения» в Nola на компьютере разрешите управление с других устройств и создайте QR-код для телефона.";
+"model.web_host.setup.copy" = "Создайте QR-код и ссылку для телефона или планшета. Отсканируйте код или вставьте ссылку здесь и подтвердите подключение. Не делитесь ими.";
+"model.web_host.checking" = "Проверка компьютера…";
+"model.web_host.checking.detail" = "Nola сохранит сопряжение после проверки компьютера и прав доступа.";
+"model.web_host.error.protocol" = "Несовместимый протокол разрешений. Обновите Nola на компьютере и повторите попытку.";
+"model.web_host.error.identity_changed" = "По этому адресу теперь находится другой компьютер. Проверьте его подлинность, прежде чем удалить старое сопряжение и подключиться снова.";
 "model.web_host.error.secure_storage" = "Не удалось безопасно сохранить токен доступа на этом устройстве.";
-"model.web_host.error.pairing" = "Не удалось сохранить проверенный идентификатор хоста. Повторите попытку.";
-"model.web_host.error.timeout" = "Хост не ответил вовремя. Проверьте, что подключения устройств включены в Nola на Mac.";
-"model.web_host.error.unreachable" = "Не удалось подключиться к хосту. Проверьте адрес, сеть и состояние хоста.";
-"model.web_host.error.unauthorized" = "Токен доступа отклонён. Скопируйте текущий токен с хоста и повторите попытку.";
-"model.web_host.error.generic" = "Не удалось проверить хост. Проверьте параметры подключения и повторите попытку.";
+"model.web_host.error.pairing" = "Не удалось сохранить данные идентификации компьютера. Повторите попытку.";
+"model.web_host.error.timeout" = "Компьютер не ответил вовремя. На компьютере откройте раздел «Подключения» в Nola и проверьте параметры общего доступа.";
+"model.web_host.error.unreachable" = "Не удалось подключиться к компьютеру. Проверьте адрес и сеть и убедитесь, что Nola запущена на компьютере.";
+"model.web_host.error.unauthorized" = "Токен доступа отклонён. Скопируйте текущий токен из Nola на компьютере и повторите попытку.";
+"model.web_host.error.generic" = "Не удалось проверить компьютер. Проверьте данные подключения и повторите попытку.";
 
 "model.host.messaging.title" = "Каналы сообщений";
 "model.host.messaging.summary" = "Подключено %1$lld из %2$lld · фоновый обработчик %3$@";
@@ -1591,7 +1608,7 @@
 
 "chat.model.host_unconfigured" = "Хост не подключён";
 
-"chat.empty.mode.host_unconfigured" = "Хост не подключён. Свяжите его, чтобы использовать проектные инструменты и длительные задачи.";
+"chat.empty.mode.host_unconfigured" = "Подключитесь к Nola на компьютере, чтобы использовать его модели, инструменты и проекты.";
 
 "chat.empty.configure_host" = "Настроить хост";
 
@@ -1601,9 +1618,9 @@
 
 "chat.model.host_unavailable" = "Хост недоступен";
 
-"chat.empty.mode.host_checking" = "Подключение к хосту и загрузка доступных возможностей…";
+"chat.empty.mode.host_checking" = "Подключение к компьютеру и проверка доступных инструментов…";
 
-"chat.empty.mode.host_unavailable" = "Хост временно недоступен. Проверьте Nola на Mac и сеть.";
+"chat.empty.mode.host_unavailable" = "Не удалось подключиться к компьютеру. Проверьте сеть и убедитесь, что на компьютере запущена Nola и включён общий доступ.";
 
 "chat.empty.retry_host" = "Повторить подключение";
 
@@ -1741,6 +1758,7 @@
 "chat.permission_state.checking" = "Проверка разрешений задачи…";
 "chat.permission_state.active" = "Действует для текущей задачи";
 "chat.permission_state.failed" = "Сохранение не подтверждено. Выбор оставлен для повтора.";
+"chat.permission_state.unavailable" = "Не удалось подтвердить разрешения для этого чата. Проверьте настройки разрешений и повторите попытку.";
 "room.model" = "Модель";
 "room.older_messages" = "Предыдущие сообщения";
 "room.latest" = "Последние сообщения";
@@ -1963,7 +1981,7 @@
 "model.setup.source" = "Model source";
 
 "model.setup.service" = "Service address";
-"model.setup.missing" = "Настройте сервис, локальную модель или хост, чтобы начать общение.";
+"model.setup.missing" = "Черновик сохранится. После настройки вернитесь сюда и нажмите «Отправить».";
 
 "model.setup.discover" = "Discover models";
 
@@ -1983,8 +2001,8 @@
 "settings.navigation.appearance.detail" = "Тема и системная анимация";
 "settings.navigation.notifications" = "Уведомления";
 "settings.navigation.notifications.detail" = "Напоминания и ожидающие ответа действия";
-"settings.navigation.providers" = "Провайдеры";
-"settings.navigation.providers.detail" = "Локальные модели, API и подключения хоста";
+"settings.navigation.providers" = "Модели и подключения";
+"settings.navigation.providers.detail" = "Добавьте модель или подключитесь к Nola на компьютере";
 "settings.navigation.agent" = "Агент и подключения";
 "settings.navigation.agent.detail" = "Управление Skills и MCP";
 "settings.navigation.memory" = "Данные и память";
@@ -2102,7 +2120,7 @@
 "mcp.permission.server_and_model" = "HTTP-сервер и выбранная модель";
 
 "execution.scope.local" = "Инструменты выполняются локально, используя доступные ресурсы и файлы этого устройства.";
-"execution.scope.host" = "Инструменты и файлы находятся на выбранном Host; подключение не даёт локальных разрешений.";
+"execution.scope.host" = "Отправляйте команды отсюда. Nola выполняет задачу на компьютере с его файлами и инструментами.";
 "execution.scope.child" = "У подзадач отдельный контекст; их полномочия ограничены делегированными разрешениями.";
 "execution.scope.noApprovalBridge" = "Нет моста согласований Nola; собственные правила исполнителя могут запретить действия, требующие подтверждения.";
 
@@ -2184,7 +2202,7 @@
 "model.setup.discard_title" = "Отменить несохранённые изменения?";
 "model.setup.discard" = "Отменить изменения";
 "model.setup.keep_editing" = "Продолжить редактирование";
-"model.web_host.saved_token_hint" = "Оставьте поле пустым, чтобы использовать сохранённый токен этого хоста.";
+"model.web_host.saved_token_hint" = "Оставьте поле пустым, чтобы использовать сохранённый токен для этого компьютера.";
 
 "chat.context.import.invalid_text" = "Выберите непустой текстовый файл UTF-8: не более %d символов (192 КБ).";
 
@@ -2249,14 +2267,14 @@
 "a2ui.form.updated" = "Форма обновлена. Подтвердите заново перед отправкой.";
 "a2ui.queue.not_executed" = "Действие формы не выполнено: исходный запрос отклонён или отменён.";
 "a2ui.queue.cancel_rejected" = "Удалить невыполненное действие";
-"chat.host.reconnect_bound" = "Переподключитесь к Host, привязанному к этому диалогу.";
+"chat.host.reconnect_bound" = "Чтобы продолжить этот чат, снова подключитесь к исходному компьютеру в настройках подключения.";
 "chat.host.source_unavailable" = "Не удалось подтвердить исходный Host.";
 
 "composer.command.goal" = "Цель";
 "chat.composer.attach_photos" = "Фото";
 "model.center.start_blocked_hint" = "Остановите запущенную локальную модель перед запуском этой.";
-"model.web_host.forget_pairing" = "Забыть прежнее сопряжение";
-"model.web_host.forget_pairing.footer" = "Очищает сохранённый идентификатор хоста и токен для этого адреса, чтобы выполнить сопряжение заново.";
+"model.web_host.forget_pairing" = "Забыть этот компьютер";
+"model.web_host.forget_pairing.footer" = "Удаляет данные сопряжения и токен этого компьютера. Для повторного подключения потребуется новое сопряжение.";
 "chat.context.mcp.empty" = "Серверы MCP ещё не настроены.";
 "chat.context.mcp.local.footer" = "Настраивайте локальные серверы MCP в разделе «Библиотека > Возможности».";
 
@@ -2298,7 +2316,7 @@
 "model.download.source.modelscope" = "ModelScope (рекомендуется в Китае)";
 "model.execution.output_completion" = "Лимит генерации (новые модели)";
 "model.execution.output_standard" = "Стандартный лимит";
-"model.setup.preset.custom" = "Вручную";
+"model.setup.preset.custom" = "Ввести вручную";
 "model.setup.presets" = "Предустановки провайдеров";
 "onboarding.capability.cloud.detail" = "Подключите OpenAI, Anthropic, DeepSeek, OpenRouter или собственную конечную точку.";
 "onboarding.capability.cloud.title" = "Облачные API";
@@ -2429,6 +2447,9 @@
 "chat.v2.question.placeholder" = "Введите ответ…";
 "chat.v2.question.submit" = "Отправить";
 "chat.v2.question.skip" = "Пропустить";
+"chat.v2.question.unavailable" = "Вопрос изменился или нет связи. Откройте беседу ещё раз, чтобы проверить.";
+"chat.v2.question.sending" = "Отправка…";
+"chat.v2.question.option_hint" = "Сразу отправляет этот вариант ответа.";
 
 "chat.attachment.operation.created" = "Создано";
 "chat.attachment.operation.updated" = "Обновлено";
@@ -2478,6 +2499,8 @@
 "inspector.main_session.ready" = "Координатор готов · Можно делегировать настроенным экспертам";
 "inspector.subagent.default_title" = "Задача субагента";
 "inspector.subagent.delegated_from_main" = "@%@ · Делегировано из основной сессии";
+"model.host.transport.relay" = "Шифрованный ретранслятор";
+"model.host.transport.lan" = "Локальная сеть";
 "model.host.transport.direct" = "Напрямую";
 "model.host.transport.tailcat" = "Tailcat";
 
@@ -2525,14 +2548,14 @@
 "model.host.roster.name_placeholder" = "Имя хоста";
 "model.host.roster.remove" = "Удалить";
 "model.host.roster.remove_title" = "Удалить хост?";
-"model.host.roster.missing_credentials" = "Сохранённые учётные данные для этого хоста не найдены. Введите токен доступа повторно.";
+"model.host.roster.missing_credentials" = "Данные подключения не найдены. Отсканируйте новый код или введите адрес и токен компьютера.";
 "model.host.workspace.title" = "Рабочий каталог";
 "model.host.workspace.sandbox" = "Песочница";
-"model.host.models.empty" = "На этом хосте пока не настроены модели.";
+"model.host.models.empty" = "Добавьте или включите модель на компьютере.";
 "model.host.models.default_badge" = "По умолчанию";
 "chat.host_workspace.default_label" = "Каталог";
 "chat.host_workspace.reset_default" = "Сбросить по умолчанию";
-"chat.host_workspace.models_section" = "Модели хоста";
+"chat.host_workspace.models_section" = "Модели на компьютере";
 "chat.host_workspace.recent_section" = "Недавние каталоги";
 "chat.host_workspace.browse_section" = "Доступные каталоги";
 "chat.host_workspace.up" = "Наверх";
@@ -2540,16 +2563,16 @@
 "chat.host_workspace.select" = "Выбрать";
 "chat.host_workspace.loading" = "Загрузка каталогов…";
 "chat.host_workspace.empty_dirs" = "Нет доступных каталогов. Настройте общие корневые каталоги на хосте.";
-"model.host.manager.title" = "Хосты";
-"model.host.add_host" = "Добавить хост";
-"model.host.lan.discover" = "Найти хосты в LAN";
-"model.host.lan.scanning" = "Поиск хостов в LAN…";
-"model.host.lan.searching_hint" = "Поиск хостов Nola в локальной сети…";
-"model.host.lan.none_found" = "Хосты Nola в этой сети не найдены.";
+"model.host.manager.title" = "Мои компьютеры";
+"model.host.add_host" = "Добавить компьютер";
+"model.host.lan.discover" = "Найти компьютеры в этой сети";
+"model.host.lan.scanning" = "Поиск компьютеров…";
+"model.host.lan.searching_hint" = "Поиск компьютеров с общим доступом в Nola…";
+"model.host.lan.none_found" = "Компьютеры не найдены. Проверьте, что оба устройства в одной сети, или вставьте ссылку для сопряжения ниже.";
 "model.host.lan.select" = "Выбрать";
-"model.host.lan.section_title" = "Обнаружено в LAN";
+"model.host.lan.section_title" = "Компьютеры в этой сети";
 "model.host.roster.current_section" = "Текущее подключение";
-"model.host.roster.previous_section" = "Подключённые хосты";
+"model.host.roster.previous_section" = "Другие подключённые компьютеры";
 "model.host.roster.reconnect" = "Переподключить";
 "model.host.status.online" = "В сети";
 "model.host.status.offline" = "Не в сети";
@@ -2716,6 +2739,9 @@
 "chat.execution.stage.exploring.active" = "Изучение кодовой базы…";
 "chat.execution.stage.editing.active" = "Изменение файлов…";
 "chat.execution.stage.command.active" = "Выполнение команд проверки…";
+"chat.execution.stage.building.active" = "Сборка проекта…";
+"chat.execution.stage.testing.active" = "Выполнение тестов…";
+"chat.execution.stage.inspecting_device.active" = "Проверка интерфейса устройства…";
 "chat.execution.stage.web.active" = "Поиск в сети…";
 "chat.execution.stage.memory.active" = "Проверка памяти…";
 "chat.execution.stage.delegating.active" = "Координация подзадач…";
@@ -2723,6 +2749,9 @@
 "chat.execution.stage.exploring.group" = "Исследование";
 "chat.execution.stage.editing.group" = "Изменения";
 "chat.execution.stage.command.group" = "Команды";
+"chat.execution.stage.building.group" = "Сборка";
+"chat.execution.stage.testing.group" = "Тесты";
+"chat.execution.stage.inspecting_device.group" = "Проверка устройства";
 "chat.execution.stage.web.group" = "Веб-поиск";
 "chat.execution.stage.memory.group" = "Память";
 "chat.execution.stage.delegating.group" = "Делегирование";
@@ -3022,15 +3051,15 @@
 "settings.about.created_by" = "Создано Gao.";
 
 
-"model.subagent_routing.title" = "Субагенты и уровневая маршрутизация";
-"model.subagent_routing.subtitle" = "Назначьте отдельные модели для субагентов и быстрого/мощного уровней. В режиме «Авто» используется модель текущего диалога.";
-"model.subagent_routing.default_subagent" = "Модель субагента по умолчанию";
+"model.subagent_routing.title" = "Модели субагентов";
+"model.subagent_routing.subtitle" = "По умолчанию субагенты используют модель текущего чата. Измените только те настройки, для которых нужна другая модель.";
+"model.subagent_routing.default_subagent" = "Модель по умолчанию";
 "model.subagent_routing.fast_model" = "Быстрая модель";
 "model.subagent_routing.strong_model" = "Мощная модель";
-"model.subagent_routing.default_subagent_hint" = "Используется временными субагентами, если модель или уровень не указаны явно.";
-"model.subagent_routing.fast_model_hint" = "Используется для лёгких задач быстрого уровня.";
-"model.subagent_routing.strong_model_hint" = "Используется для сложных задач рассуждения и проверки мощного уровня.";
-"model.subagent_routing.auto_inherit" = "Авто (Наследовать модель текущего диалога)";
+"model.subagent_routing.default_subagent_hint" = "Для временных субагентов без заданной модели или уровня.";
+"model.subagent_routing.fast_model_hint" = "Для простых задач, например поиска и чтения файлов.";
+"model.subagent_routing.strong_model_hint" = "Для планирования, сложных рассуждений и проверки кода.";
+"model.subagent_routing.auto_inherit" = "Как в текущем чате";
 "model.subagent_routing.custom_value_format" = "%@ (Пользовательская)";
 "model.subagent_routing.configured_count_format" = "Настроено: %d";
 "model.subagent_routing.load_failed" = "Не удалось загрузить настройки маршрутизации субагентов.";
@@ -3105,7 +3134,7 @@
 "hub.action.deny" = "Отклонить";
 "hub.action.open" = "Открыть";
 
-"model.setup.step_provider" = "Сервис";
+"model.setup.step_provider" = "Выберите провайдера";
 "model.setup.step_credentials" = "Доступ";
 "model.setup.endpoint_title" = "Адрес и ключ API";
 "model.setup.step_model" = "Модель";
@@ -3177,3 +3206,30 @@
 
 "settings.preference.read_failed" = "Не удалось загрузить текущие настройки. Повторите попытку.";
 "settings.preference.save_failed" = "Изменения не сохранены. Проверьте текущие настройки и повторите попытку.";
+"model.web_host.relay_detected" = "Код распознан. Подключение ещё не установлено.";
+
+"model.host.active_badge" = "По умолчанию";
+"model.host.use_default" = "Выбрать";
+"chat.host_sheet.models_preview_footer" = "Откройте диалог, чтобы переключать движок и модель для каждого чата.";
+"chat.setup.title" = "Как вы хотите общаться?";
+"chat.setup.add" = "Добавить модель";
+"chat.setup.addBody" = "Используйте онлайн-сервис или запустите модель на этом устройстве.";
+"chat.setup.host" = "Подключиться к Nola на компьютере";
+"chat.setup.hostBody" = "Используйте его модели, инструменты и проекты.";
+"chat.setup.pickBody" = "Перед отправкой выберите одну из добавленных моделей.";
+"chat.setup.readFailed" = "Не удалось загрузить модели. Повторите попытку.";
+"model.web_host.setup.lan" = "В одной доверенной локальной сети можно найти компьютер и ввести его токен или вставить настройки подключения.";
+"model.web_host.clear_link" = "Отменить сопряжение";
+"model.setup.presets_unavailable" = "Список провайдеров недоступен. Можно ввести адрес вручную.";
+"model.setup.key_needed" = "Введите API-ключ провайдера, чтобы увидеть доступные модели.";
+"activity.guide.automations" = "Открыть автоматизации";
+"activity.guide.detail" = "Когда задача запустится, здесь можно будет следить за ходом работы, отвечать на запросы и смотреть результаты.";
+"activity.guide.running" = "Сейчас нет выполняющихся задач";
+"activity.guide.background" = "Пока нет фоновых запусков или запусков по расписанию";
+"activity.guide.noMatches" = "Совпадений нет";
+"activity.automationReadOnly" = "Запуск автоматизации · Только чтение";
+"activity.automationNoMessages" = "В этом запуске пока нет сообщений";
+"activity.automationUnavailable" = "Не удалось загрузить сообщения этого запуска";
+"activity.automationTabFallback" = "Сессия автоматизации";
+"scheduled.timeline.firstSource" = "Добавьте источник данных для регулярной проверки. После сохранения выберите время запуска.";
+"scheduled.timeline.noUpcomingRun" = "Откройте автоматизацию и проверьте, включена ли она и настроено ли расписание.";

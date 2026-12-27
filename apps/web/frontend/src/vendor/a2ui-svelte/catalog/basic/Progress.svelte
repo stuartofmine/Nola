@@ -117,11 +117,6 @@
 		background: var(--a2ui-danger-bar);
 	}
 
-	@media (prefers-reduced-motion: reduce) {
-		.progress-fill {
-			transition: none;
-		}
-	}
 	@media (prefers-color-scheme: dark) {
 		:global(:root:not([data-appearance='light'])) .progress-fill {
 			box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);

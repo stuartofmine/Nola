@@ -210,7 +210,7 @@ struct AppleModelParametersView: View {
                     limitsCard; outputCard
                     DisclosureGroup(String(localized: "Advanced", table: "ModelCenter"), isExpanded: $showAdvanced) {
                         VStack(alignment: .leading, spacing: 14) { presetCard; samplingCard; behaviorCard }.padding(.top, 8)
-                    }.font(.headline)
+                    }.font(.headline).disclosureGroupStyle(AppleFullRowDisclosureStyle(isCard: true))
                 }.frame(maxWidth: 720).padding(.horizontal, MacDesignTokens.Layout.pageGutter).padding(.vertical, MacDesignTokens.Spacing.xl).frame(maxWidth: .infinity)
             }.disabled(isLoading || isSaving || !hasLoadedSnapshot)
         }
@@ -235,6 +235,7 @@ struct AppleModelParametersView: View {
                         DisclosureGroup(isExpanded: $showAdvanced) {
                             VStack(alignment: .leading, spacing: DesignTokens.spacing_lg) { samplingCard; behaviorCard }.padding(.top, DesignTokens.spacing_sm)
                         } label: { NolaSectionTitle(icon: "slider.horizontal.3", title: NSLocalizedString("model.parameters.advanced", value: "Advanced", comment: "")) }
+                        .disclosureGroupStyle(AppleFullRowDisclosureStyle())
                     }
                 }.disabled(!hasLoadedSnapshot)
             }.padding(.horizontal, DesignTokens.spacing_lg).padding(.top, DesignTokens.spacing_lg).padding(.bottom, DesignTokens.spacing_md)

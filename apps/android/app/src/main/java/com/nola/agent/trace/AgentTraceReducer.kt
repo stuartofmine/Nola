@@ -68,7 +68,7 @@ object AgentTraceReducer {
                 next.upsertTool(event)
             }
             "tool.started", "tool.permission.requested",
-            "tool.permission.resolved", "tool.completed" -> next
+            "tool.permission.resolved", "tool.completed", "tool.failed" -> next
                 .upsertTool(event)
                 .copy(phase = next.phase.takeUnless { it == "model_retry" })
             "usage.snapshot" -> next.copy(
@@ -115,6 +115,7 @@ object AgentTraceReducer {
         val existing = tools.firstOrNull { it.spanId == spanId }
         val status = when (event.kind) {
             "tool.permission.requested" -> "permission_required"
+            "tool.failed" -> "failed"
             "tool.permission.resolved" -> if (event.status == "failed") "failed" else "running"
             "tool.completed" -> when (event.status) {
                 "failed" -> "failed"

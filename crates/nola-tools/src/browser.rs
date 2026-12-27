@@ -959,13 +959,40 @@ impl Drop for ManagedBrowserSession {
 pub struct BrowserManager {
     managed: Mutex<BTreeMap<String, Arc<ManagedBrowser>>>,
     pub native_bridge: Arc<NativeBrowserBridge>,
+    remote_bridge_fallback: Mutex<Option<(String, Option<String>)>>,
 }
 
 impl BrowserManager {
     pub fn with_native_bridge(native_bridge: Arc<NativeBrowserBridge>) -> Self {
-        Self { native_bridge, managed: Mutex::default() }
+        Self {
+            native_bridge,
+            managed: Mutex::default(),
+            remote_bridge_fallback: Mutex::default(),
+        }
     }
     pub fn native_bridge(&self) -> &Arc<NativeBrowserBridge> { &self.native_bridge }
+
+    pub fn set_remote_native_browser_fallback(&self, server_url: String, token: Option<String>) {
+        let base = server_url.trim().trim_end_matches('/').to_string();
+        if base.is_empty() {
+            return;
+        }
+        let clean_tok = token
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+        if let Ok(mut guard) = self.remote_bridge_fallback.lock() {
+            *guard = Some((base, clean_tok));
+        }
+    }
+
+    pub(crate) fn effective_remote_native_browser_config(&self) -> Option<(String, Option<String>)> {
+        remote_native_browser_config().or_else(|| {
+            self.remote_bridge_fallback
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+        })
+    }
 
     fn for_conversation(&self, owner: &str) -> Arc<ManagedBrowser> {
         let mut sessions = self.managed.lock().unwrap();
@@ -985,7 +1012,7 @@ impl BrowserManager {
 
     pub fn is_attached_connected(&self) -> bool {
         if self.native_bridge.is_locally_connected() { return true; }
-        remote_native_browser_config()
+        self.effective_remote_native_browser_config()
             .and_then(|(u, t)| query_remote_native_browser_status(&u, t.as_deref()).ok())
             .is_some_and(|st| st.get("connected").and_then(Value::as_bool) == Some(true))
     }
@@ -993,7 +1020,7 @@ impl BrowserManager {
     fn status(&self, browser: &ManagedBrowser) -> Value {
         let native_status = if self.native_bridge.is_locally_connected() {
             self.native_bridge.status()
-        } else if let Some((u, t)) = remote_native_browser_config() {
+        } else if let Some((u, t)) = self.effective_remote_native_browser_config() {
             query_remote_native_browser_status(&u, t.as_deref()).unwrap_or_else(|_| self.native_bridge.status())
         } else {
             self.native_bridge.status()
@@ -1910,7 +1937,7 @@ fn execute_attached_browser(ctx: &ToolContext, action: &str, args: &Value) -> To
     obj.insert("screenshot".into(), json!(action == "screenshot"));
     let bridge_result = if ctx.browser.native_bridge().is_locally_connected() {
         ctx.browser.native_bridge().queue_command_cancellable(cmd, Duration::from_millis(timeout_ms), ctx.cancel.as_deref())
-    } else if let Some((base_url, token)) = remote_native_browser_config() {
+    } else if let Some((base_url, token)) = ctx.browser.effective_remote_native_browser_config() {
         if operation == "status" {
             match query_remote_native_browser_status(&base_url, token.as_deref()) {
                 Ok(st) if st.get("connected").and_then(Value::as_bool) == Some(true) => Ok(st),

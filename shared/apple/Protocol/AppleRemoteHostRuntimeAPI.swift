@@ -68,17 +68,33 @@ nonisolated enum AppleMobileBridgeCrypto {
     }
 }
 
-public nonisolated struct AppleExecutionBackendUsageQuota: Hashable, Sendable, Decodable {
-    public let available: Bool
-    public let source, planType, creditsBalance, summary, error: String?
-    public let allowed, limitReached, hasCredits, unlimited: Bool?
-    public let usedPercent, remainingPercent, windowSeconds, resetAfterSeconds: Int?
+public nonisolated struct AppleExecutionBackendUsageBucket: Hashable, Sendable, Decodable {
+    public let label: String
+    public let remainingPercent: Int?
+    public let usedPercent: Int?
+    public let resetAt: String?
 
     private enum CodingKeys: String, CodingKey {
-        case available, source, allowed, unlimited, summary, error
+        case label
+        case remainingPercent = "remaining_percent"
+        case usedPercent = "used_percent"
+        case resetAt = "reset_at"
+    }
+}
+
+public nonisolated struct AppleExecutionBackendUsageQuota: Hashable, Sendable, Decodable {
+    public let available: Bool
+    public let source, planType, creditsBalance, summary, error, resetAt: String?
+    public let allowed, limitReached, hasCredits, unlimited: Bool?
+    public let usedPercent, remainingPercent, windowSeconds, resetAfterSeconds: Int?
+    public let buckets: [AppleExecutionBackendUsageBucket]?
+
+    private enum CodingKeys: String, CodingKey {
+        case available, source, allowed, unlimited, summary, error, buckets
         case planType = "plan_type", limitReached = "limit_reached", usedPercent = "used_percent"
         case remainingPercent = "remaining_percent", windowSeconds = "window_seconds"
-        case resetAfterSeconds = "reset_after_seconds", hasCredits = "has_credits", creditsBalance = "credits_balance"
+        case resetAfterSeconds = "reset_after_seconds", resetAt = "reset_at"
+        case hasCredits = "has_credits", creditsBalance = "credits_balance"
     }
 
     public init(from decoder: Decoder) throws {
@@ -92,11 +108,13 @@ public nonisolated struct AppleExecutionBackendUsageQuota: Hashable, Sendable, D
         remainingPercent = try? c.decodeIfPresent(Int.self, forKey: .remainingPercent)
         windowSeconds = try? c.decodeIfPresent(Int.self, forKey: .windowSeconds)
         resetAfterSeconds = try? c.decodeIfPresent(Int.self, forKey: .resetAfterSeconds)
+        resetAt = try? c.decodeIfPresent(String.self, forKey: .resetAt)
         hasCredits = try? c.decodeIfPresent(Bool.self, forKey: .hasCredits)
         unlimited = try? c.decodeIfPresent(Bool.self, forKey: .unlimited)
         creditsBalance = try? c.decodeIfPresent(String.self, forKey: .creditsBalance)
         summary = try? c.decodeIfPresent(String.self, forKey: .summary)
         error = try? c.decodeIfPresent(String.self, forKey: .error)
+        buckets = try? c.decodeIfPresent([AppleExecutionBackendUsageBucket].self, forKey: .buckets)
     }
 }
 

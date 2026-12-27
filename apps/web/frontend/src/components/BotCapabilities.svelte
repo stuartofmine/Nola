@@ -78,7 +78,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
         </button>
         {#if open === kind}
-            <div in:slide={{ duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 160 }}>
+            <div in:slide={{ duration: 160 }}>
                 <div class="modes">
                     {#each modes as m}
                         <button type="button" data-mode={m} aria-pressed={current === m} onclick={() => choose(kind, m)}>{labels[m]}</button>
@@ -120,23 +120,49 @@
 </fieldset>
 
 <style>
-    fieldset { min-width: 0; margin: 0; padding: 4px 14px 12px; background: var(--canvas); border: 1px solid var(--glass-rim); border-radius: 14px; }
-    legend { font-weight: 600; padding: 0 5px; font-size: 13px; }
-    button { background: transparent; color: var(--content); border: 0; box-shadow: none; padding: 0; cursor: pointer; font-size: 13px; }
-    .category, label { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 42px; }
-    .category + .category { border-top: 1px solid var(--glass-rim); border-radius: 0; }
-    svg { width: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-    svg:first-child { color: var(--accent); }
-    svg:last-child { color: var(--muted); transition: transform .16s; }
+    fieldset {
+        min-width: 0;
+        margin: 0;
+        padding: 0 14px 12px;
+        background: var(--glass-track-bg);
+        border: 0;
+        border-radius: var(--field-radius);
+    }
+    legend { float: inline-start; width: 100%; padding: 12px 0 4px; font-weight: 600; font-size: 14px; }
+    button { background: transparent; color: var(--content); border: 0; box-shadow: none; padding: 0; font-size: 14px; }
+    .category, label { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; overflow-wrap: anywhere; text-align: start; }
+    .category { clear: both; border-radius: 0; }
+    .category:not(:first-of-type) { border-top: 1px solid var(--row-divider); }
+    .category strong { font-weight: 550; }
+    svg { width: 17px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    svg:last-child { color: var(--muted); transition: transform var(--motion-fast); }
     [aria-expanded=true] svg:last-child { transform: rotate(90deg); }
-    span, small { margin-left: auto; color: var(--muted); }
-    p { color: var(--muted); font-size: 12px; margin: 7px 0 0; }
-    .modes { display: flex; padding: 3px; border-radius: 10px; background: var(--glass-rim); margin-bottom: 8px; }
-    .modes button { flex: 1; min-width: 0; min-height: 32px; border-radius: 8px; overflow-wrap: anywhere; }
-    [aria-pressed=true] { background: var(--canvas); font-weight: 600; box-shadow: 0 1px 4px #0001; }
-    input[type=search] { width: 100%; padding: 8px; margin-bottom: 4px; }
-    .choices { max-height: 200px; overflow-y: auto; }
-    label { font-size: 13px; cursor: pointer; overflow-wrap: anywhere; min-height: 36px; }
-    label:hover { background: var(--glass-rim); }
+    span, small { margin-inline-start: auto; color: var(--muted); text-align: end; font-size: 13px; }
+    p { color: var(--content); font-size: 13px; line-height: 1.5; margin: 8px 0 0; }
+    .modes {
+        display: flex;
+        padding: 3px;
+        gap: 2px;
+        border-radius: var(--field-radius);
+        background: var(--canvas);
+        margin: 2px 0 10px;
+    }
+    .modes button { flex: 1; min-width: 0; min-height: 32px; padding: 4px; border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
+    .modes button[aria-pressed=true], .modes button[aria-pressed=true]:hover:not(:disabled) {
+        background: var(--glass-pill-bg);
+        font-weight: 600;
+        box-shadow: inset 0 0 0 1px var(--glass-pill-border), var(--glass-pill-shadow);
+    }
+    input[type=search] { width: 100%; padding: 8px 10px; margin-bottom: 6px; }
+    .choices { max-height: min(35dvh, 280px); overflow-y: auto; margin-bottom: 8px; }
+    label { min-height: 36px; padding: 6px; border-radius: 8px; cursor: pointer; }
+    label:has(input:checked) { background: var(--row-selected); font-weight: 550; }
+    label:has(input:disabled) { color: var(--muted); cursor: default; }
     input[type=checkbox] { width: 16px; height: 16px; flex-shrink: 0; accent-color: var(--accent); }
+    @media (hover: hover) {
+        label:has(input:enabled):hover, .category:hover:not(:disabled) { background: var(--row-hover); }
+    }
+    @media (pointer: coarse), (max-width: 760px) {
+        .modes button, label { min-height: 44px; }
+    }
 </style>

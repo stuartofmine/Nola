@@ -1198,7 +1198,14 @@ impl ToolHandler for SpawnAgentTool {
                         "cluster_id": {"type": "string", "description": "Optional cluster ID to group peer agents on the shared ClusterBus and ClusterBlackboard"},
                         "max_depth": {"type": "integer", "minimum": 1, "maximum": 3, "description": "Maximum recursion depth for nested superagent spawning (default 2, max 3)"},
                         "timeout_secs": {"type": "integer", "description": "Watchdog timeout in seconds (default 600)"},
-                        "execution_backend": {"type": "string", "enum": ["inherit", "nola", "codex", "claude_code", "antigravity", "opencode", "dsh"], "description": "Execution backend. Defaults to inherit (parent/expert). Explicit external backends are strictly isolated and never fall back to Nola."},
+                        "execution_backend": {
+                            "type": "string",
+                            "enum": std::iter::once("inherit")
+                                .chain(std::iter::once("nola"))
+                                .chain(nola_types::SUPPORTED_EXTERNAL_AGENTS.iter().map(|s| s.canonical_id))
+                                .collect::<Vec<_>>(),
+                            "description": "Execution backend. Defaults to inherit (parent/expert). Explicit external backends are strictly isolated and never fall back to Nola."
+                        },
                         "model": {"type": "string", "description": "Optional explicit model ID, connection:model, profile ID, or external agent model override."},
                         "model_tier": {"type": "string", "enum": ["inherit", "fast", "balanced", "strong"], "description": "Semantic model tier for Nola subagents (use fast for high-volume read-only fan-out, strong for complex planning/review)."},
                         "reasoning_effort": {"type": "string", "enum": ["low", "medium", "high", "max"], "description": "Optional reasoning effort override for the subagent."}
@@ -1220,7 +1227,14 @@ impl ToolHandler for SpawnAgentTool {
             Some(r) if r.eq_ignore_ascii_case("nola") => Some("nola".into()),
             Some(r) => match nola_types::ExternalAgentId::parse(r) {
                 Some(ext) => Some(ext.as_str().to_string()),
-                None => return ToolExecutionResult::err_structured("invalid_param", format!("unsupported execution_backend '{r}'; expected one of: inherit, nola, codex, claude_code, antigravity, opencode, dsh"), None),
+                None => {
+                    let allowed = std::iter::once("inherit")
+                        .chain(std::iter::once("nola"))
+                        .chain(nola_types::SUPPORTED_EXTERNAL_AGENTS.iter().map(|s| s.canonical_id))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return ToolExecutionResult::err_structured("invalid_param", format!("unsupported execution_backend '{r}'; expected one of: {allowed}"), None);
+                }
             },
             None => None,
         };

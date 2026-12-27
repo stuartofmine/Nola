@@ -73,6 +73,53 @@ impl WorkerRelayClient {
         Ok(reply)
     }
 
+    pub(super) fn request_cancellable(
+        &self,
+        kind: &str,
+        mut body: Value,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value, String> {
+        body["kind"] = json!(kind);
+        body["worker_token"] = json!(self.worker_token);
+        self.session.request_unary_cancellable(self.results_subject(), body, timeout, cancelled)
+    }
+
+    pub(super) fn model(
+        &self,
+        job_id: &str,
+        lease_id: &str,
+        model_config: &Value,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value, String> {
+        // The coordinator constructs its own prompt from its frozen snapshot.
+        // A model invocation consumes this lease once and must never be retried.
+        let reply = self.request_cancellable(
+            "worker.model",
+            json!({"job_id": job_id, "lease_id": lease_id, "model_config": model_config}),
+            timeout,
+            cancelled,
+        )?;
+        if reply["ok"] != true || reply["model"] != model_config["model"] {
+            return Err("Invalid relay model reply".into());
+        }
+        let output = reply["output"].as_str()
+            .filter(|s| !s.trim().is_empty() && s.len() <= 128 * 1024)
+            .ok_or("Invalid relay model output")?;
+        Ok(json!({"model":reply["model"],"output":output}))
+    }
+
+    fn current_worker_os() -> &'static str {
+        if cfg!(target_os = "windows") {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            "linux"
+        }
+    }
+
     pub(super) fn heartbeat(
         &self,
         caps: &[String],
@@ -84,7 +131,9 @@ impl WorkerRelayClient {
         self.rpc(
             "worker.heartbeat",
             json!({
+                "reported_os": Self::current_worker_os(),
                 "capabilities": caps,
+                "command_sandbox": if cfg!(windows) && task_scope != "models" { Some("srt-win-v1") } else { None },
                 "task_scope": task_scope,
                 "model_source": model_source,
                 "max_slots": max_slots,
@@ -104,7 +153,9 @@ impl WorkerRelayClient {
         let reply = self.rpc(
             "worker.pull",
             json!({
+                "reported_os": Self::current_worker_os(),
                 "slot_id": slot_id,
+                "question_protocol": 1,
                 "model_source": model_source,
                 "task_scope": task_scope,
                 "lockfile_hashes": [],
@@ -114,13 +165,12 @@ impl WorkerRelayClient {
         Ok(reply.get("job").filter(|j| !j.is_null()).cloned())
     }
 
-    pub(super) fn renew_job(&self, job_id: &str, lease_id: &str, progress: &str) -> Result<Value, String> {
+    pub(super) fn renew_job(&self, job_id: &str, lease_id: &str) -> Result<Value, String> {
         self.rpc(
             "worker.renew",
             json!({
                 "job_id": job_id,
                 "lease_id": lease_id,
-                "progress": progress,
             }),
             Duration::from_secs(10),
         )

@@ -355,7 +355,7 @@ extension AppleCustomToolsAndToolsetsView {
                     #endif
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 8) {
-                    Toggle("", isOn: enabledBinding).labelsHidden()
+                    Toggle(tool.displayName.isEmpty ? tool.name : tool.displayName, isOn: enabledBinding).labelsHidden()
                         #if os(macOS)
                         .toggleStyle(.macSwitchControl).controlSize(.small)
                         #endif

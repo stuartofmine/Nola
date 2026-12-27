@@ -270,8 +270,10 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
             let fields = config.reasoningSelection?.objectFields
             if fields?["kind"] == .string("budget"), let tokens = fields?["tokens"] {
                 generation["thinkingBudget"] = try JSONDecoder().decode(UInt.self, from: JSONEncoder().encode(tokens))
-            } else {
-                payload["reasoning_effort"] = fields?["value"]?.stringScalar ?? config.reasoningSelection?.stringScalar ?? "medium"
+            } else if let explicitEffort = fields?["value"]?.stringScalar ?? config.reasoningSelection?.stringScalar,
+                      !explicitEffort.isEmpty,
+                      explicitEffort.caseInsensitiveCompare("automatic") != .orderedSame {
+                payload["reasoning_effort"] = explicitEffort
             }
         } else if (config.wireProtocol == .anthropic || config.wireProtocol == .gemini) && config.executionCapabilities.reasoning {
             payload["reasoning_effort"] = "none"

@@ -7,70 +7,189 @@ import UIKit
 import CryptoKit
 import Combine
 
-struct HostToolEventsView: View {
-    let events: [HostAgentToolEvent]
-    let activities: [AgentTraceActivity]
-    let canonicalTools: [IOSConversationProjectionV1.ToolPart]
-    let pendingPermissionRequest: HostAgentPermissionRequest?
-    let onPermissionDecision: (String, HostAgentPermissionDecision) -> Void
-    @State private var expanded: Bool
-
-    init(events: [HostAgentToolEvent], activities: [AgentTraceActivity], canonicalTools: [IOSConversationProjectionV1.ToolPart] = [],
-         pendingPermissionRequest: HostAgentPermissionRequest?, onPermissionDecision: @escaping (String, HostAgentPermissionDecision) -> Void, expandedByDefault: Bool) {
-        self.events = events; self.activities = activities; self.canonicalTools = canonicalTools
-        self.pendingPermissionRequest = pendingPermissionRequest; self.onPermissionDecision = onPermissionDecision
-        _expanded = State(initialValue: expandedByDefault)
+private extension HostAgentToolEvent {
+    func isWaitingForAnswer(_ hasPendingUserQuestion: Bool) -> Bool {
+        hasPendingUserQuestion && name == "request_user_input" && status == .running
     }
 
-    private var visibleCanonicalTools: [IOSConversationProjectionV1.ToolPart] {
-        canonicalTools.filter { tool in events.contains { $0.id == tool.toolCallID } }
+    func commandPreview(_ tool: IOSConversationProjectionV1.ToolPart?) -> String? {
+        guard AppleToolDisplayName.isCommand(name, executionStage: tool?.executionStage), !containsSensitiveData else { return nil }
+        if let tool {
+            return AppleToolDisplayName.commandPreview(capabilityID: name, input: tool.input, executionStage: tool.executionStage)
+        }
+        return AppleToolDisplayName.commandPreview(capabilityID: name, arguments: argsPreview)
     }
 
-    private var activityStatus: String {
-        let permissionRequired = events.filter { $0.status == .permissionRequired }.count
-        let running = events.filter { e in e.status == .running && canonicalTools.first(where: { $0.toolCallID == e.id }).map { $0.state == .running } != false }.count
-        let failed = events.filter { $0.status == .failed }.count
-        let cancelled = events.filter { $0.status == .cancelled }.count
-        if permissionRequired > 0 { return NSLocalizedString("chat.host_tool.status.permission_required", value: "Confirmation required", comment: "") }
-        if visibleCanonicalTools.contains(where: { $0.state == .waitingForInput }) { return NSLocalizedString("chat.host_tool.status.waiting_input", value: "Input required", comment: "") }
-        if running > 0 { return String(format: NSLocalizedString("chat.tool_activity.running_format", value: "%d running", comment: ""), running) }
-        if visibleCanonicalTools.contains(where: { $0.state == .pending }) { return NSLocalizedString("chat.host_tool.status.pending", value: "Pending", comment: "") }
-        if failed > 0 { return String(format: NSLocalizedString("chat.tool_activity.failed_format", value: "%d failed", comment: ""), failed) }
-        if cancelled > 0 { return String(format: NSLocalizedString("chat.tool_activity.cancelled_format", value: "%d cancelled", comment: ""), cancelled) }
-        let sealed = visibleCanonicalTools.filter { $0.state == .sealed }.count
-        if sealed == events.count && sealed > 0 { return NSLocalizedString("chat.host_tool.status.sealed", value: "Sealed", comment: "") }
-        return String(format: NSLocalizedString("chat.tool_activity.completed_format", value: "%d completed", comment: ""), events.count - sealed)
+    func activityName(_ tool: IOSConversationProjectionV1.ToolPart?, command: String? = nil) -> String {
+        let stage = IOSExecutionStage.classify(toolName: name, executionStage: tool?.executionStage)
+        switch stage {
+        case .building, .testing, .inspectingDevice:
+            return stage.groupHeader() + (command.map { " · " + $0 } ?? "")
+        case .git: return stage.groupHeader()
+        default: return command ?? localizedHostToolDisplayName(name)
+        }
     }
 
-    private var activityTint: Color {
-        if events.contains(where: { $0.status == .permissionRequired }) { return .orange }
-        if events.contains(where: { $0.status == .running }) { return DesignTokens.primaryColor }
-        if events.contains(where: { $0.status == .failed }) { return DesignTokens.dangerColor }
-        if events.contains(where: { $0.status == .cancelled }) { return .secondary }
-        return DesignTokens.successColor
+    func localizedSummary(locale: Locale) -> String? {
+        guard textIsCoreSummary, !text.isEmpty else { return nil }
+        return Self.redactSensitiveContent(AppleToolSummary.localized(text, capabilityID: name, locale: locale))
+    }
+}
+
+extension ChatMessage {
+    var toolsByCallID: [String: IOSConversationProjectionV1.ToolPart] {
+        Dictionary(canonicalTools.map { ($0.toolCallID, $0) }, uniquingKeysWith: { _, latest in latest })
+    }
+
+    // A tool-only turn can still be shared, quoted, or copied. Match its
+    // visible labels. Copying a payload belongs to the expanded detail view.
+    var toolActivityText: String {
+        let tools = toolsByCallID
+        return hostToolEvents.map { event in
+            let tool = tools[event.id]
+            return event.activityName(tool, command: event.commandPreview(tool))
+        }.joined(separator: "\n")
+    }
+}
+
+/// Render the overlaid call records. The only delayed value is the title of a
+/// short-lived running call. Counts and pending decisions update immediately.
+struct HostToolActivityHeader: View {
+    private typealias Tool = IOSConversationProjectionV1.ToolPart
+    private typealias ActivityState = IOSConversationProjectionV1.ActivityState
+    private let event: HostAgentToolEvent?
+    private let tool: Tool?
+    private let waiting: ActivityState?
+    private let running: Int
+    private let queued: Bool
+    private let hasFailedStep: Bool
+    private let stepCount: Int
+    private let standalone: Bool
+    private let cancelled: Int
+    private let completed: Int
+    private let incomplete: Bool
+    @State private var visibleRunningID: String?
+
+    init(events: [HostAgentToolEvent], parts: [IOSConversationProjectionV1.Part], currentToolCallID: String?,
+         hasPendingUserQuestion: Bool, hasPendingPermission: Bool, isLive: Bool, standalone: Bool = false) {
+        var tools = [String: Tool]()
+        for case .tool(let part) in parts { tools[part.toolCallID] = part }
+        var firstWaiting: HostAgentToolEvent?
+        var latestRunning: HostAgentToolEvent?
+        var firstQueued: HostAgentToolEvent?
+        var running = 0, hasFailedStep = false, cancelled = 0, completed = 0
+        for event in events {
+            switch event.status {
+            case .permissionRequired:
+                if firstWaiting == nil || event.id == currentToolCallID { firstWaiting = event }
+            case .running:
+                if event.isWaitingForAnswer(hasPendingUserQuestion) {
+                    if firstWaiting == nil || event.id == currentToolCallID { firstWaiting = event }
+                    continue
+                }
+                switch tools[event.id]?.state {
+                case .waitingForInput:
+                    if firstWaiting == nil || event.id == currentToolCallID { firstWaiting = event }
+                case .pending:
+                    if firstQueued == nil || event.id == currentToolCallID { firstQueued = event }
+                default:
+                    running += 1
+                    if latestRunning == nil || latestRunning?.id != currentToolCallID { latestRunning = event }
+                }
+            case .failed: hasFailedStep = true
+            case .cancelled: cancelled += 1
+            case .succeeded: if tools[event.id]?.state != .sealed { completed += 1 }
+            }
+        }
+        event = firstWaiting ?? latestRunning ?? firstQueued ?? (events.count == 1 ? events.first : nil)
+        tool = event.flatMap { tools[$0.id] }
+        if hasPendingPermission {
+            waiting = .waitingForPermission
+        } else if let firstWaiting {
+            waiting = firstWaiting.status == .permissionRequired ? .waitingForPermission : .waitingForInput
+        } else {
+            waiting = hasPendingUserQuestion ? .waitingForInput : nil
+        }
+        incomplete = !isLive && (running > 0 || firstQueued != nil)
+        queued = isLive && firstQueued != nil
+        self.running = isLive ? running : 0
+        self.hasFailedStep = hasFailedStep
+        stepCount = events.count
+        self.standalone = standalone
+        self.cancelled = cancelled
+        self.completed = completed
+    }
+
+    private var runningID: String? { waiting == nil && running > 0 ? event?.id : nil }
+
+    private var status: String {
+        if let waiting { return ChatExecutionProcessPolicy.activityTitle(waiting) }
+        if running > 0 { return String(format: String(localized: "chat.tool_activity.running_format"), running) }
+        if queued { return String(localized: "chat.host_tool.status.pending") }
+        if cancelled > 0 { return String(format: String(localized: "chat.tool_activity.cancelled_format"), cancelled) }
+        if incomplete { return String(localized: "activity.status.incomplete") }
+        if hasFailedStep {
+            if standalone { return String(localized: "chat.step.failed") }
+            return String(format: String(localized: "chat.execution.steps_count"), stepCount)
+        }
+        if completed == 0 { return String(localized: "chat.host_tool.status.sealed") }
+        return String(format: String(localized: "chat.tool_activity.completed_format"), completed)
+    }
+
+    private var statusColor: Color {
+        if waiting != nil { return DesignTokens.warningColor }
+        if running > 0 || queued { return DesignTokens.infoColor }
+        if standalone && hasFailedStep { return DesignTokens.dangerColor }
+        return DesignTokens.secondaryContentColor
+    }
+
+    private var symbol: String {
+        if waiting == .waitingForPermission { return "hand.raised" }
+        if waiting == .waitingForInput { return "questionmark.bubble" }
+        if running > 0 || queued { return "ellipsis.circle" }
+        if standalone && hasFailedStep { return "exclamationmark.circle" }
+        if cancelled > 0 { return "minus.circle" }
+        return "list.bullet"
     }
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(events) { event in
-                    HostToolEventCard(event: event, activity: activities.first(where: { $0.spanId == event.id }),
-                                      canonicalTool: canonicalTools.first { $0.toolCallID == event.id }).nolaDisclosureTransition()
-                }
+        let visible = runningID == nil || visibleRunningID == runningID ? event : nil
+        let command = visible?.commandPreview(tool)
+        let title = visible?.activityName(tool, command: command) ?? String(localized: "chat.tool_activity")
+        let active = waiting != nil || running > 0 || queued
+        HStack(spacing: 7) {
+            Image(systemName: command != nil && waiting == nil && !(standalone && hasFailedStep) && cancelled == 0 ? "terminal" : symbol)
+                .font(.footnote.weight(.medium)).frame(width: 17).foregroundStyle(statusColor).accessibilityHidden(true)
+            Text(verbatim: title)
+                .font(command == nil ? .subheadline.weight(.medium) : .subheadline.monospaced())
+                .foregroundStyle(active ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
+                .lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+            if waiting != nil && running > 1 {
+                marker("ellipsis.circle", running, "chat.tool_activity.running_format", DesignTokens.infoColor)
             }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "wrench.and.screwdriver").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
-                Text(NSLocalizedString("chat.tool_activity", value: "Tool activity", comment: "")).font(.caption.weight(.semibold)).foregroundStyle(.primary)
-                Spacer(minLength: 0)
-                Text(activityStatus).font(.caption2.weight(.semibold)).foregroundStyle(activityTint)
+            if active && cancelled > 0 {
+                marker("minus.circle", cancelled, "chat.tool_activity.cancelled_format", DesignTokens.secondaryContentColor)
             }
-            .padding(.horizontal, 4).padding(.vertical, 6)
-            .accessibilityValue(activityStatus).accessibilityIdentifier("chat.assistant.tools.toggle")
+            Text(verbatim: status).font(.footnote.monospacedDigit()).foregroundStyle(statusColor)
+                .lineLimit(2).layoutPriority(1)
         }
-        .disclosureGroupStyle(NolaRowDisclosureStyle()).animation(DesignTokens.disclosureAnimation, value: expanded)
-        .accessibilityElement(children: .contain).accessibilityIdentifier("chat.assistant.tools")
-        if let pendingPermissionRequest { HostPermissionDecisionCard(request: pendingPermissionRequest, onPermissionDecision: onPermissionDecision) }
+        .transaction { $0.animation = nil }
+        .task(id: runningID) {
+            guard let runningID else { visibleRunningID = nil; return }
+            try? await Task.sleep(for: .milliseconds(220))
+            if !Task.isCancelled { visibleRunningID = runningID }
+        }
+    }
+
+    private func marker(_ icon: String, _ count: Int, _ key: String, _ color: Color) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon)
+            Text(count, format: .number)
+        }
+        .font(.footnote.monospacedDigit()).foregroundStyle(color)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(String(format: NSLocalizedString(key, comment: "Tool activity count"), count))
     }
 }
 
@@ -82,9 +201,13 @@ private struct HostToolScreenshotView: View {
 }
 
 struct HostToolEventCard: View {
+    @Environment(\.locale) private var locale
     let event: HostAgentToolEvent
     let activity: AgentTraceActivity?
     var canonicalTool: IOSConversationProjectionV1.ToolPart? = nil
+    var hasPendingUserQuestion = false
+    var isLive = true
+    var showsOwnHeader = true
     var readingExpansion: Binding<Bool>? = nil
     var technicalReadingExpansion: Binding<Bool>? = nil
     var readingSelection: Binding<HostToolTextSnapshot?>? = nil
@@ -93,25 +216,38 @@ struct HostToolEventCard: View {
     @State private var technicalExpanded: Bool = false
     @State private var readerSelection: HostToolTextSnapshot?
 
+    private var commandTool: Bool {
+        AppleToolDisplayName.isCommand(event.name, executionStage: canonicalTool?.executionStage)
+    }
+
     private var displayName: String {
+        if commandTool || event.containsSensitiveData {
+            return event.activityName(canonicalTool)
+        }
         if let tool = canonicalTool {
-            if event.containsSensitiveData && tool.capabilityID == "tool_search" {
-                return localizedHostToolDisplayName(tool.capabilityID)
-            }
             if let title = tool.localizedActionTitle {
                 return HostAgentToolEvent.redactSensitiveContent(title)
             }
-            if let title = AppleToolDisplayName.localized(tool.capabilityID, title: tool.title) { return title }
-            if !tool.title.isEmpty { return tool.title }
+            if !tool.title.isEmpty {
+                return AppleToolDisplayName.localizedActionTitle(tool.title, capabilityID: tool.capabilityID)
+            }
         }
         return localizedHostToolDisplayName(event.name)
     }
 
     private var details: ChatToolDetailProjection {
-        ChatToolDetailProjection(event: event, activity: activity, canonicalTool: canonicalTool)
+        ChatToolDetailProjection(event: event, activity: activity, canonicalTool: canonicalTool, locale: locale)
+    }
+
+    private var localizedSummary: String? {
+        if let canonicalTool {
+            return canonicalTool.localizedResultSummary(locale: locale).map(HostAgentToolEvent.redactSensitiveContent)
+        }
+        return event.localizedSummary(locale: locale)
     }
 
     private var iconName: String {
+        if commandTool { return "terminal" }
         let normalized = event.name
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -123,10 +259,17 @@ struct HostToolEventCard: View {
         return "wrench.and.screwdriver"
     }
 
+    private var waitingForInput: Bool {
+        canonicalTool?.state == .waitingForInput || event.isWaitingForAnswer(hasPendingUserQuestion)
+    }
+
+    private var missingResult: Bool { !isLive && event.status == .running && !waitingForInput }
+
     private var semanticStatusIconName: String {
-        if canonicalTool?.state == .waitingForInput || event.status == .permissionRequired {
-            return "hand.raised.fill"
-        }
+        if missingResult { return "questionmark.circle" }
+        if waitingForInput { return "questionmark.bubble" }
+        if canonicalTool?.state == .sealed { return "doc.text" }
+        if canonicalTool?.state == .pending { return "clock" }
         switch event.status {
         case .succeeded: return "checkmark.circle.fill"
         case .failed: return "xmark.circle.fill"
@@ -144,8 +287,8 @@ struct HostToolEventCard: View {
     }
 
     private var tint: Color {
-        if canonicalTool?.state == .sealed || canonicalTool?.state == .pending { return .secondary }
-        if canonicalTool?.state == .waitingForInput { return DesignTokens.warningColor }
+        if missingResult || canonicalTool?.state == .sealed || canonicalTool?.state == .pending { return .secondary }
+        if waitingForInput { return DesignTokens.warningColor }
         switch event.status {
         case .running: return DesignTokens.infoColor
         case .succeeded: return DesignTokens.successColor
@@ -156,11 +299,11 @@ struct HostToolEventCard: View {
     }
 
     private var statusText: String {
+        if missingResult { return String(localized: "activity.status.incomplete") }
+        if waitingForInput { return String(localized: "activity.status.waiting_input") }
         switch canonicalTool?.state {
         case .pending:
             return NSLocalizedString("chat.host_tool.status.pending", value: "Pending", comment: "Tool is queued")
-        case .waitingForInput:
-            return NSLocalizedString("chat.host_tool.status.waiting_input", value: "Input required", comment: "Tool waits for user input")
         case .sealed:
             return NSLocalizedString("chat.host_tool.status.sealed", value: "Sealed", comment: "Activity is sealed, not necessarily successful")
         default: break
@@ -181,8 +324,8 @@ struct HostToolEventCard: View {
     }
 
     private var failureReason: String {
-        guard event.status == .failed else { return "" }
-        let candidates = [event.redactedDisplay, event.redactedText]
+        guard event.status == .failed, !commandTool else { return "" }
+        let candidates = [localizedSummary, event.redactedDisplay, event.redactedText].compactMap { $0 }
         for candidate in candidates {
             let normalized = candidate
                 .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
@@ -197,12 +340,12 @@ struct HostToolEventCard: View {
     }
 
     private var summary: String {
-        if let summary = canonicalTool?.localizedResultSummary ?? canonicalTool?.summary { return HostAgentToolEvent.redactSensitiveContent(summary) }
+        if let localizedSummary { return localizedSummary }
         if isFilePayloadEvent {
             return resourceSummary.isEmpty ? displayName : resourceSummary
         }
-        if !event.redactedDisplay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return preview(event.redactedDisplay, limit: 180)
+        if event.display != event.name, let display = event.redactedDisplay.nonEmpty {
+            return preview(display, limit: 180)
         }
         if let title = event.pageTitle, !title.isEmpty {
             return title
@@ -212,9 +355,6 @@ struct HostToolEventCard: View {
         }
         if !event.redactedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return String(event.redactedText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(180))
-        }
-        if !event.redactedArgsPreview.isEmpty {
-            return event.redactedArgsPreview
         }
         return displayName
     }
@@ -272,12 +412,12 @@ struct HostToolEventCard: View {
             let origin = tool.origin
             Text([origin.kind, origin.providerTitle, origin.providerId, origin.namespace].compactMap { $0 }.joined(separator: " · "))
                 .font(.caption2).foregroundStyle(.secondary)
-            if let summary = tool.localizedResultSummary ?? tool.summary, !details.result.isEmpty, summary != details.result, tool.summary != tool.outputPreview {
+            if let summary = details.additionalSummary {
                 toolTextBlock(title: String(localized: "chat.host_tool.summary"),
-                              text: HostAgentToolEvent.redactSensitiveContent(summary),
+                              text: summary,
                               identifier: "chat.assistant.tool.summary.\(event.id)")
             }
-            if let preview = tool.localizedResultSummary ?? tool.outputPreview, tool.output != nil, preview != details.result {
+            if let preview = details.additionalPreview {
                 toolTextBlock(title: NSLocalizedString("chat.host_tool.preview", value: "Preview", comment: "Independent tool preview"),
                               text: preview, identifier: "chat.assistant.tool.preview.\(event.id)")
             }
@@ -294,12 +434,14 @@ struct HostToolEventCard: View {
     }
 
     var body: some View {
+        let sensitive = event.containsSensitiveData
+        let name = displayName
         DisclosureGroup(isExpanded: readingExpansion ?? $expanded) {
             VStack(alignment: .leading, spacing: 8) {
-                if !event.containsSensitiveData {
-                    let resultTitle = String(localized: "chat.host_tool.result"), inputTitle = String(localized: "chat.host_tool.args")
-                    let fallback = (canonicalTool?.localizedResultSummary ?? canonicalTool?.summary).map(HostAgentToolEvent.redactSensitiveContent) ?? event.redactedDisplay
-                    let output = details.result.isEmpty ? fallback : details.result
+                if !sensitive {
+                    let details = self.details
+                    let resultTitle = details.outputTitle, inputTitle = String(localized: "chat.host_tool.args")
+                    let output = details.result
                     AppleToolPayload(
                         outputTitle: resultTitle,
                         inputTitle: inputTitle,
@@ -321,9 +463,15 @@ struct HostToolEventCard: View {
                         toolTextBlock(title: resultTitle, text: output, identifier: "chat.assistant.tool.result.\(event.id)", embedded: true, failed: event.status == .failed)
                     } input: {
                         toolTextBlock(title: inputTitle, text: details.arguments, identifier: "chat.assistant.tool.arguments.\(event.id)", embedded: true)
+                        if let note = details.commandNote {
+                            Text(verbatim: note).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                        if let options = details.commandOptions {
+                            toolTextBlock(title: inputTitle, text: options, identifier: "chat.assistant.tool.options.\(event.id)")
+                        }
                     }
                 }
-                if let tool = canonicalTool, !event.containsSensitiveData {
+                if let tool = canonicalTool, !sensitive {
                     ForEach(Array(tool.artifacts.enumerated()), id: \.offset) { _, artifact in
                         VStack(alignment: .leading, spacing: 4) {
                             ChatArtifactImagePreview(uri: artifact.uri, mimeType: artifact.mimeType, artifactID: artifact.name, altText: artifact.name)
@@ -333,7 +481,7 @@ struct HostToolEventCard: View {
                         }
                     }
                 }
-                if event.containsSensitiveData {
+                if sensitive {
                     Label(NSLocalizedString("chat.host_tool.sensitive_result_hidden", value: "结果可能包含账号、OAuth、Token 或 Secret，敏感内容和截图已在 iOS 端隐藏。", comment: ""), systemImage: "lock.shield")
                         .font(.caption2).foregroundColor(DesignTokens.warningColor)
                 } else if let screenshotURL = AppleInlineReferenceStyle.safeWebURL(event.screenshotURL) {
@@ -348,13 +496,13 @@ struct HostToolEventCard: View {
                     Label(String(format: NSLocalizedString("chat.host_tool.screenshot_warning", value: "截图保存提示：%@", comment: ""), screenshotWarning), systemImage: "exclamationmark.triangle")
                         .font(.caption2).foregroundColor(DesignTokens.warningColor)
                 }
-                if !event.containsSensitiveData, let finalURL = AppleInlineReferenceStyle.safeWebURL(event.finalURL) {
+                if !sensitive, let finalURL = AppleInlineReferenceStyle.safeWebURL(event.finalURL) {
                     Link(destination: finalURL) { Label(finalURL.absoluteString, systemImage: "link").font(.caption).lineLimit(2) }
                 }
-                if !event.containsSensitiveData, let downloadURL = AppleInlineReferenceStyle.safeWebURL(event.downloadURL) {
+                if !sensitive, let downloadURL = AppleInlineReferenceStyle.safeWebURL(event.downloadURL) {
                     Link(destination: downloadURL) { Label(downloadLabel, systemImage: "arrow.down.circle").font(.caption).lineLimit(2) }
                 }
-                if !event.containsSensitiveData, !details.resources.isEmpty {
+                if !sensitive, !details.resources.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(NSLocalizedString("chat.host_tool.files", value: "Files", comment: "")).font(.caption2.weight(.semibold)).foregroundColor(.secondary)
                         ForEach(details.resources) { resource in
@@ -371,11 +519,11 @@ struct HostToolEventCard: View {
                     .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous).fill(DesignTokens.rowFillColor))
                     .accessibilityIdentifier("chat.assistant.tool.resources.\(event.id)")
-                } else if !event.containsSensitiveData, !fileOperationSummary.isEmpty,
+                } else if !sensitive, !fileOperationSummary.isEmpty,
                           fileOperationSummary != summary || event.status == .failed || fileOperationSummary.count > 40 || fileOperationSummary.contains("\n") {
                     toolTextBlock(title: NSLocalizedString("chat.host_tool.files", value: "Files", comment: ""), text: fileOperationSummary, identifier: "chat.assistant.tool.resources.\(event.id)")
                 }
-                if canonicalTool != nil && !event.containsSensitiveData {
+                if canonicalTool != nil && !sensitive {
                     DisclosureGroup(isExpanded: technicalReadingExpansion ?? $technicalExpanded) { canonicalDetails } label: {
                         Text(NSLocalizedString("scheduled.run_detail.technical.title", value: "Technical details", comment: ""))
                             .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("chat.assistant.tool.technical.\(event.id)")
@@ -385,27 +533,33 @@ struct HostToolEventCard: View {
             .padding(.horizontal, DesignTokens.spacing_sm).padding(.leading, 18 + 9)
         } label: {
             HStack(alignment: .top, spacing: 9) {
-                if event.status == .running && (canonicalTool == nil || canonicalTool?.state == .running) {
-                    ProgressView().scaleEffect(0.62).tint(DesignTokens.infoColor).frame(width: 18, height: 18)
-                } else {
-                    Image(systemName: semanticStatusIconName).font(.system(size: 14, weight: .semibold)).foregroundColor(tint).frame(width: 18, height: 18)
-                }
+                Image(systemName: semanticStatusIconName).font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(tint).frame(width: 18, height: 18).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(displayName).font(.footnote.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
+                        Text(name).font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
                         Spacer(minLength: 6)
-                        Text(shortStatusBadgeText).font(.caption2.weight(.semibold)).foregroundColor(tint).fixedSize(horizontal: true, vertical: false)
+                        Text(shortStatusBadgeText).font(.footnote.weight(.medium)).foregroundColor(tint)
+                            .lineLimit(2).multilineTextAlignment(.trailing).layoutPriority(1)
                     }
-                    if !event.containsSensitiveData && event.status == .failed && !failureReason.isEmpty {
-                        Text(failureReason).font(.caption).foregroundColor(DesignTokens.dangerColor).lineLimit(2)
-                    } else if !event.containsSensitiveData && !summary.isEmpty && summary != displayName {
-                        Text(summary).font(.caption).foregroundColor(.secondary).lineLimit(2)
+                    if let command = event.commandPreview(canonicalTool) {
+                        Text(verbatim: command).font(.subheadline.monospaced()).foregroundStyle(.primary)
+                            .lineLimit(2).truncationMode(.middle)
+                    }
+                    if !sensitive && !commandTool {
+                        let detail = event.status == .failed ? failureReason : summary
+                        if !detail.isEmpty && detail != name {
+                            Text(detail).font(.footnote)
+                                .foregroundStyle(event.status == .failed ? DesignTokens.dangerColor : DesignTokens.secondaryContentColor)
+                                .lineLimit(2)
+                        }
                     }
                 }
             }
             .accessibilityElement(children: .combine).accessibilityIdentifier("chat.assistant.tool.\(event.id)")
         }
-        .disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true, isPlain: true))
+        .disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true, isPlain: true,
+            toggleIdentifier: "chat.assistant.tool.toggle.\(event.id)", showsToggle: showsOwnHeader))
         .onChange(of: event.id) { _, _ in readerSelection = nil }
         .fullScreenCover(item: readingSelection == nil ? $readerSelection : .constant(nil)) { selection in
             HostToolTextReader(snapshot: selection, onClose: { readerSelection = nil })
@@ -435,7 +589,7 @@ struct HostToolEventCard: View {
                     }
                 }
             }
-            let content = Text(verbatim: preview(text)).font(.caption.monospaced())
+            let content = Text(verbatim: preview(text)).font(.subheadline.monospaced())
                 .foregroundStyle(failed ? DesignTokens.dangerColor : DesignTokens.contentColor)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
             ViewThatFits(in: .vertical) { content; ScrollView { content } }.frame(maxHeight: 180, alignment: .topLeading)
@@ -574,21 +728,56 @@ struct ChatToolDetailProjection: Equatable {
     let arguments: String
     let resources: [Resource]
     let result: String
+    let outputTitle: String
+    private(set) var commandNote: String?
+    private(set) var commandOptions: String?
+    private(set) var additionalSummary: String?
+    private(set) var additionalPreview: String?
 
-    init(event: HostAgentToolEvent, activity: AgentTraceActivity?, canonicalTool: IOSConversationProjectionV1.ToolPart? = nil) {
+    init(event: HostAgentToolEvent, activity: AgentTraceActivity?, canonicalTool: IOSConversationProjectionV1.ToolPart? = nil,
+         locale: Locale = .current) {
         if let canonicalTool {
-            arguments = HostAgentToolEvent.redactSensitiveContent(canonicalTool.input.displayText)
-            result = HostAgentToolEvent.redactSensitiveContent(canonicalTool.output?.displayText ?? canonicalTool.localizedResultSummary ?? canonicalTool.outputPreview ?? "")
+            let command = AppleToolDisplayName.isCommand(canonicalTool.capabilityID, executionStage: canonicalTool.executionStage)
+                ? AppleToolDisplayName.commandDetails(canonicalTool.input) : nil
+            commandNote = command?.note?.nonEmpty.map(HostAgentToolEvent.redactSensitiveContent)
+            commandOptions = command?.options.map(HostAgentToolEvent.redactSensitiveContent)
+            arguments = HostAgentToolEvent.redactSensitiveContent(command?.text ?? canonicalTool.input.displayText)
+            let wrapped = canonicalTool.wrappedSummary
+            let rawSummary = canonicalTool.summary ?? wrapped
+            let terminal = ChatExecutionProcessPolicy.isTerminal(canonicalTool.state)
+            let visibleOutput = wrapped == nil ? canonicalTool.output.flatMap { $0.journalIsNull ? nil : $0.displayText.nonEmpty } : nil
+            let preview = terminal && canonicalTool.outputPreview != rawSummary ? canonicalTool.outputPreview?.nonEmpty : nil
+            let summary = terminal ? canonicalTool.localizedResultSummary(locale: locale) : nil
+            if visibleOutput != nil { outputTitle = String(localized: "chat.host_tool.result") }
+            else if preview != nil { outputTitle = String(localized: "chat.host_tool.preview") }
+            else { outputTitle = String(localized: "chat.host_tool.summary") }
+            result = HostAgentToolEvent.redactSensitiveContent(visibleOutput ?? preview ?? summary ?? "")
+            if let preview, visibleOutput != nil, preview != visibleOutput {
+                additionalPreview = HostAgentToolEvent.redactSensitiveContent(preview)
+            }
+            if let summary, let main = visibleOutput ?? preview, main != rawSummary, main != summary, preview != summary {
+                additionalSummary = HostAgentToolEvent.redactSensitiveContent(summary)
+            }
             resources = canonicalTool.affectedResources.map {
                 Resource(uri: $0.uri, operation: AgentTraceResourceOperation(rawValue: $0.operation) ?? .unknown, displayName: URL(string: $0.uri)?.lastPathComponent.nonEmpty ?? $0.uri)
             }
             return
         }
-        arguments = Self.displayText(activity?.arguments).nonEmpty ?? event.redactedArgsPreview
+        let raw = Self.displayText(activity?.arguments).nonEmpty ?? event.argsPreview
+        let command = AppleToolDisplayName.isCommand(event.name)
+            ? activity?.arguments.flatMap(AppleToolDisplayName.commandDetails) : nil
+        commandNote = command?.note?.nonEmpty.map(HostAgentToolEvent.redactSensitiveContent)
+        commandOptions = command?.options.map(HostAgentToolEvent.redactSensitiveContent)
+        arguments = HostAgentToolEvent.redactSensitiveContent(command?.text ?? AppleToolDisplayName.commandText(raw, tool: event.name) ?? raw)
         resources = (activity?.resources ?? []).map {
             Resource(uri: $0.uri, operation: $0.operation, displayName: $0.displayName?.nonEmpty ?? URL(string: $0.uri)?.lastPathComponent.nonEmpty ?? $0.uri)
         }
-        result = Self.displayText(activity?.result).nonEmpty ?? event.redactedText
+        let output = Self.displayText(activity?.result).nonEmpty.map(HostAgentToolEvent.redactSensitiveContent)
+            ?? event.localizedSummary(locale: locale) ?? event.redactedText.nonEmpty
+        outputTitle = activity?.result == nil ? String(localized: "chat.host_tool.summary") : String(localized: "chat.host_tool.result")
+        let fallback = event.status == .running || event.status == .permissionRequired || event.display == event.name
+            ? "" : event.redactedDisplay
+        result = output ?? fallback
     }
 
     private static func displayText(_ value: AgentCoreJSONValue?) -> String {
@@ -1095,7 +1284,25 @@ private extension IOSConversationProjectionV1.ToolPart {
         return label + " · " + query
     }
 
-    var localizedResultSummary: String? {
+    private var coreOrigin: Bool { origin.kind == "builtin" || origin.kind == "core" }
+
+    // The live journal can repeat a generated summary in three fields. Do
+    // not translate raw tool output, including strings that look like one.
+    var wrappedSummary: String? {
+        guard coreOrigin, let fields = output?.journalObject, fields.count == 2,
+              fields["is_error"]?.journalBool != nil, let text = fields["summary"]?.journalString,
+              summary == nil || text == summary else { return nil }
+        return text
+    }
+
+    func localizedResultSummary(locale: Locale) -> String? {
+        guard coreOrigin else { return summary }
+        if let count = localizedCountSummary { return count }
+        guard let raw = summary ?? wrappedSummary else { return nil }
+        return AppleToolSummary.localized(raw, capabilityID: capabilityID, locale: locale)
+    }
+
+    private var localizedCountSummary: String? {
         guard state == .completed || state == .sealed, capabilityID == "tool_search" || isAutomationList else { return nil }
         let result = output?.jsonObject
         var count = result?["count"]?.jsonNumber.flatMap { Int(exactly: $0) }

@@ -89,6 +89,7 @@ struct MacTranscriptView: View {
     var permitsFollowupUIActions = true
     var sourceAuthors: [String: String] = [:]
     var botIdentity: AppleBotReplyIdentity? = nil
+    var activityWait: MacActivityWait? = nil
     @State private var scrollController = MacTranscriptScrollController()
     @State private var journalResidency = MacJournalPresentationResidency()
     @State private var trackedConversationID = ""
@@ -308,18 +309,26 @@ struct MacTranscriptView: View {
                         !previousSet.contains($0.id) && $0.role == .user
                     }
                     if appendedNewUserMessage {
-                        scrollController.returnToLatest()
+                        scrollController.revealSubmittedUserTurn()
                     }
                 }
                 knownMessageIDs = ids
                 knownMessageConversationID = conversationID
+                scrollController.updateRunContext(
+                    isRunning: isRunning,
+                    activeAssistantID: isRunning ? messages.last(where: { $0.role == .assistant })?.id : nil
+                )
             }
             .onChange(of: conversationID, initial: true) { _, id in
                 // New history is a replacement, never a live append animation.
                 knownMessageIDs = nil
                 knownMessageConversationID = id
             }
-            .onChange(of: isRunning) { _, _ in
+            .onChange(of: isRunning, initial: true) { _, running in
+                scrollController.updateRunContext(
+                    isRunning: running,
+                    activeAssistantID: running ? messages.last(where: { $0.role == .assistant })?.id : nil
+                )
                 scrollController.contentChanged()
             }
             .onChange(of: searchNavigationToken) { _, _ in
@@ -380,6 +389,7 @@ struct MacTranscriptView: View {
             onRequestTaskCancellation: onRequestTaskCancellation
         )
         .equatable()
+        .environment(\.macActivityWait, isActiveAssistantTail ? activityWait : nil)
         }
         }
         .id(message.id)

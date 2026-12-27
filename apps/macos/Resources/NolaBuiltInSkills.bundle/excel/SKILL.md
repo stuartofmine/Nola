@@ -7,7 +7,7 @@ description: Create or edit reliable, editable Excel workbooks (.xlsx) with stru
 
 ## Nola runtime contract
 
-- Read `NOLA_MANIFEST.json` before execution. Confirm required tools, runtime dependencies, permissions, and validation gates before starting expensive work.
+- Use the Skill invocation context for paths, permissions, dependencies and validation gates. Read the bundled manifest only if necessary.
 - All Skill files and scripts are bundled locally. Never download a replacement Skill, run a package installer, or silently substitute an unavailable tool.
 - Remove disposable helper files before the final validation. The workbook JSON specification is validation provenance, not a disposable helper: keep it through completion. After the last successful validation, do not mutate the workspace again; report the validated artifact directly.
 - Keep tool results, user-visible progress, and final claims distinct. A draft, preview, local artifact, or advisory report is not evidence of an external write.
@@ -33,21 +33,27 @@ Use this workflow for a requested `.xlsx` deliverable or an explicit workbook ed
 
 - Define the grain, units, currency, timezone, reporting period, business rules, expected inputs, and authoritative totals.
 - Inspect source files for schemas, row counts, missing values, duplicates, formulas, merged cells, named ranges, hidden sheets, and external links.
-- For a new workbook that fits the supported tabular contract, use the bundled dependency-free `scripts/create_workbook.py` generator. Write a UTF-8 JSON specification in the workspace, then invoke `python3 <skill-root>/scripts/create_workbook.py --spec <spec-path> --output <final-path>`.
-- The JSON specification contains `title` and a non-empty `sheets` array. Each sheet contains `name`, `columns`, and `rows`; a string beginning with `=` becomes an editable formula.
-- A sheet may contain `charts`. Each chart uses `type` (`column`, `bar`, or `line`), `title`, a category range such as `A2:A5`, one or more series objects such as `{"name":"Budget","values":"B2:B5"}`, and an optional anchor such as `G2`. Prefer this native contract over writing temporary `openpyxl` helper scripts.
-- After generation, run `python3 <skill-root>/scripts/create_workbook.py --validate-only --output <final-path>`. Treat a missing cached formula result, malformed Open XML part, or absent worksheet as a failed deliverable.
-- For workbooks created by the bundled generator, its `--validate-only` mode is the authoritative package, native-formula, cached-result, worksheet, and chart validator. Encode the requested source values, formulas, totals, and chart ranges explicitly in the retained JSON specification so that the artifact remains auditable.
-- Once the final validation command succeeds, stop all file-mutating and inspection tools, and return the final canonical `file://` path along with a concise validation summary. Do not delete the specification, list the output, inspect Open XML with `python -c` or a heredoc, or run a second ad hoc validator afterward; those actions either invalidate the validation state, trigger shell-policy false positives, or add no stronger evidence.
-- Use `openpyxl` only when a previous tool result has established that it is available and the request requires features outside the bundled generator. Do not install packages merely to create a workbook, and do not assume an authoring library recalculates formulas.
-- Ask before resolving ambiguous denominators, fiscal periods, conversion rates, or conflicting source totals.
+- For new workbooks use the bundled standard-library generator when the fields below meet the request. Get `base_directory` and `workspace_root` from `_nola_execution_context`. Write the UTF-8 spec with `write_file` and an object in `json_content`. Run `python3 "<base_directory>/scripts/create_workbook.py" --spec "<spec>.json" --output "<book>.xlsx"` using actual paths from that workspace.
+- For existing files, pivots, complex formulas, protected cells or input validation, use a compatible available editor. Check that it preserves those features. Do not install packages or replace an existing workbook with a flattened export.
+- Resolve ambiguous denominators, fiscal periods, conversion rates and conflicting totals before calculating.
 
-## Default design system
+## Design around a question
 
-- Use `#18212B` for primary text, `#1769E0` for headings and key series, and `#EEF4FA` for restrained fills.
-- Separate Instructions, Inputs, Calculations, and Outputs when complexity warrants it. Use descriptive sheet names and workbook tables.
-- Distinguish editable inputs, formulas, and outputs consistently without relying on color alone.
-- Apply real number formats for dates, percentages, currency, decimals, and negative values. Freeze useful headers and set practical column widths.
+Start with the comparison or decision. Keep the sheet useful on a laptop and on paper. Use short precise headers with units, one record per row, a visible reporting period and an identifiable source. Separate raw inputs, calculations and conclusions into named sheets only if that makes the work easier to follow. Preserve missing data as `null` where appropriate. Use real numeric values with formats. Do not turn missing observations into zeroes.
+
+Illustrative spec for a weighted total
+
+```json
+{"title":"Transfers","sheets":[{"name":"Weekdays","columns":["Day","Riders","Transfers","Share"],
+ "formats":["general","integer","integer","percent"],
+ "rows":[["Mon",35,11,"=C2/B2"],["Tue",37,13,"=C3/B3"],["Total","=SUM(B2:B3)","=SUM(C2:C3)","=C4/B4"]],
+ "total_rows":[4],"charts":[{"type":"column","title":"Transfers per day (people)","categories":"A2:A3","series":[{"name":"Transfers","values":"C2:C3"}],"description":"Tuesday had two more transfers than Monday."}]}]}
+```
+
+- Each named sheet needs `columns` and rectangular `rows`. Optional `formats` supplies one of `general`, `integer`, `decimal`, `percent`, `date`, `time`, `cny`, `usd` or `eur` per column. Percentages are fractions. Dates use Excel serial numbers and time uses a fraction of one day. `total_rows` uses Excel row numbers including the header at 1. A final explicit total stays outside filters.
+- Strings starting with `=` become native formulas. Use only trusted same-sheet cell references, arithmetic (+ - * /), parentheses and rectangular `SUM(A2:A9)` in this generator. Never turn untrusted imported text into formulas. Compute rates from the underlying totals. Check denominators and units before writing.
+- Use `column` or `bar` for categorical comparisons and `line` for ordered trends. Cite source and period in the sheet. Supply same-length one-dimensional ranges for categories and each numeric series. Exclude totals. Use a descriptive title including units and a concise `description` of the relationship. Avoid a legend for one series.
+- Omit `anchor` for automatic placement below the data. An explicit cell address must leave the chart rectangle clear of the table and other charts. Use a simple grid and a single emphasis color for totals. Never encode meaning in color alone.
 
 ## Progress contract
 
@@ -70,6 +76,8 @@ Publish stage changes only: profiling inputs, designing the workbook, writing fo
 - Because authoring libraries may not calculate formulas, distinguish formula integrity from recalculation. If no calculation engine is available, report that cached results were not independently refreshed.
 - Inspect representative rendered sheets for clipped headers, unreadable widths, hidden data, chart overlap, and print-area problems.
 - Verify direct arithmetic and aggregate formulas both display cached values before Excel performs its own recalculation.
+
+- Finish generated workbooks with `python3 "<base_directory>/scripts/create_workbook.py" --validate-only --output "<book>.xlsx"`. Check the sheet, formula and chart counts against the plan. Retain the JSON for audit. Return the validated artifact directly.
 
 ## Completion contract
 

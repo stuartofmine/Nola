@@ -61,7 +61,18 @@ fn random() -> Result<String> {
     getrandom::getrandom(&mut bytes).map_err(|_| "random_unavailable")?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
-fn account_lock(store: &Store) -> Result<std::fs::File> {
+
+struct AccountLock(std::fs::File);
+
+impl Drop for AccountLock {
+    fn drop(&mut self) {
+        // A concurrently spawned child can still hold a duplicate until exec.
+        // Release our lock at the end of the operation even during that window.
+        let _ = self.0.unlock();
+    }
+}
+
+fn account_lock(store: &Store) -> Result<AccountLock> {
     let path = plan_vault_path(store).with_extension("chatgpt-plan.lock");
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|_| "session_unavailable")?;
@@ -69,7 +80,7 @@ fn account_lock(store: &Store) -> Result<std::fs::File> {
     let file = std::fs::File::options().read(true).write(true).create(true).truncate(false)
         .open(path).map_err(|_| "session_unavailable")?;
     file.try_lock().map_err(|_| "chatgpt_plan_busy")?;
-    Ok(file)
+    Ok(AccountLock(file))
 }
 #[derive(Clone, Debug)]
 pub(crate) struct BridgedPlanAccountSummary {

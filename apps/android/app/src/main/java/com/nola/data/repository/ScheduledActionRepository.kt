@@ -18,6 +18,19 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+internal val ScheduledActionEntity.usesRegisteredSource: Boolean get() = format.equals("data_source", true)
+
+// Android's registered sources are device-local references. Keep the existing
+// execution spec contract and namespace them separately from built-in sources.
+internal fun ScheduledActionEntity.sourceReferences(): List<Pair<String, String>> = when {
+    usesRegisteredSource -> {
+        require(url.isNotBlank())
+        listOf("personal_data" to "data_source:$url")
+    }
+    url.isBlank() -> emptyList()
+    else -> listOf("web_source" to "scheduled_source:$id")
+}
+
 interface ScheduledActionRepository {
     fun observeAll(): Flow<List<ScheduledActionEntity>>
     fun observeLatestPerAction(): Flow<List<ExecutionResultEntity>>
@@ -105,10 +118,7 @@ class ScheduledActionRepositoryImpl @Inject constructor(
     private suspend fun save(action: ScheduledActionEntity, expectedRevision: Long? = null) = withContext(Dispatchers.IO) {
         val host = com.nola.core.AndroidAgentPermissionBroker(context).runtimeIdentity("automation-definition").hostId
             ?: error("Automation needs an identified local Host")
-        val dataSourceBindings = when (action.format.lowercase()) {
-            "data_source" -> listOf("data_source" to action.url.ifBlank { "scheduled_source:${action.id}" })
-            else -> listOf("web_source" to "scheduled_source:${action.id}")
-        }
+        val dataSourceBindings = action.sourceReferences()
         applicationRuntime.saveAutomationDefinition(action.id, action.name, action.enabled, buildJsonObject {
             put("url", action.url); put("format", action.format); put("frequency", action.scheduleFrequency)
             put("scheduled_time", action.scheduledTimeIso); put("weekday", action.scheduledWeekday)

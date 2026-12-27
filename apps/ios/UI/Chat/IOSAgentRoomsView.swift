@@ -303,6 +303,7 @@ struct IOSAgentRoomsView: View {
                                 accessibilityIdentifier: "experts.reasoning"
                             )
                         }
+                        .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true))
                     }
                     Section(NSLocalizedString("experts.section.role", value: "Template & System Prompt", comment: "Role and prompt section")) {
                         if !roles.isEmpty { quickRoleChipsRow }
@@ -336,6 +337,7 @@ struct IOSAgentRoomsView: View {
                                 displayTitle: { $0.displayName() }, identifierPrefix: "experts.tool."
                             ).padding(.vertical, 4)
                         }
+                        .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true))
                         AppleExpertSubagentToggle(
                             isOn: $configuration.subagentCallable,
                             title: NSLocalizedString("experts.subagent.toggle", value: "Allow direct calls as Subagent", comment: "Callable as subagent toggle"),

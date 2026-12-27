@@ -3,6 +3,24 @@ import Foundation
 
 // MARK: - Shared Model Connection & Account Snapshots
 
+nonisolated struct AppleModelProviderPreset: Decodable, Identifiable, Sendable {
+    let id: String
+    let title: String
+    let endpoint: String
+    let wire: String
+    let requiresAPIKey: Bool
+    let suggestedModels: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, endpoint, wire
+        case requiresAPIKey = "requires_api_key"
+        case suggestedModels = "suggested_models"
+    }
+
+    var isCustom: Bool { id == "custom" }
+    var defaultName: String { isCustom ? "" : title }
+}
+
 nonisolated struct AppleModelConnectionSnapshot: Codable, Identifiable, Equatable, Sendable {
     let revision: Int64
     var document: Document
@@ -194,6 +212,25 @@ nonisolated final class AppleModelConnectionService: Sendable {
         }
         return try AppleJSONCodec.decoder.decode([T].self, from: AppleJSONCodec.encoder.encode(value))
     }
+    func providerPresets() async throws -> [AppleModelProviderPreset] {
+        struct Catalog: Decodable {
+            let presets: [AppleModelProviderPreset]
+        }
+        return try await Task.detached(priority: .userInitiated) { [application] in
+            let catalog: Catalog = try application.executeCommand(AppleTypedCommand(type: "model_provider_presets"))
+            let presets = catalog.presets
+            guard Set(presets.map(\.id)).count == presets.count, presets.contains(where: \.isCustom),
+                  presets.allSatisfy({ !$0.id.isEmpty && ($0.isCustom ? $0.endpoint.isEmpty : Self.isValidEndpoint($0.endpoint)) }) else {
+                #if os(macOS)
+                throw MacApplicationPortError.invalidResponse
+                #else
+                throw IOSApplicationRuntimeError.invalidResponse
+                #endif
+            }
+            return presets
+        }.value
+    }
+
     func connections() throws -> [AppleModelConnectionSnapshot] {
         try listRecords(commandType: "list_connections", envelopeKey: "connections") { value in
             guard case .object(let d) = value else { return false }
@@ -413,6 +450,40 @@ nonisolated final class AppleModelConnectionService: Sendable {
 #if os(macOS)
 nonisolated extension AppleModelConnectionService {
     func makeImportBridge() throws -> MacModelImportBridge { try MacModelImportBridge(application: application) }
+    func addManualModel(_ snapshot: AppleModelConnectionSnapshot, modelID: String) throws -> AppleModelConnectionSnapshot {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw rejectedError(String(localized: "model.setup.invalid_connection"))
+        }
+        let wire = snapshot.document.connection.protocols.first ?? "chat_completions"
+        var entries: [AppleCoreJSONValue] = []
+        var alreadyPresent = false
+        for existing in snapshot.document.catalog?.models ?? [] {
+            if existing.model_id.caseInsensitiveCompare(trimmed) == .orderedSame && existing.protocol == wire {
+                alreadyPresent = true
+            }
+            if let data = try? AppleJSONCodec.encoder.encode(existing),
+               let val = try? AppleJSONCodec.decoder.decode(AppleCoreJSONValue.self, from: data) {
+                entries.append(val)
+            }
+        }
+        if !alreadyPresent {
+            entries.append(.object([
+                "model_id": .string(trimmed),
+                "display_name": .string(trimmed),
+                "protocol": .string(wire),
+            ]))
+        }
+        let updated: AppleModelConnectionSnapshot = try command([
+            "type": .string("refresh_connection_catalog"),
+            "connection_id": .string(snapshot.id),
+            "expected_revision": .signedInteger(snapshot.revision),
+            "models": .array(entries),
+            "observed_at_ms": now,
+        ])
+        notifyConfigurationDidChange()
+        return updated
+    }
     func setCapabilityOverride(_ snapshot: AppleModelConnectionSnapshot, model: AppleModelConnectionSnapshot.Model, capabilities: AppleCoreJSONValue?) throws -> AppleModelConnectionSnapshot {
         let updated: AppleModelConnectionSnapshot = try command([
             "type": .string("set_connection_capability_override"), "connection_id": .string(snapshot.id),

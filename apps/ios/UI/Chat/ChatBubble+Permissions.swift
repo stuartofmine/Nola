@@ -59,7 +59,6 @@ struct HostPermissionDecisionCard: View {
     private func permissionDecisionCard(_ request: HostAgentPermissionRequest) -> some View {
         let isMcp = request.originKind == "mcp"
         let isHost = request.hostId?.isEmpty == false || request.nonce?.isEmpty == false
-        let toolLower = request.toolName.lowercased()
         let isHighRisk = ApplePermissionRisk.isHighRisk(
             toolName: request.toolName,
             reason: request.message.isEmpty ? request.reason : request.message
@@ -72,11 +71,14 @@ struct HostPermissionDecisionCard: View {
                 : (isHost
                     ? NSLocalizedString("chat.permission.connected_host", value: "Nola Server", comment: "Connected host permission value")
                     : NSLocalizedString("chat.permission.this_device", value: "This device", comment: "This device permission value"))
+        let review = request.argsPreview.trimmingCharacters(in: .whitespacesAndNewlines)
+        let command = review.isEmpty ? nil : AppleToolDisplayName.commandText(review, tool: request.toolName)
         let targetPreview: String? = {
-            let raw = !request.match.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? request.match
-                : request.argsPreview
-            let cleaned = HostAgentToolEvent.redactSensitiveContent(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            // The host's review text describes this exact action. A wildcard
+            // or reusable permission scope is not a command preview.
+            let scope = request.match.trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw = review.isEmpty && scope != "*" ? scope : review
+            let cleaned = HostAgentToolEvent.redactSensitiveContent(command ?? raw)
             return cleaned.isEmpty ? nil : cleaned
         }()
 
@@ -119,11 +121,12 @@ struct HostPermissionDecisionCard: View {
             }
             if let targetPreview {
                 ApplePermissionTargetPreviewBox(
-                    prefix: toolLower == "bash" || toolLower == "pty_exec" ? "$" : (isHighRisk ? "!" : "→"),
+                    prefix: command != nil ? "$" : (isHighRisk ? "!" : "→"),
                     value: targetPreview,
                     isHighRisk: isHighRisk,
                     copied: $copiedTarget
                 )
+                .accessibilityIdentifier("chat.permission.review")
             }
 
             if let taskID = request.taskID?.trimmingCharacters(in: .whitespacesAndNewlines), !taskID.isEmpty {

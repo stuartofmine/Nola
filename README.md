@@ -1,101 +1,378 @@
+<div align="center">
+
+<img src="docs/demos/nola-mark.svg" alt="Nola" width="76" height="76" />
+
 # Nola
 
-**A personal AI assistant that runs on your devices.** Chat directly from your phone, or connect to a Mac at home to read project files, work through a website, or inspect a desktop app. You choose the model, the machine that does the work, and what it can access.
+**Local-First Personal AI Assistant & Multi-Agent Engineering Runtime**
+*One authoritative Rust core powering native macOS, iOS, Android, Windows, Linux, Web, CLI & TUI.*
 
-[简体中文](README.zh-CN.md) · [Download](https://github.com/stuartofmine/Nola/releases) · [User guide](docs/guide/README.en.md) · [Architecture](docs/architecture/README.en.md) · [Documentation](docs/README.md)
+<p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Apache-2.0 License" /></a>
+  <a href="https://github.com/stuartofmine/Nola/releases"><img src="https://img.shields.io/github/v/release/stuartofmine/Nola?display_name=tag&label=Release" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/Core-Rust%208--Crate%20v2-orange?logo=rust" alt="Rust 8-Crate v2 Core" />
+  <img src="https://img.shields.io/badge/Storage-SQLite%20WAL%20%2B%20FTS5-0f766e?logo=sqlite" alt="SQLite WAL + FTS5" />
+  <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20iOS%20%7C%20Android%20%7C%20Win%20%7C%20Linux%20%7C%20Web-111827" alt="All Platforms" />
+  <img src="https://img.shields.io/badge/i18n-9%20Languages-6366f1" alt="9 Languages" />
+</p>
 
-## Install
+<p>
+  <strong>English</strong> ·
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="docs/i18n/README.zh-TW.md">繁體中文</a> ·
+  <a href="docs/i18n/README.ja.md">日本語</a> ·
+  <a href="docs/i18n/README.ko.md">한국어</a> ·
+  <a href="docs/i18n/README.de.md">Deutsch</a> ·
+  <a href="docs/i18n/README.es.md">Español</a> ·
+  <a href="docs/i18n/README.fr.md">Français</a> ·
+  <a href="docs/i18n/README.ru.md">Русский</a>
+</p>
 
-**Homebrew (macOS Apple Silicon & Intel, Linux)**
+<p>
+  <a href="#flagship-features-in-action">Flagship Demos</a> ·
+  <a href="#capability-matrix">Capabilities</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#building-from-source">Build from Source</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="docs/README.md">Documentation</a>
+</p>
+
+</div>
+
+---
+
+## Why Nola?
+
+Most AI tools force an awkward trade-off: cloud chat apps can't safely touch your local repositories or desktop, while terminal coding agents trap you on one machine with zero mobile continuity or unified governance.
+
+**Nola unifies both worlds around a single local-first Rust core:**
+
+- **One Authoritative Rust Core, Zero Split-Brain Clients** — Conversation state, streaming turns, tool policy, FIFO approval queues, drafts, and SQLite WAL + FTS5 storage live in an 8-crate Rust workspace (`nola-app`) synchronized across 4 lockstep transports (**HTTP/SSE**, **Daemon JSON-RPC**, **Apple C ABI**, and **Android JNI**).
+- **Any Model, Any Coding Agent** — Use **18+ Cloud/Self-Hosted LLM presets** (OpenAI, Anthropic, Gemini, Sign in with ChatGPT, DeepSeek, OpenRouter, Ollama, vLLM…), **on-device MLX & llama.cpp**, or orchestrate **10 External Coding CLI Agents** (**Codex**, **Claude Code**, **Antigravity CLI**, **OpenCode**, **DeepSeek Harness**, **Cursor Agent**, **Kimi Code**, **Qwen Code**, **GitHub Copilot CLI**, **Goose**) with live PTY terminal takeover and `nola mcp-serve` ecosystem tool passthrough.
+- **Persistent Bots + Ephemeral `@Experts`** — Create long-lived **Bots** with isolated workspaces (`soul.md`, `memory.md`, `agents.md`) and per-Bot mobile host access, or summon temporary **`@Experts`** inline for focused code review, architecture audits, and research.
+- **Zero-Config Cross-Network Mesh** — Pair your phone with your Mac/Desktop Host once on LAN, then roam seamlessly onto 5G or remote Wi-Fi via built-in **Tailcat (WireGuard + DERP)** P2P direct tunneling and zero-knowledge **AES-256-GCM E2EE Relay** fallback — zero port forwarding, zero central account server.
+- **Defense-in-Depth Permissions & Sandboxing** — Strict 3-tier permission profiles (`cautious` | `workspace_auto` | `allow_all`), per-action approval gates (`Allow Once` / `Allow for Session` / `Deny`), OS sandboxing (macOS Seatbelt & process-group isolation), SSRF-safe web fetch, 24 KiB tool spill budgets, and an encrypted local credential vault.
+
+---
+
+## Flagship Features in Action
+
+> Every video (`.mp4`) and animated GIF (`.gif`) below is recorded live against a real `nola` Host and client runtime. Click any preview or link to open the full HD MP4 video.
+
+### 1. Workspace Reasoning, Live Mermaid Diagrams & Inspectable Tool Traces
+
+Nola inspects real workspace files under an authoritative Rust policy, streams Markdown smoothly without fighting your reading scroll, renders interactive **Mermaid diagrams**, structured tables, and syntax-highlighted code blocks, and keeps every tool call auditable.
+
+<p align="center">
+  <a href="docs/demos/flagship-1-workspace-reasoning.mp4">
+    <img src="docs/demos/flagship-1-workspace-reasoning.gif" alt="Nola workspace reasoning with live read_file tool trace, Mermaid diagram, table, and Rust code block" width="100%" />
+  </a>
+  <br />
+  <sub>🎬 <a href="docs/demos/flagship-1-workspace-reasoning.mp4">Watch HD Video (MP4)</a> · 🖼️ <a href="docs/demos/flagship-1-workspace-reasoning.gif">Animated GIF</a></sub>
+</p>
+
+### 2. Unified Model Hub, On-Device MLX/llama.cpp & 10 External Coding CLI Agents
+
+Switch seamlessly between **18+ API providers**, hardware-matched **Local Models** (Apple Silicon MLX & llama.cpp), and **10 External Coding CLI Agents** (`Codex`, `Claude Code`, `Antigravity CLI`, `OpenCode`, `DeepSeek Harness`, `Cursor Agent`, `Kimi Code`, `Qwen Code`, `GitHub Copilot CLI`, `Goose`) — complete with live interactive PTY takeover and `nola mcp-serve` passthrough so external CLIs inherit Nola's MCP servers, browser, and native desktop tools.
+
+<p align="center">
+  <a href="docs/demos/flagship-2-models-and-external-agents.mp4">
+    <img src="docs/demos/flagship-2-models-and-external-agents.gif" alt="Nola Model Center showing API models, local llama.cpp/MLX models, and 10 external coding CLI agents" width="100%" />
+  </a>
+  <br />
+  <sub>🎬 <a href="docs/demos/flagship-2-models-and-external-agents.mp4">Watch HD Video (MP4)</a> · 🖼️ <a href="docs/demos/flagship-2-models-and-external-agents.gif">Animated GIF</a></sub>
+</p>
+
+### 3. Persistent Bots (`soul.md` / `memory.md` / `agents.md`) & Ephemeral `@Experts`
+
+**Bots** are durable, long-lived teammates with their own isolated workspace (`soul.md`, `memory.md`, `agents.md`), custom avatar, model binding, and explicit **Mobile Host Access** toggle. **`@Experts`** are ephemeral specialists you invoke inline in any conversation for targeted review without polluting long-term memory.
+
+<p align="center">
+  <a href="docs/demos/flagship-3-bots-and-experts.mp4">
+    <img src="docs/demos/flagship-3-bots-and-experts.gif" alt="Nola Bot Studio editing soul.md and memory.md, chatting with Bot identity, and invoking @Experts inline" width="100%" />
+  </a>
+  <br />
+  <sub>🎬 <a href="docs/demos/flagship-3-bots-and-experts.mp4">Watch HD Video (MP4)</a> · 🖼️ <a href="docs/demos/flagship-3-bots-and-experts.gif">Animated GIF</a></sub>
+</p>
+
+### 4. Cross-Device Host Pairing, Tailcat P2P & Native Mobile Experience
+
+Use your phone to send instructions to Nola on your computer. The computer runs the task with its own models, tools, and workspace permissions. On the Mac, open **Connections → Allow control of this Mac** to start sharing. To send instructions from your Mac to a different computer, choose **Control another device**.
+
+<p align="center">
+  <a href="docs/demos/flagship-4-cross-device-mobile.mp4">
+    <img src="docs/demos/flagship-4-cross-device-mobile.gif" alt="Nola cross-device experience from desktop Host to OLED Dark and Light native mobile screens" width="100%" />
+  </a>
+  <br />
+  <sub>🎬 <a href="docs/demos/flagship-4-cross-device-mobile.mp4">Watch HD Video (MP4)</a> · 🖼️ <a href="docs/demos/flagship-4-cross-device-mobile.gif">Animated GIF</a> · 🖥️ <a href="docs/demos/mac-host.gif">Mac Host Sharing Demo</a></sub>
+</p>
+
+### 5. Skills, MCP, Scoped Toolsets, Automations & Browser/Desktop Control
+
+Install **Skills** directly from GitHub, connect **MCP** servers (stdio / HTTP / SSE with OAuth 2.1 / PKCE), constrain capabilities with **Custom Toolsets**, schedule recurring **Automations** & IM channels (Telegram / Feishu / WeChat), and automate both headless/logged-in Chrome tabs and native macOS/Windows desktops.
+
+<p align="center">
+  <a href="docs/demos/flagship-5-a2ui-skills-automations.mp4">
+    <img src="docs/demos/flagship-5-a2ui-skills-automations.gif" alt="Nola Skills, MCP, Scoped Toolsets, Automations, and 9-locale Settings" width="100%" />
+  </a>
+  <br />
+  <sub>🎬 <a href="docs/demos/flagship-5-a2ui-skills-automations.mp4">Watch HD Video (MP4)</a> · 🖼️ <a href="docs/demos/flagship-5-a2ui-skills-automations.gif">Animated GIF</a> · 🌐 <a href="docs/demos/browser.gif">Browser Automation Demo</a> · 🖱️ <a href="docs/demos/desktop.gif">Desktop Control Demo</a></sub>
+</p>
+
+---
+
+## Capability Matrix
+
+| Category | Capabilities |
+| --- | --- |
+| **LLM Providers** | 18+ presets (OpenAI Responses & Chat, Anthropic, Google Gemini, Sign in with ChatGPT, DeepSeek, OpenRouter, xAI, Mistral, Groq, Together, Fireworks, Moonshot, Zhipu, MiniMax, Qwen, SiliconFlow, Ollama, vLLM, LM Studio, custom OpenAI-compatible) + pre-save model discovery |
+| **Local On-Device Inference** | Native Apple Silicon **MLX** & cross-platform **llama.cpp** (CPU / Metal / Vulkan / CUDA) with hardware-matched 128K recommendations |
+| **External Coding CLI Agents** | **Codex**, **Claude Code**, **Antigravity CLI**, **OpenCode**, **DeepSeek Harness**, **Cursor Agent**, **Kimi Code**, **Qwen Code**, **GitHub Copilot CLI**, **Goose** — isolated execution, live PTY takeover, and `nola mcp-serve` tool bridge |
+| **Workspace & Code Tools** | Atomic file mutation pipeline, ripgrep/glob search, **LSP pool**, OS-sandboxed shell/PTY, Git review & linked worktrees, QuickJS code mode, binary readers (PDF / Office / Audio), 24 KiB `OutputStore` |
+| **Browser & Desktop Control** | Managed CDP Chromium + **Nola Native Browser Bridge** extension for logged-in Chrome tabs; native macOS & Windows `computer` control; macOS Calendar, Reminders & Notes integration |
+| **Bots, Experts & Ecosystem** | Persistent **Bots** (`soul.md` / `memory.md` / `agents.md`, mobile access), ephemeral **`@Experts`** & Rooms, **A2UI (`nola-ui`)** interactive surfaces, GitHub **Skills**, **MCP** (stdio/HTTP/SSE + OAuth 2.1), **Toolsets**, Pi/DSH **Plugins** |
+| **Automations & Channels** | Cron/one-shot **Automations**, background **Goals/SOPs**, heterogeneous multi-machine **Worker** dispatch, **Telegram / Feishu / WeChat** messaging bridges with 6-digit sender pairing |
+| **Clients & Localization** | Native **macOS** (SwiftUI/AppKit), **iOS/iPadOS** (SwiftUI), **Android** (Kotlin/Compose), **Windows** (Tauri 2), **Web** (Svelte 5), **Linux CLI & TUI** — all localized in **9 languages** |
+
+---
+
+## Quick Start
+
+### 1. Install Prebuilt Packages
+
+**Homebrew (macOS Apple Silicon / Intel & Linux)**
 
 ```sh
 brew tap stuartofmine/nola https://github.com/stuartofmine/Nola.git
-brew install stuartofmine/nola/nola          # CLI, TUI and Web host
-brew install --cask stuartofmine/nola/nola   # macOS desktop app
+brew install stuartofmine/nola/nola          # CLI, TUI & Web Host
+brew install --cask stuartofmine/nola/nola   # Native macOS desktop app
 ```
 
-**npm (macOS & Linux)** — the official package name is `nola-cli` (not `nola`):
+**npm (macOS & Linux)** — official package name is `nola-cli`:
 
 ```sh
 npm install -g nola-cli   # installs the `nola` command
 npx nola-cli              # or run directly without global install
 ```
 
-Native installers for macOS, Windows and Android are also available on [GitHub Releases](https://github.com/stuartofmine/Nola/releases).
+**Native Installers (macOS, Windows, Android, Static Linux `musl`)**
 
-## Start a conversation
+Download signed installers and archives from [GitHub Releases](https://github.com/stuartofmine/Nola/releases).
 
-1. Choose the package for your system and processor. The Mac app runs independently. A phone with a direct model connection can work without a desktop.
-2. In **Models**, add a connection with the endpoint, model ID and credentials your provider requires. Choose a model that supports tool calls for the examples below.
-3. Start a chat, choose the model and keep **Cautious** permissions. Try “List the document names in this workspace. Don't open them.” Expand the execution history to see what ran.
+### 2. Your First Conversation (GUI & Web)
 
-## See Nola in action
+1. Launch the native app (or run `nola web --host 127.0.0.1 --port 5001` and open `http://127.0.0.1:5001`).
+2. Open **Models** → add an API connection (choose from 18 presets), download a **Local Model**, or enable any installed **External Coding Agent**.
+3. Start a new chat under **Cautious** or **Workspace Auto** permissions, and try:
+   > *"Inspect this workspace and map out its architecture in a Mermaid diagram."*
+4. Expand any tool card to inspect exact file paths, arguments, and results. Try creating a persistent **Bot** in **Bots**, or type `@` in the composer to summon an ephemeral **`@Expert`**.
 
-### Workspace reasoning with live diagrams & tool traces
-
-> Read `architecture.md` and map out how Nola connects devices, tools, and coding agents.
-
-Nola reads workspace files under an authoritative Rust permission policy, renders interactive Mermaid diagrams and structured tables with unified system typography, and keeps every tool call inspectable.
-
-![Nola workspace chat rendering a live Mermaid architecture diagram and structured comparison table](docs/demos/hero-workspace.png)
-
-### Unified Model & External Coding Agent Hub
-
-Switch seamlessly between **Local models** (llama.cpp / MLX), **API providers** (OpenAI, Anthropic, Gemini, ChatGPT), and installed **External Agents** (**Codex**, **Claude Code**, **Antigravity**, **OpenCode**) — all orchestrated from one interface with isolated workspaces and per-action approvals.
-
-![Nola Models hub showing active Codex, Claude Code, Antigravity and OpenCode external coding agents](docs/demos/model-hub.png)
-
-### Experts, Skills, MCP & Plugins
-
-Delegate tasks with `@Experts`, scope tools with custom **Toolsets**, connect **MCP** servers, or install **Skills & Plugins** directly from GitHub.
-
-![Nola Experts and Skills hub with built-in workflows, MCP, toolsets and plugins](docs/demos/capabilities-hub.png)
-
-### Unified Appearance, Reading Font & Cross-Device Control
-
-Customize **Appearance** (System / Light / Dark), **Reading font** (System / Serif / Monospace), **9 languages**, and notification anti-spam policies across macOS, iOS, Android, and Web.
-
-![Nola dark mode Settings showing Appearance, unified Reading font and notification policies](docs/demos/settings-dark.png)
-
-## What runs where
-
-Enable **Share this Mac** in **Settings → Connection** to turn your Mac into a personal Nola Host. Built-in **Tailcat** (WireGuard + DERP) remote tunneling is enabled automatically when bundled — pair your phone on LAN once, then roam onto 5G or remote Wi-Fi with automatic off-LAN tunnel renewal and zero port forwarding. For details, see [phone pairing](docs/guide/README.en.md#connect-a-phone-to-a-computer).
-
-| Client | Runtime |
-| --- | --- |
-| macOS | Native SwiftUI and AppKit app with a bundled Rust runtime. Work locally or enable **Share this Mac**. |
-| iPhone, iPad and Android | SwiftUI on Apple devices and Kotlin / Compose on Android. The apps embed the Rust core through C ABI or JNI. Connect directly to a model or select a paired Host. Device data requires permission on the phone. |
-| Windows | Tauri 2 starts a local Host and loads the bundled Svelte interface in WebView2. |
-| Web | The Host serves the interface. Workspace files and commands live on the Host machine. |
-| Linux and terminal | One `nola` binary provides CLI, TUI, Web serving and background services. |
-
-**Following a remote request.** Your phone sends the task to the selected Host. The Host loads the conversation and workspace, calls the model, checks proposed tools and asks for approval when needed. Tool results return to the model while the client displays progress. Clients can recover the conversation from a Rust runtime snapshot. Each installation has its own database. Connecting to a Host gives you access to the data it manages.
-
-With a remote model, relevant messages, file excerpts and screenshots may go to the provider. Limit workspace and data source access to what the task needs. Keep Host credentials private.
-
-## More ways to work
-
-- **Choose the executor.** Use a configured API or local model. Supported desktops can also run installed, authenticated Codex, Claude Code, Antigravity and OpenCode clients.
-- **Delegate a review.** Mention an expert with `@` in the composer. Toolsets narrow the available tools. The permission policy still applies to each call.
-- **Connect your information.** Use memory, data sources, skills and MCP services. Schedule recurring work with automations and check Activity for results and pending decisions.
-
-## Run the Web client
-
-Extract the complete Linux archive. From the extracted directory, run the following command and open [Nola on localhost](http://127.0.0.1:5001).
+### 3. CLI, TUI & Declarative Config
 
 ```sh
-./nola web --host 127.0.0.1 --port 5001
+# Initialize and validate declarative configuration (~/.nola/config.jsonc or project .nola/config.jsonc)
+nola config init
+nola config check
+nola config apply
+
+# Start an interactive terminal session in the current project (or resume the latest)
+nola
+nola --resume
+
+# Launch the local Web Host
+nola web --host 127.0.0.1 --port 5001
+
+# Install a Skill from GitHub or manage messaging channels
+nola skills install 'https://github.com/<owner>/<repo>/tree/<commit>/skills/<name>'
+nola channel list
+nola channel approve telegram_local 012345
 ```
 
-To build from source, install stable Rust and Node.js 24 or later. Run these commands at the repository root.
+Inside the composer (CLI, Desktop, Web, and Mobile), use slash commands such as `/help`, `/model`, `/allow`, `/plan`, `/goal`, `/compact`, and `/edit`.
+
+### 4. Pair Your Phone & Connect Logged-in Chrome
+
+- **Connect a phone to a computer.** On the Mac, choose **Connections → Allow control of this Mac → Phone or tablet** and create an invitation. Once the encrypted relay connects, scan the QR code in Nola on your phone. Check that both invitation IDs match before you connect. On the same trusted network you can also copy the connection setup. See the [phone pairing guide](docs/guide/README.en.md#connect-a-phone-to-a-computer).
+- **Logged-in Chrome Tabs**: Install [Nola Native Browser Bridge](https://chromewebstore.google.com/detail/jehlokkgfkkahdepoanebeonapkdbbic) in Chrome. For source checkouts on macOS/Linux, register the native messaging host once:
+  ```sh
+  bash apps/web/native_browser/install_host.sh --extension-id jehlokkgfkkahdepoanebeonapkdbbic --server-url http://127.0.0.1:5001
+  ```
+
+---
+
+## Architecture
+
+Nola enforces a **Single Source of Truth** in Rust (`v2` 8-crate workspace, SQLite `user_version = 2`). Clients render canonical Rust projections and never duplicate agent state machines or permission logic.
+
+```mermaid
+flowchart TB
+  subgraph Clients["Native & Web Clients (9 Locales)"]
+    Mac["macOS (SwiftUI / AppKit)"]
+    iOS["iOS / iPadOS (SwiftUI)"]
+    Android["Android (Jetpack Compose)"]
+    Win["Windows (Tauri 2 + WebView2)"]
+    Web["Web (Svelte 5) & CLI / TUI"]
+  end
+
+  subgraph Transports["4 Lockstep Transports + Hybrid Mesh"]
+    HTTP["HTTP / SSE & WebSocket"]
+    RPC["Daemon JSON-RPC"]
+    FFI["C ABI Staticlib (Apple) & JNI (Android)"]
+    Mesh["Tailcat (WireGuard+DERP) + E2EE Relay"]
+  end
+
+  subgraph Core["Unified 8-Crate Rust Core (nola-app)"]
+    Engine["nola-engine (Agent Loop, Runtime, Policy, Planning)"]
+    Tools["nola-tools (Sandbox, Shell/PTY, LSP, CDP Browser, Desktop)"]
+    Modules["nola-modules (Bots, Memory, Skills, Goals, Automations, A2UI)"]
+    LLM["nola-llm & nola-mcp (18+ Providers, Local, MCP OAuth 2.1)"]
+    Store["nola-store (SQLite WAL+FTS5 v2, Encrypted Vault)"]
+  end
+
+  subgraph External["External Ecosystem"]
+    ExtCLI["10 External CLI Agents via nola mcp-serve & PTY"]
+    Workers["Heterogeneous Verify Workers (macOS / Linux / Win)"]
+  end
+
+  Clients --> Transports --> Core
+  Core <--> External
+```
+
+<details>
+<summary><strong>Repository Directory Layout</strong></summary>
+
+```text
+.
+├── crates/                 # Unified 8-crate Rust workspace (2.0.0 baseline)
+│   ├── nola-types/         # Domain models, ReplyAttribution, strict PermissionProfile
+│   ├── nola-store/         # SQLite WAL + FTS5 (user_version = 2), encrypted vault
+│   ├── nola-llm/           # Multi-provider LLM client (OpenAI, Anthropic, Gemini, ChatGPT)
+│   ├── nola-tools/         # File pipeline, sandboxed shell/PTY, LSP, CDP browser, desktop
+│   ├── nola-mcp/           # MCP client manager (stdio/HTTP/SSE, OAuth 2.1/PKCE)
+│   ├── nola-engine/        # Agent loop, ConversationRuntime, InteractionHub, policy, compaction
+│   ├── nola-modules/       # Bots, memory, skills, goals, rooms, automations, A2UI, updater
+│   └── nola-app/           # Unified `nola` binary (CLI/TUI/Web/Daemon) + C ABI / JNI FFI
+├── apps/
+│   ├── macos/              # Native SwiftUI / AppKit macOS app
+│   ├── ios/                # Native SwiftUI iOS / iPadOS app
+│   ├── android/            # Native Kotlin / Jetpack Compose Android app
+│   ├── windows/            # Tauri 2 Windows desktop shell
+│   └── web/                # Svelte 5 frontend + Chrome Native Browser Bridge extension
+├── shared/                 # Shared Apple Swift layers, C ABI headers, MLX runtime, design tokens
+├── docs/                   # Architecture, design specs, platform guides, RFCs, i18n READMEs
+├── scripts/                # Cross-platform build, contract check, and real-environment E2E scripts
+└── release/                # Release feeds, manifests, and signing documentation
+```
+
+</details>
+
+---
+
+## Building from Source
+
+### Prerequisites
+
+| Target | Required Toolchain |
+| --- | --- |
+| **CLI, TUI & Web Host** | Stable **Rust** (`rustup`), **Node.js ≥ 24** (`npm`), Git |
+| **Static Linux `musl`** | **Docker** (Alpine 3.20 builder) + Node.js ≥ 24 |
+| **macOS & iOS / iPadOS** | macOS with **Xcode 16+**, Rust Apple targets (`aarch64-apple-darwin`, `aarch64-apple-ios`, `aarch64-apple-ios-sim`) |
+| **Android** | **JDK 21**, **Android SDK & NDK**, `cargo-ndk`, Rust Android targets (`aarch64-linux-android`, `x86_64-linux-android`) |
+| **Windows (Tauri 2)** | Windows 10/11, **Rust MSVC**, **Visual Studio C++ Build Tools**, **CMake**, **Node.js ≥ 24**, WebView2 |
+
+### 1. Build CLI, TUI & Web Host (macOS / Linux / Windows)
 
 ```sh
+git clone https://github.com/stuartofmine/Nola.git
+cd Nola
+
+# Build the Svelte 5 Web UI bundle into apps/web/app/static/ui
 npm --prefix apps/web/frontend ci
 npm --prefix apps/web/frontend run build
-cargo build --locked -p nola-app --bin nola
-./target/debug/nola web --host 127.0.0.1 --port 5001 --web-root "$PWD/apps/web"
+
+# Build the unified `nola` binary
+cargo build --locked --release -p nola-app --bin nola
+
+# Run the Web Host locally
+./target/release/nola web --host 127.0.0.1 --port 5001 --web-root "$PWD/apps/web"
 ```
 
-[Platform guides](docs/platforms/README.md) · [Design](docs/design/README.md) · [Validation](docs/quality/VALIDATION_SCOPE.md) · [Releases](release/README.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
+### 2. Build Static Linux `musl` Binary (Zero-Dependency)
 
-The [2.0.0 compatibility baseline](docs/architecture/总体设计/VERSION_COMPATIBILITY.en.md) defines the eight-crate Rust workspace, unified binary and SQLite format 2. Application releases are numbered independently. Nola refuses legacy v1 and unknown formats and preserves the original files.
+```sh
+./scripts/build_linux_musl_release.sh --arch x86_64   # or --arch aarch64
+```
+
+### 3. Build macOS Native App (`NolaMac`)
+
+```sh
+# Install Rust macOS target if needed
+rustup target add aarch64-apple-darwin
+
+# Build the Rust Core static library & open apple/Nola.xcodeproj in Xcode
+./scripts/build_apple_core.sh
+
+# Or build & test from CLI (always use `-configuration Test` for unsigned test runs)
+xcodebuild build-for-testing \
+  -project apple/Nola.xcodeproj -scheme NolaMac -configuration Test \
+  -destination 'platform=macOS,arch=arm64' ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO
+```
+
+### 4. Build iOS / iPadOS Native App (`Nola`)
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+
+xcodebuild build \
+  -project apple/Nola.xcodeproj -scheme Nola \
+  -destination 'generic/platform=iOS Simulator' ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO
+```
+
+### 5. Build Android Native App
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+
+# Build Rust JNI static libraries & assemble the debug APK
+./scripts/build_android_core.sh apps/android/app/src/main/cpp/prebuilt
+cd apps/android && ./gradlew assembleDebug
+```
+
+### 6. Build Windows Desktop App (Tauri 2)
+
+```powershell
+cd apps/windows
+npm ci
+npm run dist:x64           # CPU build (also supports dist:x64:vulkan, dist:x64:cuda, dist:arm64)
+```
+
+### 7. Contract Checks & Real-Environment E2E Verification
+
+Nola verifies all behavior through real-environment E2E suites (real `nola` binary, real SQLite, real Chrome CDP, real compilers):
+
+```sh
+# Verify 4-transport command contract, source layout, and documentation links
+python3 scripts/generate_command_contract.py --check
+python3 scripts/check_source_layout.py
+python3 scripts/check_docs.py
+
+# Run Rust Core real-runtime E2E (always redirect stdin from /dev/null)
+cargo test --locked -p nola-app --test real_runtime_e2e < /dev/null
+
+# Run real Chrome CDP Web E2E
+node --test apps/web/tests/real_browser_e2e.mjs
+
+# Run full 5-platform real E2E suite
+./scripts/run_real_e2e_suite.sh
+```
+
+---
+
+## Documentation & Compatibility
+
+- [User Guide (English)](docs/guide/README.en.md) · [使用指南（简体中文）](docs/guide/README.md)
+- [Architecture Overview](docs/architecture/README.en.md) · [RFC-001 Heterogeneous Runtime](docs/rfc-001-heterogeneous-verify-runtime.md) · [RFC-002 Distributed E2EE Relay](docs/rfc-002-distributed-relay-hybrid-transport.md)
+- [Platform Guides](docs/platforms/README.md) · [Design System](docs/design/README.md) · [Validation Scope](docs/quality/VALIDATION_SCOPE.md) · [Releases](release/README.md)
+- [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Apache-2.0 License](LICENSE)
+
+> **Compatibility Baseline (`2.0.0`)**: Nola's supported baseline is the 8-crate Rust workspace, unified `nola` binary, and SQLite `user_version = 2`. Application release numbers evolve independently. Nola explicitly rejects unknown or legacy v1 database formats and never silently deletes or rewrites user data. See [VERSION_COMPATIBILITY.en.md](docs/architecture/总体设计/VERSION_COMPATIBILITY.en.md).

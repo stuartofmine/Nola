@@ -227,3 +227,34 @@ final class AppleVerifySession: Identifiable {
         await refresh()
     }
 }
+
+#if canImport(SwiftUI)
+import SwiftUI
+
+/// The symbol remains legible while only the surrounding arc turns.
+struct AppleCollaborationGlyph: View {
+    let shared: Bool
+    let active: Bool
+    var unavailable = false
+    @State private var rotating = false
+
+    var body: some View {
+        ZStack {
+            Image(systemName: unavailable ? "exclamationmark.triangle" : "point.3.connected.trianglepath.dotted")
+                .font(.system(size: 14, weight: .medium))
+            if active {
+                Circle().trim(from: 0.06, to: 0.79)
+                    .stroke(style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                    .rotationEffect(.degrees(rotating ? 360 : 0))
+                    .onAppear {
+                        withAnimation(.linear(duration: 1.15).repeatForever(autoreverses: false)) { rotating = true }
+                    }
+                    .onDisappear { rotating = false }
+            }
+        }
+        .frame(width: 24, height: 24)
+        .foregroundStyle(unavailable ? Color.orange : shared || active ? Color.accentColor : Color.secondary)
+        .accessibilityHidden(true)
+    }
+}
+#endif

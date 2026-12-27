@@ -215,6 +215,43 @@ fn running() -> Result<bool, String> {
     }
 }
 
+// Reading the indicator must not create a service directory, open the vault,
+// or start a CLI process. A leftover heartbeat does not prove liveness.
+fn read_service_file(dir: &Path, name: &str) -> Option<fs::File> {
+    let path = dir.join(name);
+    if !path.symlink_metadata().ok()?.is_file() { return None; }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let f = options.open(path).ok()?;
+    f.metadata().ok()?.is_file().then_some(f)
+}
+
+fn recent_busy_slots(dir: &Path) -> Option<u64> {
+    let heartbeat = read_service_file(dir, "heartbeat.json")?;
+    let health: Value = serde_json::from_reader(heartbeat.take(1024)).ok()?;
+    let age = nola_types::now_ms().checked_sub(health["at"].as_i64()?)?;
+    (0..30_000).contains(&age).then(|| health["busy"].as_u64().unwrap_or_default())
+}
+
+pub(crate) fn desktop_worker_slots() -> Option<u64> {
+    let dir = home().ok()?.join(".nola/worker-service");
+    if !dir.symlink_metadata().ok()?.is_dir() { return None; }
+    let slots = recent_busy_slots(&dir)?;
+    let lock = read_service_file(&dir, "supervisor.lock")?;
+    if !matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)) { return None; }
+    Some(slots)
+}
+
 fn summary(p: &Profile, live: bool) -> Result<Value, String> {
     let cfg = parse_worker_args(&p.args)?;
     let pin = cfg.pin.ok_or("Missing trust pin")?;
@@ -227,19 +264,10 @@ fn summary(p: &Profile, live: bool) -> Result<Value, String> {
         .find(|a| a[0] == "--host")
         .map(|a| a[1].clone())
         .unwrap_or_else(|| format!("https://{}", pin.address));
-    let health = if live {
-        fs::read(dir()?.join("heartbeat.json"))
-            .ok()
-            .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
-            .unwrap_or_default()
-    } else {
-        Value::Null
-    };
-    let connected = health["at"]
-        .as_i64()
-        .is_some_and(|v| (0..30000).contains(&(nola_types::now_ms() - v)));
+    let slots = if live { recent_busy_slots(&dir()?) } else { None };
+    let connected = slots.is_some();
     Ok(
-        json!({"installed":true,"enabled":p.enabled,"running":live,"connected":connected,"busy":health["busy"].as_u64().unwrap_or_default(),
+        json!({"installed":true,"enabled":p.enabled,"running":live,"connected":connected,"busy":slots.unwrap_or_default(),
         "host":host,"fingerprint":nola_types::sha256_hex(&cert),"source":cfg.model_source,"slots":cfg.slots,"tasks":cfg.tasks,"cap":cfg.caps[0],"desktop":p.desktop}),
     )
 }
@@ -280,6 +308,11 @@ pub(super) fn handle(args: &[String]) -> Result<u8, String> {
         return Ok(0);
     }
     if action == "status" {
+        if desktop && rest == ["--activity-only"] {
+            let busy = desktop_worker_slots();
+            println!("{}", json!({"connected": busy.is_some(), "busy": busy.unwrap_or(0)}));
+            return Ok(0);
+        }
         return report();
     }
     let gate = file("manage.lock")?;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Presentation-only contiguous segments. The canonical sequence is never rewritten.
+//! Presentation-only activity groups. The canonical sequence is never rewritten.
 import SwiftUI
 
 nonisolated enum AppleMessagePartFlowKind { case reasoning, tool, content }
@@ -23,17 +23,23 @@ nonisolated enum AppleMessagePartFlow {
         return expanded
     }
 
+    /// A single activity row stays where the first activity appeared, even if
+    /// later tools follow prose. Text, approvals and artifacts keep their order.
     static func segments<Part>(_ parts: [Part], id: (Part) -> String,
+                               singleActivityRow: Bool = false,
                                kind: (Part) -> AppleMessagePartFlowKind) -> [AppleMessagePartFlowSegment<Part>] {
         var result: [AppleMessagePartFlowSegment<Part>] = []
+        var activityIndex: Int?
         for part in parts {
             let process = kind(part) != .content
-            if process, result.last?.kind == .process {
-                result[result.count - 1].parts.append(part)
-            } else {
-                result.append(.init(id: (process ? "process:" : "part:") + id(part),
-                                    kind: process ? .process : .content, parts: [part]))
+            if process, let activityIndex {
+                result[activityIndex].parts.append(part)
+                continue
             }
+            if process { activityIndex = result.count }
+            else if !singleActivityRow { activityIndex = nil }
+            result.append(.init(id: (process ? "process:" : "part:") + id(part),
+                                kind: process ? .process : .content, parts: [part]))
         }
         return result
     }
@@ -68,7 +74,6 @@ enum ReasoningMotion {
 struct ReasoningReveal<Content: View>: View {
     let expanded: Bool
     let content: () -> Content
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var retained: Bool
     @State private var fraction: CGFloat
 
@@ -90,13 +95,13 @@ struct ReasoningReveal<Content: View>: View {
             }
         }
         .clipped()
-        .opacity(reduceMotion ? (expanded ? 1 : 0) : Double(min(1, max(0, fraction * 1.18))))
-        .offset(y: reduceMotion ? 0 : (1 - fraction) * -4)
+        .opacity(Double(min(1, max(0, fraction * 1.18))))
+        .offset(y: (1 - fraction) * -4)
         .allowsHitTesting(expanded)
         .accessibilityHidden(!expanded)
         .onChange(of: expanded) { _, open in
             if open { retained = true }
-            withAnimation(reduceMotion ? nil : ReasoningMotion.reveal, completionCriteria: .removed) {
+            withAnimation(ReasoningMotion.reveal, completionCriteria: .removed) {
                 fraction = open ? 1 : 0
             } completion: {
                 // A second tap may already have reversed the collapse.

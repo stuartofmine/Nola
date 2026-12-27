@@ -115,23 +115,32 @@ nonisolated struct AppleLiveTurnStageEvent: Codable, Equatable, Sendable {
 
 nonisolated struct AppleLiveTurnToolCall: Codable, Equatable, Identifiable, Sendable {
     let id, name, status: String; let arguments: AppleCanonicalJSONValue?; let isError: Bool?
+    let cancelled: Bool
+    var effectiveStatus: String { cancelled ? "cancelled" : status }
     let stage, target, summary: String?; let startedAtMs, finishedAtMs: Int64?
     enum CodingKeys: String, CodingKey {
-        case id, name, arguments, status, state, stage, target, title, summary
-        case toolCallID = "tool_call_id", callID = "call_id", toolName = "tool_name", capabilityID = "capability_id"
+        case id, name, arguments, status, state, stage, target, title, summary, cancelled
+        case toolCallID = "tool_call_id", callID = "call_id", historyCallID = "callId"
+        case toolName = "tool_name", capabilityID = "capability_id"
         case isError = "is_error", startedAtMs = "started_at_ms", finishedAtMs = "finished_at_ms"
     }
     init(id: String, name: String, arguments: AppleCanonicalJSONValue? = nil, status: String = "running", isError: Bool? = nil,
-         stage: String? = nil, target: String? = nil, summary: String? = nil, startedAtMs: Int64? = nil, finishedAtMs: Int64? = nil) {
+         stage: String? = nil, target: String? = nil, summary: String? = nil, startedAtMs: Int64? = nil, finishedAtMs: Int64? = nil,
+         cancelled: Bool = false) {
         self.id = id; self.name = name; self.arguments = arguments; self.status = status; self.isError = isError
+        self.cancelled = cancelled
         self.stage = stage; self.target = target; self.summary = summary; self.startedAtMs = startedAtMs; self.finishedAtMs = finishedAtMs
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(String.self, forKey: .id) ?? (try c.decodeIfPresent(String.self, forKey: .toolCallID)) ?? (try c.decodeIfPresent(String.self, forKey: .callID)) ?? UUID().uuidString
+        let canonicalID = try c.decodeIfPresent(String.self, forKey: .id)
+            ?? c.decodeIfPresent(String.self, forKey: .toolCallID)
+        id = try canonicalID ?? c.decodeIfPresent(String.self, forKey: .callID)
+            ?? c.decodeIfPresent(String.self, forKey: .historyCallID) ?? UUID().uuidString
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? (try c.decodeIfPresent(String.self, forKey: .toolName)) ?? (try c.decodeIfPresent(String.self, forKey: .capabilityID)) ?? ""
         arguments = try c.decodeIfPresent(AppleCanonicalJSONValue.self, forKey: .arguments)
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? (try c.decodeIfPresent(String.self, forKey: .state)) ?? "running"
+        cancelled = try c.decodeIfPresent(Bool.self, forKey: .cancelled) ?? false
         isError = try c.decodeIfPresent(Bool.self, forKey: .isError); stage = try c.decodeIfPresent(String.self, forKey: .stage)
         target = try c.decodeIfPresent(String.self, forKey: .target) ?? (try c.decodeIfPresent(String.self, forKey: .title))
         summary = try c.decodeIfPresent(String.self, forKey: .summary)
@@ -141,6 +150,7 @@ nonisolated struct AppleLiveTurnToolCall: Codable, Equatable, Identifiable, Send
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id); try c.encode(name, forKey: .name); try c.encodeIfPresent(arguments, forKey: .arguments)
         try c.encode(status, forKey: .status); try c.encodeIfPresent(isError, forKey: .isError); try c.encodeIfPresent(stage, forKey: .stage)
+        if cancelled { try c.encode(true, forKey: .cancelled) }
         try c.encodeIfPresent(target, forKey: .target); try c.encodeIfPresent(summary, forKey: .summary)
         try c.encodeIfPresent(startedAtMs, forKey: .startedAtMs); try c.encodeIfPresent(finishedAtMs, forKey: .finishedAtMs)
     }
@@ -207,12 +217,16 @@ nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
 }
 
 nonisolated public struct AppleBackgroundTaskSummary: Codable, Equatable, Identifiable, Sendable {
+    public let verifyCheckNumber: Int?
+    public let waitingForCoordinator: Bool
     public let id, title, role, status, kind: String; public let summary, activeTool: String?; public let steps: UInt32
     public let parentTaskId, childSessionId, worktreePath, branch, executionBackend, resolvedModel, reasoningEffort: String?
     public let updatedAtMs: Int64
     public var routingPillText: String? { appleTaskRoutingPillText(executionBackend: executionBackend, resolvedModel: resolvedModel) }
 
     enum CodingKeys: String, CodingKey {
+        case verifyCheckNumber = "verify_check_number"
+        case waitingForCoordinator = "waiting_for_coordinator"
         case id, title, role, status, kind, summary, steps, branch, activeTool = "active_tool", parentTaskId = "parent_task_id"
         case childSessionId = "child_session_id", worktreePath = "worktree_path", executionBackend = "execution_backend"
         case resolvedModel = "resolved_model", reasoningEffort = "reasoning_effort", updatedAtMs = "updated_at_ms"
@@ -220,7 +234,10 @@ nonisolated public struct AppleBackgroundTaskSummary: Codable, Equatable, Identi
 
     public init(id: String, title: String, role: String, status: String, kind: String, summary: String? = nil, activeTool: String? = nil,
                 steps: UInt32 = 0, parentTaskId: String? = nil, childSessionId: String? = nil, worktreePath: String? = nil, branch: String? = nil,
-                executionBackend: String? = nil, resolvedModel: String? = nil, reasoningEffort: String? = nil, updatedAtMs: Int64 = 0) {
+                executionBackend: String? = nil, resolvedModel: String? = nil, reasoningEffort: String? = nil, updatedAtMs: Int64 = 0,
+                waitingForCoordinator: Bool = false, verifyCheckNumber: Int? = nil) {
+        self.verifyCheckNumber = verifyCheckNumber
+        self.waitingForCoordinator = waitingForCoordinator
         self.id = id; self.title = title; self.role = role; self.status = status; self.kind = kind; self.summary = summary
         self.activeTool = activeTool; self.steps = steps; self.parentTaskId = parentTaskId; self.childSessionId = childSessionId
         self.worktreePath = worktreePath; self.branch = branch; self.executionBackend = executionBackend
@@ -230,6 +247,8 @@ nonisolated public struct AppleBackgroundTaskSummary: Codable, Equatable, Identi
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id); title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        verifyCheckNumber = try c.decodeIfPresent(Int.self, forKey: .verifyCheckNumber)
+        waitingForCoordinator = try c.decodeIfPresent(Bool.self, forKey: .waitingForCoordinator) ?? false
         role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""; status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""; summary = try c.decodeIfPresent(String.self, forKey: .summary)
         activeTool = try c.decodeIfPresent(String.self, forKey: .activeTool); steps = try c.decodeIfPresent(UInt32.self, forKey: .steps) ?? 0
@@ -264,21 +283,52 @@ nonisolated struct AppleConversationQueueResponse: Decodable, Sendable {
     }
 }
 
-enum AppleQueueCopy {
+nonisolated enum AppleQueueCopy {
     private static let strings: [String: (header: String, send: String, steer: String, remove: String)] = [
-        "zh-Hans": ("待处理队列", "加入队列", "立即处理", "移出队列"),
-        "zh-Hant": ("待處理佇列", "加入佇列", "立即處理", "移出佇列"),
-        "ja": ("待機キュー", "キューに追加", "今すぐ処理", "キューから削除"),
-        "ko": ("대기열", "대기열에 추가", "즉시 처리", "대기열에서 제거"),
+        "zh-Hans": ("待处理队列", "加入队列", "立即发送", "移出队列"),
+        "zh-Hant": ("待處理佇列", "加入佇列", "立即傳送", "移出佇列"),
+        "ja": ("待機キュー", "キューに追加", "今すぐ送信", "キューから削除"),
+        "ko": ("대기열", "대기열에 추가", "지금 전송", "대기열에서 제거"),
         "de": ("Warteschlange", "In Warteschlange", "Sofort senden", "Aus Warteschlange entfernen"),
         "es": ("En cola", "Añadir a la cola", "Enviar ahora", "Quitar de la cola"),
-        "fr": ("File d’attente", "Mettre en file", "Traiter maintenant", "Retirer de la file"),
-        "ru": ("Очередь", "В очередь", "Сразу обработать", "Убрать из очереди"),
+        "fr": ("File d’attente", "Mettre en file", "Envoyer maintenant", "Retirer de la file"),
+        "ru": ("Очередь", "В очередь", "Отправить сейчас", "Убрать из очереди"),
     ]
     private static var language: String {
         let p = Locale.preferredLanguages.first?.lowercased() ?? "en"
         return ["zh-hant", "zh-tw", "zh-hk", "zh-mo"].contains(where: p.hasPrefix) ? "zh-Hant"
             : p.hasPrefix("zh") ? "zh-Hans" : (["ja", "ko", "de", "es", "fr", "ru"].first(where: p.hasPrefix) ?? "en")
+    }
+    static var empty: String {
+        ["zh-Hans": "队列为空。请在 /now 后输入要发送的消息。", "zh-Hant": "佇列是空的。請在 /now 後輸入要傳送的訊息。",
+         "ja": "キューは空です。/now の後に送信するメッセージを入力してください。",
+         "ko": "대기열이 비어 있습니다. /now 뒤에 보낼 메시지를 입력하세요.",
+         "de": "Die Warteschlange ist leer. Geben Sie nach /now Ihre Nachricht ein.",
+         "es": "La cola está vacía. Escribe el mensaje después de /now.",
+         "fr": "La file d’attente est vide. Saisissez le message après /now.",
+         "ru": "Очередь пуста. Введите сообщение после /now."][language]
+            ?? "The queue is empty. Type a message after /now."
+    }
+    static var textOnly: String {
+        ["zh-Hans": "队列只支持纯文本。带附件或 @专家的消息，请等当前回复结束后再发送。",
+         "zh-Hant": "佇列只支援純文字。若訊息包含附件或 @專家，請等目前的回覆結束後再傳送。",
+         "ja": "キューにはテキストのみ追加できます。添付ファイルや @エキスパート を含むメッセージは、現在の応答が終わってから送信してください。",
+         "ko": "대기열에는 텍스트만 추가할 수 있습니다. 첨부 파일이나 @전문가가 포함된 메시지는 현재 답변이 끝난 후 보내세요.",
+         "de": "Nur Text lässt sich einreihen. Senden Sie Nachrichten mit Anhängen oder @Experten nach der aktuellen Antwort.",
+         "es": "La cola solo admite texto. Espera a que termine la respuesta para enviar adjuntos o mencionar a @expertos.",
+         "fr": "Seul le texte peut être mis en attente. Attendez la fin de la réponse pour envoyer des pièces jointes ou mentionner des @experts.",
+         "ru": "В очередь можно добавить только текст. Сообщения с вложениями или @экспертами отправьте после завершения ответа."][language]
+            ?? "Only plain text can be queued. Wait for this reply to finish before sending attachments or @expert mentions."
+    }
+    static var stale: String {
+        ["zh-Hans": "待发送消息已变化，自动发送已暂停。请检查队列。", "zh-Hant": "待傳送的訊息已變更，自動傳送已暫停。請檢查佇列。",
+         "ja": "送信待ちの内容が変わったため、自動送信を一時停止しました。キューを確認してください。",
+         "ko": "대기 중인 메시지가 변경되어 자동 전송을 일시 중지했습니다. 대기열을 확인하세요.",
+         "de": "Die Warteschlange wurde geändert. Automatischer Versand pausiert. Prüfen Sie die Warteschlange.",
+         "es": "Cambió la cola de mensajes. Se pausó el envío automático. Revisa la cola.",
+         "fr": "La file d’attente a changé. L’envoi automatique est suspendu. Vérifiez les messages en attente.",
+         "ru": "Очередь изменилась. Автоматическая отправка приостановлена. Проверьте очередь."][language]
+            ?? "The queue changed. Automatic sending is paused. Check your queued messages."
     }
     static var failure: String {
         ["zh-Hans": "队列更新失败，请刷新后重试。", "zh-Hant": "佇列更新失敗，請重新整理後再試。",
@@ -295,10 +345,23 @@ enum AppleQueueCopy {
     static func queuedHeader(count: Int) -> String { "\(current.header) · \(count)" }
     static var queueSend: String { current.send }
     static var steerNow: String { current.steer }
+    static var interruptAndSend: String {
+        ["zh-Hans": "中断并发送", "zh-Hant": "中斷並傳送", "ja": "中断して送信", "ko": "중단 후 전송",
+         "de": "Stoppen und senden", "es": "Detener y enviar", "fr": "Arrêter et envoyer",
+         "ru": "Остановить и отправить"][language] ?? "Stop and send"
+    }
     static var queueRemove: String { current.remove }
 }
 
+nonisolated struct AppleConversationHandoff: Codable, Equatable, Sendable {
+    let conversation_id: String
+    let source_host_id: String?
+    let active, owned: Bool
+    let expires_at_ms, ttl_ms: Int64
+}
+
 nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendable {
+    let handoff: AppleConversationHandoff?
     let schemaVersion: UInt32; let conversationID: String; let revision: UInt64; let phase: AppleConversationPhase
     let activeRunID: String?; let liveTurn: AppleLiveTurnSnapshot?
     let pendingInteractions: [AppleRuntimePendingInteraction]; let queuedMessages: [AppleQueuedMessageItem]
@@ -306,7 +369,7 @@ nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendabl
     let lastError: String?; public var lastErrorDetail: AppleCanonicalError?; let updatedAtMs: Int64
 
     enum CodingKeys: String, CodingKey {
-        case revision, phase, control, schemaVersion = "schema_version", conversationID = "conversation_id"
+        case revision, phase, control, handoff, schemaVersion = "schema_version", conversationID = "conversation_id"
         case activeRunID = "active_run_id", liveTurn = "live_turn", pendingInteractions = "pending_interactions"
         case queuedMessages = "queued_messages", backgroundTasks = "background_tasks"
         case lastError = "last_error", lastErrorDetail = "last_error_detail", updatedAtMs = "updated_at_ms"
@@ -314,6 +377,7 @@ nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendabl
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        handoff = try c.decodeIfPresent(AppleConversationHandoff.self, forKey: .handoff)
         schemaVersion = try c.decodeIfPresent(UInt32.self, forKey: .schemaVersion) ?? 1; conversationID = try c.decode(String.self, forKey: .conversationID)
         revision = try c.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0; phase = try c.decodeIfPresent(AppleConversationPhase.self, forKey: .phase) ?? .idle
         activeRunID = try c.decodeIfPresent(String.self, forKey: .activeRunID); liveTurn = try c.decodeIfPresent(AppleLiveTurnSnapshot.self, forKey: .liveTurn)
@@ -432,6 +496,14 @@ nonisolated struct AppleInspectorTaskList: Decodable, Equatable, Sendable {
     struct Lineage: Decodable, Equatable, Sendable { let parent_task_id, child_session_id, title: String? }
     struct Item: Decodable, Equatable, Identifiable, Sendable {
         let id, owner_session_id, state: String
+        let waiting_for_coordinator: Bool?
+        let verify_check_number: Int?
+
+        func displayTitle(locale: Locale) -> String? {
+            guard let number = verify_check_number else { return title }
+            return AppleWorkerText(locale)("numberedCheck", ["number": String(number)])
+        }
+
         let current_step, kind, title, expert_id, expert_name, execution_backend, resolved_model, reasoning_effort: String?
         let progress: Double?
         let lineage: Lineage?
@@ -440,8 +512,11 @@ nonisolated struct AppleInspectorTaskList: Decodable, Equatable, Sendable {
             id: String, owner_session_id: String, state: String, current_step: String?,
             kind: String? = nil, title: String? = nil, expert_id: String? = nil, expert_name: String? = nil,
             execution_backend: String? = nil, resolved_model: String? = nil, reasoning_effort: String? = nil,
-            progress: Double? = nil, lineage: Lineage? = nil
+            progress: Double? = nil, lineage: Lineage? = nil, waiting_for_coordinator: Bool? = nil,
+            verify_check_number: Int? = nil
         ) {
+            self.verify_check_number = verify_check_number
+            self.waiting_for_coordinator = waiting_for_coordinator
             self.id = id; self.owner_session_id = owner_session_id; self.state = state; self.current_step = current_step
             self.kind = kind; self.title = title; self.expert_id = expert_id; self.expert_name = expert_name
             self.execution_backend = execution_backend; self.resolved_model = resolved_model
@@ -471,6 +546,12 @@ nonisolated struct AppleInspectorTaskList: Decodable, Equatable, Sendable {
 
 nonisolated struct AppleHostTaskListItem: Decodable, Equatable, Sendable {
     let id, title, kind, status: String
+    let waiting_for_coordinator: Bool?
+    let verify_check_number: Int?
+    func displayTitle(locale: Locale) -> String? {
+        guard let number = verify_check_number else { return title }
+        return AppleWorkerText(locale)("numberedCheck", ["number": String(number)])
+    }
     let role, summary, parent_task_id, child_session_id, execution_backend, resolved_model, reasoning_effort: String?
     var routingPillText: String? { appleTaskRoutingPillText(executionBackend: execution_backend, resolvedModel: resolved_model) }
 

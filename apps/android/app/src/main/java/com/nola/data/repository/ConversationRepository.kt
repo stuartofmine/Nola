@@ -43,7 +43,7 @@ interface ConversationRepository {
     suspend fun prepareRemoteSubmission(
         sourceHostId: String, clientId: String, conversationId: String, conversationTitle: String,
         submissionId: String, userText: String, userMeta: Map<String, String>?, createdAtMs: Long,
-        userMessageId: String = submissionId,
+        userMessageId: String = submissionId, queuedMessageId: String? = null,
     ): RemoteSubmissionIntent
     suspend fun bindRemoteSubmissionRequest(identity: RemoteSubmissionIdentity, request: JsonObject): RemoteSubmissionIntent
     suspend fun readRemoteSubmissionIntent(conversationId: String): RemoteSubmissionIntent?
@@ -87,7 +87,7 @@ class ConversationRepositoryImpl @Inject constructor(
         val bot = receipt.bot
         require(hostId.isNotBlank() && UUID.fromString(id).toString() == id)
         validateExecutionHostBinding(binding)
-        val permission = requireValidConversationPermissionMode(bot.permissionProfile ?: "workspace_auto")
+        val permission = bot.permissionProfile?.let(::requireValidConversationPermissionMode)
         val key = hostSessionKey(id)
         val previous = applicationRuntime.productSetting(key)?.let { json.parseToJsonElement(it.valueJson).jsonObject }
         if (previous != null) {
@@ -208,8 +208,10 @@ class ConversationRepositoryImpl @Inject constructor(
     override suspend fun prepareRemoteSubmission(
         sourceHostId: String, clientId: String, conversationId: String, conversationTitle: String,
         submissionId: String, userText: String, userMeta: Map<String, String>?, createdAtMs: Long, userMessageId: String,
+        queuedMessageId: String?,
     ): RemoteSubmissionIntent = io {
-        applicationRuntime.prepareRemoteSubmission(sourceHostId, clientId, conversationId, conversationTitle, submissionId, userText, userMeta?.let { json.encodeToString(it) }, createdAtMs, userMessageId)
+        applicationRuntime.prepareRemoteSubmission(sourceHostId, clientId, conversationId, conversationTitle,
+            submissionId, userText, userMeta?.let { json.encodeToString(it) }, createdAtMs, userMessageId, queuedMessageId)
     }
     override suspend fun bindRemoteSubmissionRequest(identity: RemoteSubmissionIdentity, request: JsonObject) = io { applicationRuntime.bindRemoteSubmissionRequest(identity, request) }
     override suspend fun readRemoteSubmissionIntent(conversationId: String) = io { applicationRuntime.readRemoteSubmissionIntent(conversationId) }
@@ -377,7 +379,7 @@ internal fun decodeConversationSettings(settingsJson: String?): AndroidConversat
         knowledgePoints = knowledge?.str("keyPointsMarkdown") ?: base.knowledgePoints,
         wiki = knowledge?.str("wikiMarkdown") ?: base.wiki,
         selectedPromptTemplateId = fields.str("selectedPromptTemplateID") ?: base.selectedPromptTemplateId,
-        permissionModeRawValue = fields.str("permissionModeRawValue") ?: fields.str("permissionProfile") ?: base.permissionModeRawValue,
+        permissionModeRawValue = fields.str("permissionModeRawValue") ?: fields.str("permissionProfile") ?: fields.str("permission_profile") ?: base.permissionModeRawValue,
         botId = fields.str("botId")?.takeIf { it.isNotBlank() } ?: fields.str("bot_id")?.takeIf { it.isNotBlank() },
         botName = fields.str("botName")?.takeIf { it.isNotBlank() } ?: fields.str("bot_name")?.takeIf { it.isNotBlank() },
         botAvatarColor = fields.str("botAvatarColor")?.takeIf { it.isNotBlank() } ?: fields.str("bot_avatar_color")?.takeIf { it.isNotBlank() },

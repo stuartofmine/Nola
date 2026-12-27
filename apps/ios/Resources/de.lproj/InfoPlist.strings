@@ -7,3 +7,4 @@
 "NSHealthShareUsageDescription" = "Nola liest die ausgewählten Gesundheitskategorien, um Aktivität und Gesundheit zusammenzufassen. Wenn du Health für eine Unterhaltung aktivierst, erhält das gewählte Modell diese Zusammenfassungen. Das gilt auch für Cloud-Modelle.";
 "NSHealthUpdateUsageDescription" = "Nola benötigt HealthKit-Schreibzugriff, um Zusammenfassungsmetriken zu speichern, damit du Trends verfolgen und Einblicke mit kompatiblen Gesundheitsdiensten teilen kannst.";
 "NSLocalNetworkUsageDescription" = "Nola verbindet sich mit deinem selbst gehosteten Webdienst im lokalen Netzwerk, wenn du ein Nola-Web-Host-Modell auswählst.";
+"NSCameraUsageDescription" = "Nola verwendet die Kamera, um den Kopplungscode des Computers zu scannen oder auf Wunsch ein Foto aufzunehmen.";

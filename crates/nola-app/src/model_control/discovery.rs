@@ -16,6 +16,7 @@ fn request(
     endpoint: &str,
     protocol: nola_types::ModelProtocol,
     key: &str,
+    headers: &std::collections::BTreeMap<String, String>,
 ) -> Result<(String, reqwest::blocking::Client, reqwest::blocking::RequestBuilder), String> {
     let base = endpoint.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -62,7 +63,13 @@ fn request(
     let url = parsed.to_string();
     let client = catalog_client(&url)?;
     let mut rb = client.get(&url);
-    if !key.is_empty() {
+    let has_custom_auth = headers.keys().any(|k| {
+        matches!(
+            k.trim().to_ascii_lowercase().as_str(),
+            "authorization" | "x-api-key" | "x-goog-api-key"
+        )
+    });
+    if !key.is_empty() && !has_custom_auth {
         if is_anthropic {
             rb = rb
                 .header("x-api-key", key)
@@ -75,6 +82,19 @@ fn request(
     } else if is_anthropic {
         rb = rb.header("anthropic-version", "2023-06-01");
     }
+    for (k, v) in headers {
+        let key_trim = k.trim();
+        let val_trim = v.trim();
+        if !key_trim.is_empty()
+            && !val_trim.is_empty()
+            && !key_trim.contains('\r')
+            && !key_trim.contains('\n')
+            && !val_trim.contains('\r')
+            && !val_trim.contains('\n')
+        {
+            rb = rb.header(key_trim, val_trim);
+        }
+    }
 
     Ok((url, client, rb))
 }
@@ -86,19 +106,22 @@ pub(crate) fn connection_request(
         &conn.endpoint,
         conn.model_protocol(),
         &resolve_connection_api_key(conn).unwrap_or_default(),
+        &conn.headers,
     ).map(|(url, _, request)| (url, request))
 }
 
-pub(crate) fn fetch(
+pub(crate) fn fetch_with_headers(
     endpoint: &str,
     protocol: &str,
     key: &str,
+    headers: &std::collections::BTreeMap<String, String>,
 ) -> Result<(String, Vec<Value>), String> {
     const MAX: u64 = 8 * 1024 * 1024;
     let (url, client, req) = request(
         endpoint,
         crate::model_catalog::model_protocol(protocol),
         key,
+        headers,
     )?;
     let response = req
         .send()
@@ -141,10 +164,11 @@ pub(crate) fn discover(
     conn: &ConnectionConfig,
     refresh: bool,
 ) -> Result<(String, Vec<Value>), String> {
-    let (url, mut models) = fetch(
+    let (url, mut models) = fetch_with_headers(
         &conn.endpoint,
         conn.model_protocol().as_str(),
         &resolve_connection_api_key(conn).unwrap_or_default(),
+        &conn.headers,
     )?;
     enrich_catalog_with_known_metadata(&mut models, &conn.endpoint, refresh);
     Ok((url, models))

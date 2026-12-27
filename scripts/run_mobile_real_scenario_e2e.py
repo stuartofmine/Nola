@@ -18,6 +18,10 @@ Real-scenario, zero-mock mobile E2E harness for iOS and Android:
 4. Executes:
    - iOS Simulator real-Host + real-HEIC XCTest (`IOSRealHostComplexScenarioTests`)
    - Android real-Host + real-XLSX/PPTX JVM integration test (`RealHostComplexScenarioE2ETest`)
+
+Optional paid Android queue check: --android-openai-queue. Requires a current
+target/debug/nola and OPENAI_API_KEY. Runs only the JVM client and the isolated
+Host, without the fixture server, a local model, or an Android emulator.
 """
 
 import argparse
@@ -28,6 +32,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import socketserver
@@ -39,6 +44,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from pathlib import Path
@@ -343,7 +349,7 @@ class StrictVisionToolModelServer:
                         "has_tool_result": has_tool_result,
                     })
 
-                if last_user_text in {"[E2E_DIRECT_APPROVAL]", "[E2E_CUSTOM_READ]", "[E2E_DEVICE_READ]", "[E2E_SOURCE_OFF]", "[E2E_ANDROID_READ]", "[E2E_ANDROID_HEALTH]"}:
+                if last_user_text in {"[E2E_DIRECT_APPROVAL]", "[E2E_CUSTOM_READ]", "[E2E_DEVICE_READ]", "[E2E_SOURCE_OFF]", "[E2E_ANDROID_READ]", "[E2E_ANDROID_HEALTH]", "[E2E_ANDROID_QUESTION]"}:
                     offered = {t.get("function", {}).get("name") for t in payload.get("tools", [])}
                     native = ["device_search_contacts", "device_search_calendar_events", "device_search_reminders"]
                     last = max(i for i, m in enumerate(messages) if m.get("role") == "user" and last_user_text in str(m))
@@ -356,6 +362,11 @@ class StrictVisionToolModelServer:
                         else:
                             calls = [("write_file", {"path": "review.txt", "content": "new",
                                                      "expected_sha256": hashlib.sha256(b"old").hexdigest()})]
+                    elif last_user_text == "[E2E_ANDROID_QUESTION]":
+                        if not results and "request_user_input" in offered:
+                            calls = [("request_user_input", {"question": "Select a report", "options": ["Sales", "Inventory"]})]
+                        elif results and "Sales" in str(results[-1].get("content")):
+                            state = "answered"
                     elif any(value in str(messages[:last + 1]) for value in (
                         "FixturePayload", "fixture@example.invalid", "NolaFixtureCalendar", "NolaFixtureReminder", '"weight_at"', '"failed_metrics"'
                     )):
@@ -588,31 +599,170 @@ def find_available_ios_simulator() -> str | None:
     return find_or_create_ios_simulator()[0]
 
 
-def run_android_host_ui(port: int, token: str, out: Path, avd: str, photo: Path, repo: Path) -> None:
-    """Open the actual Host form and nodes sheet on a disposable emulator overlay."""
+def run_android_history_ui(adb, run_id: str, avd: str, out: Path, scheme: str) -> None:
+    # A separate instrumentation process lets SQLite prepare its isolated journal
+    # before the app opens the Core connection.
+    result = subprocess.run([
+        *adb, "shell", "am", "instrument", "-w", "-r", "-e", "class",
+        "com.nola.RealModelE2EAndroidTest#automationActivityReadsWithoutComposer",
+        "-e", "isolatedUserId", "0", "-e", "isolatedAvdRunId", run_id, "-e", "isolatedAvdName", avd,
+        "com.nola.test/androidx.test.runner.AndroidJUnitRunner",
+    ], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    if result.returncode or "OK (1 test)" not in result.stdout:
+        failure = subprocess.run(
+            [*adb, "exec-out", "run-as", "com.nola", "cat", "files/e2e-screenshots/android-source-failure.png"],
+            capture_output=True, timeout=10,
+        )
+        if failure.stdout.startswith(b"\x89PNG"):
+            (out / f"android-source-failure_{scheme}.png").write_bytes(failure.stdout)
+        raise RuntimeError(f"Android run history failed ({scheme})\n" + result.stdout[:3500])
+    for name in ("android-run-detail-0", "android-run-detail-1", "android-run-history-0", "android-run-history-1", "android-source-empty",
+                 "android-source-manage", "android-source-choices", "android-source-selected", "android-source-revoked",
+                 "android-webhook-guide"):
+        data = subprocess.check_output([*adb, "exec-out", "run-as", "com.nola", "cat", f"files/e2e-screenshots/{name}.png"])
+        if not data.startswith(b"\x89PNG"):
+            raise RuntimeError(f"Missing {name} screenshot")
+        (out / f"{name}_{scheme}.png").write_bytes(data)
+    print(f"==> Android read-only activity history and automation sources passed in {scheme} mode")
+
+
+def verify_android_permission_retry(adb, port: int, run_id: str, avd: str, out: Path, scheme: str, token: str) -> None:
+    """Start offline, then restore only this fixture's reverse mapping while the draft is open."""
+    from run_mobile_visual_e2e import adb_screencap
+
+    route = f"tcp:{port}"
+    cmd = [
+        *adb, "shell", "am", "instrument", "-w", "-r", "-e", "class",
+        "com.nola.RealModelE2EAndroidTest#pairedPermissionRetryRetainsDraft",
+        "-e", "isolatedUserId", "0", "-e", "isolatedAvdRunId", run_id, "-e", "isolatedAvdName", avd,
+        "-e", "testPermissionRetry", "true", "com.nola.test/androidx.test.runner.AndroidJUnitRunner",
+    ]
+    with subprocess.Popen(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+        restored = False
+        deadline = time.monotonic() + 110
+        try:
+            while True:
+                try:
+                    output, _ = process.communicate(timeout=1)
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() > deadline:
+                        raise RuntimeError(f"Timed out waiting for Android permission retry ({scheme})")
+                    if restored:
+                        continue
+                    ready = subprocess.run([
+                        *adb, "shell", "run-as", "com.nola", "test", "-s",
+                        "files/e2e-screenshots/android-permission-failed.png",
+                    ], capture_output=True, timeout=5)
+                    if ready.returncode == 0:
+                        subprocess.run([*adb, "reverse", route, route], check=True, timeout=10)
+                        restored = True
+                        subprocess.run([*adb, "shell", "run-as", "com.nola", "touch",
+                                        "files/nola-host-e2e-permission-online"], check=True, timeout=5)
+            if process.returncode or not restored or "OK (1 test)" not in output:
+                adb_screencap(adb, out / f"android-permission-error_{scheme}.png")
+                raise RuntimeError(f"Android permission retry failed ({scheme})\n" + output.replace(token, "<redacted>")[:3500])
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+            if restored:
+                subprocess.run([*adb, "reverse", "--remove", route], check=True, timeout=10)
+    for state in ("failed", "restored"):
+        name = f"android-permission-{state}"
+        screenshot = subprocess.check_output([
+            *adb, "exec-out", "run-as", "com.nola", "cat", f"files/e2e-screenshots/{name}.png",
+        ], timeout=10)
+        if not screenshot.startswith(b"\x89PNG"):
+            raise RuntimeError(f"Missing {name} screenshot")
+        (out / f"{name}_{scheme}.png").write_bytes(screenshot)
+    print(f"==> Android permission failed offline, blocked send and recovered with draft in {scheme} mode")
+
+
+def verify_android_tool_activity(adb, run_id: str, avd: str, out: Path, scheme: str, model_port: int) -> None:
+    """Approve a real on-device file change and inspect the resulting conversation history."""
+    from run_mobile_visual_e2e import adb_screencap
+
+    route = f"tcp:{model_port}"
+    subprocess.run([*adb, "reverse", route, route], check=True, timeout=10)
+    try:
+        result = subprocess.run([
+            *adb, "shell", "am", "instrument", "-w", "-r", "-e", "class",
+            "com.nola.RealModelE2EAndroidTest#directApprovalScope",
+            "-e", "isolatedUserId", "0", "-e", "isolatedAvdRunId", run_id, "-e", "isolatedAvdName", avd,
+            "-e", "dataToolFixturePort", str(model_port), "-e", "realLlmToolCalls", "true",
+            "-e", "testToolCancellation", "true",
+            "com.nola.test/androidx.test.runner.AndroidJUnitRunner",
+        ], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=240)
+        failed = result.returncode or "OK (1 test)" not in result.stdout
+        if failed:
+            snapshot = subprocess.run([
+                *adb, "exec-out", "run-as", "com.nola", "cat", "files/e2e-screenshots/android-tool-failure.png",
+            ], capture_output=True, timeout=10)
+            failure = out / f"android-tool-error_{scheme}.png"
+            if snapshot.stdout.startswith(b"\x89PNG"):
+                failure.write_bytes(snapshot.stdout)
+            else:
+                adb_screencap(adb, failure)
+        for name in ("android-direct-approval", "android-tool-activity", "android-tool-result", "android-tool-parameters",
+                     "android-tool-cancelled", "android-queue-running", "android-queue-paused", "android-queue-text-only"):
+            data = subprocess.run([
+                *adb, "exec-out", "run-as", "com.nola", "cat", f"files/e2e-screenshots/{name}.png",
+            ], capture_output=True, timeout=10).stdout
+            if not data.startswith(b"\x89PNG"):
+                if failed:
+                    continue
+                raise RuntimeError(f"Missing {name} screenshot")
+            (out / f"{name}_{scheme}.png").write_bytes(data)
+        if failed:
+            raise RuntimeError(f"Android direct approval failed ({scheme})\n" + result.stdout[:3000])
+        print(f"==> Android cautious send, file change, tool activity, cancellation and queue order passed in {scheme} mode")
+    finally:
+        subprocess.run([*adb, "reverse", "--remove", route], check=True, timeout=10)
+
+
+@contextlib.contextmanager
+def android_test_overlay(apk: Path, avd: str, mode: str, offset: int):
+    """Install against a new read-only emulator overlay with this run's ownership marker."""
     import uuid
-    from run_mobile_visual_e2e import adb_screencap, disposable_android
+    from run_mobile_visual_e2e import disposable_android
+
+    with disposable_android(avd, port_offset=offset) as adb:
+        for package in ("debug/app-debug.apk", "androidTest/debug/app-debug-androidTest.apk"):
+            subprocess.run([*adb, "install", "-r", "-t", str(apk / package)], check=True)
+        run_id = str(uuid.uuid4())
+        marker = json.dumps({"disposable": True, "run_uuid": run_id, "avd_name": avd, "user_id": 0})
+
+        def stage(name, content):
+            subprocess.run(
+                [*adb, "shell", f"run-as com.nola sh -c 'mkdir -p files && cat > files/{name}'"],
+                input=content.encode(), check=True, timeout=20,
+            )
+
+        stage("nola-owned-test-avd.json", marker)
+        subprocess.run([*adb, "shell", "cmd", "uimode", "night", mode], check=True)
+        yield adb, run_id, stage
+
+
+def run_android_host_ui(port: int, token: str, out: Path, avd: str, photo: Path, repo: Path, model_port: int) -> None:
+    """Open the actual Host form and nodes sheet on a disposable emulator overlay."""
+    from run_mobile_visual_e2e import adb_screencap
 
     android = ROOT_DIR / "apps/android"
     subprocess.run(["./gradlew", "assembleDebug", "assembleDebugAndroidTest"], cwd=android, check=True)
     apk = android / "app/build/outputs/apk"
     out.mkdir(parents=True, exist_ok=True)
     for scheme, mode, offset in (("light", "no", 0), ("dark", "yes", 2)):
-        with disposable_android(avd, port_offset=offset) as adb:
-            for package in ("debug/app-debug.apk", "androidTest/debug/app-debug-androidTest.apk"):
-                subprocess.run([*adb, "install", "-r", "-t", str(apk / package)], check=True)
+        # Never let an active paired route, an existing grant or an old draft change
+        # which Core executes the local first-turn approval and cancellation cases.
+        with android_test_overlay(apk, avd, mode, offset + 4) as (adb, run_id, _):
+            subprocess.run([
+                *adb, "shell", "cmd", "locale", "set-app-locales", "com.nola",
+                "--user", "0", "--locales", "zh-Hans",
+            ], check=True)
+            verify_android_tool_activity(adb, run_id, avd, out, scheme, model_port)
+        with android_test_overlay(apk, avd, mode, offset) as (adb, run_id, stage):
             subprocess.run([*adb, "reverse", f"tcp:{port}", f"tcp:{port}"], check=True)
-            run_id = str(uuid.uuid4())
-            marker = json.dumps({"disposable": True, "run_uuid": run_id, "avd_name": avd, "user_id": 0})
-
-            def stage(name, content):
-                subprocess.run(
-                    [*adb, "shell", f"run-as com.nola sh -c 'mkdir -p files && cat > files/{name}'"],
-                    input=content.encode(), check=True, timeout=20,
-                )
-
-            stage("nola-owned-test-avd.json", marker)
-            subprocess.run([*adb, "shell", "cmd", "uimode", "night", mode], check=True)
             stage("nola-host-e2e-token", token)
             stage("nola-host-e2e-project", str(repo.resolve()))
             stage("nola-host-e2e-photo", base64.b64encode(photo.read_bytes()).decode("ascii"))
@@ -621,8 +771,9 @@ def run_android_host_ui(port: int, token: str, out: Path, avd: str, photo: Path,
                 "com.nola.RealModelE2EAndroidTest#conversationAccessAndHostRecovery",
                 "-e", "isolatedUserId", "0", "-e", "isolatedAvdRunId", run_id, "-e", "isolatedAvdName", avd,
                 "-e", "testHostUrl", f"http://127.0.0.1:{port}",
+                "-e", "testPermissionRetry", "true",
                 "com.nola.test/androidx.test.runner.AndroidJUnitRunner",
-            ], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=210)
+            ], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=330)
             if result.returncode or "OK (1 test)" not in result.stdout:
                 failure = subprocess.run(
                     [*adb, "exec-out", "run-as", "com.nola", "cat", "files/e2e-screenshots/android-host-failure.png"],
@@ -637,25 +788,122 @@ def run_android_host_ui(port: int, token: str, out: Path, avd: str, photo: Path,
                 if len(message) > 7000:
                     message = message[:4000] + "\n…\n" + message[-3000:]
                 raise RuntimeError(f"Paired Host UI failed ({scheme})\n" + message)
-            for name in ("host-checks", "worker-pairing", "worker-task", "worker-confirm", "worker-result", "worker-approval", "host-verified", "workspace", "chat-returned", "host-rejected", "bots", "bot-editor",
+            for name in ("host-checks", "worker-pairing", "worker-task", "worker-confirm", "worker-result", "worker-approval", "host-verified", "workspace", "chat-returned", "access-host", "host-rejected", "bots", "bot-editor",
                          "bot-docs", "bot-crop", "bot-conflict", "bot-settings-conflict", "bot-host-chat",
                          "goal-inspector", "goal-schedule", "model-key-cleared", "model-committed",
-                         "composer-command", "composer-help"):
+                         "composer-command", "composer-help", "workspace-choose"):
                 file_name = f"files/e2e-screenshots/android-{name}.png"
                 data = subprocess.check_output([*adb, "exec-out", "run-as", "com.nola", "cat", file_name])
                 if not data.startswith(b"\x89PNG"):
                     raise RuntimeError(f"Missing {name} screenshot")
                 (out / f"android_{name}_{scheme}.png").write_bytes(data)
             print(f"==> Android paired Host UI passed in {scheme} mode")
+            subprocess.run([*adb, "reverse", "--remove", f"tcp:{port}"], check=True)
+            verify_android_permission_retry(adb, port, run_id, avd, out, scheme, token)
+            offline = subprocess.run([
+                *adb, "shell", "am", "instrument", "-w", "-r", "-e", "class",
+                "com.nola.RealModelE2EAndroidTest#pairedHostOfflineKeepsDeviceRouting",
+                "-e", "isolatedUserId", "0", "-e", "isolatedAvdRunId", run_id, "-e", "isolatedAvdName", avd,
+                "-e", "offlineHost", "true", "com.nola.test/androidx.test.runner.AndroidJUnitRunner",
+            ], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+            if offline.returncode or "OK (1 test)" not in offline.stdout:
+                adb_screencap(adb, out / f"android-routing-failure_{scheme}.png")
+                raise RuntimeError(f"Android offline routing failed ({scheme})\n" + offline.stdout.replace(token, "<redacted>")[:3500])
+            for state in ("offline", "device"):
+                name = f"android-routing-{state}"
+                screenshot = subprocess.check_output([
+                    *adb, "exec-out", "run-as", "com.nola", "cat", f"files/e2e-screenshots/{name}.png",
+                ])
+                if not screenshot.startswith(b"\x89PNG"):
+                    raise RuntimeError(f"Missing {name} screenshot")
+                (out / f"{name}_{scheme}.png").write_bytes(screenshot)
+            print(f"==> Android offline Host routing passed in {scheme} mode")
+            run_android_history_ui(adb, run_id, avd, out, scheme)
+
+
+def run_android_openai_queue() -> int:
+    """One text-only OpenAI turn. Only the isolated Host receives the provider key."""
+    key = os.environ.pop("OPENAI_API_KEY", "").strip()
+    if not key:
+        raise SystemExit("--android-openai-queue requires OPENAI_API_KEY")
+    nola = ROOT_DIR / "target" / "debug" / "nola"
+    if not nola.is_file() or not os.access(nola, os.X_OK):
+        raise SystemExit("Build the current Host first with cargo build --locked -p nola-app --bin nola")
+
+    with tempfile.TemporaryDirectory(prefix="nola-android-openai-") as home:
+        workspace = Path(home) / "workspace"
+        workspace.mkdir()
+        config = Path(home) / ".nola" / "config.jsonc"
+        config.parent.mkdir()
+        model = "gpt-4.1-mini"
+        config.write_text(json.dumps({"llm": {
+            "default_model": {"connection": "openai", "model": model},
+            "connections": [{
+                "id": "openai", "endpoint": "https://api.openai.com/v1", "protocol": "chat_completions",
+                # The runtime manager removes NOLA_* before spawning tool processes.
+                "api_key_env": "NOLA_E2E_OPENAI_KEY",
+                "models": [{"id": model, "max_output_tokens": 64, "capabilities": {"toolCalls": False}}],
+            }],
+        }}), encoding="utf-8")
+        port = find_free_port()
+        base_url = f"http://127.0.0.1:{port}"
+        token = secrets.token_hex(32)
+        with subprocess.Popen(
+            [str(nola), "web", "--host", "127.0.0.1", "--port", str(port)],
+            cwd=workspace,
+            env={"PATH": os.defpath, "HOME": home, "NOLA_HOME": home,
+                 "NOLA_E2E_OPENAI_KEY": key, "NOLA_WEB_ACCESS_TOKEN": token},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        ) as host:
+            del key
+            try:
+                wait_for_health(f"{base_url}/api/health")
+                env = {name: os.environ[name] for name in (
+                    "HOME", "PATH", "USER", "TMPDIR", "LANG", "JAVA_HOME", "GRADLE_USER_HOME",
+                    "ANDROID_HOME", "ANDROID_SDK_ROOT",
+                ) if name in os.environ}
+                env.update(NOLA_REAL_E2E_HOST_URL=base_url, NOLA_REAL_E2E_TOKEN=token,
+                           NOLA_REAL_E2E_OPENAI_QUEUE=model)
+                # This client uses the paired HTTP transport. No device, JNI build or llama runtime.
+                subprocess.run([
+                    "./gradlew", "--no-daemon", "--no-parallel", "--max-workers=1",
+                    "-Pkotlin.compiler.execution.strategy=in-process",
+                    "-Dorg.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=384m -XX:ActiveProcessorCount=2 "
+                    "-XX:+UseSerialGC -Dfile.encoding=UTF-8",
+                    "-x", ":app:buildJvmModelPrivacyAdapter", "-x", ":app:buildRustCore",
+                    "-x", ":app:fetchLlamaAndroidRelease", ":app:testDebugUnitTest", "--rerun",
+                    "--tests", "com.nola.RealOpenAiQueueE2ETest",
+                ], cwd=ROOT_DIR / "apps" / "android", env=env, stdin=subprocess.DEVNULL, check=True)
+                results = ROOT_DIR / "apps/android/app/build/test-results/testDebugUnitTest"
+                report = ET.parse(results / "TEST-com.nola.RealOpenAiQueueE2ETest.xml").getroot()
+                if report.get("tests") != "1" or report.get("skipped") != "0":
+                    raise RuntimeError("The OpenAI queue check did not run")
+            finally:
+                host.terminate()
+                try:
+                    host.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    host.kill()
+    return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--platform", choices=["all", "ios", "android"], default="all")
+    parser.add_argument("--android-openai-queue", action="store_true",
+                        help="Run only the Android JVM queue check with OpenAI gpt-4.1-mini (billable)")
     parser.add_argument("--android-host-ui", action="store_true", help="Open the paired Host and checks on a disposable Android emulator")
     parser.add_argument("--avd", default="NolaVisualAudit_API35")
     args = parser.parse_args()
 
+    if args.android_openai_queue:
+        if args.platform == "ios" or args.android_host_ui:
+            parser.error("--android-openai-queue runs only the Android JVM check")
+        return run_android_openai_queue()
+
+    # The ordinary mobile suite must not pass an ambient OpenAI credential to build tools.
+    os.environ.pop("OPENAI_API_KEY", None)
+    os.environ.pop("NOLA_E2E_OPENAI_KEY", None)
     nola_bin = ensure_nola_binary()
     tmpdir = Path(tempfile.mkdtemp(prefix="nola-mobile-real-e2e-"))
     model_server: StrictVisionToolModelServer | None = None
@@ -921,7 +1169,7 @@ def main() -> int:
 
             if args.android_host_ui:
                 evidence = Path(os.getenv("NOLA_E2E_EVIDENCE_DIR", str(tmpdir))) / "mobile"
-                run_android_host_ui(web_port, mobile_token, evidence, args.avd, fixture_dir / "source_photo.png", repo)
+                run_android_host_ui(web_port, mobile_token, evidence, args.avd, fixture_dir / "source_photo.png", repo, model_port)
 
         if args.platform in ("all", "ios"):
             sim_id = find_available_ios_simulator()

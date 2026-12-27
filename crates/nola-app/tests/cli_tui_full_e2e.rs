@@ -2496,3 +2496,111 @@ fn cli_help_never_creates_sessions_and_git_add_stage_e2e() {
         status_res.payload
     );
 }
+
+#[test]
+fn cli_multi_agent_and_verify_cross_network_e2e() {
+    let env = IsolatedEnv::new();
+
+    // 1. `nola channel --help`, `nola verify --help`, `nola agent --help` all exit 0 cleanly
+    for args in [
+        &["channel", "--help"][..],
+        &["verify", "--help"][..],
+        &["agent", "--help"][..],
+        &["relay", "--help"][..],
+    ] {
+        let out = env
+            .cmd()
+            .arg("--db")
+            .arg(&env.db_path)
+            .args(args)
+            .output()
+            .expect("run subcommand help");
+        assert!(
+            out.status.success(),
+            "nola {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 2. `nola verify nodes --json` returns valid empty node list
+    let nodes_out = env
+        .cmd()
+        .arg("--db")
+        .arg(&env.db_path)
+        .args(["verify", "nodes", "--json"])
+        .output()
+        .expect("run verify nodes");
+    assert!(nodes_out.status.success(), "verify nodes stderr: {}", String::from_utf8_lossy(&nodes_out.stderr));
+    let nodes_val: serde_json::Value = serde_json::from_slice(&nodes_out.stdout).expect("parse verify nodes json");
+    assert_eq!(nodes_val["count"], json!(0));
+
+    // 3. `nola verify pair --relay --os windows --cap gui --json` mints cross-OS worker pairing & auto-enables relay
+    let pair_win_out = env
+        .cmd()
+        .arg("--db")
+        .arg(&env.db_path)
+        .args(["verify", "pair", "--relay", "--os", "windows", "--cap", "gui", "--json"])
+        .output()
+        .expect("run verify pair windows");
+    assert!(pair_win_out.status.success(), "verify pair stderr: {}", String::from_utf8_lossy(&pair_win_out.stderr));
+    let pair_win: serde_json::Value = serde_json::from_slice(&pair_win_out.stdout).expect("parse verify pair json");
+    assert_eq!(pair_win["role"], json!("worker"));
+    assert_eq!(pair_win["worker_os"], json!("windows"));
+    assert_eq!(pair_win["enabled"], json!(true));
+    let ps_cmd = pair_win["worker_powershell_command"].as_str().unwrap_or("");
+    let posix_cmd = pair_win["worker_posix_command"].as_str().unwrap_or("");
+    assert!(ps_cmd.contains("nola worker --relay-stdin --model-source host --cap gui"), "ps cmd: {ps_cmd}");
+    assert!(posix_cmd.contains("nola worker --relay-stdin --model-source host --cap gui"), "posix cmd: {posix_cmd}");
+
+    // 4. `nola relay pair --role worker --json` defaults to os="auto" (never host OS lock-in)
+    let pair_auto_out = env
+        .cmd()
+        .arg("--db")
+        .arg(&env.db_path)
+        .args(["relay", "pair", "--role", "worker", "--json"])
+        .output()
+        .expect("run relay pair auto");
+    assert!(pair_auto_out.status.success(), "relay pair auto stderr: {}", String::from_utf8_lossy(&pair_auto_out.stderr));
+    let pair_auto: serde_json::Value = serde_json::from_slice(&pair_auto_out.stdout).expect("parse relay pair auto json");
+    assert_eq!(pair_auto["worker_os"], json!("auto"));
+
+    // 5. `nola agent status --json` and `nola agent room-create` + `nola agent rooms --json`
+    let status_out = env
+        .cmd()
+        .arg("--db")
+        .arg(&env.db_path)
+        .args(["agent", "status", "--json"])
+        .output()
+        .expect("run agent status");
+    assert!(status_out.status.success(), "agent status stderr: {}", String::from_utf8_lossy(&status_out.stderr));
+    let status_val: serde_json::Value = serde_json::from_slice(&status_out.stdout).expect("parse agent status json");
+    assert!(status_val["experts"].as_u64().unwrap_or(0) >= 1);
+
+    let create_out = env
+        .cmd()
+        .arg("--db")
+        .arg(&env.db_path)
+        .args(["agent", "room-create", "--name", "CLI Cross-Net Room", "--json"])
+        .output()
+        .expect("run agent room-create");
+    assert!(create_out.status.success(), "room-create stderr: {}", String::from_utf8_lossy(&create_out.stderr));
+    let created: serde_json::Value = serde_json::from_slice(&create_out.stdout).expect("parse room-create json");
+    let room_id = created["room"]["id"].as_str().or_else(|| created["id"].as_str()).expect("created room id");
+    assert!(!room_id.is_empty());
+
+    let rooms_out = env
+        .cmd()
+        .arg("--db")
+        .arg(&env.db_path)
+        .args(["agent", "rooms", "--json"])
+        .output()
+        .expect("run agent rooms");
+    assert!(rooms_out.status.success());
+    let rooms_val: serde_json::Value = serde_json::from_slice(&rooms_out.stdout).expect("parse agent rooms json");
+    assert!(
+        rooms_val["rooms"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|r| r["id"] == room_id)),
+        "created room must appear in `nola agent rooms`"
+    );
+}

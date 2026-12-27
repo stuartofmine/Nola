@@ -1,3 +1,4 @@
+import { executionConversationRoute } from './results';
 import { stripMarkdownPreview } from './markdown';
 import { formatTaskExecutionTarget } from './v2Chat';
 export type ActivityCursor = {created_at_ms: number; run_id: string};
@@ -44,10 +45,11 @@ export function activityOwner(url: URL): ActivityOwner | undefined {
 export function activitySourcePath(detail: ActivityDetail): string | null {
     if (!detail.source_conversation_id) return null;
     const query = new URLSearchParams({conversation: detail.source_conversation_id, from_activity: activityPath(detail.entry)});
-    if (detail.entry.conversation_id === detail.source_conversation_id && (detail.entry.needs_response || detail.review_in_source)) {
+    const route = executionConversationRoute(detail.source_conversation_id);
+    if (route === '/chat' && detail.entry.conversation_id === detail.source_conversation_id && (detail.entry.needs_response || detail.review_in_source)) {
         query.set('run', detail.entry.run_id);
         query.set('request_conversation', detail.entry.conversation_id);
         query.set('focus', 'request');
     }
-    return `/chat?${query}`;
+    return route + '?' + query;
 }

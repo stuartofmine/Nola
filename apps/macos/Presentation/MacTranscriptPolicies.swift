@@ -81,6 +81,9 @@ final class MacTranscriptScrollController {
     @ObservationIgnored private var animatesNextReconcile = false
     @ObservationIgnored private var isProgrammaticScroll = false
     @ObservationIgnored private var programmaticAnimationGeneration: UInt64?
+    @ObservationIgnored private var isRunActive = false
+    @ObservationIgnored private var activeAssistantMessageID: UUID?
+    @ObservationIgnored private var explicitLiveFollow = false
 
     var followsLatest: Bool { intent == .latest }
     var isScrolling: Bool { isActivelyScrolling }
@@ -112,6 +115,9 @@ final class MacTranscriptScrollController {
         let snapshot = viewportStore?.snapshot(for: conversationID)
         setIntent(snapshot?.followsLatest == false ? .reading : .latest)
         userInteracting = false
+        explicitLiveFollow = false
+        isRunActive = false
+        activeAssistantMessageID = nil
         animatesNextReconcile = false
         programmaticAnimationGeneration = nil
         readingAnchor = snapshot.flatMap { value in value.messageID.map { Anchor(messageID: $0, offset: value.offset) } }
@@ -182,6 +188,7 @@ final class MacTranscriptScrollController {
     func userBeganScrolling() {
         generation &+= 1
         userInteracting = true
+        explicitLiveFollow = false
         setScrolling(true)
         observedUserScroll = false
         followLockUntil = 0
@@ -227,8 +234,32 @@ final class MacTranscriptScrollController {
         contentChanged()
     }
 
+    func updateRunContext(isRunning: Bool, activeAssistantID: UUID?) {
+        let nextAssistantID = isRunning ? activeAssistantID : nil
+        if !isRunning || nextAssistantID != activeAssistantMessageID {
+            explicitLiveFollow = false
+        }
+        isRunActive = isRunning
+        activeAssistantMessageID = nextAssistantID
+    }
+
+    func revealSubmittedUserTurn() {
+        generation &+= 1
+        explicitLiveFollow = false
+        setIntent(.latest)
+        userInteracting = false
+        setScrolling(false)
+        followLockUntil = ProcessInfo.processInfo.systemUptime + 0.25
+        programmaticAnimationGeneration = nil
+        animatesNextReconcile = true
+        saveViewport()
+        invalidateLayout()
+        contentChanged()
+    }
+
     func returnToLatest() {
         generation &+= 1
+        if isRunActive { explicitLiveFollow = true }
         setIntent(.latest)
         userInteracting = false
         setScrolling(false)
@@ -372,6 +403,7 @@ final class MacTranscriptScrollController {
                 : (bounds.origin.y > previousOrigin.y + 0.5)
             if movedAwayFromLatest && distance > 4 {
                 generation &+= 1
+                explicitLiveFollow = false
                 animatesNextReconcile = false
                 programmaticAnimationGeneration = nil
                 setIntent(.reading)
@@ -413,6 +445,54 @@ final class MacTranscriptScrollController {
                 // must not send the viewport to a stale document estimate.
                 guard !requiresLatestAnchor else { return }
                 targetY = document.isFlipped ? maximumY : minimumY
+            }
+            if isRunActive && !explicitLiveFollow,
+               let assistantID = activeAssistantMessageID,
+               let assistantView = markers[assistantID]?.view,
+               assistantView.isDescendant(of: document) {
+                let assistantFrame = assistantView.convert(assistantView.bounds, to: document)
+                if assistantFrame.minY.isFinite && assistantFrame.maxY.isFinite && clip.bounds.height > 0 {
+                    let topMargin = min(140, clip.bounds.height * 0.22)
+                    if document.isFlipped {
+                        let readingCeilingY = max(minimumY, min(maximumY, assistantFrame.minY - topMargin))
+                        if targetY > readingCeilingY + 2 {
+                            let cappedY = max(clip.bounds.origin.y, readingCeilingY)
+                            if cappedY > clip.bounds.origin.y + 0.5 {
+                                isProgrammaticScroll = true
+                                clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: cappedY))
+                                scrollView.reflectScrolledClipView(clip)
+                                lastObservedOrigin = clip.bounds.origin
+                                lastObservedDocumentHeight = document.bounds.height
+                                isProgrammaticScroll = false
+                            }
+                            animatesNextReconcile = false
+                            followLockUntil = 0
+                            captureReadingAnchor()
+                            setIntent(.reading)
+                            scheduleViewportSave()
+                            return
+                        }
+                    } else {
+                        let readingCeilingY = max(minimumY, min(maximumY, assistantFrame.maxY + topMargin - clip.bounds.height))
+                        if targetY < readingCeilingY - 2 {
+                            let cappedY = min(clip.bounds.origin.y, readingCeilingY)
+                            if cappedY < clip.bounds.origin.y - 0.5 {
+                                isProgrammaticScroll = true
+                                clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: cappedY))
+                                scrollView.reflectScrolledClipView(clip)
+                                lastObservedOrigin = clip.bounds.origin
+                                lastObservedDocumentHeight = document.bounds.height
+                                isProgrammaticScroll = false
+                            }
+                            animatesNextReconcile = false
+                            followLockUntil = 0
+                            captureReadingAnchor()
+                            setIntent(.reading)
+                            scheduleViewportSave()
+                            return
+                        }
+                    }
+                }
             }
         case .reading:
             guard pendingViewportSave == nil,

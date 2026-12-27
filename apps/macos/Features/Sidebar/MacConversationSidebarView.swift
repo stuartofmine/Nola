@@ -183,7 +183,10 @@ struct MacConversationSidebar: View {
     var openPluginPage: (MacPluginPageSummary) -> Void = { _ in }
     var togglePluginPagePinned: ((MacPluginPageSummary) -> Void)? = nil
     var refreshPluginPages: (() -> Void)? = nil
+    var isConnectionsSelected: Bool = false
+    var onOpenConnections: (() -> Void)? = nil
     var onOpenSettings: (() -> Void)? = nil
+    @Environment(\.locale) private var locale
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @State private var isSearchHovering = false
@@ -229,18 +232,40 @@ struct MacConversationSidebar: View {
         let conversations: [MacConversation]
     }
 
-    private func normalizedWorkspaceKey(for path: String?) -> String {
+    private func normalizedWorkspaceKey(for path: String?, botId: String? = nil) -> String {
         let trimmed = (path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         // A paired Windows Host's path is an opaque key, not a local relative URL.
         if trimmed.hasPrefix("\\\\") || trimmed.dropFirst().hasPrefix(":\\") || trimmed.dropFirst().hasPrefix(":/") {
+            let normalized = trimmed.replacingOccurrences(of: "\\", with: "/")
+            if normalized.contains("/.nola/bots/")
+                || normalized.contains("/.nola/scratch")
+                || normalized.contains("/.nola/worktrees/")
+                || normalized.contains("/Nola/Runtime/")
+                || normalized.hasSuffix("/Nola/Workspace") {
+                return ""
+            }
+            if let botId, !botId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               normalized.lowercased().hasSuffix("/workspace"),
+               normalized.lowercased().contains("/bots/") {
+                return ""
+            }
             return trimmed
         }
         let standardized = URL(fileURLWithPath: trimmed).standardizedFileURL.path
         let scratchPath = MacAppEnvironment.shared.scratchWorkspaceURL.standardizedFileURL.path
         if standardized == scratchPath
             || standardized.hasSuffix("/Nola/Runtime/Scratch")
-            || standardized.hasSuffix("/Nola/Workspace") {
+            || standardized.hasSuffix("/Nola/Workspace")
+            || standardized.contains("/Nola/Runtime/")
+            || standardized.contains("/.nola/bots/")
+            || standardized.contains("/.nola/scratch")
+            || standardized.contains("/.nola/worktrees/") {
+            return ""
+        }
+        if let botId, !botId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           standardized.lowercased().hasSuffix("/workspace"),
+           standardized.lowercased().contains("/bots/") {
             return ""
         }
         return standardized.hasSuffix("/") && standardized.count > 1
@@ -290,7 +315,7 @@ struct MacConversationSidebar: View {
         if groupByWorkspace {
             var buckets: [String: (label: String, fullPath: String, items: [MacConversation])] = [:]
             for conversation in activeList {
-                let key = normalizedWorkspaceKey(for: conversation.workspaceRoot)
+                let key = normalizedWorkspaceKey(for: conversation.workspaceRoot, botId: conversation.botId)
                 if var bucket = buckets[key] {
                     bucket.items.append(conversation)
                     buckets[key] = bucket
@@ -644,6 +669,30 @@ struct MacConversationSidebar: View {
                 .frame(height: 1)
                 .padding(.horizontal, 12)
 
+            if let onOpenConnections {
+                Button(action: onOpenConnections) {
+                    HStack(spacing: 10) {
+                        Image("nola-host")
+                            .renderingMode(.template)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 15, height: 15)
+                            .frame(width: 18, alignment: .center)
+                        Text(AppleRelayText(locale)("connections.tabTitle"))
+                            .font(.system(size: 13.5, weight: isConnectionsSelected ? .semibold : .medium))
+                        Spacer()
+                    }
+                    .foregroundStyle(isConnectionsSelected ? MacDesignColor.brand : Color("NolaTextPrimary"))
+                    .padding(.horizontal, 13)
+                    .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                    .contentShape(Capsule(style: .continuous))
+                }
+                .buttonStyle(MacSidebarNavigationButtonStyle(isSelected: isConnectionsSelected))
+                .padding(.horizontal, 10)
+                .padding(.top, 6)
+                .accessibilityIdentifier("sidebar.connections")
+            }
+
             MacWorkspaceSettingsRow(isSelected: false) {
                 if let onOpenSettings {
                     onOpenSettings()
@@ -841,7 +890,8 @@ struct MacConversationSidebar: View {
     @ViewBuilder
     private func conversationRows(_ conversations: [MacConversation]) -> some View {
         ForEach(conversations) { conversation in
-            if model.renamingConversationID == conversation.id {
+            let locked = model.continuity.locked(conversation.id)
+            if !locked && model.renamingConversationID == conversation.id {
                 inlineRenameRow(conversation)
                     .transition(.opacity.combined(with: .scale(scale: 0.985)))
             } else {
@@ -849,11 +899,23 @@ struct MacConversationSidebar: View {
                 Button {
                     selectConversation(conversation.id)
                 } label: {
-                    MacConversationRow(
-                        conversation: conversation,
-                        isSelected: isSelected,
-                        loadParticipantNames: loadParticipantNames
-                    )
+                    if locked {
+                        Label(MacConversationTitlePolicy.displayTitle(conversation.title, conversationID: conversation.id),
+                              systemImage: "lock.fill")
+                            .font(.system(size: 13, weight: .medium)).lineLimit(1)
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 13)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .help(AppleContinuityText(locale)("locked"))
+                            .accessibilityValue(AppleContinuityText(locale)("locked"))
+                    } else {
+                        MacConversationRow(
+                            conversation: conversation,
+                            isSelected: isSelected,
+                            loadParticipantNames: loadParticipantNames
+                        )
+                    }
                 }
                 .buttonStyle(MacSidebarNavigationButtonStyle(isSelected: isSelected, fillsRow: true))
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -863,7 +925,12 @@ struct MacConversationSidebar: View {
                     Button("Open in New Window") {
                         openWindow(value: conversation.id)
                     }
+                    if conversation.isPersisted {
+                        MacConversationActions(model: model, conversation: conversation)
+                        Divider()
+                    }
                     Button("Rename…") { model.beginRenaming(conversation) }
+                        .disabled(locked)
                     Button(
                         conversation.isPinned
                             ? String(localized: "Unpin")
@@ -871,11 +938,12 @@ struct MacConversationSidebar: View {
                     ) {
                         model.togglePinned(conversation)
                     }
+                    .disabled(locked)
                     Divider()
                     Button("Delete", role: .destructive) {
                         deletionTarget = conversation
                     }
-                    .disabled((model.activeConversationID == conversation.id)
+                    .disabled(locked || (model.activeConversationID == conversation.id)
                         || model.deletingConversationIDs.contains(conversation.id))
                 }
             }

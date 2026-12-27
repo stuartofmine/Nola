@@ -631,7 +631,11 @@ impl ExternalAgentOrchestrator {
                 raw_backend
             };
             if backend != "nola" && !is_external_backend(Some(&backend)) {
-                return Err(format!("unsupported execution backend '{backend}' (expected nola, codex, claude_code, antigravity, opencode, or dsh)"));
+                let allowed = std::iter::once("nola")
+                    .chain(nola_types::SUPPORTED_EXTERNAL_AGENTS.iter().map(|s| s.canonical_id))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!("unsupported execution backend '{backend}' (expected one of: {allowed})"));
             }
             let model_tier = spec.model_tier.as_deref().map(str::trim).filter(|s| !s.is_empty())
                 .map(|r| ModelTier::parse_strict(r).map(|t| t.as_str().to_string())).transpose()?;
@@ -1299,6 +1303,8 @@ pub(crate) fn background_task_summaries(
                 WorkItemStatus::Failed => "failed",
             }.to_string();
             BackgroundTaskSummary {
+                verify_check_number: None,
+                waiting_for_coordinator: false,
                 id: item.id, title: item.title,
                 role: item.expert_name.clone().unwrap_or_else(|| item.backend.clone()),
                 status, kind,

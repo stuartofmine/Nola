@@ -374,10 +374,15 @@ nonisolated struct AppleReplyAttribution: Codable, Hashable, Sendable {
     static func displayBackendName(_ backendID: String) -> String {
         switch backendID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "codex": return "Codex"
-        case "antigravity", "agy": return "Antigravity"
+        case "antigravity", "antigravity_cli", "antigravity-cli", "agy": return "Antigravity CLI"
         case "claude_code", "claude-code", "claude": return "Claude Code"
         case "opencode", "open_code", "open-code": return "OpenCode"
         case "dsh", "deepseek_harness", "deepseek-harness": return "DeepSeek Harness"
+        case "cursor_agent", "cursor-agent", "cursor_cli", "cursor-cli", "cursor": return "Cursor Agent"
+        case "kimi_code", "kimi-code", "kimi", "kimi_cli", "kimi-cli": return "Kimi Code"
+        case "qwen_code", "qwen-code", "qwen": return "Qwen Code"
+        case "copilot_cli", "copilot-cli", "github_copilot", "copilot": return "GitHub Copilot CLI"
+        case "goose", "goose_cli", "goose-cli": return "Goose"
         case "nola", "": return "Nola"
         default: return backendID
         }
@@ -687,6 +692,7 @@ struct AppleBotContextDisclosure: View {
                 }
             }
         } label: { Text("bot_context_title") }
+        .disclosureGroupStyle(AppleFullRowDisclosureStyle())
         .onChange(of: expanded) { _, open in
             if !open { result = nil; failed = false }
         }
@@ -768,7 +774,6 @@ struct AppleBotCapabilitiesEditor: View {
     @State private var query = ""
     @State private var failed = false
     @State private var retry = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Environment(\.colorScheme) private var colorScheme
     private var labelColor: Color { colorScheme == .dark ? .white.opacity(0.94) : .black.opacity(0.88) }
@@ -800,7 +805,7 @@ struct AppleBotCapabilitiesEditor: View {
             ForEach(BotCapabilityKind.allCases, id: \.self) { kind in
                 if kind != .mcp { Divider() }
                 Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                    withAnimation(.easeInOut(duration: 0.18)) {
                         expanded = expanded == kind ? nil : kind
                         query = ""
                     }

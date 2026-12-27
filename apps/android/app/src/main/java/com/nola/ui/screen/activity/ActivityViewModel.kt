@@ -5,6 +5,7 @@ import com.nola.core.NolaJson
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nola.data.local.AndroidApplicationRuntime
+import com.nola.domain.projection.ConversationProjectionWindowV1
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -93,6 +94,7 @@ private val sharedActivityPages = ActivityPageCache()
 internal class ActivityViewModel internal constructor(
     private val executeQuery: suspend (JsonObject) -> JsonElement,
     private val executeCommand: suspend (JsonObject) -> JsonElement,
+    private val readWindow: (String, Long?) -> ConversationProjectionWindowV1,
     private val ioDispatcher: CoroutineDispatcher,
     private val elapsedRealtime: () -> Long,
     private val useSwrCache: Boolean = false,
@@ -100,10 +102,14 @@ internal class ActivityViewModel internal constructor(
     @Inject constructor(runtime: AndroidApplicationRuntime) : this(
         { runtime.executeQuery(it) },
         { runtime.execute(it) },
+        { id, before -> runtime.loadConversationProjectionWindowV1(id, before, limit = 40, contentByteLimit = 512_000) },
         Dispatchers.IO,
         { android.os.SystemClock.elapsedRealtime() },
         useSwrCache = true,
     )
+    internal suspend fun readConversationWindow(owner: String, before: Long?): ConversationProjectionWindowV1 =
+        withContext(ioDispatcher) { readWindow(owner, before) }
+
     private val json = NolaJson.Default
     private val queryCache = if (useSwrCache) sharedActivityPages else ActivityPageCache()
     private var query = ActivityQuery(null, false, "", null, 40)

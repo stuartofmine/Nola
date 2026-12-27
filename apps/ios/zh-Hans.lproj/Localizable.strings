@@ -239,6 +239,8 @@
 "common.preview" = "预览";
 "common.edit" = "编辑";
 "common.copy" = "复制";
+"common.copied" = "已复制";
+"model.picker.search" = "搜索模型";
 "common.delete" = "删除";
 "common.save" = "保存";
 
@@ -264,8 +266,8 @@
 "chat.error.failed_to_create_conversation_format" = "创建会话失败：%1$@";
 "chat.error.failed_to_append_message_format" = "添加消息失败：%1$@";
 "chat.empty.subtitle" = "向我提问或告诉我需要提醒的事项";
-"chat.empty.mode.host" = "已连接到 Mac，可使用项目工具并处理长任务。";
-"chat.empty.mode.hybrid" = "Mac 可协调任务，并在获得允许后请求此设备执行操作。";
+"chat.empty.mode.host" = "已连接电脑，可以使用项目工具、运行长任务。";
+"chat.empty.mode.hybrid" = "电脑负责协调任务。需要在本机操作时，会先请求你的允许。";
 "chat.attachments.partial_failure" = "有 %d 个所选文件无法导入，其他文件已就绪。";
 "chat.input.placeholder" = "说点什么...";
 "chat.send" = "发送";
@@ -318,7 +320,7 @@
 "chat.state.streaming_format" = "处理中 (%d%%)";
 "chat.state.error_format" = "错误: %1$@";
 "chat.state.completed" = "完成";
-"model.no_available.title" = "没有可用的模型";
+"model.no_available.title" = "先选择对话方式";
 
 /* URL 数据源 */
 "urlsources.delete.title" = "删除动作";
@@ -800,7 +802,7 @@
 "chat.more_settings.model_output.footer" = "高级默认参数保存到所选模型，并应用于使用该模型的所有会话。";
 "chat.more_settings.auto_compact_trigger" = "自动压缩触发";
 "chat.more_settings.execution.header" = "执行、宿主机与上下文窗口";
-"chat.more_settings.execution.footer" = "连接 Web 主机时，iOS 只是输入与确认界面；Agent 可在宿主机上使用已授权的文件、grep、bash、真 Chrome 和桌面 computer-use 工具。截图、鼠标、键盘、剪贴板、登录、OAuth、凭据、授权变更或删除等动作会请求确认。";
+"chat.more_settings.execution.footer" = "执行任务时，Nola 会遵循执行设备上的权限设置。";
 "chat.host_tool.computer_screenshot_hint" = "这是宿主机桌面的截图，不是当前 iPhone 屏幕。";
 "chat.more_settings.skills.host_managed" = "由宿主机提供；请在 Mac 上的技能库中管理。";
 
@@ -868,7 +870,7 @@
 "chat.answer.memory_updates" = "更新了 %d 条记忆";
 "chat.history.delete.title" = "删除这个对话？";
 "chat.history.empty.action" = "新建对话";
-"chat.history.empty.message" = "点击顶部新会话按钮开始。";
+"chat.history.empty.message" = "写下第一个问题，之后随时回来继续。";
 "chat.history.empty.title" = "还没有对话";
 "chat.history.short" = "历史";
 "chat.markdown.code" = "代码";
@@ -1017,7 +1019,7 @@
 "main.tab.data" = "数据";
 "model.center.cloud_models" = "云端模型";
 "model.center.local_models" = "本地模型";
-"model.center.host_models" = "宿主机";
+"model.center.host_models" = "电脑";
 "model.center.downloaded" = "已下载";
 "model.center.parameters" = "参数";
 "model.center.use" = "使用";
@@ -1082,17 +1084,17 @@
 "chat.more_settings.native_browser.not_configured" = "原生浏览器 Token 未配置";
 "chat.more_settings.native_browser.connected" = "已连接";
 "chat.more_settings.native_browser.disconnected" = "未连接 Chrome 桥接";
-"chat.more_settings.hybrid_device_tools" = "允许宿主机请求设备工具";
-"chat.more_settings.hybrid_device_tools.hint" = "每次请求仍需确认，设备结果仅可返回当前宿主机会话。";
+"chat.more_settings.hybrid_device_tools" = "允许电脑请求使用此设备的功能";
+"chat.more_settings.hybrid_device_tools.hint" = "配对不会自动授权。每次都需你确认，结果只返回当前会话。";
 "chat.hybrid.files" = "所选文件";
 "chat.hybrid.clipboard" = "剪贴板";
 "chat.hybrid.location" = "大致位置";
 "chat.hybrid.calendar" = "日历";
 "chat.hybrid.capabilities.hint" = "只有选中的能力会展示给宿主机模型，每次实际操作仍需确认。";
-"chat.host_pairing.identity" = "已配对宿主机";
-"chat.host_pairing.forget" = "忘记宿主机配对";
-"chat.host_pairing.forget.confirm.title" = "忘记此宿主机配对？";
-"chat.host_pairing.forget.confirm.message" = "Nola 将清除可信宿主机身份，对话仍保留在此设备。";
+"chat.host_pairing.identity" = "已配对的电脑";
+"chat.host_pairing.forget" = "忘记这台电脑";
+"chat.host_pairing.forget.confirm.title" = "忘记这台电脑？";
+"chat.host_pairing.forget.confirm.message" = "这台设备将移除配对信息和访问令牌，保留已有对话。再次连接时需要重新配对。";
 "chat.host_pairing.forget.confirm.action" = "忘记配对";
 "chat.permission.action.read_file" = "选择并读取文件";
 "chat.permission.action.write_file" = "选择并写入文件";
@@ -1104,20 +1106,35 @@
 "chat.permission.hybrid.request_reason" = "已配对宿主机正在请求设备能力，结果只会返回当前宿主机会话。";
 "chat.permission.hybrid.run_format" = "在此设备运行 %@";
 "model.center.configure_host" = "配置宿主机";
-"model.web_host.title" = "宿主机连接";
-"model.web_host.url" = "宿主机 URL";
+"model.web_host.scan.direction" = "从这里给电脑下指令";
+"model.web_host.scan.role" = "你在这台设备上发消息，电脑上的 Nola 执行任务。配对不会授权电脑反过来控制这台设备。";
+"model.web_host.scan" = "扫码配对";
+"model.web_host.photo" = "从相册选取";
+"model.web_host.scan.guide" = "对准电脑上 Nola 生成的手机配对二维码。识别后，还需要你确认连接。";
+"model.web_host.scan.reading" = "正在识别二维码…";
+"model.web_host.scan.invalid" = "未识别到手机配对码。请使用电脑上 Nola 为「手机或平板」生成的单个二维码。";
+"model.web_host.scan.worker" = "这是协作电脑的邀请。请在电脑上选择「手机或平板」，重新生成二维码。";
+"model.web_host.scan.expired" = "邀请已过期。请在电脑上的 Nola 重新生成二维码或链接。";
+"model.web_host.scan.denied" = "相机权限已关闭。可以在设置中开启，也可以从相册选取二维码或粘贴配对链接。";
+"model.web_host.scan.unavailable" = "这台设备暂时无法使用相机扫码。请从相册选取二维码或粘贴配对链接。";
+"model.web_host.scan.invitation_id" = "邀请编号";
+"model.web_host.scan.choose_another" = "换个配对码";
+"model.web_host.scan.trust" = "请核对电脑上显示的邀请编号。只有编号一致，且你信任这台电脑时，才点「验证并连接」。";
+"model.web_host.scan.failed" = "无法连接，请检查两台设备的网络。若邀请已过期或被撤销，在电脑的 Nola 中打开「连接」，选择让其他设备控制它，为手机或平板生成新二维码后重扫。";
+"model.web_host.title" = "连接电脑上的 Nola";
+"model.web_host.url" = "配对链接或电脑地址";
 "model.web_host.token" = "访问令牌";
 "model.web_host.connection" = "连接";
-"model.web_host.connection.footer" = "Nola 验证宿主机后，才会将令牌存入此设备的钥匙串。";
-"model.web_host.connect" = "连接";
+"model.web_host.connection.footer" = "验证电脑后，Nola 才会将令牌存入本机钥匙串。";
+"model.web_host.connect" = "验证并连接";
 "model.web_host.cancel_verification" = "取消验证";
 "model.web_host.error.forget" = "未能从这台设备移除配对信息。请解锁设备后重试。";
-"model.web_host.error.rollback" = "令牌保存失败，刚保存的宿主身份也未能移除。请忘记此配对后重试。";
+"model.web_host.error.rollback" = "未能保存令牌，也未能移除新保存的电脑身份信息。请忘记这台电脑后重试。";
 "model.web_host.recheck" = "重新验证";
-"model.web_host.connect.accessibility_hint" = "验证宿主机并绑定其身份后再保存。";
-"model.web_host.invalid_url" = "请输入有效的 HTTP 或 HTTPS 宿主机 URL。";
-"model.web_host.missing_token" = "请输入此宿主机的访问令牌。";
-"model.web_host.public_http_forbidden" = "公网 Web Host 必须使用 HTTPS；HTTP 仅限此设备或私有局域网。";
+"model.web_host.connect.accessibility_hint" = "先验证电脑身份，再保存连接。";
+"model.web_host.invalid_url" = "请粘贴配对链接，或输入以 HTTP 或 HTTPS 开头的电脑地址。";
+"model.web_host.missing_token" = "手动连接时，请输入电脑上显示的访问令牌。";
+"model.web_host.public_http_forbidden" = "公网地址需要使用 HTTPS。只有本机和专用网络内的地址可以使用 HTTP。";
 "chat.host_pairing.transport" = "传输安全";
 "chat.host_pairing.transport.system_https" = "系统 HTTPS 验证";
 "chat.host_pairing.transport.encrypted_lan" = "加密局域网桥接";
@@ -1631,19 +1648,19 @@
 "chat.task.guidance.placeholder" = "补充任务指令";
 
 "chat.task.guidance.send" = "发送引导";
-"model.web_host.setup" = "连接前";
-"model.web_host.setup.start" = "在 Mac 的 Nola 中打开“设置 > 连接”，开启“将这台 Mac 共享为 Nola 服务器”。";
-"model.web_host.setup.copy" = "在 Mac 上点“复制连接信息”，然后在这台设备上粘贴。请使用可信的私有网络或 HTTPS。";
-"model.web_host.checking" = "正在检查宿主机";
-"model.web_host.checking.detail" = "保存前正在验证令牌、权限协议和宿主机身份。";
-"model.web_host.error.protocol" = "此宿主机使用了不受支持的权限协议。请更新宿主机上的 Nola 后重试。";
-"model.web_host.error.identity_changed" = "该地址现在对应另一台宿主机。请先忘记原有配对，再重新连接。";
+"model.web_host.setup" = "手动填写地址和令牌";
+"model.web_host.setup.start" = "在电脑的 Nola「连接」页，选择让其他设备控制本机，为「手机或平板」生成二维码。";
+"model.web_host.setup.copy" = "为手机或平板生成二维码和链接。在这里扫码或粘贴链接，再确认连接。请勿分享配对码。";
+"model.web_host.checking" = "正在验证电脑…";
+"model.web_host.checking.detail" = "验证电脑身份和连接权限后才会保存配对信息。";
+"model.web_host.error.protocol" = "这台电脑上的 Nola 使用了不兼容的权限协议。请更新后重试。";
+"model.web_host.error.identity_changed" = "这个地址对应的电脑已更换。请先核实电脑身份，确认无误后再忘记原配对并重新连接。";
 "model.web_host.error.secure_storage" = "无法在此设备上安全存储访问令牌。";
-"model.web_host.error.pairing" = "无法保存已验证的宿主机身份，请重试。";
-"model.web_host.error.timeout" = "宿主机未及时响应。请确认 Mac 版 Nola 已开启设备连接。";
-"model.web_host.error.unreachable" = "无法连接宿主机。请检查地址、网络和运行状态。";
-"model.web_host.error.unauthorized" = "访问令牌被拒绝。请从宿主机复制当前令牌后重试。";
-"model.web_host.error.generic" = "无法验证宿主机。请检查连接信息后重试。";
+"model.web_host.error.pairing" = "无法保存这台电脑的身份信息。请稍后重试。";
+"model.web_host.error.timeout" = "电脑未及时响应。请在电脑上打开 Nola，检查「连接」中的共享设置。";
+"model.web_host.error.unreachable" = "无法连接电脑。请检查地址和网络，并确认电脑上的 Nola 正在运行。";
+"model.web_host.error.unauthorized" = "访问令牌无效。请从电脑上的 Nola 复制当前令牌后重试。";
+"model.web_host.error.generic" = "无法验证这台电脑。请核对连接信息后重试。";
 
 "model.host.messaging.title" = "消息渠道";
 "model.host.messaging.summary" = "已连接 %1$lld/%2$lld · 后台处理%3$@";
@@ -1696,7 +1713,7 @@
 
 "chat.model.host_unconfigured" = "宿主机未连接";
 
-"chat.empty.mode.host_unconfigured" = "宿主机尚未连接。完成配对后，可使用项目工具并处理长任务。";
+"chat.empty.mode.host_unconfigured" = "连接电脑上的 Nola，即可使用电脑上的模型、工具和项目。";
 
 "chat.empty.configure_host" = "配置宿主机";
 
@@ -1706,9 +1723,9 @@
 
 "chat.model.host_unavailable" = "宿主机不可用";
 
-"chat.empty.mode.host_checking" = "正在连接宿主机并读取可用能力…";
+"chat.empty.mode.host_checking" = "正在连接电脑，检查可用工具…";
 
-"chat.empty.mode.host_unavailable" = "宿主机暂时不可用。请确认 Mac 版 Nola 正在运行并检查网络。";
+"chat.empty.mode.host_unavailable" = "暂时连不上电脑。请检查网络，并确认电脑上的 Nola 正在运行、已开启共享。";
 
 "chat.empty.retry_host" = "重试连接";
 
@@ -1816,6 +1833,7 @@
 "chat.permission_state.checking" = "正在核对任务权限…";
 "chat.permission_state.active" = "当前任务已生效";
 "chat.permission_state.failed" = "保存未确认；选择已保留，可重试。";
+"chat.permission_state.unavailable" = "无法确认本次对话的权限。请检查权限设置后重试。";
 "room.model" = "模型";
 "room.older_messages" = "更早的消息";
 "room.latest" = "最新消息";
@@ -2091,7 +2109,7 @@
 
 "model.setup.service" = "服务地址";
 
-"model.setup.missing" = "请先配置服务地址、本地模型或宿主机，再开始对话。";
+"model.setup.missing" = "草稿会保留。设置好后，回来点发送即可。";
 
 "model.setup.discover" = "发现模型";
 
@@ -2177,8 +2195,8 @@
 "settings.navigation.appearance.detail" = "主题与系统动态效果";
 "settings.navigation.notifications" = "通知";
 "settings.navigation.notifications.detail" = "提醒与需要回应的事项";
-"settings.navigation.providers" = "提供方";
-"settings.navigation.providers.detail" = "本地、API 与宿主机模型连接";
+"settings.navigation.providers" = "模型与连接";
+"settings.navigation.providers.detail" = "添加模型，或连接电脑上的 Nola";
 "settings.navigation.agent" = "Agent 与连接";
 "settings.navigation.agent.detail" = "管理 Skills 与 MCP";
 "settings.navigation.memory" = "数据与记忆";
@@ -2225,7 +2243,7 @@
 "mcp.permission.server_and_model" = "HTTP 服务器与当前模型";
 
 "execution.scope.local" = "工具执行位置：本机；使用此设备可用的工具与文件。";
-"execution.scope.host" = "工具与文件来自所选 Host；连接不会自动授予本机权限。";
+"execution.scope.host" = "你在这里发指令，电脑上的 Nola 使用电脑上的文件和工具执行任务。";
 "execution.scope.child" = "子任务上下文独立；能力不超出委派时的授权范围。";
 "execution.scope.noApprovalBridge" = "没有 Nola 审批桥；原生权限可能拒绝需确认的操作。";
 
@@ -2272,10 +2290,10 @@
 "settings.navigation.general" = "通用";
 "settings.navigation.general.detail" = "外观、通知与软件更新";
 
-"model.web_host.invalid_setup" = "请在宿主机的 Nola 中复制连接信息，再粘贴到这里。";
+"model.web_host.invalid_setup" = "请从电脑上的 Nola 复制配对链接或连接配置，再粘贴到这里。";
 
-"model.web_host.paste_setup" = "粘贴连接信息";
-"model.web_host.setup_payload" = "连接信息";
+"model.web_host.paste_setup" = "粘贴链接或配置";
+"model.web_host.setup_payload" = "配对链接或连接配置";
 
 // Generated UI recovery and presentation
 "a2ui.revalidate" = "重新校验";
@@ -2312,7 +2330,7 @@
 "model.setup.discard_title" = "放弃未保存的更改？";
 "model.setup.discard" = "放弃更改";
 "model.setup.keep_editing" = "继续编辑";
-"model.web_host.saved_token_hint" = "留空以使用此宿主机已保存的令牌。";
+"model.web_host.saved_token_hint" = "留空即可使用为这台电脑保存的令牌。";
 
 "chat.context.import.invalid_text" = "请选择非空的 UTF-8 文本文件，最多 %d 个字符（192 KB）。";
 
@@ -2377,14 +2395,14 @@
 "a2ui.form.updated" = "表单已更新，请重新确认后提交。";
 "a2ui.queue.not_executed" = "表单操作未执行，原请求已被拒绝或取消。可移除此排队操作。";
 "a2ui.queue.cancel_rejected" = "移除未执行的表单操作";
-"chat.host.reconnect_bound" = "请重新连接此会话绑定的 Host。";
+"chat.host.reconnect_bound" = "要继续这个会话，请在「连接电脑上的 Nola」中重新连接原来的电脑。";
 "chat.host.source_unavailable" = "无法确认此会话的来源 Host。";
 
 "composer.command.goal" = "目标";
 "chat.composer.attach_photos" = "选择照片";
 "model.center.start_blocked_hint" = "请先停止正在运行的本地模型，再启动此模型。";
-"model.web_host.forget_pairing" = "忘记之前的配对";
-"model.web_host.forget_pairing.footer" = "清除此主机地址已记住的身份与保存的令牌，以便重新配对。";
+"model.web_host.forget_pairing" = "忘记这台电脑";
+"model.web_host.forget_pairing.footer" = "移除这台电脑的配对信息和访问令牌。再次连接时需要重新配对。";
 "chat.context.mcp.empty" = "当前还没有可用的 MCP 服务器。";
 "chat.context.mcp.local.footer" = "可在「资料库 > 能力库」中配置、启用或管理本机 MCP 服务器。";
 
@@ -2427,7 +2445,7 @@
 "model.download.source.modelscope" = "ModelScope（中国大陆推荐）";
 "model.execution.output_completion" = "生成长度上限（较新模型）";
 "model.execution.output_standard" = "标准上限";
-"model.setup.preset.custom" = "自定义";
+"model.setup.preset.custom" = "手动填写";
 "model.setup.presets" = "服务商预设";
 "onboarding.capability.cloud.detail" = "连接 OpenAI、Anthropic、DeepSeek、OpenRouter 或自定义服务地址。";
 "onboarding.capability.cloud.title" = "云端 API 服务";
@@ -2558,6 +2576,9 @@
 "chat.v2.question.placeholder" = "输入你的回答…";
 "chat.v2.question.submit" = "提交";
 "chat.v2.question.skip" = "跳过";
+"chat.v2.question.unavailable" = "问题已更新或连接不可用。请返回会话查看最新问题。";
+"chat.v2.question.sending" = "发送中…";
+"chat.v2.question.option_hint" = "立即发送这个选项。";
 
 "chat.attachment.operation.created" = "已生成";
 "chat.attachment.operation.updated" = "已更新";
@@ -2608,6 +2629,8 @@
 "inspector.main_session.ready" = "主控就绪 · 可直接委派已配置专家";
 "inspector.subagent.default_title" = "子代理任务";
 "inspector.subagent.delegated_from_main" = "@%@ · 委派自主会话";
+"model.host.transport.relay" = "加密中继";
+"model.host.transport.lan" = "局域网";
 "model.host.transport.direct" = "直连";
 "model.host.transport.tailcat" = "Tailcat 通道";
 
@@ -2655,14 +2678,14 @@
 "model.host.roster.name_placeholder" = "主机名称";
 "model.host.roster.remove" = "移除";
 "model.host.roster.remove_title" = "移除主机？";
-"model.host.roster.missing_credentials" = "未找到该主机保存的凭据，请重新输入访问令牌以连接。";
+"model.host.roster.missing_credentials" = "找不到已保存的连接信息。请重新扫码配对，或输入电脑的地址和令牌。";
 "model.host.workspace.title" = "工作目录";
 "model.host.workspace.sandbox" = "沙盒";
-"model.host.models.empty" = "此主机尚未配置模型。";
+"model.host.models.empty" = "请在电脑上添加或启用模型。";
 "model.host.models.default_badge" = "默认";
 "chat.host_workspace.default_label" = "工作目录";
 "chat.host_workspace.reset_default" = "恢复默认目录";
-"chat.host_workspace.models_section" = "主机可用模型";
+"chat.host_workspace.models_section" = "电脑上的模型";
 "chat.host_workspace.recent_section" = "最近使用的目录";
 "chat.host_workspace.browse_section" = "可共享目录";
 "chat.host_workspace.up" = "上一级";
@@ -2670,16 +2693,16 @@
 "chat.host_workspace.select" = "使用";
 "chat.host_workspace.loading" = "正在加载目录…";
 "chat.host_workspace.empty_dirs" = "暂无可共享目录，请在主机端配置共享根目录。";
-"model.host.manager.title" = "宿主机";
-"model.host.add_host" = "添加宿主机";
-"model.host.lan.discover" = "发现局域网宿主机";
-"model.host.lan.scanning" = "正在扫描局域网宿主机…";
-"model.host.lan.searching_hint" = "正在局域网中搜索 Nola 宿主机…";
-"model.host.lan.none_found" = "当前网络未发现 Nola 宿主机。";
+"model.host.manager.title" = "我的电脑";
+"model.host.add_host" = "添加电脑";
+"model.host.lan.discover" = "查找同一网络上的电脑";
+"model.host.lan.scanning" = "正在查找电脑…";
+"model.host.lan.searching_hint" = "正在查找已开启 Nola 共享的电脑…";
+"model.host.lan.none_found" = "没找到电脑。请确认两台设备在同一网络，或在下方粘贴配对链接。";
 "model.host.lan.select" = "使用";
-"model.host.lan.section_title" = "局域网发现";
+"model.host.lan.section_title" = "同一网络上的电脑";
 "model.host.roster.current_section" = "当前连接";
-"model.host.roster.previous_section" = "连接过的宿主机";
+"model.host.roster.previous_section" = "其他已配对的电脑";
 "model.host.roster.reconnect" = "重连";
 "model.host.status.online" = "在线";
 "model.host.status.offline" = "离线";
@@ -2846,6 +2869,9 @@
 "chat.execution.stage.exploring.active" = "正在探索代码库…";
 "chat.execution.stage.editing.active" = "正在修改文件…";
 "chat.execution.stage.command.active" = "正在运行命令验证…";
+"chat.execution.stage.building.active" = "正在构建项目…";
+"chat.execution.stage.testing.active" = "正在运行测试…";
+"chat.execution.stage.inspecting_device.active" = "正在检查设备界面…";
 "chat.execution.stage.web.active" = "正在检索网页信息…";
 "chat.execution.stage.memory.active" = "正在查阅相关记忆…";
 "chat.execution.stage.delegating.active" = "正在协同子任务处理…";
@@ -2853,6 +2879,9 @@
 "chat.execution.stage.exploring.group" = "探索与读取";
 "chat.execution.stage.editing.group" = "文件修改";
 "chat.execution.stage.command.group" = "命令与验证";
+"chat.execution.stage.building.group" = "构建";
+"chat.execution.stage.testing.group" = "测试";
+"chat.execution.stage.inspecting_device.group" = "设备检查";
 "chat.execution.stage.web.group" = "网络检索";
 "chat.execution.stage.memory.group" = "记忆查阅";
 "chat.execution.stage.delegating.group" = "子任务协同";
@@ -3152,15 +3181,15 @@
 "settings.about.created_by" = "由 Gao 创造。";
 
 
-"model.subagent_routing.title" = "子代理与分层路由";
-"model.subagent_routing.subtitle" = "为子代理以及快速/强力层级指定专用模型。保持自动时将继承当前对话模型。";
-"model.subagent_routing.default_subagent" = "默认子代理模型";
+"model.subagent_routing.title" = "子代理模型";
+"model.subagent_routing.subtitle" = "子代理默认使用当前会话的模型。需要为某类任务换模型时，只改对应的一项即可。";
+"model.subagent_routing.default_subagent" = "默认模型";
 "model.subagent_routing.fast_model" = "快速模型";
-"model.subagent_routing.strong_model" = "强力模型";
-"model.subagent_routing.default_subagent_hint" = "未显式指定模型或档位时，临时子代理默认使用的模型。";
-"model.subagent_routing.fast_model_hint" = "用于轻量级、快速档位的子代理任务。";
-"model.subagent_routing.strong_model_hint" = "用于复杂推理与验证类强力档位子代理任务。";
-"model.subagent_routing.auto_inherit" = "自动（继承当前对话模型）";
+"model.subagent_routing.strong_model" = "高性能模型";
+"model.subagent_routing.default_subagent_hint" = "临时子代理没有指定模型或档位时使用。";
+"model.subagent_routing.fast_model_hint" = "适合搜索、查阅文件等轻量任务。";
+"model.subagent_routing.strong_model_hint" = "适合制订计划、复杂推理和代码审查。";
+"model.subagent_routing.auto_inherit" = "跟随当前会话";
 "model.subagent_routing.custom_value_format" = "%@（自定义）";
 "model.subagent_routing.configured_count_format" = "已配置 %d 项";
 "model.subagent_routing.load_failed" = "无法加载子代理路由设置。";
@@ -3235,7 +3264,7 @@
 "hub.action.deny" = "拒绝";
 "hub.action.open" = "打开会话";
 
-"model.setup.step_provider" = "服务商";
+"model.setup.step_provider" = "选择服务商";
 "model.setup.step_credentials" = "接口与密钥";
 "model.setup.endpoint_title" = "接入地址与 API 密钥";
 "model.setup.step_model" = "模型";
@@ -3307,3 +3336,30 @@
 
 "settings.preference.read_failed" = "无法读取最新设置，请重试。";
 "settings.preference.save_failed" = "修改未保存，请核对当前设置后重试。";
+"model.web_host.relay_detected" = "已识别手机配对码，尚未连接";
+
+"model.host.active_badge" = "当前默认";
+"model.host.use_default" = "设为默认";
+"chat.host_sheet.models_preview_footer" = "在对话页可按会话自由切换执行引擎与模型。";
+"chat.setup.title" = "想用哪种方式对话？";
+"chat.setup.add" = "添加模型";
+"chat.setup.addBody" = "使用在线服务，或在这台设备上运行模型";
+"chat.setup.host" = "连接电脑上的 Nola";
+"chat.setup.hostBody" = "使用电脑上的模型、工具和项目";
+"chat.setup.pickBody" = "发送前，先从已添加的模型中选一个。";
+"chat.setup.readFailed" = "暂时无法读取模型列表，请重试。";
+"model.web_host.setup.lan" = "也可以在同一可信网络内查找电脑，输入电脑上的访问令牌，或直接粘贴连接配置。";
+"model.web_host.clear_link" = "取消配对";
+"model.setup.presets_unavailable" = "暂时无法读取服务商列表。你也可以手动填写地址。";
+"model.setup.key_needed" = "填入服务商提供的 API 密钥，就能获取可用模型。";
+"activity.guide.automations" = "查看自动化";
+"activity.guide.detail" = "任务开始后，在这里看进度、处理请求、查看结果。";
+"activity.guide.running" = "当前没有正在运行的任务";
+"activity.guide.background" = "还没有后台或定时任务记录";
+"activity.guide.noMatches" = "没有匹配的记录";
+"activity.automationReadOnly" = "自动化执行记录 · 只读";
+"activity.automationNoMessages" = "这次运行还没有消息";
+"activity.automationUnavailable" = "暂时无法读取这次运行的消息";
+"activity.automationTabFallback" = "自动化执行会话";
+"scheduled.timeline.firstSource" = "先添加要定期查看的数据源，保存后再设置运行时间。";
+"scheduled.timeline.noUpcomingRun" = "打开一项自动化，检查是否已启用并设置了运行时间。";

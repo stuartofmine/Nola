@@ -6,8 +6,9 @@ import AppKit
 import Combine
 import SwiftUI
 
-private func autoText(_ key: String.LocalizationValue) -> String {
-    String(localized: key, table: "AutomationCenter")
+// A LocalizationValue parameter also extracts these keys into the default catalog.
+private func autoText(_ key: String) -> String {
+    Bundle.main.localizedString(forKey: key, value: nil, table: "AutomationCenter")
 }
 
 private func setBinding<T: Hashable>(_ set: Binding<Set<T>>, member: T, onChange: (() -> Void)? = nil) -> Binding<Bool> {
@@ -67,8 +68,8 @@ struct MacAutomationCenterView: View {
                         Text(autoText("Recurring work, explicit workspaces, and visible run history"))
                     } actions: {
                         ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 8) { runHistoryButton(compact: false); if !store.automations.isEmpty { newAutomationButton(compact: false) } }
-                            HStack(spacing: 6) { runHistoryButton(compact: true); if !store.automations.isEmpty { newAutomationButton(compact: true) } }
+                            HStack(spacing: 8) { deviceTasksButton(compact: false); runHistoryButton(compact: false); if !store.automations.isEmpty { newAutomationButton(compact: false) } }
+                            HStack(spacing: 6) { deviceTasksButton(compact: true); runHistoryButton(compact: true); if !store.automations.isEmpty { newAutomationButton(compact: true) } }
                         }
                     }
                     if let errorMessage = store.errorMessage {
@@ -186,6 +187,18 @@ struct MacAutomationCenterView: View {
         }
     }
 
+    private func deviceTasksButton(compact: Bool) -> some View {
+        let label = AppleRelayText(Locale.current)("connections.openDeviceTasks")
+        return Button {
+            MacMainChatNavigationHandoff.openDeviceTasksTabInMainWorkspace(openWindow: openWindow)
+        } label: {
+            if compact { Image(systemName: "point.3.connected.trianglepath.dotted").accessibilityLabel(label) }
+            else { Label(label, systemImage: "point.3.connected.trianglepath.dotted") }
+        }
+        .help(label)
+        .accessibilityIdentifier("mac.automation.openDeviceTasks")
+    }
+
     private func runHistoryButton(compact: Bool) -> some View {
         let label = autoText("Run History")
         return Button(action: navigation.showRunHistory) {
@@ -243,11 +256,17 @@ struct MacAutomationCenterView: View {
             automationMetadata(automation)
             if isRunning {
                 MacAutomationLiveRunStatus(detail: runningDetail)
-                HStack { Spacer(); automationManagementActions(automation, isRunning: true) }
+                HStack {
+                    if let cid = latestRun?.conversationID, !cid.isEmpty {
+                        viewSessionButton(conversationID: cid, title: automation.name)
+                    }
+                    Spacer()
+                    automationManagementActions(automation, isRunning: true)
+                }
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) { idleRunState; Spacer(minLength: 8); idleActionButtons(automation) }
-                    VStack(alignment: .leading, spacing: 9) { idleRunState; HStack { Spacer(); idleActionButtons(automation) } }
+                    HStack(spacing: 12) { idleRunState; Spacer(minLength: 8); idleActionButtons(automation, latestConversationID: latestRun?.conversationID) }
+                    VStack(alignment: .leading, spacing: 9) { idleRunState; HStack { Spacer(); idleActionButtons(automation, latestConversationID: latestRun?.conversationID) } }
                 }
             }
         }
@@ -255,7 +274,23 @@ struct MacAutomationCenterView: View {
     }
 
     @ViewBuilder
-    private func idleActionButtons(_ automation: MacAutomation) -> some View {
+    private func viewSessionButton(conversationID: String, title: String) -> some View {
+        Button {
+            MacMainChatNavigationHandoff.openAutomationConversationTabInMainWorkspace(
+                conversationID: conversationID, title: title, openWindow: openWindow
+            )
+        } label: {
+            Label(AppleRelayText(Locale.current)("connections.openAutomationSession"), systemImage: "bubble.left.and.text.bubble.right")
+        }
+        .buttonStyle(MacActionButtonStyle())
+        .controlSize(.regular)
+    }
+
+    @ViewBuilder
+    private func idleActionButtons(_ automation: MacAutomation, latestConversationID: String? = nil) -> some View {
+        if let cid = latestConversationID, !cid.isEmpty {
+            viewSessionButton(conversationID: cid, title: automation.name)
+        }
         automationManagementActions(automation, isRunning: false)
         if automation.needsAuthorization { authorizeButton(automation) } else { runNowButton(automation, isRunning: false) }
     }

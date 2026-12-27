@@ -23,6 +23,7 @@ use nola_types::{now_ms, sha256_hex};
 use serde_json::{json, Value};
 
 use crate::verify_runtime;
+use crate::verify_runtime::worker_protocol::{dispatch_job_rpc, str_vec, worker_heartbeat, JobEndpoint};
 
 use super::crypto::{
     base64url_decode, build_desktop_blob_auth_token, build_desktop_nats_auth_token,
@@ -31,14 +32,25 @@ use super::crypto::{
 };
 use super::nats_ws::{relay_ws_to_http_origin, NatsEvent, NatsWsClient};
 use super::{
-    load_or_create_desktop_identity, load_paired_devices, load_relay_config, save_paired_devices,
+    load_or_create_desktop_identity, load_paired_devices, load_relay_config, change_devices,
 };
 
-const DESKTOP_DEVICE_ID: &str = "desktop";
+pub(super) const DESKTOP_DEVICE_ID: &str = "desktop";
 const IDLE_PING_INTERVAL: Duration = Duration::from_secs(60);
 const SSE_BATCH_WINDOW: Duration = Duration::from_millis(180);
-const MAX_HTTP_CHUNK_BYTES: usize = 512 * 1024;
+const MAX_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+pub(super) const MAX_HTTP_CHUNK_BYTES: usize = 512 * 1024;
+pub(super) const MAX_HTTP_CHUNKS: usize = MAX_HTTP_RESPONSE_BYTES.div_ceil(MAX_HTTP_CHUNK_BYTES);
 const RECENT_LOG_RING_SIZE: usize = 20;
+
+pub(super) fn is_worker_http_path(path: &str) -> bool {
+    path.starts_with("/api/workers/") || path.starts_with("/api/mobile/workers/")
+}
+
+enum RelaySender {
+    Mobile,
+    Worker(verify_runtime::VerifyWorkerTokenRecord),
+}
 
 #[derive(Clone)]
 pub struct DesktopRelayHostContext {
@@ -130,7 +142,7 @@ pub struct DesktopRelayBridge {
     ctx: DesktopRelayHostContext,
     generation: Mutex<Option<Arc<BridgeGeneration>>>,
     peers: Arc<Mutex<HashMap<String, PeerSessionState>>>,
-    active_streams: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    active_streams: Arc<Mutex<HashMap<(String, String), Arc<AtomicBool>>>>,
     active_bundle_hosts: Arc<Mutex<HashMap<String, ActiveBundleHost>>>,
     dispatch_seq: AtomicU64,
 }
@@ -151,6 +163,18 @@ impl DesktopRelayBridge {
     pub fn reconcile(self: &Arc<Self>) -> Result<(), String> {
         let cfg = load_relay_config(&self.ctx.store);
         let identity = load_or_create_desktop_identity(&self.ctx.store)?;
+        // New invitations are read from the store as messages arrive. Do not
+        // cancel existing mobile streams or worker downloads to add a device.
+        if cfg.enabled && self.generation.lock().unwrap_or_else(|e| e.into_inner())
+            .as_ref().is_some_and(|current| {
+                current.identity.room_id == identity.room_id
+                    && current.identity.epoch == identity.epoch
+                    && current.relays == cfg.relays
+                    && !current.stop.load(Ordering::Acquire)
+            })
+        {
+            return Ok(());
+        }
         self.stop_current_generation();
         if !cfg.enabled || cfg.relays.is_empty() {
             return Ok(());
@@ -221,6 +245,19 @@ impl DesktopRelayBridge {
         } else {
             peers.clear();
         }
+        drop(peers);
+        self.active_streams.lock().unwrap_or_else(|e| e.into_inner()).retain(|(peer, _), flag| {
+            let keep = device_id.is_some_and(|id| id != peer);
+            if !keep {
+                flag.store(true, Ordering::Release);
+            }
+            keep
+        });
+    }
+
+    pub(crate) fn is_connected(&self) -> bool {
+        self.generation.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            .is_some_and(|g| g.health.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|h| h.connected))
     }
 
     pub fn live_health_json(&self) -> Vec<Value> {
@@ -396,13 +433,13 @@ impl DesktopRelayBridge {
         gen: &BridgeGeneration,
         subject: &str,
         frame: &RelayEncryptedFrame,
-    ) -> Result<(String, String, [u8; 32], Value), String> {
+    ) -> Result<(String, RelaySender, [u8; 32], Value), String> {
         if frame.room_id != gen.identity.room_id {
             return Err("room_id mismatch".into());
         }
         let sender_id = frame.sender_id.clone();
-        let mut devices = load_paired_devices(&self.ctx.store);
-        let Some(dev) = devices.get_mut(&sender_id) else {
+        let devices = load_paired_devices(&self.ctx.store);
+        let Some(dev) = devices.get(&sender_id) else {
             return Err(format!("unknown paired device '{sender_id}'"));
         };
         if dev.revoked || dev.epoch != gen.identity.epoch || dev.role != frame.role {
@@ -412,87 +449,94 @@ impl DesktopRelayBridge {
             return Err("device pairing expired".into());
         }
 
-        // Enforce pinned peer_kem_pk once established, or derive from first authenticated frame.
-        let session_key = {
-            let mut peers = self.peers.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(existing) = peers.get_mut(&sender_id) {
-                if let Some(ref incoming_pk) = frame.kem_pk {
-                    if let Some(ref pinned) = dev.peer_kem_pk_b64 {
-                        if incoming_pk != pinned {
-                            return Err("peer_kem_pk mismatch against pinned key".into());
-                        }
-                    }
-                }
-                existing.last_relay_idx = relay_idx;
-                existing.session_key
-            } else {
-                let peer_pk_b64 = frame
-                    .kem_pk
-                    .as_deref()
-                    .or(dev.peer_kem_pk_b64.as_deref())
-                    .ok_or_else(|| "missing peer kem_pk".to_string())?;
-                if let Some(ref pinned) = dev.peer_kem_pk_b64 {
-                    if peer_pk_b64 != pinned {
-                        return Err("peer_kem_pk mismatch against persisted key".into());
-                    }
-                }
-                let peer_pk: [u8; 32] = base64url_decode(peer_pk_b64)?
-                    .try_into()
-                    .map_err(|_| "invalid peer_kem_pk length".to_string())?;
-                let pair_psk: [u8; 32] = base64url_decode(&dev.pair_psk_b64)?
-                    .try_into()
-                    .map_err(|_| "invalid pair_psk length".to_string())?;
-                let my_kem_sk = gen.identity.kem_secret_key()?;
-                let sign_pk = gen.identity.sign_public_key()?;
-                let sk = derive_session_key(&my_kem_sk, &peer_pk, &pair_psk, &sign_pk)?;
-                peers.insert(
-                    sender_id.clone(),
-                    PeerSessionState {
-                        session_key: sk,
-                        last_relay_idx: relay_idx,
-                        dedup: SeqDedupWindow::new(),
-                        tx_seq: 1,
-                        recent_events: VecDeque::with_capacity(RECENT_LOG_RING_SIZE),
-                    },
-                );
-                sk
+        // Only reuse an authenticated session for a pinned peer. A failed
+        // first scan must not occupy the slot or change the return route.
+        let peer_pk_b64 = frame.kem_pk.as_deref().or(dev.peer_kem_pk_b64.as_deref())
+            .ok_or_else(|| "missing peer kem_pk".to_string())?;
+        let cached_key = if let Some(pinned) = dev.peer_kem_pk_b64.as_deref() {
+            if pinned != peer_pk_b64 {
+                return Err("peer_kem_pk mismatch against persisted key".into());
             }
+            self.peers.lock().unwrap_or_else(|e| e.into_inner())
+                .get(&sender_id).map(|peer| peer.session_key)
+        } else {
+            None
+        };
+        let session_key = if let Some(key) = cached_key {
+            key
+        } else {
+            let peer_pk: [u8; 32] = base64url_decode(peer_pk_b64)?
+                .try_into()
+                .map_err(|_| "invalid peer_kem_pk length".to_string())?;
+            let pair_psk: [u8; 32] = base64url_decode(&dev.pair_psk_b64)?
+                .try_into()
+                .map_err(|_| "invalid pair_psk length".to_string())?;
+            let my_kem_sk = gen.identity.kem_secret_key()?;
+            let sign_pk = gen.identity.sign_public_key()?;
+            derive_session_key(&my_kem_sk, &peer_pk, &pair_psk, &sign_pk)?
         };
 
         let plaintext = open_relay_frame(&session_key, subject, frame)?;
         let payload: Value =
             serde_json::from_slice(&plaintext).map_err(|e| format!("invalid decrypted json: {e}"))?;
-
-        // Check monotonic dedup AFTER AEAD verification so spoofed frames cannot poison dedup state!
-        {
-            let mut peers = self.peers.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(peer) = peers.get_mut(&sender_id) {
-                if !peer.dedup.accept(frame.seq) {
-                    return Err("duplicate_seq".into());
+        // Pairing and worker credentials are a single grant. Never let a relay
+        // peer use another node's token or a LAN token to bypass its TLS proof.
+        let room = &gen.identity.room_id;
+        let sender = match dev.role.as_str() {
+            "mobile" if subject == format!("nola.r.{room}.cmd")
+                || subject == format!("nola.r.{room}.approve") => RelaySender::Mobile,
+            "worker" if subject == format!("nola.r.{room}.results.{sender_id}") => {
+                let worker = payload["worker_token"].as_str()
+                    .and_then(|token| verify_runtime::authenticate_worker_token(&self.ctx.store, token))
+                    .filter(|worker| dev.worker_token_id.as_ref() == Some(&worker.token_id)
+                        && dev.worker_node_id.as_ref() == Some(&worker.node_id))
+                    .ok_or_else(|| "invalid_worker_token".to_owned())?;
+                // Older relay invitations recorded host as None. Never pin a peer
+                // that tries to switch sources or reuse a delegated credential.
+                let paired_source = worker.secure_source.as_deref().unwrap_or("host");
+                if !matches!(paired_source, "host" | "worker")
+                    || payload.get("model_source").is_some_and(|s| s.as_str() != Some(paired_source))
+                {
+                    return Err("worker_token_scope_denied".into());
                 }
-                peer.last_relay_idx = relay_idx;
+                RelaySender::Worker(worker)
             }
-        }
+            _ => return Err("subject outside paired role".into()),
+        };
 
-        // Persist pinned peer_kem_pk and last_seen_ms on first authenticated message.
-        let mut dirty = false;
-        if dev.peer_kem_pk_b64.is_none() {
-            if let Some(ref pk) = frame.kem_pk {
-                dev.peer_kem_pk_b64 = Some(pk.clone());
-                dirty = true;
-            }
-        }
+        // Pin only after authentication. If two relay paths deliver a first
+        // message concurrently, only the identity accepted by the store wins.
         let now = now_ms();
-        if now.saturating_sub(dev.last_seen_ms) > 5_000 {
-            dev.last_seen_ms = now;
-            dirty = true;
+        if dev.peer_kem_pk_b64.is_none() || now.saturating_sub(dev.last_seen_ms) > 5_000 {
+            change_devices(&self.ctx.store, |_, live| {
+                let current = live.get_mut(&sender_id).filter(|row| {
+                    !row.revoked && row.epoch == dev.epoch && row.exp_sec > now_ms() / 1000
+                        && row.peer_kem_pk_b64.as_deref().is_none_or(|pinned| pinned == peer_pk_b64)
+                }).ok_or_else(|| nola_store::StoreError::Conflict("pairing changed".into()))?;
+                if current.peer_kem_pk_b64.is_none() {
+                    current.peer_kem_pk_b64 = Some(peer_pk_b64.to_owned());
+                }
+                current.last_seen_ms = current.last_seen_ms.max(now);
+                Ok(())
+            }).map_err(|e| e.to_string())?;
         }
-        let dev_role = dev.role.clone();
-        if dirty {
-            let _ = save_paired_devices(&self.ctx.store, &devices);
+        let mut peers = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+        if gen.stop.load(Ordering::Acquire) {
+            return Err("relay stopped".into());
         }
+        let peer = peers.entry(sender_id.clone()).or_insert_with(|| PeerSessionState {
+            session_key,
+            last_relay_idx: relay_idx,
+            dedup: SeqDedupWindow::new(),
+            tx_seq: 1,
+            recent_events: VecDeque::with_capacity(RECENT_LOG_RING_SIZE),
+        });
+        if !peer.dedup.accept(frame.seq) {
+            return Err("duplicate_seq".into());
+        }
+        peer.last_relay_idx = relay_idx;
 
-        Ok((sender_id, dev_role, session_key, payload))
+        Ok((sender_id, sender, session_key, payload))
     }
 
     fn send_encrypted_to_peer(
@@ -550,7 +594,7 @@ impl DesktopRelayBridge {
         let Ok(frame) = serde_json::from_slice::<RelayEncryptedFrame>(raw) else {
             return;
         };
-        let (sender_id, role, session_key, payload) =
+        let (sender_id, sender, session_key, payload) =
             match self.resolve_and_open_frame(relay_idx, gen, subject, &frame) {
                 Ok(v) => v,
                 Err(_) => return,
@@ -558,7 +602,9 @@ impl DesktopRelayBridge {
 
         let room = &gen.identity.room_id;
         let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
-        if role == "mobile" {
+        if let RelaySender::Worker(worker) = sender {
+            self.handle_worker_message(relay_idx, gen, &sender_id, &session_key, worker, &payload);
+        } else {
             let is_approve_subject = subject == format!("nola.r.{room}.approve");
             match kind {
                 "mobile.hello" => {
@@ -573,7 +619,7 @@ impl DesktopRelayBridge {
                             .active_streams
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .remove(req_id)
+                            .remove(&(sender_id.clone(), req_id.to_owned()))
                         {
                             flag.store(true, Ordering::SeqCst);
                         }
@@ -581,8 +627,6 @@ impl DesktopRelayBridge {
                 }
                 _ => {}
             }
-        } else if role == "worker" {
-            self.handle_worker_message(relay_idx, gen, &sender_id, &session_key, &payload);
         }
     }
 
@@ -652,7 +696,7 @@ impl DesktopRelayBridge {
         let state_subject = format!("nola.r.{}.state", gen.identity.room_id);
         let log_subject = format!("nola.r.{}.log", gen.identity.room_id);
 
-        if req_id.is_empty() || !path.starts_with("/api/") || path.contains("..") {
+        if req_id.is_empty() || !path.starts_with("/api/") || path.contains("..") || is_worker_http_path(path) {
             let _ = self.send_encrypted_to_peer(
                 gen,
                 peer_id,
@@ -733,7 +777,7 @@ impl DesktopRelayBridge {
                 let kl = k.to_ascii_lowercase();
                 if matches!(
                     kl.as_str(),
-                    "accept" | "accept-language" | "content-type" | "prefer" | "last-event-id"
+                    "accept" | "accept-language" | "content-type" | "prefer" | "last-event-id" | "x-nola-handoff-key"
                 ) {
                     if let Some(vs) = v.as_str() {
                         builder = builder.header(k.as_str(), vs);
@@ -786,10 +830,14 @@ impl DesktopRelayBridge {
 
         if stream && is_sse {
             let cancel = Arc::new(AtomicBool::new(false));
-            self.active_streams
+            let stream_key = (peer_id.to_owned(), req_id.clone());
+            if let Some(previous) = self.active_streams
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(req_id.clone(), Arc::clone(&cancel));
+                .insert(stream_key.clone(), Arc::clone(&cancel))
+            {
+                previous.store(true, Ordering::Release);
+            }
             let _ = self.send_encrypted_to_peer(
                 gen,
                 peer_id,
@@ -841,6 +889,12 @@ impl DesktopRelayBridge {
                     Err(_) => break,
                 }
             }
+            let mut streams = self.active_streams.lock().unwrap_or_else(|e| e.into_inner());
+            if !streams.get(&stream_key).is_some_and(|current| Arc::ptr_eq(current, &cancel)) {
+                return;
+            }
+            streams.remove(&stream_key);
+            drop(streams);
             if !batch.is_empty() {
                 let chunk_msg = json!({
                     "kind": "http.stream_chunk",
@@ -856,15 +910,11 @@ impl DesktopRelayBridge {
                 &json!({ "kind": "http.stream_end", "req_id": req_id }),
                 false,
             );
-            self.active_streams
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&req_id);
             return;
         }
 
         let mut body = Vec::new();
-        let _ = resp.take(32 * 1024 * 1024).read_to_end(&mut body);
+        let _ = resp.take(MAX_HTTP_RESPONSE_BYTES as u64).read_to_end(&mut body);
         if body.len() <= MAX_HTTP_CHUNK_BYTES {
             let _ = self.send_encrypted_to_peer(
                 gen,
@@ -907,6 +957,7 @@ impl DesktopRelayBridge {
         gen: &BridgeGeneration,
         peer_id: &str,
         session_key: &[u8; 32],
+        mut worker: verify_runtime::VerifyWorkerTokenRecord,
         payload: &Value,
     ) {
         let req_id = payload
@@ -917,45 +968,27 @@ impl DesktopRelayBridge {
         let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
         let reply_subject = format!("nola.r.{}.jobs.{peer_id}", gen.identity.room_id);
 
-        let worker_token = payload
-            .get("worker_token")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let Some(worker) = verify_runtime::authenticate_worker_token(&self.ctx.store, worker_token)
-        else {
+        if req_id.is_empty() || req_id.len() > 128 {
+            return;
+        }
+        if let Err((code, msg)) = verify_runtime::bind_or_verify_worker_os(
+            &self.ctx.store,
+            &mut worker,
+            payload.get("reported_os").and_then(Value::as_str),
+        ) {
             let _ = self.send_encrypted_to_peer(
                 gen,
                 peer_id,
                 &reply_subject,
-                &json!({ "kind": "worker.reply", "req_id": req_id, "ok": false, "error": "invalid_worker_token" }),
+                &json!({ "kind": "worker.reply", "req_id": req_id, "ok": false, "error": format!("{code}: {msg}") }),
                 false,
             );
             return;
-        };
+        }
 
         let result: Result<Value, String> = match kind {
-            "worker.heartbeat" => {
-                let caps = str_vec(&payload["capabilities"]);
-                let max_slots = payload["max_slots"].as_u64().unwrap_or(1) as usize;
-                let busy_slots = payload["busy_slots"].as_u64().unwrap_or(0) as usize;
-                let lockfile_hashes = str_vec(&payload["lockfile_hashes"]);
-                let scope = payload
-                    .get("task_scope")
-                    .and_then(|s| serde_json::from_value::<verify_runtime::WorkerScope>(s.clone()).ok())
-                    .unwrap_or_default();
-                verify_runtime::upsert_worker_heartbeat_scoped(
-                    &self.ctx.store,
-                    &worker,
-                    caps,
-                    max_slots,
-                    busy_slots,
-                    lockfile_hashes,
-                    scope,
-                    payload["model_source"].as_str(),
-                )
-                .map(|(node, cancel_job_ids)| json!({ "ok": true, "node": node, "cancel_job_ids": cancel_job_ids }))
-                .map_err(|(c, m)| format!("{c}: {m}"))
-            }
+            "worker.heartbeat" => worker_heartbeat(&self.ctx.store, &worker, payload, true)
+                .map_err(|(c, m)| format!("{c}: {m}")),
             "worker.pull" => {
                 let slot_id = payload["slot_id"].as_u64().unwrap_or(0) as usize;
                 let lockfile_hashes = str_vec(&payload["lockfile_hashes"]);
@@ -968,9 +1001,14 @@ impl DesktopRelayBridge {
                     true,
                     payload["model_source"].as_str(),
                     task_scope,
+                    payload["question_protocol"] == 1,
                 )
                 .map(|job| verify_runtime::model::pull_payload(&self.ctx.store, job))
                 .map_err(|(c, m)| format!("{c}: {m}"))
+            }
+            "worker.question" | "worker.model" => {
+                dispatch_job_rpc(&self.ctx.store, &worker, JobEndpoint::Relay, payload)
+                    .map_err(|(code, message)| format!("{code}: {message}"))
             }
             "worker.renew" => {
                 let job_id = payload["job_id"].as_str().unwrap_or("");
@@ -1291,14 +1329,4 @@ impl DesktopRelayBridge {
             "sha256": plain_sha256,
         }))
     }
-}
-
-fn str_vec(val: &Value) -> Vec<String> {
-    val.as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
 }

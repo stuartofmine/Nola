@@ -155,6 +155,107 @@ impl TuiLocale {
         rows[self as usize]
     }
 
+    pub(super) fn queue_hint(self, count: usize, paused: bool) -> String {
+        let rows = if paused {
+            [
+                "Queue paused ({n}). /now sends only the first message.",
+                "队列已暂停（{n} 条）。输入 /now 只发送第一条。",
+                "佇列已暫停（{n} 則）。輸入 /now 只傳送第一則。",
+                "送信待ち {n} 件を一時停止中。/now で先頭の 1 件だけ送信します。",
+                "대기열이 일시 중지되었습니다({n}개). /now 로 첫 메시지만 보냅니다.",
+                "Warteschlange pausiert ({n}). /now sendet nur die erste Nachricht.",
+                "Cola en pausa ({n}). /now envía solo el primer mensaje.",
+                "File en pause ({n}). /now envoie uniquement le premier message.",
+                "Очередь приостановлена ({n}). /now отправит только первое сообщение.",
+            ]
+        } else {
+            [
+                "Queued ({n}). /now interrupts the reply and sends the first message.",
+                "已排队（{n} 条）。输入 /now 可中断当前回复并发送第一条。",
+                "已排入佇列（{n} 則）。輸入 /now 可中斷目前回覆並傳送第一則。",
+                "送信待ち {n} 件。/now で応答を中断し、先頭のメッセージを送信します。",
+                "대기 중({n}개). /now 로 답변을 중단하고 첫 메시지를 보냅니다.",
+                "In der Warteschlange ({n}). /now unterbricht die Antwort und sendet die erste Nachricht.",
+                "En cola ({n}). /now interrumpe la respuesta y envía el primer mensaje.",
+                "En attente ({n}). /now interrompt la réponse et envoie le premier message.",
+                "В очереди ({n}). /now прервёт ответ и отправит первое сообщение.",
+            ]
+        };
+        self.fmt(rows, &[("{n}", &count.to_string())])
+    }
+
+    pub(super) fn interrupt_and_send(self) -> &'static str {
+        self.pick([
+            "Interrupting the reply to send this message…", "正在中断回复并发送这条消息…", "正在中斷回覆並傳送這則訊息…",
+            "応答を中断してこのメッセージを送信します…", "답변을 중단하고 이 메시지를 보내는 중…",
+            "Die Antwort wird unterbrochen, um diese Nachricht zu senden…", "Interrumpiendo la respuesta para enviar este mensaje…",
+            "Interruption de la réponse pour envoyer ce message…", "Прерываю ответ для отправки сообщения…",
+        ])
+    }
+
+    pub(super) fn continuity_error(self, (code, detail): crate::continuity::Error) -> String {
+        if !detail.is_empty() && code != detail {
+            return detail;
+        }
+        self.pick(match code {
+            "conversation_locked" | "handoff_expired" => [
+                "Hand this chat back from the other device to continue here.",
+                "请先在另一台设备上归还会话，再在这里继续。", "請先在另一部裝置上交還對話，再在這裡繼續。",
+                "もう一方の端末で会話を返してから、ここで続けてください。", "다른 기기에서 대화를 돌려준 후 여기에서 계속하세요.",
+                "Gib den Chat auf dem anderen Gerät zurück, um hier fortzufahren.",
+                "Devuelve el chat desde el otro dispositivo para continuar aquí.",
+                "Rendez la main depuis l’autre appareil pour continuer ici.",
+                "Верните чат с другого устройства, чтобы продолжить здесь.",
+            ],
+            "conversation_busy" | "revision_conflict" => [
+                "The chat is changing. Wait for the current task to finish and try again.",
+                "会话正在更新，请等当前任务结束后重试。", "對話正在更新，請等目前的工作結束後再試。",
+                "会話を更新中です。タスクの完了後にもう一度お試しください。", "대화가 업데이트 중입니다. 현재 작업이 끝난 후 다시 시도하세요.",
+                "Der Chat wird aktualisiert. Versuche es nach der aktuellen Aufgabe erneut.",
+                "El chat se está actualizando. Vuelve a intentarlo al terminar la tarea.",
+                "La discussion est en cours de mise à jour. Réessayez une fois la tâche terminée.",
+                "Чат обновляется. Повторите попытку после завершения задачи.",
+            ],
+            _ => [
+                "Couldn’t read the chat. Reopen it and try again.",
+                "无法读取会话，请重新打开后重试。", "無法讀取對話，請重新開啟後再試。",
+                "会話を読み込めません。開き直してお試しください。", "대화를 읽을 수 없습니다. 다시 열고 시도하세요.",
+                "Der Chat konnte nicht geladen werden. Öffne ihn erneut.",
+                "No se pudo leer el chat. Ábrelo de nuevo e inténtalo otra vez.",
+                "Impossible de lire la discussion. Rouvrez-la et réessayez.",
+                "Не удалось прочитать чат. Откройте его заново и повторите попытку.",
+            ],
+        }).into()
+    }
+
+    pub(super) fn queue_error(self, code: &str) -> &'static str {
+        self.pick(match code {
+            "empty" => [
+                "No messages are queued. Use /now <text> to send a new message.", "队列为空。输入 /now <消息> 可立即发送新消息。",
+                "佇列為空。輸入 /now <訊息> 可立即傳送新訊息。", "送信待ちはありません。/now <本文> で新しいメッセージを送信できます。",
+                "대기열이 비어 있습니다. /now <내용> 으로 새 메시지를 보내세요.", "Die Warteschlange ist leer. /now <Text> sendet eine neue Nachricht.",
+                "La cola está vacía. Usa /now <texto> para enviar un mensaje nuevo.", "File vide. /now <texte> envoie un nouveau message.",
+                "Очередь пуста. Для отправки нового сообщения введите /now <текст>.",
+            ],
+            "queue_full" => [
+                "Queue full. Your draft is still in the editor.", "队列已满，草稿已留在输入框。", "佇列已滿，草稿已留在輸入欄。",
+                "待ち行列がいっぱいです。下書きは入力欄に残っています。", "대기열이 가득 찼습니다. 초안은 입력란에 남아 있습니다.",
+                "Die Warteschlange ist voll. Dein Entwurf bleibt im Eingabefeld.", "La cola está llena. El borrador sigue en el editor.",
+                "File pleine. Votre brouillon reste dans le champ de saisie.", "Очередь заполнена. Черновик остался в поле ввода.",
+            ],
+            _ => [
+                "The turn or queue changed. Nothing was sent. Check the queue and try again.",
+                "当前回复或队列已变化，消息未发送。请检查队列后重试。", "目前回覆或佇列已變更，訊息未傳送。請檢查佇列後再試。",
+                "応答または送信待ちの内容が変わりました。未送信です。キューを確認して再試行してください。",
+                "답변이나 대기열이 변경되어 보내지 않았습니다. 대기열을 확인하고 다시 시도하세요.",
+                "Antwort oder Warteschlange geändert. Nichts gesendet. Prüfe die Warteschlange und versuche es erneut.",
+                "Cambió la respuesta o la cola. No se envió nada. Revisa la cola e inténtalo de nuevo.",
+                "La réponse ou la file a changé. Rien n’a été envoyé. Vérifiez la file et réessayez.",
+                "Ответ или очередь изменились. Сообщение не отправлено. Проверьте очередь и повторите попытку.",
+            ],
+        })
+    }
+
     pub(crate) fn fmt(self, templates: [&str; 9], args: &[(&str, &str)]) -> String {
         let mut out = templates[self as usize].to_string();
         for (k, v) in args {
@@ -229,6 +330,46 @@ impl TuiLocale {
         });
         let canonical = CATALOG["aliases"][name].as_str().unwrap_or(name);
         CATALOG["labels"][canonical][self.code()].as_str().unwrap_or(name)
+    }
+
+    /// Only built-in v2 status summaries are translated, never the tool data.
+    pub(super) fn tool_summary<'a>(self, name: &str, raw: &'a str) -> std::borrow::Cow<'a, str> {
+        use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
+        type Catalog = HashMap<String, Vec<(regex::Regex, HashMap<String, String>)>>;
+        static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
+            #[derive(serde::Deserialize)]
+            struct Rule {
+                pattern: String,
+                labels: HashMap<String, String>,
+            }
+            let entries: HashMap<String, Vec<Rule>> =
+                serde_json::from_str(include_str!("../../../../shared/localization/tool-summaries.json"))
+                    .expect("valid shared tool summaries");
+            entries.into_iter().map(|(key, rules)| {
+                let compiled = rules.into_iter().map(|rule| {
+                    let regex = regex::Regex::new(&rule.pattern).expect("valid tool summary pattern");
+                    let formats = rule.labels.into_iter().map(|(lang, text)| {
+                        (lang, text.replace('$', "$$").replace('{', "${"))
+                    }).collect();
+                    (regex, formats)
+                }).collect();
+                (key, compiled)
+            }).collect()
+        });
+        if !raw.is_empty() && raw.encode_utf16().take(4097).count() <= 4096 {
+            for key in [name, "*"] {
+                for (regex, labels) in CATALOG.get(key).into_iter().flatten() {
+                    if let Some(captures) = regex.captures(raw) {
+                        if let Some(template) = labels.get(self.code()).or_else(|| labels.get("en")) {
+                            let mut display = String::new();
+                            captures.expand(template, &mut display);
+                            return Cow::Owned(display);
+                        }
+                    }
+                }
+            }
+        }
+        Cow::Borrowed(raw)
     }
 
     pub(super) fn localize_approval_reason(self, reason: &str) -> String {
@@ -328,6 +469,13 @@ impl TuiLocale {
             }
         }
         reason.to_string()
+    }
+
+    pub(super) fn tool_result_unavailable(self) -> &'static str {
+        self.pick([
+            "Result unavailable", "结果不可用", "結果無法取得", "結果を取得できません", "결과를 확인할 수 없음",
+            "Ergebnis nicht verfügbar", "Resultado no disponible", "Résultat indisponible", "Результат недоступен",
+        ])
     }
 
     pub(super) fn completed_tool_calls(self, count: usize) -> String {
@@ -642,6 +790,7 @@ impl TuiLocale {
             "{header}\n  {sec_session}\n    \
              /new | /resume [id] | /sessions [n]    {}\n    \
              /compact | /clear | /history [n]       {}\n    \
+             /btw <question>                       {}\n    \
              /continue [msg] | /export <path>       {}\n    \
              /edit | /attach <path|list|clear>      {}\n    \
              /paste | /copy | /mouse [on|off]       {}\n    \
@@ -651,6 +800,7 @@ impl TuiLocale {
              /thinking [auto|none|low|medium|high]  {}\n    \
              /lang [code|system]                    {}\n    \
              /guide <text>                          {}\n    \
+             /now [text]                            {}\n    \
              /allow [workspace_auto|cautious|allow_all] {}\n    \
              /plan [on|off|show|approve]            {}\n  \
              {sec_git}\n    \
@@ -667,8 +817,8 @@ impl TuiLocale {
              /goal | /sources | /mcp | /memory      {}\n    \
              /room <id> <msg> | /skills | /tools    {}\n    \
              /quit | /exit | //<text>               {}",
-            d("/resume"), d("/compact"), d("/export"), d("/attach"), d("/copy"), d("/status"),
-            d("/model"), d("/thinking"), d("/lang"), d("/guide"), d("/allow"), d("/plan"),
+            d("/resume"), d("/compact"), d("/btw"), d("/export"), d("/attach"), d("/copy"), d("/status"),
+            d("/model"), d("/thinking"), d("/lang"), d("/guide"), d("/now"), d("/allow"), d("/plan"),
             d("/checkpoint"), d("/undo"), d("/diff"), d("/worktree"),
             d("/sidebar"), d("/focus"), d("/delegate"), d("/experts"),
             d("/tasks"), d("/goal"), d("/room"), d("/exit"),
@@ -721,11 +871,12 @@ const SLASH_DESCRIPTIONS: &[(&str, [&str; 9])] = &[
     ("/mouse", ["Toggle mouse capture on/off for native text selection", "开关鼠标捕获以便终端原生选中复制", "開關滑鼠擷取以便終端原生選取複製", "ネイティブ選択のためマウス捕捉を切替", "기본 텍스트 선택을 위해 마우스 캡처 전환", "Maus-Erfassung für Textauswahl umschalten", "Alternar captura de ratón para seleccionar texto", "Activer/désactiver la capture souris", "Вкл/выкл захват мыши для выделения текста"]),
     ("/edit", ["Edit a sent message [/edit seq]", "编辑已发消息，可指定序号", "編輯已傳訊息，可指定序號", "送信済みのメッセージを編集", "보낸 메시지 편집", "Gesendete Nachricht bearbeiten", "Editar un mensaje enviado", "Modifier un message envoyé", "Изменить отправленное сообщение"]),
     ("/cancel-edit", ["Cancel message edit", "取消消息编辑", "取消編輯訊息", "編集を取り消す", "메시지 편집 취소", "Bearbeitung abbrechen", "Cancelar edición", "Annuler la modification", "Отменить редактирование"]),
-    ("/export", ["Export conversation to Markdown", "导出当前会话为 Markdown", "匯出目前工作階段為 Markdown", "会話をMarkdown形式でエクスポート", "대화를 Markdown으로 내보내기", "Gespräch als Markdown exportieren", "Exportar conversación a Markdown", "Exporter la conversation en Markdown", "Экспорт диалога в Markdown"]),
+    ("/export", ["Export as text (.txt) or Markdown (.md)", "导出会话为文本（.txt）或 Markdown（.md）", "匯出對話為文字（.txt）或 Markdown（.md）", "テキスト（.txt）または Markdown（.md）で書き出す", "텍스트(.txt) 또는 Markdown(.md)으로 내보내기", "Als Text (.txt) oder Markdown (.md) exportieren", "Exportar a texto (.txt) o Markdown (.md)", "Exporter en texte (.txt) ou Markdown (.md)", "Экспорт в текст (.txt) или Markdown (.md)"]),
+    ("/btw", ["Ask a side question without changing this conversation", "临时提问，不打断当前任务，也不写入会话", "臨時提問，不打斷目前工作，也不寫入對話", "会話に残さず、作業を中断せずに質問する", "작업을 중단하거나 대화에 남기지 않고 질문하기", "Eine Zwischenfrage stellen, ohne den Chat zu ändern", "Haz una pregunta aparte sin modificar la conversación", "Poser une question en aparté sans modifier la conversation", "Задать вопрос отдельно, не меняя беседу"]),
     ("/history", ["Inspect raw session event history", "查看会话底层事件历史", "查看工作階段底層事件歷史", "セッションのイベント履歴を確認", "세션 이벤트 기록 확인", "Sitzungs-Ereignisverlauf anzeigen", "Ver historial de eventos de sesión", "Voir l'historique des événements", "Просмотр истории событий сессии"]),
     ("/status", ["Show session, model, permission, and usage overview", "查看会话、模型、权限与用量总览", "查看工作階段、模型、權限與用量總覽", "セッション・モデル・権限・使用量の概要", "세션, 모델, 권한 및 사용량 개요", "Übersicht über Sitzung, Modell & Nutzung", "Ver resumen de sesión, modelo y uso", "Afficher l'état de session, modèle et usage", "Обзор сессии, модели, прав и расхода"]),
     ("/clear", ["Clear current screen transcript", "清空当前屏幕显示", "清空目前畫面顯示", "現在の画面表示をクリア", "현재 화면 내용 지우기", "Aktuelle Bildschirmausgabe leeren", "Limpiar transcripción en pantalla", "Effacer l'affichage actuel", "Очистить экран"]),
-    ("/now", ["Interrupt active turn and process immediately", "中断当前回复并立即处理", "中斷目前回覆並立即處理", "現在の応答を中断して今すぐ処理", "현재 응답을 중단하고 즉시 처리", "Aktiven Lauf unterbrechen und sofort verarbeiten", "Interrumpir turno activo y procesar ahora", "Interrompre le tour actif et traiter maintenant", "Прервать текущий ход и выполнить сейчас"]),
+    ("/now", ["Send text or the first queued message, interrupting any reply", "立即发送指定消息或队首消息，会中断当前回复", "立即傳送指定訊息或佇列首則訊息，會中斷目前回覆", "応答を中断し、指定した本文か先頭の待機メッセージを送信", "답변을 중단하고 지정한 내용이나 첫 대기 메시지 전송", "Antwort unterbrechen und Text oder erste wartende Nachricht senden", "Interrumpir y enviar texto o el primer mensaje de la cola", "Interrompre et envoyer le texte ou le premier message en attente", "Прервать ответ и отправить текст или первое сообщение из очереди"]),
     ("/search", ["Search messages in the current conversation", "搜索当前会话中的消息", "搜尋目前對話中的訊息", "現在の会話内のメッセージを検索", "현재 대화에서 메시지 검색", "Nachrichten im aktuellen Gespräch suchen", "Buscar mensajes en la conversación actual", "Rechercher des messages dans la conversation", "Поиск сообщений в текущем диалоге"]),
     ("/resources", ["Open workspace files, memory, and context resources", "打开工作区文件、记忆与上下文资源", "開啟工作區檔案、記憶與上下文資源", "ワークスペース・メモリ・リソースを開く", "워크스페이스 파일, 메모리 및 리소스 열기", "Workspace-Dateien, Speicher und Ressourcen öffnen", "Abrir archivos, memoria y recursos del espacio", "Ouvrir les fichiers, la mémoire et les ressources", "Открыть файлы, память и ресурсы"]),
     ("/permissions", ["Inspect or change permission mode and approvals", "查看或修改权限模式与审批设置", "檢視或修改權限模式與核准設定", "権限モードと承認設定を確認・変更", "권한 모드 및 승인 설정 확인/변경", "Berechtigungsmodus und Freigaben verwalten", "Ver o cambiar modo de permisos y aprobaciones", "Voir ou modifier les permissions et approbations", "Просмотр и настройка прав и подтверждений"]),
@@ -897,7 +1048,7 @@ const CATALOG: &[(&str, [&str; 7])] = &[
     ("No data sources registered. Use `/sources add <name> <dir|file> <path>`.", ["暫未註冊資料來源，可用 `/sources add <名稱> <dir|file> <路徑>` 新增。", "データソース未登録です。`/sources add <名前> <dir|file> <パス>` で追加できます。", "등록된 데이터 소스가 없습니다. `/sources add <이름> <dir|file> <경로>` 로 추가하세요.", "Keine Datenquellen. Nutze `/sources add <Name> <dir|file> <Pfad>`.", "Sin fuentes de datos. Usa `/sources add <nombre> <dir|file> <ruta>`.", "Aucune source enregistrée. Utilisez `/sources add <nom> <dir|file> <chemin>`.", "Источники данных не добавлены. Используйте `/sources add <имя> <dir|file> <путь>`."]),
     ("Nola v2 Interactive TUI", ["Nola v2 互動式終端", "Nola v2 対話型TUI", "Nola v2 대화형 TUI", "Nola v2 Interaktive TUI", "Nola v2 TUI interactiva", "Nola v2 TUI interactive", "Интерактивная TUI Nola v2"]),
     ("Usage: /guide <steering message>", ["用法：/guide <即時引導內容>", "使用法：/guide <指示>", "사용법: /guide <메시지>", "Verwendung: /guide <Nachricht>", "Uso: /guide <mensaje>", "Usage : /guide <message>", "Использование: /guide <сообщение>"]),
-    ("Usage: /export <output-path.md>", ["用法：/export <匯出路徑.md>", "使用法：/export <出力先.md>", "사용법: /export <경로.md>", "Verwendung: /export <Pfad.md>", "Uso: /export <ruta.md>", "Usage : /export <chemin.md>", "Использование: /export <файл.md>"]),
+    ("Usage: /export <output-path.txt|.md>", ["用法：/export <匯出路徑.txt|.md>", "使用法：/export <出力先.txt|.md>", "사용법: /export <경로.txt|.md>", "Verwendung: /export <Pfad.txt|.md>", "Uso: /export <ruta.txt|.md>", "Usage : /export <chemin.txt|.md>", "Использование: /export <файл.txt|.md>"]),
     ("Usage: /room <room-id> [@recipient] <message>", ["用法：/room <房間ID> [@接收者] <訊息>", "使用法：/room <ID> [@宛先] <メッセージ>", "사용법: /room <방ID> [@수신자] <메시지>", "Verwendung: /room <ID> [@Empfänger] <Text>", "Uso: /room <id> [@destinatario] <msg>", "Usage : /room <id> [@dest] <msg>", "Использование: /room <id> [@кому] <текст>"]),
     ("Usage: /memory search <query>", ["用法：/memory search <關鍵字>", "使用法：/memory search <クエリ>", "사용법: /memory search <검색어>", "Verwendung: /memory search <Abfrage>", "Uso: /memory search <consulta>", "Usage : /memory search <requête>", "Использование: /memory search <запрос>"]),
     ("Usage: /memory save <title> | <content>", ["用法：/memory save <標題> | <內容>", "使用法：/memory save <題名> | <内容>", "사용법: /memory save <제목> | <내용>", "Verwendung: /memory save <Titel> | <Inhalt>", "Uso: /memory save <título> | <contenido>", "Usage : /memory save <titre> | <contenu>", "Использование: /memory save <заголовок> | <текст>"]),

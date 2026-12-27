@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 
 enum class AgentCoreTaskKind(val wireValue: String) {
@@ -107,7 +108,12 @@ data class AgentCoreTaskHandle(
     val executionBackend: String? = null,
     val resolvedModel: String? = null,
     val reasoningEffort: String? = null,
+    val waitingForCoordinator: Boolean = false,
+    val verifyCheckNumber: Int? = null,
 ) {
+    val awaitingCoordinatorReply: Boolean
+        get() = waitingForCoordinator && state == AgentCoreTaskState.Running && !cancelRequested
+
     val displayTitle: String?
         get() = title?.takeIf { it.isNotBlank() }
             ?: lineage.title?.takeIf { it.isNotBlank() }
@@ -324,6 +330,8 @@ private fun JsonObject.toAgentCoreTaskHandle(defaultOwnerSessionId: String = "")
         statusMessage = stringValue("status_message")?.takeIf { it.isNotBlank() },
         resultRef = stringValue("result_ref")?.takeIf { it.isNotBlank() },
         cancelRequested = (this["cancel_requested"] as? JsonPrimitive)?.booleanOrNull ?: false,
+        waitingForCoordinator = (this["waiting_for_coordinator"] as? JsonPrimitive)?.booleanOrNull == true,
+        verifyCheckNumber = (this["verify_check_number"] as? JsonPrimitive)?.intOrNull,
         lineage = lineage,
         durability = objectValue("durability")?.toAgentCoreTaskDurability()
             ?: AgentCoreTaskDurability(),

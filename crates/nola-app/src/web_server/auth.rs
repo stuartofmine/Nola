@@ -67,7 +67,7 @@ impl BoundedNonceCache {
 }
 
 /// Constant-time byte comparison to prevent timing leaks on secret tokens and HMACs.
-pub(super) fn ct_eq(a: &str, b: &str) -> bool {
+pub(crate) fn ct_eq(a: &str, b: &str) -> bool {
     let ab = a.as_bytes();
     let bb = b.as_bytes();
     let max_len = ab.len().max(bb.len());
@@ -233,7 +233,7 @@ pub(super) fn url_matches_host(raw: &str, host: &str) -> Result<bool, &'static s
     Ok(origin_host.eq_ignore_ascii_case(&req_host) && origin_port == req_port)
 }
 
-pub(super) fn header_value<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
+pub(crate) fn header_value<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
     request
         .headers()
         .iter()
@@ -312,14 +312,14 @@ pub(super) fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum MobileHmacResult {
+pub(crate) enum MobileHmacResult {
     NotPresent,
     Valid,
     Invalid,
     ReplayedNonce,
 }
 
-pub(super) fn validate_mobile_hmac_auth(
+pub(crate) fn validate_mobile_hmac_auth(
     request: &Request,
     method_str: &str,
     url_path_and_query: &str,
@@ -607,7 +607,7 @@ pub(super) fn wants_mobile_crypto(req: &Request) -> bool {
         .is_some_and(|v| v.eq_ignore_ascii_case("aes-gcm-v1"))
 }
 
-pub(super) fn maybe_decrypt_mobile_body(
+pub(crate) fn maybe_decrypt_mobile_body(
     raw_body: &[u8],
     access_token: &str,
 ) -> Result<Value, String> {
@@ -650,7 +650,7 @@ where
     format!("data: {frame}\n\n").into_bytes()
 }
 
-pub(super) fn encode_sse_frame(frame: &Value, crypto_tok: Option<&str>) -> Vec<u8> {
+pub(crate) fn encode_sse_frame(frame: &Value, crypto_tok: Option<&str>) -> Vec<u8> {
     encode_sse_frame_with(frame, crypto_tok, encrypt_mobile_json_envelope)
 }
 
@@ -687,7 +687,7 @@ where
     Ok(value.clone())
 }
 
-pub(super) fn maybe_encrypt_api_payload(
+pub(crate) fn maybe_encrypt_api_payload(
     value: &Value,
     encrypt_for_token: Option<&str>,
 ) -> Result<Value, String> {

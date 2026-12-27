@@ -1,6 +1,4 @@
 <script module lang="ts">
-    import type { SettingsSession } from '../lib/settingsSession';
-
     type HookEventName = 'PreToolUse' | 'PostToolUse' | 'SessionStart' | 'Stop';
     type CommandHookItem = {
         event: HookEventName;
@@ -10,7 +8,6 @@
         fail_closed: boolean;
     };
 
-    let cachedSession: SettingsSession | undefined;
     let cachedUserHooks: CommandHookItem[] = [];
     let cachedHooksEnabled = false;
     let cachedPluginHooksEnabled = false;
@@ -31,6 +28,7 @@
     import LanguagePreference from '../components/LanguagePreference.svelte';
     import SubagentRoutingSettingsCard from '../components/SubagentRoutingSettingsCard.svelte';
     import { workspacePageLocation } from '../lib/workspacePageLocation';
+    import { navigateWorkspace } from '../lib/workspaceNavigation';
     const pageLocation = workspacePageLocation();
     const hostedInWorkspace = Boolean(pageLocation.key);
     $effect(() => { if (pageLocation.active()) untrack(resize); });
@@ -38,14 +36,11 @@
     import { settingsCategories as categories, resolveSettingsCategory, type SettingsCategory as Category } from '../lib/settingsCategories';
     import { api as unscopedApi } from '../lib/api';
     import { locale, t } from '../lib/i18n';
-    import { latestRequest } from '../lib/latestRequest';
-    import { settingsSession, logoutConfirmed } from '../lib/settingsSession';
     import { visibleTabScrollLeft } from '../lib/settingsTabVisibility.ts';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import PermissionsAndDataSettings from '../components/PermissionsAndDataSettings.svelte';
     import MessagingSettings from '../components/MessagingSettings.svelte';
     import HostDiagnostics from '../components/HostDiagnostics.svelte';
-    import RelayPairingCard from '../components/RelayPairingCard.svelte';
     import ProviderSettings from '../components/ProviderSettings.svelte';
     import NotificationSettings from '../components/NotificationSettings.svelte';
     import { readWebPreferences, writeWebPreferences, type FontScale, type SendShortcutMode } from '../lib/webPreferences';
@@ -230,9 +225,6 @@
         }
     }
     let confirmation: ConfirmationDialog;
-    let session = $state<SettingsSession | undefined>(cachedSession);
-    let loading = $state(false), busy = $state(false);
-    let error = $state('');
     let disposed = false;
     let appVersion = $state(cachedAppVersion);
     const platformLabel = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -244,7 +236,7 @@
     } as const satisfies Record<Category, string>;
     const settingsGroups: ReadonlyArray<{ id: string; titleKey: string; items: readonly Category[]; pinnedBottom?: boolean }> = [
         { id: 'application', titleKey: 'settings.category.general', items: ['general'] },
-        { id: 'intelligence', titleKey: 'shell.nav.models', items: ['providers', 'agent', 'hooks'] },
+        { id: 'intelligence', titleKey: 'models.title', items: ['providers', 'agent', 'hooks'] },
         { id: 'workspace', titleKey: 'settings.group.workspace', items: ['permissions', 'messaging', 'connections'] },
         { id: 'system', titleKey: 'settings.group.system', items: ['diagnostics', 'about'], pinnedBottom: true },
     ];
@@ -254,6 +246,10 @@
     const showMobileOverview = $derived(narrow && overview);
     let visited = $state<Set<Category>>(new Set(['general']));
     function select(category: Category) {
+        if (category === 'connections') {
+            navigateWorkspace('/connections');
+            return;
+        }
         selected = category; overview = false;
         visited = new Set([...visited, category]);
         const url = pageLocation.read();
@@ -272,6 +268,10 @@
     function openCategory(event: MouseEvent, category: Category) {
         if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
+        if (category === 'connections') {
+            navigateWorkspace('/connections');
+            return;
+        }
         if (narrow && overview && !pageLocation.key) {
             history.pushState({...history.state, nolaSettingsSection: true}, '', (event.currentTarget as HTMLAnchorElement).href);
         }
@@ -301,36 +301,32 @@
         revealTab(selected);
     }
     function navigate(event: KeyboardEvent, category: Category) {
-        const index = categories.indexOf(category);
+        if (category === 'connections') return;
+        const navCategories = categories.filter(item => item !== 'connections');
+        const index = navCategories.indexOf(category);
+        if (index < 0) return;
         let next: number;
         if (event.key === 'Home') next = 0;
-        else if (event.key === 'End') next = categories.length - 1;
-        else if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = (index + 1) % categories.length;
-        else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = (index + categories.length - 1) % categories.length;
+        else if (event.key === 'End') next = navCategories.length - 1;
+        else if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = (index + 1) % navCategories.length;
+        else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = (index + navCategories.length - 1) % navCategories.length;
         else return;
-        event.preventDefault(); select(categories[next]);
-        pageElements.element(`settings-tab-${categories[next]}`)?.focus();
-    }
-    const reads = latestRequest<SettingsSession>();
-    async function load() {
-        if (busy || disposed) return;
-        loading = true; error = '';
-        try {
-            const result = await reads.run(async signal => settingsSession(await api('/api/web/session', { signal })));
-            if (result && !disposed) { session = result; cachedSession = result; }
-        } catch { if (!disposed) error = 'settings.sessionError'; }
-        finally { if (!disposed) loading = false; }
+        event.preventDefault(); select(navCategories[next]);
+        pageElements.element(`settings-tab-${navCategories[next]}`)?.focus();
     }
     onMount(() => {
         narrow = window.innerWidth <= 760;
         const currentUrl = pageLocation.read();
         const section = currentUrl.searchParams.get('section') || currentUrl.hash.replace(/^#/, '') || null;
         const destination = resolveSettingsCategory(section);
-        if (destination) select(destination);
+        if (destination === 'connections') {
+            navigateWorkspace('/connections');
+        } else if (destination) {
+            select(destination);
+        }
         if (section === 'notifications' || section === 'updates') void tick().then(() => {
             if (!disposed && pageLocation.active()) pageElements.element(section === 'updates' ? 'settings-updates' : 'settings-notifications')?.scrollIntoView({block: 'start'});
         });
-        void load();
         const onPrefsChanged = () => { webPrefs = readWebPreferences(); };
         window.addEventListener('nola:preferences-changed', onPrefsChanged);
         void refreshCorePreferences('compaction').catch(() => {
@@ -364,26 +360,9 @@
         });
         return () => {
             disposed = true;
-            reads.cancel();
             window.removeEventListener('nola:preferences-changed', onPrefsChanged);
         };
     });
-    async function logout() {
-        if (busy || !session?.sessionAuthenticated) return;
-        busy = true;
-        const approved = await confirmation.ask({ title: t($locale, 'settings.logoutTitle'), description: t($locale, 'settings.logoutBody'), confirmLabel: t($locale, 'settings.logout'), destructive: true });
-        if (!approved || disposed) { busy = false; return; }
-        reads.cancel(); error = '';
-        try {
-            const result = await api('/api/web/logout', { method: 'POST', body: '{}' });
-            if (disposed) return;
-            if (!logoutConfirmed(result)) throw new Error('Unconfirmed logout');
-            session = { ...session, sessionAuthenticated: false, authenticated: session.localTrust };
-            cachedSession = session;
-            window.location.assign('/login?logged_out=1&next=%2Fsettings%3Fsection%3Dconnections');
-        } catch { if (!disposed) error = 'settings.logoutError'; }
-        finally { if (!disposed) busy = false; }
-    }
 </script>
 
 <svelte:head>{#if pageLocation.active()}<title>{t($locale, 'shell.settings')} — Nola</title>{/if}</svelte:head>
@@ -400,7 +379,7 @@
     {#if showMobileOverview}
     <div class="settings-overview-groups">
         <nav class="settings-overview" aria-label={t($locale, 'settings.sections')}>
-            {#each categories as category}<a href={`/settings?section=${category}`} onclick={event => openCategory(event, category)}><PrototypeIcon name={categoryIcons[category]} /><span><strong>{t($locale, `settings.category.${category}`)}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>{/each}
+            {#each categories as category}<a href={category === 'connections' ? '/connections' : `/settings?section=${category}`} onclick={event => openCategory(event, category)}><PrototypeIcon name={categoryIcons[category]} /><span><strong>{t($locale, `settings.category.${category}`)}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>{/each}
         </nav>
         <nav class="settings-overview" aria-label={t($locale, 'settings.workspace')}>
             <a href="/capabilities"><PrototypeIcon name="puzzle" /><span><strong>{t($locale, 'shell.quickNav.expertsSkills')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
@@ -414,8 +393,8 @@
                 <div class="settings-group" class:pinned-bottom={group.pinnedBottom}>
                     <div class="settings-group-label" aria-hidden="true">{t($locale, group.titleKey)}</div>
                     {#each group.items as category}
-                        <button type="button" role="tab" id={`settings-tab-${category}`} aria-controls={`settings-panel-${category}`} aria-selected={selected === category} tabindex={selected === category ? 0 : -1} onclick={() => select(category)} onkeydown={event => navigate(event, category)}>
-                            <PrototypeIcon name={categoryIcons[category]} size={15} />
+                        <button type="button" role="tab" id={`settings-tab-${category}`} aria-controls={category === 'connections' ? undefined : `settings-panel-${category}`} aria-selected={category !== 'connections' && selected === category} tabindex={category === 'connections' ? 0 : (selected === category ? 0 : -1)} onclick={() => select(category)} onkeydown={event => navigate(event, category)}>
+                            <span class="settings-icon" aria-hidden="true"><PrototypeIcon name={categoryIcons[category]} size={15} /></span>
                             <span>{t($locale, `settings.category.${category}`)}</span>
                         </button>
                     {/each}
@@ -430,8 +409,9 @@
                 {t($locale, `settings.category.${selected}`)}
             </h2>
         {/if}
-    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-general" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-general"} hidden={selected !== 'general'}>
-    <section class="card preferences-card"><LanguagePreference />
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-general" class="settings-grouped" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-general"} hidden={selected !== 'general'}>
+    <section class="card preferences-card">
+    <LanguagePreference />
     <label>{t($locale, 'shell.appearance')}<select bind:value={$appearance}>
         <option value="system">{t($locale, 'shell.appearanceSystem')}</option><option value="light">{t($locale, 'shell.appearanceLight')}</option><option value="dark">{t($locale, 'shell.appearanceDark')}</option>
     </select></label>
@@ -447,6 +427,8 @@
         <option value="large">{t($locale, 'shell.fontSizeLarge')}</option>
         <option value="xlarge">{t($locale, 'shell.fontSizeXLarge')}</option>
     </select></label>
+    </section>
+    <section class="card preferences-card">
     <label>{t($locale, 'settings.sendShortcut')}<select value={webPrefs.sendShortcut} onchange={e => updateWebPref('sendShortcut', e.currentTarget.value as SendShortcutMode)}>
         <option value="enter">{t($locale, 'settings.sendShortcutEnter')}</option>
         <option value="mod_enter">{t($locale, 'settings.sendShortcutModEnter')}</option>
@@ -461,19 +443,19 @@
         {/each}
     </select></label>
     {#if generalPrefError}<p role="alert" class="error">{generalPrefError}</p>{/if}</section>
-    <div id="settings-notifications"><NotificationSettings /></div>
+    <div id="settings-notifications" class="settings-notifications"><NotificationSettings /></div>
     <div id="settings-updates"><SoftwareUpdateSettings /></div>
     <DesktopSettings active={selected === 'general' && !showMobileOverview && pageLocation.active()} />
 
     </div>
-    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-agent" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-agent"} hidden={selected !== 'agent'}>
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-agent" class="settings-grouped" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-agent"} hidden={selected !== 'agent'}>
         {#if narrow}<nav class="settings-child-links" aria-label={t($locale, 'settings.workspace')}><a class="button" href="/capabilities">{t($locale, 'shell.quickNav.expertsSkills')}</a><a class="button" href="/scheduled-actions">{t($locale, 'shell.nav.automation')}</a></nav>{/if}
         {#if visited.has('agent')}
             <section class="card preferences-card">
                 <h2>{t($locale, 'settings.agentDefaults.title')}</h2>
                 <label>{t($locale, 'settings.agentDefaults.executionBackend')}
                     <select value={webPrefs.defaultExecutionBackend} onchange={e => updateWebPref('defaultExecutionBackend', e.currentTarget.value)}>
-                        {#each ([['nola', 'Nola'], ['codex', 'Codex'], ['claude_code', 'Claude Code'], ['antigravity', 'Antigravity'], ['opencode', 'OpenCode'], ['dsh', 'DeepSeek Harness']] as const) as [val, label]}<option value={val}>{label}</option>{/each}
+                        {#each ([['nola', 'Nola'], ['codex', 'Codex'], ['claude_code', 'Claude Code'], ['antigravity', 'Antigravity CLI'], ['opencode', 'OpenCode'], ['dsh', 'DeepSeek Harness'], ['cursor_agent', 'Cursor Agent'], ['kimi_code', 'Kimi Code'], ['qwen_code', 'Qwen Code'], ['copilot_cli', 'GitHub Copilot CLI'], ['goose', 'Goose']] as const) as [val, label]}<option value={val}>{label}</option>{/each}
                     </select>
                 </label>
                 <label class="preference-switch-row">
@@ -507,7 +489,7 @@
             </section>
         {/if}
     </div>
-    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-hooks" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-hooks"} hidden={selected !== 'hooks'}>
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-hooks" class="settings-grouped" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-hooks"} hidden={selected !== 'hooks'}>
         {#if visited.has('hooks')}
             <section class="card preferences-card">
                 <h2>{t($locale, 'settings.hooks.title')}</h2>
@@ -582,32 +564,13 @@
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-messaging" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-messaging"} hidden={selected !== 'messaging'}>
         {#if visited.has('messaging')}<div id="messaging-settings"><MessagingSettings /></div>{/if}
     </div>
-    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-providers" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-providers"} hidden={selected !== 'providers'}>
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-providers" class="settings-grouped" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-providers"} hidden={selected !== 'providers'}>
         {#if visited.has('providers')}<ProviderSettings />{/if}
     </div>
-    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-connections" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-connections"} hidden={selected !== 'connections'}>
-    <section class="card host-session" id="host-session" aria-busy={loading || busy}>
-        <div class="row between"><h2>{t($locale, 'settings.session')}</h2><button type="button" disabled={loading || busy} onclick={load}>{t($locale, 'models.reload')}</button></div>
-        {#if loading && !session}<p role="status">{t($locale, 'settings.loading')}</p>{/if}
-        {#if error}<p role="alert" class="error">{t($locale, error)}</p>{/if}
-        {#if session}
-            <dl><dt>{t($locale, 'settings.host')}</dt><dd title={session.hostId}>{session.localTrust ? t($locale, 'chatOverview.localHost') : session.hostId}</dd><dt>{t($locale, 'settings.connection')}</dt><dd>{t($locale, session.sessionAuthenticated ? 'settings.signedIn' : session.localTrust ? 'settings.local' : 'settings.signedOut')}</dd></dl>
-            {#if session.transportIngress === "tailcat"}<p class="muted">{t($locale, 'settings.tailcatIngress')}</p>{/if}
-            {#if session.transportIngress === "relay"}<p class="muted">{t($locale, 'settings.relayIngress')}</p>{/if}
-            {#if session.localTrust}<p class="muted">{t($locale, 'settings.localHint')}</p>{/if}
-            {#if session.sessionAuthenticated}<div class="actions"><button type="button" class="danger" disabled={busy || loading} onclick={logout}>{t($locale, 'settings.logout')}</button></div>
-            {:else}
-                <p class="muted">{t($locale, 'settings.tokenAuth')}</p>
-                <a class="button" href="/login?next=%2Fsettings%3Fsection%3Dconnections">{t($locale, 'settings.signIn')}</a>
-            {/if}
-        {/if}
-    </section>
-    {#if visited.has('connections')}<RelayPairingCard />{/if}
-    </div>
-    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-diagnostics" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-diagnostics"} hidden={selected !== 'diagnostics'}>
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-diagnostics" class="settings-grouped" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-diagnostics"} hidden={selected !== 'diagnostics'}>
         {#if visited.has('diagnostics')}<HostDiagnostics />{/if}
     </div>
-    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-about" class="about-panel" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-about"} hidden={selected !== 'about'}>
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-about" class="about-panel settings-grouped" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-about"} hidden={selected !== 'about'}>
         <section class="card preferences-card about-card">
             <dl class="about-dl">
                 <dt>{t($locale, 'settings.about.github')}</dt>
@@ -635,41 +598,61 @@
     .settings-container { container-type: inline-size; container-name: settings; min-width: 0; min-height: 100%; display: flex; flex-direction: column; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .settings-layout.hosted-in-workspace { padding-top: 16px; }
-    .section-title { display: flex; align-items: center; gap: 9px; margin-bottom: 14px; }
-    .settings-panels { width: 100%; max-width: 780px; justify-self: center; }
-    .settings-panels .preferences-card { gap: 0; padding: 4px 0; border-radius: 14px; border-color: var(--hairline); }
-    .settings-panels .preferences-card:has(> h2) { padding: 16px 20px; gap: 4px; }
-    .settings-panels .preferences-card:has(> h2) > :global(label) { padding-inline: 0; }
-    .settings-panels .preferences-card:has(> h2) > :global(label + p.muted) { margin: -2px 0 6px; font-size: var(--text-detail, 0.8125rem); line-height: 1.5; }
-    .settings-panels .preferences-card:has(> h2) > :global(p.muted + label) { margin-top: 6px; padding-top: 14px; }
-    .settings-panels .preferences-card > h2 { margin-bottom: 8px; }
-    .preferences-card > :global(:not(h2) + label),
-    .preferences-card > :global(label + label) { border-top: 1px solid var(--hairline); }
-    .settings-panels :global(.card) { border-radius: 14px; border-color: var(--hairline); }
-    :global(:root[data-appearance='dark']) .settings-panels :global(.card) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055); }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .settings-panels :global(.card) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055); }
+    .settings-panels {
+        width: 100%; max-width: 820px; min-width: 0; justify-self: center; align-self: stretch;
+        display: flex; flex-direction: column;
+    }
+    .settings-panels .section-title {
+        display: flex; align-items: center; gap: 9px; margin: 0 0 16px;
+        min-height: 38px; padding: 0 4px 12px; border-bottom: 1px solid var(--row-divider);
+        font-size: 1.0625rem; font-weight: 600; line-height: 1.4;
+    }
+    .settings-panels .section-title :global(svg) { color: var(--muted); }
+    .settings-panels > .settings-grouped :global(.card) {
+        background: var(--group-bg); border: 0; border-radius: var(--panel-radius);
+        box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none;
+    }
+    .settings-panels .preferences-card {
+        display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; padding: 2px 16px;
+    }
+    .settings-panels .preferences-card:has(> h2) { padding-block: 16px 6px; }
+    .settings-panels .preferences-card > h2 { margin: 0 0 4px; }
+    .preferences-card > :global(label) {
+        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+        gap: 4px 16px; min-height: 44px; padding: 6px 0; border-radius: 0; font-size: var(--text-body);
+    }
+    .preferences-card > :global(label + label), .preferences-card > :global(p + label) {
+        border-top: 1px solid var(--row-divider);
+    }
+    .preferences-card > :global(label.preference-switch-row) { cursor: pointer; flex-wrap: nowrap; }
+    .preferences-card > :global(label.preference-switch-row > span) { flex: 1; min-width: 0; }
+    .preferences-card > :global(label + p.muted) {
+        margin: -2px 0 10px; font-size: var(--text-panel); line-height: 1.45;
+    }
+    .preferences-card > :global(label select) {
+        width: auto; min-width: 0; max-width: min(100%, 20rem); margin-inline-start: auto;
+        min-height: 32px; padding: 5px 28px 5px 9px; text-overflow: ellipsis;
+        background-color: transparent; background-position: right 8px center;
+        border-color: transparent; border-radius: 8px; box-shadow: none;
+        text-align: end; text-align-last: end; color: var(--content); font-size: var(--text-panel);
+    }
+    .preferences-card > :global(label select:not(:disabled):hover) { background-color: var(--row-hover); }
+    .preferences-card > :global(label select:focus-visible) {
+        background-color: var(--input-bg); border-color: var(--input-focus-border);
     }
     @container settings (min-width: 721px) {
         .settings-layout .settings-sidebar {
-            padding-right: 14px;
-            border-right: 1px solid var(--hairline);
-            min-height: min(480px, 75vh);
+            padding-right: 12px; border-right: 1px solid var(--row-divider);
+            max-height: calc(100dvh - 100px); overflow-y: auto;
         }
     }
-    .preferences-card > :global(label){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px;min-height:44px;padding:10px 16px;border-radius:0}
-    .preferences-card > :global(label.preference-switch-row){border-radius:0}
-    .preferences-card > :global(label select){appearance:none;-webkit-appearance:none;background-color:transparent;border:1px solid transparent;border-radius:7px;width:auto;min-width:0;max-width:260px;min-height:30px;padding:5px 26px 5px 10px;background-position:right 8px center;text-align:right;text-align-last:right;color:var(--content);font-size:0.84rem;cursor:pointer;box-shadow:none}
-    .preferences-card > :global(label select:not(:disabled):hover){background-color:color-mix(in srgb, var(--content) 5%, transparent);border-color:transparent}
-    .preferences-card > :global(label select:focus-visible),
-    .preferences-card > :global(label select:focus){border-color:var(--hairline);background-color:color-mix(in srgb, var(--content) 7%, transparent);outline:none;box-shadow:none}
-    #settings-notifications :global(.card) { padding: 18px 20px; gap: 12px; }
-    #settings-notifications :global(label:not(.num-field)) { min-height: 44px; padding-block: 4px; border-top: 1px solid var(--hairline); }
-    #settings-notifications :global(.actions) { justify-content: flex-start; gap: 10px; padding-top: 4px; }
-    #settings-notifications :global(.core-policy) { gap: 4px; padding-top: 14px; border-top: 1px solid var(--hairline); }
-    #settings-notifications :global(.core-policy .rate-grid) { margin-top: 8px; gap: 12px; }
-    #settings-notifications :global(select),
-    #settings-notifications :global(input[type='number']) { border-radius: 10px; min-height: 36px; }
+    .settings-notifications :global(.card) { padding: 16px; gap: 10px; }
+    .settings-notifications :global(label:not(.num-field)) { min-height: 44px; padding-block: 4px; border-top: 1px solid var(--row-divider); }
+    .settings-notifications :global(.actions) { justify-content: flex-start; gap: 10px; padding-top: 4px; }
+    .settings-notifications :global(.core-policy) { gap: 4px; padding-top: 14px; border-top: 1px solid var(--hairline); }
+    .settings-notifications :global(.core-policy .rate-grid) { margin-top: 8px; gap: 12px; }
+    .settings-notifications :global(select),
+    .settings-notifications :global(input[type='number']) { border-radius: var(--field-radius); min-height: max(36px, var(--control-hit-size)); }
     .hooks-toolbar{display:flex;flex-wrap:wrap;gap:8px;padding:8px 0}
     .hooks-list{list-style:none;margin:4px 0 8px;padding:0;display:grid;gap:6px}
     .hook-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid var(--hairline);border-radius:10px;background:color-mix(in srgb,var(--content) 4%,transparent)}
@@ -691,30 +674,47 @@
     .about-creator{margin:8px 0 2px;font-size:14.5px;color:var(--content)}
     .about-poem{margin-top:auto;padding:32px 4px 8px;background:transparent;text-align:center;color:var(--muted);opacity:0.88;font-size:13px;line-height:1.9;letter-spacing:0.02em}
     .about-poem p{margin:0}
-    @media (pointer: coarse), (max-width: 760px) { .preferences-card :global(select), .danger-link { min-height: 44px; } }
-    .settings-layout.overview{display:block}
-    .settings-sidebar[hidden]{display:none}
-    .settings-layout{display:grid;grid-template-columns:212px minmax(0,1fr);gap:28px;align-items:start;flex:1 1 auto}
-    .settings-sidebar{position:sticky;top:20px;min-width:0}
-    .settings-sidebar [role=tablist]{display:flex;flex-direction:column;gap:14px;min-height:min(480px, 72vh)}
-    .settings-group{display:flex;flex-direction:column;gap:2px}
-    .settings-group.pinned-bottom{margin-top:auto;padding-top:12px;border-top:1px solid var(--hairline)}
-    .settings-group-label{font-size:11px;font-weight:600;color:var(--ink-muted, var(--muted));padding:0 11px 4px;letter-spacing:0.06em;opacity:0.85;user-select:none}
-    .settings-sidebar button{display:flex;align-items:center;gap:9px;border:0;background:transparent;box-shadow:none;color:var(--muted);border-radius:9px;min-height:34px;text-align:start;white-space:nowrap;padding:6px 11px;font-size:13.5px;font-weight:500;transition:background-color 140ms ease,color 140ms ease}
-    .settings-sidebar button span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .settings-sidebar button :global(svg){color:var(--muted);transition:color 140ms ease}
-    .settings-sidebar button:hover:not(:disabled){background:var(--composer-pill-hover-bg);border:0;color:var(--content)}
-    .settings-sidebar button:hover:not(:disabled) :global(svg),
-    .settings-sidebar button[aria-selected=true] :global(svg){color:var(--content)}
-    .settings-sidebar button[aria-selected=true]{background:var(--accent-subtle);color:var(--content);border:0;box-shadow:none;font-weight:600;border-radius:9px}
-    .settings-panels{min-width:0;align-self:stretch;display:flex;flex-direction:column}.settings-panels [role=tabpanel]{outline-offset:4px}.settings-panels > div:not([hidden]){display:grid;gap:16px}.settings-panels > div.about-panel:not([hidden]){display:flex;flex-direction:column;flex:1 1 auto;gap:16px;min-height:calc(100dvh - 120px)}.settings-panels[hidden],.settings-panels > div[hidden]{display:none}
+    @media (pointer: coarse), (max-width: 760px) {
+        .preferences-card > :global(label select), .danger-link { min-height: 44px; }
+        .preferences-card > :global(label) { padding-block: 5px; }
+    }
+    .settings-layout.overview { display: block; }
+    .settings-sidebar[hidden] { display: none; }
+    .settings-layout {
+        display: grid; grid-template-columns: clamp(200px, 24cqi, 245px) minmax(0, 1fr);
+        gap: 24px; align-items: start; flex: 1 1 auto;
+    }
+    .settings-sidebar { position: sticky; top: 16px; min-width: 0; }
+    .settings-sidebar [role=tablist] {
+        display: flex; flex-direction: column; gap: 18px; min-height: min(620px, calc(100dvh - 110px));
+    }
+    .settings-group { display: flex; flex-direction: column; gap: 2px; }
+    .settings-group.pinned-bottom { margin-top: auto; }
+    .settings-group-label { font-size: var(--text-detail); font-weight: 550; color: var(--muted); padding: 0 10px 4px; user-select: none; }
+    .settings-sidebar button {
+        display: flex; align-items: center; gap: 9px; padding: 5px 10px; min-height: 40px;
+        border: 0; border-radius: var(--field-radius); background: transparent; box-shadow: none;
+        color: var(--content); font-size: var(--text-panel); font-weight: 500; line-height: 1.35; text-align: start;
+        transition: background-color var(--motion-fast) ease;
+    }
+    .settings-sidebar button .settings-icon {
+        flex: none; display: grid; place-items: center; width: 28px; height: 28px;
+        border-radius: 50%; background: color-mix(in srgb, var(--content) 5%, transparent);
+    }
+    .settings-sidebar button:hover:not(:disabled) { background: var(--row-hover); border: 0; }
+    .settings-sidebar button[aria-selected=true] { background: var(--row-selected); font-weight: 600; }
+    .settings-sidebar button:focus-visible { outline-offset: -2px; }
+    .settings-panels [role=tabpanel] { outline-offset: 4px; }
+    .settings-panels > div:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+    .settings-panels > div.about-panel:not([hidden]) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: calc(100dvh - 120px); }
+    .settings-panels[hidden], .settings-panels > div[hidden] { display: none; }
     .settings-child-links { display: flex; flex-wrap: wrap; gap: 12px; }
     .settings-overview-groups { display: grid; gap: 16px; }
-    .settings-overview { display: grid; gap: 0; background: var(--surface); border: 1px solid var(--hairline); border-radius: 18px; overflow: hidden; }
+    .settings-overview { display: grid; gap: 0; background: var(--group-bg); border-radius: var(--panel-radius); overflow: hidden; }
     .settings-overview a { display: flex; align-items: center; position: relative; gap: 14px; padding: 14px; min-height: 56px; border: 0; outline-offset: -3px; border-radius: 0; transition: background-color var(--motion-fast) ease; }
-    .settings-overview a + a::before { content: ''; position: absolute; inset: 0 0 auto 48px; height: 1px; background: var(--border); }
+    .settings-overview a + a::before { content: ''; position: absolute; inset: 0 0 auto 48px; height: 1px; background: var(--row-divider); }
     .settings-overview a > span:not(.settings-chevron) { flex: 1; min-width: 0; display: grid; gap: 4px; }
-    .settings-overview a:hover { background: var(--accent-subtle); }
+    .settings-overview a:hover { background: var(--row-hover); }
     .settings-overview strong { font-size: 16px; line-height: 22px; font-weight: 550; }
     .settings-chevron { flex: none; color: var(--ink-muted, var(--muted)); font-size: 20px; line-height: 1; font-weight: 400; }
     .settings-back { padding: 4px 16px 0; }
@@ -725,7 +725,7 @@
         .settings-sidebar [role=tablist] { display: flex; flex-direction: row; min-height: 0; overflow-x: auto; scrollbar-width: thin; gap: 4px; padding: 3px; scroll-padding-inline: 4px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 10px; }
         .settings-group, .settings-group.pinned-bottom { display: contents; margin-top: 0; padding-top: 0; border-top: 0; }
         .settings-group-label { display: none; }
-        .settings-sidebar button { flex: 0 0 auto; text-align: center; padding: 8px 12px; white-space: nowrap; }
+        .settings-sidebar button { flex: 0 0 auto; text-align: center; min-height: 44px; padding: 5px 12px; white-space: nowrap; }
     }
     @media (max-width: 760px) {
         .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
@@ -734,27 +734,6 @@
         .page-header.mobile-overview h1 { font-size: 28px; line-height: 36px; font-weight: 650; }
         .settings-layout.mobile-overview { padding: 0 20px 28px; }
     }
-    dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; }
-    dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
-    .host-session > dl, .host-session > p { margin-block: 0; }
-    @media (max-width: 480px) {
-        .about-dl,
-        .host-session dl {
-            grid-template-columns: minmax(0, 1fr);
-            gap: 4px 0;
-        }
-        .about-dl dd + dt,
-        .host-session dl dd + dt {
-            margin-top: 8px;
-        }
-    }
-    #agent-access, #messaging-settings, #host-session { scroll-margin-top: 20px; }
-    .settings-panels :global([data-workspace-id="agent-access"]), .settings-panels :global([data-workspace-id="messaging-settings"]), .settings-panels :global([data-workspace-id="host-session"]) { scroll-margin-top: 20px; }
-    .settings-panels .section-title { margin-block: 2px 0; }
-    .settings-panels .preferences-card { border-radius: 14px; }
-    @media(min-width: 1024px) {
-        .settings-layout { gap: 24px; }
-        .settings-sidebar button { min-height: 36px; padding: 6px 10px; }
-        .settings-panels { width: 100%; max-width: 820px; }
-    }
+    #agent-access, #messaging-settings { scroll-margin-top: 20px; }
+    .settings-panels :global([data-workspace-id="agent-access"]), .settings-panels :global([data-workspace-id="messaging-settings"]) { scroll-margin-top: 20px; }
 </style>

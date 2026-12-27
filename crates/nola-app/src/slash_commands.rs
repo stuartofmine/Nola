@@ -37,7 +37,7 @@ struct CommandDef {
     arguments: &'static [&'static str],
 }
 
-const REQUIRES_CONVERSATION: &[&str] = &["/compact", "/thinking", "/allow", "/history", "/checkpoints", "/tasks", "/jobs"];
+const REQUIRES_CONVERSATION: &[&str] = &["/compact", "/thinking", "/allow", "/btw", "/history", "/checkpoints", "/tasks", "/jobs"];
 
 const COMPOSER_COMMANDS: &[CommandDef] = &[
     CommandDef { name: "/help", usage: "/help", accepts_argument: false, allow_mid_run: true, category: "session", arguments: &[] },
@@ -46,6 +46,7 @@ const COMPOSER_COMMANDS: &[CommandDef] = &[
     CommandDef { name: "/clear", usage: "/clear", accepts_argument: false, allow_mid_run: false, category: "session", arguments: &[] },
     CommandDef { name: "/compact", usage: "/compact", accepts_argument: false, allow_mid_run: false, category: "session", arguments: &[] },
     CommandDef { name: "/continue", usage: "/continue [note]", accepts_argument: true, allow_mid_run: false, category: "session", arguments: &[] },
+    CommandDef { name: "/btw", usage: "/btw <question>", accepts_argument: true, allow_mid_run: true, category: "session", arguments: &[] },
     CommandDef { name: "/history", usage: "/history [1–50]", accepts_argument: true, allow_mid_run: true, category: "session", arguments: &[] },
     CommandDef { name: "/config", usage: "/config", accepts_argument: false, allow_mid_run: true, category: "session", arguments: &[] },
     CommandDef { name: "/search", usage: "/search [query]", accepts_argument: true, allow_mid_run: true, category: "session", arguments: &[] },
@@ -92,6 +93,7 @@ const COMPOSER_DESCRIPTIONS: &[(&str, [&str; 9])] = &[
 ];
 
 const COMPOSER_USAGES: &[(&str, [&str; 9])] = &[
+    ("/btw", copy::USAGE_BTW),
     ("/continue", copy::USAGE_CONTINUE),
     ("/search", copy::USAGE_SEARCH),
     ("/memory", copy::USAGE_MEMORY),
@@ -193,6 +195,11 @@ fn err_result(cmd: &str, message: impl Into<String>) -> Value {
         "output": message.into(),
         "state_changed": false,
     })
+}
+
+pub(crate) fn is_side_question(args: &Value) -> bool {
+    args.str_non_empty(&["input", "command", "text"])
+        .and_then(parse_slash_input).is_some_and(|(cmd, _)| cmd == "/btw")
 }
 
 fn parse_slash_input(input: &str) -> Option<(String, String)> {
@@ -448,11 +455,13 @@ pub fn execute_slash_command(
         }
 
         "/now" => {
+            // A bare command has no queue item identity. Clients that display a
+            // queue must steer its observed head by item ID and expected run ID.
+            if arg.is_empty() { return Ok(usage()); }
             if let (Some(cid), Some(id)) = (conv_id, active_run.as_deref()) {
                 rt.request_cancel_run(cid, id);
             }
-            let prompt = (!arg.is_empty()).then_some(arg.as_str());
-            Ok(ok_action(&cmd, "steer_now", None, prompt, None, false))
+            Ok(ok_action(&cmd, "steer_now", None, Some(arg.as_str()), None, false))
         }
 
         "/guide" => {
@@ -715,6 +724,16 @@ pub fn execute_slash_command(
             let specs = scoped.tool_registry().search_specs(&arg);
             let rows = specs.iter().map(|s| inventory_row("", &s.schema.name, s.schema.description.lines().next().unwrap_or("")));
             Ok(message(display_list(loc, rows, 30, loc.pick(copy::NO_TOOLS)), false))
+        }
+
+        "/btw" => {
+            if arg.is_empty() { return Ok(usage()); }
+            let Some(cid) = conv_id else { return Ok(no_conversation()) };
+            let answer = crate::continuity::side_question(store, cid, &arg, locale)?;
+            let mut response = message(answer.clone(), false);
+            response["action"] = json!("side_question");
+            response["answer"] = json!(answer);
+            Ok(response)
         }
 
         "/history" => {

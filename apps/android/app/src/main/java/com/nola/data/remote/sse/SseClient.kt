@@ -51,9 +51,14 @@ sealed class SseEvent {
     data class V2TextDelta(val delta: String) : V2()
     data class V2ReasoningDelta(val delta: String) : V2()
     sealed class V2Tool : V2() { abstract val callId: String; abstract val name: String }
-    data class V2ToolStarted(override val callId: String, override val name: String) : V2Tool()
-    data class V2ToolFinished(override val callId: String, override val name: String, val isError: Boolean, val summary: String) : V2Tool()
-    data class V2Compacted(val summary: String) : V2()
+    data class V2ToolStarted(
+        override val callId: String, override val name: String, val arguments: JsonElement? = null,
+    ) : V2Tool()
+    data class V2ToolFinished(
+        override val callId: String, override val name: String, val isError: Boolean, val summary: String,
+        val cancelled: Boolean = false, val fullOutputRef: String? = null,
+    ) : V2Tool()
+    data class V2Compacted(val summary: String?, val tokensBefore: String?, val tokensAfter: String?) : V2()
     data class V2UiSurface(val snapshot: JsonObject) : V2()
     data class V2PermissionRequested(
         val requestId: String, val tool: String, val reason: String, val arguments: JsonElement? = null,
@@ -68,7 +73,9 @@ sealed class SseEvent {
     data object V2StreamReset : V2()
     data class V2TaskSnapshot(val conversationId: String, val cursor: Long = 0L, val payload: JsonObject = JsonObject(emptyMap())) : V2()
     data class V2TaskEvent(val conversationId: String, val seq: Long = 0L, val kind: String = "", val payload: JsonObject = JsonObject(emptyMap())) : V2()
-    data class V2TurnCompleted(val sessionId: String, val finalText: String) : V2()
+    data class V2TurnCompleted(
+        val sessionId: String, val finalText: String, val cancelled: Boolean = false, val status: String? = null,
+    ) : V2()
     data class Error(val message: String, val code: String? = null) : SseEvent()
 }
 
@@ -255,16 +262,12 @@ private fun decodeV2AgentEvent(e: JsonObject): SseEvent? {
         "session_started" -> SseEvent.V2SessionStarted(e.str("session_id").orEmpty(), e.str("model").orEmpty())
         "text_delta" -> SseEvent.V2TextDelta(e.str("delta").orEmpty())
         "reasoning_delta" -> SseEvent.V2ReasoningDelta(e.str("delta").orEmpty())
-        "tool_started" -> SseEvent.V2ToolStarted(e.str("call_id").orEmpty(), e.str("name").orEmpty())
-        "tool_finished" -> SseEvent.V2ToolFinished(e.str("call_id").orEmpty(), e.str("name").orEmpty(), e.str("is_error") == "true", e.str("summary").orEmpty())
-        "compacted" -> {
-            val before = e.str("tokens_before"); val after = e.str("tokens_after")
-            SseEvent.V2Compacted(e.str("summary")?.takeIf { it.isNotBlank() } ?: when {
-                before != null && after != null -> "Context compacted ($before → $after tokens)"
-                after != null -> "Context compacted ($after tokens)"
-                else -> "Context compacted"
-            })
-        }
+        "tool_started" -> SseEvent.V2ToolStarted(e.str("call_id").orEmpty(), e.str("name").orEmpty(), e["arguments"])
+        "tool_finished" -> SseEvent.V2ToolFinished(
+            e.str("call_id").orEmpty(), e.str("name").orEmpty(), e.str("is_error") == "true",
+            e.str("summary").orEmpty(), cancelled = e["cancelled"] == JsonPrimitive(true), fullOutputRef = e.str("full_output_ref"),
+        )
+        "compacted" -> SseEvent.V2Compacted(e.str("summary"), e.str("tokens_before"), e.str("tokens_after"))
         "ui_surface" -> e.obj("snapshot")?.let(SseEvent::V2UiSurface)
         "permission_requested" -> SseEvent.V2PermissionRequested(
             e.str("request_id").orEmpty(), e.str("tool").orEmpty(), e.str("reason").orEmpty(), e["arguments"],
@@ -282,7 +285,11 @@ private fun decodeV2AgentEvent(e: JsonObject): SseEvent? {
         "task_event" -> SseEvent.V2TaskEvent(convId(), (e.long("seq") ?: e.str("id")?.toLongOrNull() ?: 0L).coerceAtLeast(0L), e.str("kind").orEmpty(), e.obj("payload") ?: e)
         "task_projection" -> decodeHostTaskFrame(e.str("conversationId") ?: e.str("conversation_id") ?: "", e.long("cursor") ?: 0L, e["taskProjection"] ?: e["task_projection"])
         "conversation_removed" -> SseEvent.TaskStreamCheckpoint(e.str("conversationId").orEmpty(), e.long("cursor") ?: 0L, removed = true)
-        "turn_completed" -> SseEvent.V2TurnCompleted(e.str("session_id").orEmpty(), e.str("final_text").orEmpty())
+        "turn_completed" -> {
+            val status = e.coreTurnStatus()
+            SseEvent.V2TurnCompleted(e.str("session_id").orEmpty(), e.str("final_text").orEmpty(),
+                cancelled = status == "cancelled", status = status)
+        }
         else -> null
     }
 }

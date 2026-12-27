@@ -18,7 +18,12 @@ internal data class VerifyNodes(
         @SerialName("active_runs") val activeRuns: Int,
         @SerialName("online_nodes") val onlineNodes: Int,
         @SerialName("total_nodes") val totalNodes: Int,
-    )
+        val sharing: Boolean? = null,
+        @SerialName("has_activity") val hasActivity: Boolean? = null,
+        @SerialName("busy_nodes") val busyNodes: Int = 0,
+    ) {
+        val active: Boolean get() = hasActivity ?: (invoked || busyNodes > 0)
+    }
 
     @Serializable
     data class Node(
@@ -64,6 +69,8 @@ internal data class VerifyRunSummary(
         val access: String? = null,
         @SerialName("claimed_by_node_id") val claimedByNodeId: String? = null,
         val summary: String? = null,
+        @SerialName("waiting_for_coordinator") val waitingForCoordinator: Boolean = false,
+        @SerialName("verify_check_number") val verifyCheckNumber: Int? = null,
     )
 }
 

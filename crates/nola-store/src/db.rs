@@ -192,6 +192,10 @@ pub struct StoreTx<'a> {
 pub struct StoreSnapshot<'a>(StoreTx<'a>);
 
 impl StoreSnapshot<'_> {
+    pub fn is_root_conversation(&self, id: &str) -> Result<bool, StoreError> {
+        self.0.is_root_conversation(id)
+    }
+
     pub fn conversation_scope(&self, id: &str) -> Result<crate::conversation_access::Scope, StoreError> {
         self.0.conversation_scope(id)
     }
@@ -856,6 +860,15 @@ impl StoreTx<'_> {
         StoreSnapshot(StoreTx { tx: self.tx })
     }
 
+    /// Use exactly the directory visibility predicate, including hidden
+    /// automation and child sessions, without scanning the directory.
+    pub fn is_root_conversation(&self, id: &str) -> Result<bool, StoreError> {
+        let mut stmt = self.tx.prepare_cached(&format!(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND {SESSION_FILTER})"
+        ))?;
+        Ok(stmt.query_row(params![id, true, true, false], |row| row.get(0))?)
+    }
+
     pub(crate) fn bot_capabilities(&self, owner: &str) -> Result<Option<nola_types::conversation_access::BotCapabilities>, StoreError> {
         query_json_opt(self.tx, "
             SELECT COALESCE(json_extract(json, '$.capabilities'), '{}')
@@ -1486,6 +1499,28 @@ impl Store {
     }
 
     pub fn upsert_session(&self, session: &Session) -> Result<(), StoreError> { self.with_write_tx(|tx| tx.upsert_session(session)) }
+    pub fn first_user_value<T>(
+        &self,
+        scope: &str,
+        mut project: impl FnMut(i64, &Value) -> Option<T>,
+    ) -> Result<Option<T>, StoreError> {
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT seq, payload_json FROM events WHERE scope = ?1
+                 AND kind IN ('user_message','chat_user') ORDER BY seq",
+            )?;
+            let mut rows = stmt.query(params![scope])?;
+            while let Some(row) = rows.next()? {
+                let seq: i64 = row.get(0)?;
+                let raw: String = row.get(1)?;
+                let payload: Value = serde_json::from_str(&raw)?;
+                if let Some(found) = project(seq, &payload) {
+                    return Ok(Some(found));
+                }
+            }
+            Ok(None)
+        })
+    }
     pub fn get_session(&self, id: &str) -> Result<Option<Session>, StoreError> { self.with_read_conn(|conn| get_session_conn(conn, id)) }
     pub fn list_sessions(&self, limit: usize) -> Result<Vec<Session>, StoreError> { self.list_session_page(limit, 0, false) }
     /// Directory and resume views exclude owned expert conversations before applying their page limit.
@@ -1646,7 +1681,8 @@ impl Store {
         let kv_keys: Vec<String> = [
             "session_state:", "todos:", "plan:", "product_setting:web_host_chat_session/",
             "current_run:", "embedded_turn:", "prepared_in_place_resend:", "prepared_edited_resend:",
-            "session_draft:", "session_meta:", "conv_meta:", "conv_knowledge:",
+            "session_draft:", "session_queue:", crate::conversation_access::HANDOFF_PREFIX,
+            "session_meta:", "conv_meta:", "conv_knowledge:",
             "plan_mode:", "conv_perm:", "conv_settings:", "bot_context:",
         ].iter().map(|prefix| format!("{prefix}{id}")).collect();
         let ts = now_ms();

@@ -27,6 +27,8 @@
     <!-- REQUEST_INSTALL_PACKAGES is merged via src/directUpdate/AndroidManifest.xml for direct builds and omitted in src/storeUpdate/AndroidManifest.xml for store builds. -->
 
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <queries>

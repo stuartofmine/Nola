@@ -22,6 +22,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 mod coordination;
+pub(crate) mod dialogue;
+mod questions;
+pub(crate) mod worker_protocol;
+pub(crate) use questions::worker_question;
 
 pub(crate) const DEFAULT_VERIFY_BATCH_BUDGET_USD: f64 = 1.0;
 pub(crate) mod envelope;
@@ -179,6 +183,15 @@ pub struct VerifyJobRecord {
     pub lease_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_token_id: Option<String>,
+    /// A localized display label for automatically numbered checks only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_check_number: Option<u8>,
+    /// Set only on a fenced model lease with a matching coordinator and peer.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub question_protocol: u8,
+    /// Read projection only. Persisted truth lives in the lease mailbox.
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting_for_coordinator: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_source: Option<String>,
     #[serde(default)]
@@ -194,6 +207,8 @@ pub struct VerifyJobRecord {
     pub artifacts: Vec<VerifyArtifactRef>,
     pub updated_at_ms: i64,
 }
+
+fn is_zero(v: &u8) -> bool { *v == 0 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerifyApprovalRecord {
@@ -240,10 +255,10 @@ pub(crate) fn prepare_scoped_worker_token(
     if node_id.is_empty() {
         return Err(("invalid_params", "node_id is required".into()));
     }
-    if !matches!(os.as_str(), "windows" | "linux" | "macos") {
+    if !matches!(os.as_str(), "windows" | "linux" | "macos" | "auto") {
         return Err((
             "invalid_params",
-            "os must be one of windows | linux | macos".into(),
+            "os must be one of windows | linux | macos | auto".into(),
         ));
     }
     let mut raw_bytes = [0u8; 24];
@@ -284,6 +299,53 @@ pub fn authenticate_worker_token(store: &Store, raw_token: &str) -> Option<Verif
         }
     }
     None
+}
+
+/// Bind an `"auto"` worker token to the worker's reported OS on first connect, or reject
+/// cross-OS misuse if the token was explicitly locked to a different OS.
+pub fn bind_or_verify_worker_os(
+    store: &Store,
+    worker: &mut VerifyWorkerTokenRecord,
+    reported_os: Option<&str>,
+) -> Result<(), (&'static str, String)> {
+    let Some(raw) = reported_os.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let normalized = match raw.to_ascii_lowercase().as_str() {
+        "windows" | "win" | "win32" => "windows",
+        "macos" | "darwin" | "mac" => "macos",
+        "linux" => "linux",
+        _ => return Ok(()),
+    };
+    if worker.os.eq_ignore_ascii_case("auto") {
+        let _guard = verify_mutation_guard();
+        // Authenticate and pin in the same transaction. An earlier heartbeat
+        // must never restore a revoked grant, even across two host processes.
+        let updated = store.with_write_tx(|tx| {
+            let Some(mut current) = tx.get_module_record::<VerifyWorkerTokenRecord>(
+                KIND_VERIFY_WORKER_TOKEN, &worker.token_id,
+            )? else { return Ok(None) };
+            if current.revoked || current.token_hash != worker.token_hash || current.node_id != worker.node_id {
+                return Ok(None);
+            }
+            if current.os == "auto" {
+                current.os = normalized.to_string();
+                tx.put_module_record(KIND_VERIFY_WORKER_TOKEN, &current.token_id, &current)?;
+            }
+            Ok(Some(current))
+        }).map_err(storage_error)?;
+        *worker = updated.ok_or(("worker_token_scope_denied", "Worker registration is no longer active".into()))?;
+    }
+    if !worker.os.eq_ignore_ascii_case(normalized) {
+        return Err((
+            "worker_os_mismatch",
+            format!(
+                "worker token '{}' is scoped to '{}', but this worker is running on '{}'",
+                worker.node_id, worker.os, normalized
+            ),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -580,6 +642,12 @@ pub fn create_verify_run(
     store: &Store,
     input: CreateVerifyRunInput,
 ) -> Result<(VerifyRunRecord, Vec<VerifyJobRecord>), (&'static str, String)> {
+    create_run(store, input, false)
+}
+
+fn create_run(
+    store: &Store, input: CreateVerifyRunInput, coordinated: bool,
+) -> Result<(VerifyRunRecord, Vec<VerifyJobRecord>), (&'static str, String)> {
     // New runs have a unique id. Never block unrelated claims, heartbeats or
     // conversation deletion while Git packs a potentially large repository.
     let owner = input.conversation_id.trim();
@@ -636,11 +704,11 @@ pub fn create_verify_run(
     };
     let mut jobs = Vec::with_capacity(input.specs.len());
     for spec in input.specs {
-        let job = make_job_record(&run, spec, input.lockfile_hash.clone());
+        let job = make_job_record(&run, spec, input.lockfile_hash.clone(), coordinated.then_some(jobs.len() + 1));
         jobs.push(job);
     }
     let _guard = verify_mutation_guard();
-    if let Err(error) = save_batch(store, None, &run, &jobs) {
+    if let Err(error) = save_batch(store, None, &run, &jobs, coordinated) {
         // This uncommitted bundle belongs exclusively to the new run.
         let _ = fs::remove_file(&bundle_path);
         return Err(error);
@@ -710,7 +778,7 @@ pub(crate) fn dispatch_selected_run(
         remaining_budget_usd,
         online_caps: validated_capabilities(store, &specs)?,
     };
-    dispatch_from_record(store, &run, None, specs, cluster, lockfile_hash)
+    dispatch_from_record(store, &run, None, specs, cluster, lockfile_hash, false)
 }
 
 fn dispatch_from_record(
@@ -720,6 +788,7 @@ fn dispatch_from_record(
     specs: Vec<SubtaskDispatchSpec>,
     cluster: ClusterGateSnapshot,
     lockfile_hash: Option<String>,
+    coordinated: bool,
 ) -> Result<(VerifyRunRecord, Vec<VerifyJobRecord>), (&'static str, String)> {
     SpawnGatekeeper::validate_batch(&specs, &cluster)
         .map_err(|reason| ("spawn_gate_rejected", reason))?;
@@ -742,12 +811,12 @@ fn dispatch_from_record(
     run.bundle_path = path.to_string_lossy().into_owned();
     let mut jobs = Vec::with_capacity(specs.len());
     for spec in specs {
-        let job = make_job_record(&run, spec, lockfile_hash.clone());
+        let job = make_job_record(&run, spec, lockfile_hash.clone(), coordinated.then_some(jobs.len() + 1));
         jobs.push(job);
     }
     run.phase = "VERIFYING".to_string();
     run.updated_at_ms = now_ms();
-    if let Err(error) = save_batch(store, Some(expected), &run, &jobs) {
+    if let Err(error) = save_batch(store, Some(expected), &run, &jobs, coordinated) {
         // The filename belongs to this dispatch alone.
         let _ = fs::remove_file(&path);
         return Err(error);
@@ -759,8 +828,12 @@ fn make_job_record(
     run: &VerifyRunRecord,
     spec: SubtaskDispatchSpec,
     lockfile_hash: Option<String>,
+    check_number: Option<usize>,
 ) -> VerifyJobRecord {
+    let verify_check_number = check_number.filter(|n| spec.subtask_id == format!("check-{n}"))
+        .and_then(|n| u8::try_from(n).ok());
     VerifyJobRecord {
+        verify_check_number,
         job_id: format!("vj_{}", new_id().replace('-', "")),
         run_id: run.run_id.clone(),
         epoch: run.epoch,
@@ -778,6 +851,8 @@ fn make_job_record(
         lease_expires_at_ms: 0,
         lease_id: None,
         claimed_token_id: None,
+        question_protocol: 0,
+        waiting_for_coordinator: false,
         model_source: None,
         hard_timeout_sec: spec.hard_timeout_sec,
         cancel_requested: false,
@@ -797,7 +872,7 @@ pub fn pull_next_worker_job(
     fenced: bool,
     model_source: Option<&str>,
 ) -> Result<Option<VerifyJobRecord>, (&'static str, String)> {
-    pull_worker_job_scoped(store,worker,slot_id,lockfile_hashes,fenced,model_source,"all")
+    pull_worker_job_scoped(store,worker,slot_id,lockfile_hashes,fenced,model_source,"all",false)
 }
 
 pub(crate) fn pull_worker_job_scoped(
@@ -808,6 +883,7 @@ pub(crate) fn pull_worker_job_scoped(
     fenced: bool,
     model_source: Option<&str>,
     task_scope: &str,
+    supports_questions: bool,
 ) -> Result<Option<VerifyJobRecord>, (&'static str, String)> {
     if !matches!(task_scope,"all"|"models"|"commands"){
         return Err(("invalid_params","Unknown worker task scope".into()));
@@ -884,6 +960,11 @@ pub(crate) fn pull_worker_job_scoped(
     chosen.status = "running".to_string();
     chosen.lease_expires_at_ms = now + DEFAULT_JOB_LEASE_MS;
     chosen.updated_at_ms = now;
+    let supports_questions = supports_questions && match chosen.model_source.as_deref() {
+        Some("host" | "delegated") => model::supports_questions(store),
+        Some("worker") => true,
+        _ => false,
+    };
     store.with_write_tx(|tx| {
         // Another Host process may have retired the run or revoked this
         // registration between the queue snapshot and lease publication.
@@ -904,6 +985,7 @@ pub(crate) fn pull_worker_job_scoped(
         {
             return Ok(None);
         }
+        questions::on_claim(tx, &mut chosen, supports_questions)?;
         tx.put_module_record(KIND_VERIFY_JOB, &chosen.job_id, &chosen)?;
         Ok(Some(chosen))
     }).map_err(storage_error)
@@ -947,7 +1029,9 @@ pub fn renew_worker_job(
     check_lease(store, &job, lease_id)?;
     let now = now_ms();
     job.lease_expires_at_ms = now + DEFAULT_JOB_LEASE_MS;
-    if let Some(summary) = progress_summary.filter(|s| !s.trim().is_empty()) {
+    // Earlier Workers sent the state as a placeholder on every renewal.
+    // A heartbeat must not replace a meaningful progress note.
+    if let Some(summary) = progress_summary.filter(|s| !s.trim().is_empty() && s.trim() != job.status) {
         job.summary = summary;
     }
     job.updated_at_ms = now;
@@ -1106,6 +1190,7 @@ pub(crate) fn retire_conversation_runs(
         .map(|r| r.run_id.as_str()).collect();
     for mut job in tx.list_module_records_matching::<VerifyJobRecord>(KIND_VERIFY_JOB, "$.run_id", &ids)? {
         if cancel_active_job(&mut job, now) {
+            questions::close(tx, &job)?;
             tx.put_module_record(KIND_VERIFY_JOB, &job.job_id, &job)?;
         }
     }
@@ -1141,6 +1226,7 @@ pub(crate) fn cancel_selected_run(
         let mut cancelled = 0;
         for mut job in tx.list_module_records_matching::<VerifyJobRecord>(KIND_VERIFY_JOB, "$.run_id", &[selection.id])? {
             if cancel_active_job(&mut job, run.updated_at_ms) {
+                questions::close(tx, &job)?;
                 tx.put_module_record(KIND_VERIFY_JOB, &job.job_id, &job)?;
                 cancelled += 1;
             }
@@ -1208,7 +1294,7 @@ pub fn apply_audited_worker_patch(
     run_git(&sandbox, &["apply", &patch_arg])
         .map_err(|e| ("git_apply_failed", e))?;
     if let Some((checks, cluster)) = checks {
-        if let Err(e) = dispatch_from_record(store, &run, None, checks, cluster, None) {
+        if let Err(e) = dispatch_from_record(store, &run, None, checks, cluster, None, false) {
             run_git(&sandbox, &["apply", "--reverse", &patch_arg])
                 .map_err(|rollback| ("git_apply_failed", format!("{}; rollback failed: {rollback}", e.1)))?;
             return Err(e);
@@ -1369,7 +1455,8 @@ pub(crate) fn try_list_verify_runs_json(
             Some(id) => runs_for_conversation(view, id)?,
             None => view.list_module_records(KIND_VERIFY_RUN)?,
         };
-        let jobs = records_for_runs::<VerifyJobRecord>(view, KIND_VERIFY_JOB, &runs)?;
+        let mut jobs = records_for_runs::<VerifyJobRecord>(view, KIND_VERIFY_JOB, &runs)?;
+        questions::project(view, &mut jobs)?;
         let approvals = records_for_runs::<VerifyApprovalRecord>(view, KIND_VERIFY_APPROVAL, &runs)?;
         Ok((runs, jobs, approvals))
     }).map_err(storage_error)?;
@@ -1398,7 +1485,8 @@ pub fn get_verify_run_snapshot(store: &Store, run_id: &str) -> Result<Value, (&'
         let Some(run) = view.get_module_record::<VerifyRunRecord>(KIND_VERIFY_RUN, run_id)? else {
             return Ok(None);
         };
-        let jobs = records_for_runs::<VerifyJobRecord>(view, KIND_VERIFY_JOB, std::slice::from_ref(&run))?;
+        let mut jobs = records_for_runs::<VerifyJobRecord>(view, KIND_VERIFY_JOB, std::slice::from_ref(&run))?;
+        questions::project(view, &mut jobs)?;
         let approvals = records_for_runs::<VerifyApprovalRecord>(view, KIND_VERIFY_APPROVAL, std::slice::from_ref(&run))?;
         Ok(Some((run, jobs, approvals)))
     }).map_err(storage_error)?
@@ -1440,7 +1528,7 @@ fn load_run(store: &Store, run_id: &str) -> Result<VerifyRunRecord, (&'static st
 }
 
 fn save_batch(
-    store: &Store, expected: Option<&VerifyRunRecord>, run: &VerifyRunRecord, jobs: &[VerifyJobRecord],
+    store: &Store, expected: Option<&VerifyRunRecord>, run: &VerifyRunRecord, jobs: &[VerifyJobRecord], coordinated: bool,
 ) -> Result<(), (&'static str, String)> {
     let committed = store.with_write_tx(|tx| {
         if tx.conversation_deleted(&run.conversation_id)? {
@@ -1452,6 +1540,7 @@ fn save_batch(
         tx.put_module_record(KIND_VERIFY_RUN, &run.run_id, run)?;
         for job in jobs {
             tx.put_module_record(KIND_VERIFY_JOB, &job.job_id, job)?;
+            if coordinated { questions::open(tx, job)?; }
         }
         Ok(true)
     }).map_err(storage_error)?;
@@ -1484,7 +1573,10 @@ fn commit_worker_job(
             return Ok(None);
         }
         tx.put_module_record(KIND_VERIFY_JOB, &job.job_id, job)?;
-        if job.status != "running" { finish_epoch(tx, &mut run, job.updated_at_ms)?; }
+        if job.status != "running" {
+            questions::close(tx, job)?;
+            finish_epoch(tx, &mut run, job.updated_at_ms)?;
+        }
         Ok(Some(run))
     }).map_err(storage_error)?.ok_or(("stale_lease", "Job lease no longer active".into()))
 }
@@ -1537,10 +1629,12 @@ pub fn parse_dispatch_specs(val: &Value) -> Result<Vec<SubtaskDispatchSpec>, (&'
 }
 
 pub fn summarize_nodes_json(store: &Store) -> Value {
-    try_summarize_nodes_json(store).unwrap_or_else(error_json)
+    try_summarize_nodes_json(store, false, &crate::shared_conversation_runtime()).unwrap_or_else(error_json)
 }
 
-pub(crate) fn try_summarize_nodes_json(store: &Store) -> Result<Value, (&'static str, String)> {
+pub(crate) fn try_summarize_nodes_json(
+    store: &Store, sharing: bool, runtime: &nola_engine::ConversationRuntime,
+) -> Result<Value, (&'static str, String)> {
     let (mut raw_nodes, active_runs, jobs) = store.with_read_snapshot(|view| {
         let nodes = view.list_module_records::<VerifyNodeRecord>(KIND_VERIFY_NODE)?;
         let runs = view.list_module_records_matching::<VerifyRunRecord>(
@@ -1615,12 +1709,21 @@ pub(crate) fn try_summarize_nodes_json(store: &Store) -> Result<Value, (&'static
     } else {
         "linux"
     };
+    // Preserve verification-only counters. The compact device indicator
+    // also covers conversations and work this machine accepts as a worker.
     let host_invoked = !active_runs.is_empty();
+    let worker = crate::cli::desktop_worker_slots();
+    let in_use = crate::continuity::collaboration_active(store)?;
+    let sharing = sharing || worker.is_some() || online_nodes_count > 0 || in_use;
+    let has_activity = in_use || host_invoked || busy_nodes_count > 0 || active_job_count > 0
+        || worker.unwrap_or(0) > 0 || runtime.active_run_count() > 0;
     Ok(json!({
         "ok": true,
         "host": {
             "os": host_os,
             "invoked": host_invoked,
+            "sharing": sharing,
+            "has_activity": has_activity,
             "active_runs": active_runs.len(),
             "active_jobs": active_job_count,
             "online_nodes": online_nodes_count,

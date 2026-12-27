@@ -5,14 +5,10 @@
     type Parameters = { contextTokens: number; compactThresholdTokens?: number | null; temperature: number; topP: number; topK: number; minP: number; batchSize: number; threads: number; gpuLayers: number | null; flashAttention: boolean };
     type Model = { id: string; repository?: string; runtime?: string; format?: string; minimumContextWindowTokens?: number; nativeContextTokens?: number; binaryAvailable?: boolean; installHint?: string; name?: string; displayName?: string; subtitle?: string; description?: string; tier?: string; quantization?: string; downloadBytes?: number; estimatedRuntimeBytes?: number; recommendedMemoryBytes?: number; contextWindowTokens?: number; installed: boolean; running: boolean; selected: boolean; deviceCompatible: boolean; configurationRevision: number; parameters: Parameters; download?: ModelDownload };
     type Catalog = { acquisition?: ModelDownload | null; downloads?: ModelDownload[]; engineSetup?: EngineSetupState | null; runtimes?: { id: LocalEngine; binaryAvailable: boolean; installHint?: string }[]; binaryAvailable: boolean; installHint?: string; physicalMemoryBytes?: number; recommendedModelId?: string; diskUsageBytes?: number; configurationError?: string; models: Model[] };
-    type SubagentRoutingConfig = { default_subagent_model: string; fast_model: string; strong_model: string };
-    type RoutingModelOption = { value: string; label: string; isLocal?: boolean };
 
     let cachedCatalog: Catalog | undefined;
     let cachedExternalAgentUsage: V2ExecutionBackendUsageItem[] = [];
     let cachedModelChoices: V2ModelChoice[] = [];
-    let cachedRoutingConfig: SubagentRoutingConfig = { default_subagent_model: '', fast_model: '', strong_model: '' };
-    let cachedRoutingOptions: RoutingModelOption[] = [];
 </script>
 
 <script lang="ts">
@@ -28,7 +24,7 @@
     $effect(() => { if (pageLocation.active()) untrack(() => { void resume(); }); });
     import { onMount, tick } from 'svelte';
     import { locale, t } from '../lib/i18n';
-    import { api as unscopedApi, errorMessage, type LlmModelConfig, type ModelsConfigResponse } from '../lib/api';
+    import { api as unscopedApi, errorMessage } from '../lib/api';
     import { pushToast } from '../lib/toast';
     import { ModelValidationError, modelValidationText, type ModelValidationIssue } from '../lib/modelValidation';
     import ApiModels from './ApiModels.svelte';
@@ -91,11 +87,90 @@
     const toggleExternalAgentModels = (agentId: string) => {
         expandedExternalAgentIds = { ...expandedExternalAgentIds, [agentId]: !expandedExternalAgentIds[agentId] };
     };
-    const routingSlots: ReadonlyArray<{ field: keyof SubagentRoutingConfig; labelKey: string; hintKey: string }> = [
-        { field: 'default_subagent_model', labelKey: 'models.defaultSubagentModel', hintKey: 'models.defaultSubagentModelHint' },
-        { field: 'fast_model', labelKey: 'models.fastModel', hintKey: 'models.fastModelHint' },
-        { field: 'strong_model', labelKey: 'models.strongModel', hintKey: 'models.strongModelHint' },
-    ];
+    type CliFields = { customBinaryPath: string; extraArgs: string; envText: string };
+    type CliDraft = CliFields & {
+        baseline: CliFields; secretKeys: string[]; saving?: boolean; saved?: boolean; error?: string; invalidLine?: number;
+    };
+    type CliResponse = { ok: boolean; profile: {
+        id: string; custom_binary_path: string | null; extra_args: string[];
+        env_vars: Record<string, string>; secret_env_keys: string[];
+    }};
+    let expandedProfileAgentIds = $state<Record<string, boolean>>({});
+    let agentProfileDrafts = $state<Record<string, CliDraft>>({});
+    let profileReads = $state<Record<string, 'loading' | 'failed' | undefined>>({});
+
+    const cliRoute = (id: string) => `/api/execution-backends/${encodeURIComponent(id)}/profile`;
+    const profileDirty = (p: CliDraft) => p.customBinaryPath !== p.baseline.customBinaryPath ||
+        p.extraArgs !== p.baseline.extraArgs || p.envText !== p.baseline.envText;
+
+    function cliDraft(agentId: string, { ok, profile: p }: CliResponse): CliDraft {
+        const strings = (input: unknown) => Array.isArray(input) && input.every(value => typeof value === 'string');
+        if (ok !== true || p?.id !== agentId || !(p.custom_binary_path == null || typeof p.custom_binary_path === 'string')
+            || !strings(p.extra_args) || !strings(p.secret_env_keys) || !p.env_vars || typeof p.env_vars !== 'object'
+            || Array.isArray(p.env_vars) || !Object.values(p.env_vars).every(value => typeof value === 'string')) {
+            throw new Error('invalid_profile');
+        }
+        const baseline = {
+            customBinaryPath: p.custom_binary_path ?? '',
+            extraArgs: p.extra_args.join('\n'),
+            envText: Object.entries(p.env_vars).map(([key, value]) => `${key}=${value}`).join('\n'),
+        };
+        return { ...baseline, baseline, secretKeys: p.secret_env_keys };
+    }
+
+    async function loadExternalAgentProfile(agentId: string) {
+        const pending = agentProfileDrafts[agentId];
+        if (profileReads[agentId] === 'loading' || (pending && (pending.saving || profileDirty(pending)))) return;
+        profileReads[agentId] = 'loading';
+        try {
+            const response = await api<CliResponse>(cliRoute(agentId), { cache: 'no-store' });
+            if (disposed) return;
+            agentProfileDrafts[agentId] = cliDraft(agentId, response);
+            profileReads[agentId] = undefined;
+        } catch {
+            if (!disposed) profileReads[agentId] = 'failed';
+        }
+    }
+    function toggleExternalAgentProfile(agentId: string) {
+        expandedProfileAgentIds[agentId] = !expandedProfileAgentIds[agentId];
+        if (expandedProfileAgentIds[agentId]) void loadExternalAgentProfile(agentId);
+    }
+    async function saveExternalAgentProfile(agentId: string) {
+        const draft = agentProfileDrafts[agentId];
+        if (!draft || draft.saving || profileReads[agentId] || !profileDirty(draft)) return;
+        // The host replaces each supplied field. Leave unrelated settings untouched,
+        // including arguments or environment variables edited on another client.
+        const patch: Record<string, unknown> = {};
+        const baseline = draft.baseline;
+        if (draft.customBinaryPath !== baseline.customBinaryPath) patch.custom_binary_path = draft.customBinaryPath.trim();
+        if (draft.extraArgs !== baseline.extraArgs) patch.extra_args = draft.extraArgs.split(/\r?\n/).map(arg => arg.trim()).filter(Boolean);
+        if (draft.envText !== baseline.envText) {
+            const entries: Record<string, string> = Object.create(null);
+            for (const [index, raw] of draft.envText.split('\n').entries()) {
+                const line = raw.trim();
+                if (!line || line.startsWith('#')) continue;
+                const eq = line.indexOf('=');
+                const key = line.slice(0, eq).trim();
+                if (eq <= 0 || !key || key.includes('\0') || key in entries) {
+                    draft.invalidLine = index + 1;
+                    draft.error = 'models.cliInvalidEnv';
+                    return;
+                }
+                entries[key] = line.slice(eq + 1).trim();
+            }
+            patch.env_vars = entries;
+        }
+        draft.saving = true;
+        draft.error = undefined;
+        try {
+            const response = await api<CliResponse>(cliRoute(agentId), { method: 'PATCH', body: JSON.stringify(patch) });
+            if (!disposed) agentProfileDrafts[agentId] = { ...cliDraft(agentId, response), saved: true };
+        } catch {
+            if (!disposed) draft.error = 'models.cliSaveFailed';
+        } finally {
+            draft.saving = false;
+        }
+    }
     function filterExternalModels<T extends { id: string; display_name: string }>(models: T[], query: string): T[] {
         const q = query.trim().toLowerCase();
         if (!q) return models;
@@ -148,135 +223,6 @@
     let defaultModelSaving = $state(false);
     let defaultModelError = $state('');
     const activeDefaultModel = $derived(modelChoices.find(m => m.selected));
-    let routingConfig = $state<SubagentRoutingConfig>({ ...cachedRoutingConfig });
-    let routingOptions = $state<RoutingModelOption[]>(cachedRoutingOptions);
-    let routingSaving = $state(false);
-    let routingError = $state('');
-    let routingSaved = $state(false);
-    let routingSavedTimer: ReturnType<typeof setTimeout> | undefined;
-    let routingSectionOpen = $state(
-        Boolean(cachedRoutingConfig.default_subagent_model || cachedRoutingConfig.fast_model || cachedRoutingConfig.strong_model),
-    );
-    let routingSectionToggledByUser = false;
-    const configuredRoutingCount = $derived(
-        Number(Boolean(routingConfig.default_subagent_model))
-        + Number(Boolean(routingConfig.fast_model))
-        + Number(Boolean(routingConfig.strong_model)),
-    );
-    function extractRoutingConfig(llm: LlmModelConfig | null | undefined): SubagentRoutingConfig {
-        return {
-            default_subagent_model: String(llm?.default_subagent_model ?? llm?.defaultSubagentModel ?? '').trim(),
-            fast_model: String(llm?.fast_model ?? llm?.fastModel ?? '').trim(),
-            strong_model: String(llm?.strong_model ?? llm?.strongModel ?? '').trim(),
-        };
-    }
-    function buildRoutingModelOptions(
-        profiles: unknown[] | undefined,
-        localModels: Array<{ id?: string; displayName?: string; name?: string; running?: boolean }> | undefined,
-    ): RoutingModelOption[] {
-        const options: RoutingModelOption[] = [];
-        const seen = new Set<string>();
-        const pushOption = (value: string, label: string, isLocal = false) => {
-            if (!value || seen.has(value)) return;
-            seen.add(value);
-            options.push({ value, label, ...(isLocal ? { isLocal: true } : {}) });
-        };
-        for (const raw of profiles ?? []) {
-            if (!raw || typeof raw !== 'object') continue;
-            const p = raw as {
-                id?: string;
-                connectionId?: string | null;
-                displayName?: string;
-                display_name?: string;
-                modelName?: string;
-                model_name?: string;
-                enabled?: boolean;
-                capabilities?: string[];
-                endpoint?: { id?: string; name?: string; enabled?: boolean };
-            };
-            if (p.enabled === false || p.endpoint?.enabled === false) continue;
-            if (Array.isArray(p.capabilities) && p.capabilities.length > 0 && !p.capabilities.includes('chat')) continue;
-            const epId = String(p.endpoint?.id || p.connectionId || '').trim();
-            const modelName = String(p.modelName || p.model_name || '').trim();
-            const rawId = String(p.id || '').trim();
-            const value = epId && rawId.startsWith(`${epId}:`) ? rawId : (epId && modelName ? `${epId}:${modelName}` : rawId);
-            if (!value) continue;
-            const displayName = String(p.displayName || p.display_name || modelName || value).trim();
-            const epLabel = String(p.endpoint?.name || epId || '').trim();
-            const label = epLabel && !displayName.includes(epLabel) ? `${displayName} · ${epLabel}` : displayName;
-            pushOption(value, label);
-        }
-        for (const m of localModels ?? []) {
-            if (!m.id || m.running !== true) continue;
-            const value = m.id.startsWith('local:') ? m.id : `local:${m.id}`;
-            const title = m.displayName || cleanModelName(m.name || m.id);
-            pushOption(value, title, true);
-        }
-        return options;
-    }
-    async function loadSubagentRoutingConfig() {
-        const [profilesRes, localRes] = await Promise.allSettled([
-            api<ModelsConfigResponse>('/api/model-profiles'),
-            api<{ models?: Array<{ id?: string; displayName?: string; name?: string; running?: boolean }> }>('/api/local-models'),
-        ]);
-        if (disposed) return;
-        const profilesPayload = profilesRes.status === 'fulfilled' ? profilesRes.value : undefined;
-        const localModels = localRes.status === 'fulfilled' ? localRes.value.models : catalog?.models;
-        const nextOptions = buildRoutingModelOptions(profilesPayload?.profiles, localModels);
-        routingOptions = nextOptions;
-        cachedRoutingOptions = nextOptions;
-        if (profilesPayload?.llm) {
-            const nextConfig = extractRoutingConfig(profilesPayload.llm);
-            routingConfig = nextConfig;
-            cachedRoutingConfig = { ...nextConfig };
-            if (!routingSectionToggledByUser && (nextConfig.default_subagent_model || nextConfig.fast_model || nextConfig.strong_model)) {
-                routingSectionOpen = true;
-            }
-        }
-    }
-    async function updateRoutingSlot(field: keyof SubagentRoutingConfig, value: string) {
-        if (routingSaving) return;
-        const previous: SubagentRoutingConfig = { ...routingConfig };
-        const next: SubagentRoutingConfig = { ...routingConfig, [field]: value.trim() };
-        routingConfig = next;
-        routingSaving = true;
-        routingError = '';
-        routingSaved = false;
-        clearTimeout(routingSavedTimer);
-        try {
-            const res = await api<ModelsConfigResponse>('/api/models/config', {
-                method: 'POST',
-                body: JSON.stringify({
-                    default_subagent_model: next.default_subagent_model || null,
-                    fast_model: next.fast_model || null,
-                    strong_model: next.strong_model || null,
-                }),
-            });
-            if (disposed) return;
-            const confirmed = res?.llm ? extractRoutingConfig(res.llm) : next;
-            routingConfig = confirmed;
-            cachedRoutingConfig = { ...confirmed };
-            routingSaved = true;
-            routingSavedTimer = setTimeout(() => {
-                if (!disposed) routingSaved = false;
-            }, 2200);
-        } catch (cause) {
-            if (!disposed) {
-                routingConfig = previous;
-                const msg = errorMessage(cause) || t($locale, 'models.routingSaveFailed');
-                routingError = msg;
-                pushToast(msg, 'error');
-            }
-        } finally {
-            if (!disposed) routingSaving = false;
-        }
-    }
-    function routingOptionsWithFallback(currentValue: string): RoutingModelOption[] {
-        if (!currentValue || routingOptions.some(opt => opt.value === currentValue)) {
-            return routingOptions;
-        }
-        return [{ value: currentValue, label: currentValue }, ...routingOptions];
-    }
     async function loadModelChoices() {
         try {
             const next = await listV2ModelChoices();
@@ -369,6 +315,9 @@
     });
     let linkedModelId = $state(initialParameters.get('configure') || '');
     let requestedEndpointName = $state('');
+    let apiPage = $state<ApiModels>();
+    const hasEndpoints = $derived(apiPage?.hasEndpoints() === true);
+    const canTestModel = $derived(tab === 'local' ? modelChoices.some(choice => choice.source === 'local') : tab === 'api' && hasEndpoints);
     let catalog = $state<Catalog | undefined>(cachedCatalog);
     let error = $state('');
     let actionError = $state<{name: string; message: string}>();
@@ -639,11 +588,7 @@
                 desktopRuntime = friendlyRuntimeLabel(runtime.backend || '', runtime.architecture || '', $locale);
         }).catch(() => {});
         void loadModelChoices();
-        void loadSubagentRoutingConfig();
-        const onModelsUpdated = () => {
-            void loadModelChoices();
-            void loadSubagentRoutingConfig();
-        };
+        const onModelsUpdated = () => { void loadModelChoices(); };
         const onPrefsChanged = () => {
             externalAgentDefaults = readWebPreferences().externalAgentDefaults ?? {};
         };
@@ -654,7 +599,7 @@
             window.removeEventListener('nola:models-updated', onModelsUpdated);
             window.removeEventListener('nola:local-model-changed', onModelsUpdated);
             window.removeEventListener('nola:preferences-changed', onPrefsChanged);
-            disposed = true; clearTimeout(timer); clearTimeout(routingSavedTimer); catalogReads.cancel();
+            disposed = true; clearTimeout(timer); catalogReads.cancel();
         };
     });
     async function changeModel(model: Model, change: () => Promise<void>) {
@@ -763,22 +708,24 @@
         selectTab(modelTabs[next]);
         pageElements.element(`tab-${modelTabs[next]}`)?.focus();
     }
-    const beforeUnload = workspaceBeforeUnload(() => Boolean(editing && JSON.stringify(draft) !== JSON.stringify(editing.parameters)));
+    const beforeUnload = workspaceBeforeUnload(() => dirty || Object.values(agentProfileDrafts).some(profileDirty));
 </script>
 
 <svelte:window onbeforeunload={beforeUnload} onfocus={resume} />
 <svelte:document onvisibilitychange={visibilityChanged} />
 <ConfirmationDialog bind:this={confirmation} />
-<svelte:head>{#if pageLocation.active()}<title>{t($locale, 'models.title')} — Nola</title>{/if}</svelte:head>
+<svelte:head>{#if pageLocation.active()}<title>{t($locale, 'shell.nav.models')} — Nola</title>{/if}</svelte:head>
 {#if !hostedInWorkspace}
 <header class="page-header models-header">
     <div>
-        <h1>{t($locale, 'models.title')}</h1>
+        <h1>{t($locale, 'shell.nav.models')}</h1>
         <p class="muted">{t($locale, 'models.subtitle')}</p>
     </div>
-    <div class="models-header-actions">
-        <a class="button" href={tab === 'local' ? '/model-test?target=local' : '/model-test'}>{t($locale, 'modelTest.title')}…</a>
-    </div>
+    {#if canTestModel}
+        <div class="models-header-actions">
+            <a class="button" href={tab === 'local' ? '/model-test?target=local' : '/model-test'}>{t($locale, 'modelTest.title')}…</a>
+        </div>
+    {/if}
 </header>
 {/if}
 <div class="content models-content" class:hosted-in-workspace={hostedInWorkspace}>
@@ -815,10 +762,10 @@
                     </select>
                 </label>
             {/if}
-            {#if hostedInWorkspace}
+            {#if hostedInWorkspace && canTestModel}
                 <a class="button" href={tab === 'local' ? '/model-test?target=local' : '/model-test'}>{t($locale, 'modelTest.title')}…</a>
             {/if}
-            {#if tab === 'api'}
+            {#if tab === 'api' && hasEndpoints}
                 <button type="button" class="primary" data-testid="model-new-endpoint" onclick={() => { requestedEndpointName = '__new__'; }}>{t($locale, 'remote.add_endpoint_model')}</button>
             {:else if tab === 'external'}
                 <button type="button" class="secondary" disabled={externalAgentUsageLoading} onclick={() => void loadExternalAgentUsage(true)}>
@@ -984,9 +931,9 @@
             {/if}
         {/if}
     </div>
-    <div id="panel-api" role="tabpanel" aria-labelledby="tab-api" hidden={tab !== 'api'}>
+    <div id="panel-api" class="models-api-panel" role="tabpanel" aria-labelledby="tab-api" hidden={tab !== 'api'}>
         {#if apiPageOpened}
-            <ApiModels bind:requestedEndpointName openProfileId={tab === 'api' ? linkedModelId : ''} />
+            <ApiModels bind:this={apiPage} bind:requestedEndpointName openProfileId={tab === 'api' ? linkedModelId : ''} />
         {/if}
     </div>
     <div id="panel-external" role="tabpanel" aria-labelledby="tab-external" hidden={tab !== 'external'}>
@@ -1000,8 +947,14 @@
             {#each (externalAgentUsage.length > 0 ? externalAgentUsage : [
                 { id: 'codex', display_name: 'Codex', available: false, models: [], usage_quota: null },
                 { id: 'claude_code', display_name: 'Claude Code', available: false, models: [], usage_quota: null },
-                { id: 'antigravity', display_name: 'Antigravity', available: false, models: [], usage_quota: null },
+                { id: 'antigravity', display_name: 'Antigravity CLI', available: false, models: [], usage_quota: null },
                 { id: 'opencode', display_name: 'OpenCode', available: false, models: [], usage_quota: null },
+                { id: 'dsh', display_name: 'DeepSeek Harness', available: false, models: [], usage_quota: null },
+                { id: 'cursor_agent', display_name: 'Cursor Agent', available: false, models: [], usage_quota: null },
+                { id: 'kimi_code', display_name: 'Kimi Code', available: false, models: [], usage_quota: null },
+                { id: 'qwen_code', display_name: 'Qwen Code', available: false, models: [], usage_quota: null },
+                { id: 'copilot_cli', display_name: 'GitHub Copilot CLI', available: false, models: [], usage_quota: null },
+                { id: 'goose', display_name: 'Goose', available: false, models: [], usage_quota: null },
             ]) as item, idx (item.id)}
                     {@const savedDefault = externalAgentDefaults[item.id]}
                     {@const activeModelId = savedDefault?.modelId || item.default_model_id || ''}
@@ -1013,6 +966,9 @@
                     {@const modelQuery = externalModelSearch[item.id] ?? ''}
                     {@const filteredModels = allItemModels.length > 8 ? filterExternalModels(allItemModels, modelQuery) : allItemModels}
                     {@const visibleExternalModels = filteredModels.slice(0, MAX_VISIBLE_EXTERNAL_MODELS)}
+                    {@const profileOpen = !!expandedProfileAgentIds[item.id]}
+                    {@const profileDraft = agentProfileDrafts[item.id]}
+                    {@const profileRead = profileReads[item.id]}
                     <article
                         class="external-agent-card"
                         data-agent={item.id}
@@ -1165,6 +1121,63 @@
                                 </div>
                             {/if}
                         {/if}
+                        <div class="external-profile-bar">
+                            <button type="button" class="models-toggle-btn" aria-expanded={profileOpen}
+                                aria-label={`${item.display_name || item.id} · ${t($locale, 'models.cliTitle')}`}
+                                onclick={() => toggleExternalAgentProfile(item.id)}>
+                                <span>{t($locale, 'models.cliTitle')}</span>
+                                <span class="toggle-chevron" data-open={profileOpen || undefined} aria-hidden="true">›</span>
+                            </button>
+                        </div>
+                        {#if profileOpen}
+                            <div class="external-profile-editor" aria-busy={profileRead === 'loading' || !!profileDraft?.saving}>
+                                {#if profileRead === 'loading'}
+                                    <p role="status">{t($locale, 'capability.loading')}</p>
+                                {:else if profileRead === 'failed'}
+                                    <p class="error" role="alert">{t($locale, 'settings.readFailed')}</p>
+                                    <button type="button" onclick={() => void loadExternalAgentProfile(item.id)}>{t($locale, 'models.retry')}</button>
+                                {:else if profileDraft}
+                                    <fieldset disabled={profileDraft.saving} oninput={() => {
+                                        profileDraft.saved = false;
+                                        profileDraft.error = undefined;
+                                        profileDraft.invalidLine = undefined;
+                                    }}>
+                                        <label>
+                                            <span>{t($locale, 'models.cliPath')}</span>
+                                            <input name="customBinaryPath" bind:value={profileDraft.customBinaryPath}
+                                                placeholder={t($locale, 'models.cliAutoPath')} spellcheck="false" autocomplete="off" autocapitalize="off" />
+                                        </label>
+                                        <label>
+                                            <span>{t($locale, 'capability.launchArgs')}</span>
+                                            <textarea name="extraArgs" rows="2" bind:value={profileDraft.extraArgs}
+                                                placeholder={'--profile\nProject QA'} spellcheck="false" autocapitalize="off"></textarea>
+                                        </label>
+                                        <label>
+                                            <span>{t($locale, 'models.cliEnv')}</span>
+                                            <textarea name="envText" rows="3" bind:value={profileDraft.envText} aria-invalid={!!profileDraft.invalidLine}
+                                                placeholder="KEY=VALUE" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+                                        </label>
+                                    </fieldset>
+                                    {#if profileDraft.secretKeys.length > 0}
+                                        <div class="quota-buckets">
+                                            {#each profileDraft.secretKeys as sk (sk)}
+                                                <span class="bucket-pill">{sk} •••</span>
+                                            {/each}
+                                        </div>
+                                    {/if}
+                                    {#if profileDraft.error}
+                                        <p class="error" role="alert">{t($locale, profileDraft.error, {line: profileDraft.invalidLine ?? 0})}</p>
+                                    {/if}
+                                    <div class="external-profile-actions">
+                                        <button type="button" class="primary" disabled={profileDraft.saving || !profileDirty(profileDraft)}
+                                            onclick={() => void saveExternalAgentProfile(item.id)}>
+                                            {t($locale, profileDraft.saving ? 'models.saving' : 'models.save')}
+                                        </button>
+                                        {#if profileDraft.saved}<span role="status">{t($locale, 'models.routingSaved')}</span>{/if}
+                                    </div>
+                                {/if}
+                            </div>
+                        {/if}
                     </article>
                 {/each}
         </section>
@@ -1201,27 +1214,24 @@
     .models-header { max-width: 1180px; margin-inline: auto; border-bottom: 0; padding: 24px 24px 16px; align-items: start; }
     .models-header h1 { font-size: 1.75rem; letter-spacing: -.025em; }
     .models-header p { margin-top: 8px; }
-    .models-content { max-width: 1180px; padding: 0 24px 40px; gap: 20px; }
-    .models-content.hosted-in-workspace { padding-top: 20px; }
-    .models-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+    .models-content {
+        max-width: 1180px; padding: 0 24px 40px; gap: 20px;
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .models-content.hosted-in-workspace { padding-top: 12px; }
+    .models-toolbar {
+        display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+        gap: 10px 16px; padding-bottom: 12px; border-bottom: 1px solid var(--row-divider);
+    }
     .models-toolbar-actions, .models-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; max-width: 100%; }
-    .models-toolbar > .tabs { border-radius: 10px; padding: 3px; gap: 2px; min-width: 0; }
-    .models-toolbar > .tabs button { border-radius: 8px; min-height: 30px; padding-inline: 14px; font-size: 13px; }
-    .models-toolbar-actions :is(button, a.button), .models-header-actions :is(button, a.button) { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: 13px; }
-    #panel-api :global(.profile-settings) { margin-block: 0 20px; }
-    #panel-api :global(.empty-catalog-card) { background: var(--surface); border: 1px solid var(--hairline); border-radius: 14px; padding: 20px 22px; text-align: start; display: flex; align-items: flex-start; gap: 16px; }
-    #panel-api :global(.empty-catalog) { max-width: 58ch; margin: 0; font-size: 13px; line-height: 1.55; color: var(--muted); text-align: start; }
-    #panel-api :global(.integrations) { border-top: 1px solid var(--hairline); padding-top: 18px; display: grid; gap: 10px; }
-    #panel-api :global(.integrations > h3) { font-size: 13px; font-weight: 600; letter-spacing: 0.01em; color: var(--muted); margin: 0 0 4px; }
-    #panel-api :global(.integrations details) { border: 1px solid var(--hairline); border-radius: 14px; background: var(--surface); padding: 2px 16px; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
-    #panel-api :global(.integrations details > summary) { padding: 12px 0; min-height: 44px; font-size: 0.9rem; font-weight: 550; color: var(--content); }
-    #panel-api :global(.integrations details > summary::after) { transition: transform 180ms var(--motion-spring), color var(--motion-fast) ease; }
-    #panel-api :global(.integrations details[open] > summary::after) { transform: rotate(90deg); }
+    .models-toolbar > .tabs { min-width: 0; }
+    .models-toolbar-actions :is(button, a.button), .models-header-actions :is(button, a.button) { min-height: 32px; font-size: var(--text-detail); }
+    .models-api-panel { width: min(100%, 940px); margin-inline: auto; }
     .installed-section { display: grid; gap: 12px; margin-bottom: 20px; }
     .active-downloads-strip { display: grid; gap: 10px; margin-bottom: 18px; }
     .downloads-list, .models { display: grid; gap: 10px; }
     .models { gap: 12px; }
-    .download-task-card { display: grid; gap: 8px; padding: 14px 18px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); }
+    .download-task-card { display: grid; gap: 8px; padding: 14px 16px; border-radius: var(--panel-radius); background: var(--group-bg); }
     .download-task-head, .download-task-metrics { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .download-task-metrics { font-size: .8125rem; }
     .download-task-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
@@ -1229,18 +1239,18 @@
     .download-task-actions { display: flex; align-items: center; gap: 8px; }
     .download-task-card progress { width: 100%; height: 6px; }
     .section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
-    .section-heading h2 { font-size: 13px; font-weight: 600; letter-spacing: 0.01em; color: var(--muted); margin: 0; }
+    .section-heading h2 { font-size: var(--text-section); font-weight: 600; color: var(--content); margin: 0; }
     .model-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .model-title h3 { font-size: .9375rem; font-weight: 600; margin: 0; }
     .status-pill { font-size: .75rem; padding: 2px 10px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--glass-track-bg); color: var(--muted); box-shadow: inset 0 1px 0 var(--glass-specular-top); }
     .status-pill[data-running] { background: var(--attr-external-bg); border-color: var(--attr-external-border); color: var(--attr-external-accent); font-weight: 600; }
     .tabular { font-variant-numeric: tabular-nums; }
-    .model-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 20px; row-gap: 6px; padding: 16px 20px; border: 1px solid var(--glass-rim); border-top-color: var(--glass-border-top); border-bottom-color: var(--glass-border-bottom); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--glass-inset-highlight); min-width: 0; transition: border-color var(--motion-base) var(--motion-spring), box-shadow var(--motion-base) var(--motion-spring); }
+    .model-row {
+        display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 20px; min-width: 0;
+        padding: 16px; border-radius: var(--panel-radius); background: var(--group-bg);
+    }
     .model-info { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
     .model-row > .actions { align-self: center; align-items: center; max-width: 320px; }
-    .model-row .actions :is(button, a.button), .download-task-actions button { border-radius: 8px; }
-    .model-row .actions button:not(.primary):not(.danger) { border: 1px solid var(--border); background: var(--control-bg); border-radius: 8px; }
-    .model-row .actions button:not(.primary):not(.danger):hover:not(:disabled) { background: var(--control-hover-bg); }
     .model-details { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; font-size: .8125rem; }
     .storage-card { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; margin-top: 12px; background: transparent; border: 0; border-radius: 0; padding: 16px 0; gap: 8px; }
     .storage-card h2 { font-size: .875rem; }
@@ -1249,26 +1259,43 @@
     dialog { max-width: 720px; padding: 32px; }
     dialog form > div:first-child h2 { font-size: 1.5rem; overflow-wrap: anywhere; }
     dialog .actions { border-top: 1px solid var(--border); padding-top: 20px; }
-    .default-model-picker { max-width: 100%; min-width: 0; display: inline-flex; align-items: center; gap: 8px; padding: 2px 10px; min-height: 32px; border: 1px solid var(--glass-rim); border-radius: 8px; background: var(--surface); font-size: .8125rem; white-space: nowrap; }
-    .default-model-picker span { flex: none; max-width: 55%; white-space: normal; overflow-wrap: anywhere; }
-    .default-model-picker select { width: auto; text-overflow: ellipsis; min-width: 0; border: 0; background-color: transparent; padding: 2px 4px; padding-inline-end: 24px; min-height: 28px; font-weight: 500; max-width: 220px; }
-    .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; align-items: stretch; }
-    .external-agent-card { --agent-tone: #0d9488; display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box; padding: 18px 20px; border: 1px solid var(--glass-rim); border-top-color: var(--glass-border-top); border-radius: var(--radius-card); background: radial-gradient(120% 80% at 0% 0%, color-mix(in srgb, var(--agent-tone, #0d9488) 7%, transparent), transparent 58%), var(--surface); box-shadow: var(--glass-inset-highlight); animation: agentCardEnter 340ms cubic-bezier(0.22, 1, 0.36, 1) both; animation-delay: calc(var(--stagger, 0) * 45ms); transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, box-shadow 220ms ease; }
+    .default-model-picker {
+        max-width: 100%; min-width: 0; display: inline-flex; align-items: center;
+        gap: 4px; min-height: 34px; font-size: var(--text-panel);
+    }
+    .default-model-picker span { flex: none; max-width: 55%; color: var(--content); overflow-wrap: anywhere; }
+    .default-model-picker select {
+        width: auto; max-width: 236px; min-width: 0; min-height: 34px; padding: 4px 28px 4px 8px;
+        text-overflow: ellipsis; border-color: transparent; box-shadow: none; background-color: transparent; font-weight: 550;
+    }
+    .default-model-picker select:not(:disabled):hover { background-color: var(--row-hover); }
+    .default-model-picker select:focus-visible { border-color: var(--input-focus-border); background-color: var(--input-bg); }
+    .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; align-items: start; }
+    .external-agent-card {
+        --agent-tone: #0d9488;
+        display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 100%;
+        overflow: hidden; padding: 16px; border-radius: var(--panel-radius); background: var(--group-bg);
+        animation: agentCardEnter var(--motion-base) ease-out both; animation-delay: min(120ms, calc(var(--stagger, 0) * 20ms));
+    }
     .external-agent-card[data-agent='codex'] { --agent-tone: #0d9488; }
     .external-agent-card[data-agent='claude_code'] { --agent-tone: #c96442; }
     .external-agent-card[data-agent='antigravity'] { --agent-tone: #4f46e5; }
     .external-agent-card[data-agent='opencode'] { --agent-tone: #6366f1; }
-    .external-agent-card:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 32%, var(--glass-rim)); box-shadow: var(--glass-inset-highlight), 0 10px 26px -16px color-mix(in srgb, var(--agent-tone, #0d9488) 38%, transparent); }
+    .external-agent-card[data-agent='dsh'] { --agent-tone: #4d6bfe; }
+    .external-agent-card[data-agent='cursor_agent'] { --agent-tone: #0284c7; }
+    .external-agent-card[data-agent='kimi_code'] { --agent-tone: #0891b2; }
+    .external-agent-card[data-agent='qwen_code'] { --agent-tone: #7c3aed; }
+    .external-agent-card[data-agent='copilot_cli'] { --agent-tone: #2563eb; }
+    .external-agent-card[data-agent='goose'] { --agent-tone: #d97706; }
     .external-agent-card-head { display: flex; align-items: center; gap: 12px; min-width: 0; max-width: 100%; }
     .agent-monogram { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-weight: 700; font-size: 1rem; flex: none; background: color-mix(in srgb, var(--agent-tone, #0d9488) 14%, transparent); color: var(--agent-tone, #0d9488); border: 1px solid color-mix(in srgb, var(--agent-tone, #0d9488) 22%, transparent); transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }
-    .external-agent-card:hover .agent-monogram { transform: scale(1.04); }
     .external-agent-identity { display: grid; gap: 3px; min-width: 0; flex: 1; }
-    .external-agent-title-row { display: flex; align-items: baseline; flex-wrap: nowrap; gap: 6px; min-width: 0; }
-    .external-agent-identity strong { font-size: .96875rem; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-    .external-agent-identity .version-pill { flex: none; white-space: nowrap; font-size: .72rem; font-family: var(--font-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; color: var(--muted); padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--border) 45%, transparent); }
-    .external-agent-identity > span, .external-agent-install code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .external-agent-title-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 6px; min-width: 0; }
+    .external-agent-identity strong { font-size: .96875rem; letter-spacing: -.01em; overflow-wrap: anywhere; min-width: 0; }
+    .external-agent-identity .version-pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .72rem; font-family: var(--font-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; color: var(--muted); padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--border) 45%, transparent); }
+    .external-agent-identity > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .external-agent-identity > span { font-size: .8125rem; }
-    .agent-status-pill { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+    .agent-status-pill { display: inline-flex; align-items: center; gap: 6px; flex: none; max-width: 45%; white-space: normal; overflow-wrap: anywhere; }
     .live-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; animation: livePulse 2.4s ease-in-out infinite; }
     .external-quota-block { display: grid; gap: 7px; }
     .external-quota-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
@@ -1277,19 +1304,29 @@
     .bucket-pill { font-size: .7rem; padding: 1px 7px; border-radius: 999px; color: var(--muted); background: color-mix(in srgb, var(--border) 38%, transparent); }
     .external-agent-usage-bar { height: 7px; border-radius: 999px; background: color-mix(in srgb, var(--border) 65%, transparent); overflow: hidden; }
     .external-agent-usage-bar > span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--quota-fill, var(--agent-tone, #0d9488)), color-mix(in srgb, var(--quota-fill, var(--agent-tone, #0d9488)) 76%, white)); transition: width 680ms cubic-bezier(0.22, 1, 0.36, 1); }
-    .external-agent-install { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box; padding: 7px 10px; border-radius: 10px; border: 1px dashed var(--border); background: color-mix(in srgb, var(--border) 28%, transparent); }
-    .external-agent-install code { flex: 1; min-width: 0; max-width: 100%; font-size: .75rem; }
+    .external-agent-install {
+        display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 8px 6px 12px;
+        border-radius: var(--field-radius); background: var(--input-bg);
+    }
+    .external-agent-install code {
+        flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere;
+        font-size: var(--text-detail); color: var(--content); user-select: text;
+    }
     .copy-pill { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; border-radius: 8px; transition: background-color 180ms ease, color 180ms ease, transform 140ms ease; }
     .copy-pill[data-copied] { background: color-mix(in srgb, var(--attr-external-accent, var(--success)) 15%, transparent); color: var(--attr-external-accent, var(--success)); border-color: color-mix(in srgb, var(--attr-external-accent, var(--success)) 35%, transparent); }
     .external-agent-footer { margin-top: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
     .external-agent-meta-pills { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 100%; min-width: 0; }
     .external-agent-meta-pills .meta-pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .75rem; color: var(--muted); padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: color-mix(in srgb, var(--border) 25%, transparent); }
-    .external-agent-meta-pills .primary-meta { color: var(--content); font-weight: 500; border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 28%, var(--glass-rim)); background: color-mix(in srgb, var(--agent-tone, #0d9488) 8%, transparent); }
+    .external-agent-meta-pills .primary-meta { color: var(--content); font-weight: 500; background: var(--row-selected); border-color: transparent; }
     .effort-strip { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; max-width: 100%; padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--border) 32%, transparent); }
-    .effort-chip { border: 0; background: transparent; box-shadow: none; min-height: 22px; font-size: .6875rem; padding: 1px 7px; border-radius: 6px; color: var(--muted); cursor: pointer; transition: background-color 180ms ease, color 180ms ease; }
-    .effort-chip:hover:not([data-active]) { background: color-mix(in srgb, var(--border) 45%, transparent); color: var(--content); }
-    .effort-chip[data-active] { background: var(--surface-elevated); color: var(--agent-tone, #0d9488); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
-    .models-toggle-btn { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; min-height: 26px; font-size: .75rem; color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 8px; cursor: pointer; transition: background-color 180ms ease, color 180ms ease; }
+    .effort-chip {
+        border: 0; border-radius: 6px; background: transparent; box-shadow: none; min-height: 28px; padding: 3px 8px;
+        font-size: var(--text-detail); color: var(--muted); cursor: pointer;
+        transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+    }
+    .effort-chip:hover:not([data-active]) { background: var(--row-hover); color: var(--content); }
+    .effort-chip[data-active] { background: var(--glass-pill-bg); color: var(--content); font-weight: 600; box-shadow: var(--glass-pill-shadow); }
+    .models-toggle-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; min-height: 32px; font-size: var(--text-detail); color: var(--content); background: transparent; border: 1px solid transparent; border-radius: 8px; cursor: pointer; transition: background-color 180ms ease, color 180ms ease; }
     .models-toggle-btn:hover { background: color-mix(in srgb, var(--border) 40%, transparent); border-color: transparent; color: var(--content); }
     .toggle-chevron { display: inline-block; font-size: .95rem; line-height: 1; transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
     .toggle-chevron[data-open] { transform: rotate(90deg); }
@@ -1301,7 +1338,7 @@
     .external-models-list { list-style: none; margin: 0; padding: 6px 0 0; display: grid; gap: 6px; max-height: 230px; overflow-y: auto; }
     .external-models-list li { display: grid; border-radius: 10px; background: color-mix(in srgb, var(--border) 22%, transparent); border: 1px solid transparent; transition: border-color 150ms ease, background-color 150ms ease; }
     .external-models-list li:hover { background: color-mix(in srgb, var(--border) 36%, transparent); }
-    .external-models-list li[data-default] { border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 38%, transparent); background: color-mix(in srgb, var(--agent-tone, #0d9488) 9%, transparent); }
+    .external-models-list li[data-default] { border-color: transparent; background: var(--row-selected); }
     .external-model-btn { display: grid; gap: 2px; width: 100%; padding: 7px 10px; border: 0; border-radius: inherit; background: transparent; box-shadow: none; color: inherit; text-align: start; cursor: pointer; }
     .external-model-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .external-model-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
@@ -1311,27 +1348,55 @@
     .ctx-pill { font-size: .7rem; font-family: var(--font-mono, ui-monospace, monospace); color: var(--muted); flex: none; }
     .model-efforts-summary { font-size: .72rem; color: var(--muted); }
     .external-models-count { margin: 6px 2px 0; font-size: .72rem; }
-    :global(:root[data-appearance='dark']) #panel-api :global(.empty-catalog-card) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055); }
-    :global(:root[data-appearance='dark']) #panel-api :global(.integrations details) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05); }
+    .external-profile-bar { border-top: 1px solid var(--row-divider); padding-top: 4px; }
+    .external-profile-bar button { width: 100%; justify-content: space-between; font-size: 14px; min-height: 36px; }
+    .external-profile-editor, .external-profile-editor fieldset { display: grid; min-width: 0; gap: 12px; padding: 0; border: 0; margin: 0; }
+    .external-profile-editor p { margin: 0; line-height: 1.5; font-size: 14px; }
+    .external-profile-editor label { display: grid; gap: 6px; font-size: 14px; font-weight: 500; color: var(--content); }
+    .external-profile-editor input, .external-profile-editor textarea {
+        width: 100%; min-width: 0; font: 13px/1.5 var(--font-code, monospace); min-height: 38px;
+        background: var(--input-bg); border-radius: var(--field-radius); resize: vertical;
+    }
+    /* Keep one argument / variable per visual line while editing. */
+    .external-profile-editor textarea { white-space: pre; overflow-wrap: normal; overflow-x: auto; }
+    .external-profile-editor input::placeholder {
+        font-family: var(--font-interface);
+        font-size: var(--text-panel);
+        color: var(--muted);
+        opacity: 1;
+    }
+    .external-profile-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .external-profile-actions [role=status] { color: var(--success); font-weight: 500; }
+    @media (max-width: 760px), (pointer: coarse) {
+        .external-profile-bar button, .external-profile-editor button, .external-profile-editor input { min-height: 44px; }
+        .external-profile-editor input, .external-profile-editor textarea { font-size: 16px; }
+        .external-profile-editor { scroll-margin-block-end: var(--mobile-navigation-clearance, 8px); }
+    }
     :global(:root[data-appearance='dark']) .external-agent-card, :global(:root[data-appearance='dark']) .external-agent-card[data-agent='codex'] { --agent-tone: #2dd4bf; }
     :global(:root[data-appearance='dark']) .external-agent-card[data-agent='claude_code'] { --agent-tone: #e88b68; }
     :global(:root[data-appearance='dark']) .external-agent-card[data-agent='antigravity'] { --agent-tone: #818cf8; }
     :global(:root[data-appearance='dark']) .external-agent-card[data-agent='opencode'] { --agent-tone: #a5b4fc; }
+    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='dsh'] { --agent-tone: #7c94ff; }
+    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='cursor_agent'] { --agent-tone: #38bdf8; }
+    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='kimi_code'] { --agent-tone: #22d3ee; }
+    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='qwen_code'] { --agent-tone: #c084fc; }
+    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='copilot_cli'] { --agent-tone: #60a5fa; }
+    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='goose'] { --agent-tone: #fbbf24; }
     @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) #panel-api :global(.empty-catalog-card) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055); }
-        :global(:root:not([data-appearance='light'])) #panel-api :global(.integrations details) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05); }
         :global(:root:not([data-appearance='light'])) .external-agent-card, :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='codex'] { --agent-tone: #2dd4bf; }
         :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='claude_code'] { --agent-tone: #e88b68; }
         :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='antigravity'] { --agent-tone: #818cf8; }
         :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='opencode'] { --agent-tone: #a5b4fc; }
-    }
-    @media (hover: hover) {
-        #panel-api :global(.integrations details:not([open]):hover) { background: var(--surface-elevated); border-color: color-mix(in srgb, var(--content) 16%, transparent); }
-        #panel-api :global(.integrations details:not([open]):hover > summary::after) { transform: translateX(2px); color: var(--content); }
+        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='dsh'] { --agent-tone: #7c94ff; }
+        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='cursor_agent'] { --agent-tone: #38bdf8; }
+        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='kimi_code'] { --agent-tone: #22d3ee; }
+        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='qwen_code'] { --agent-tone: #c084fc; }
+        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='copilot_cli'] { --agent-tone: #60a5fa; }
+        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='goose'] { --agent-tone: #fbbf24; }
     }
     @keyframes agentCardEnter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
     @keyframes livePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.82); } }
     @media (max-width: 900px) { .model-row { grid-template-columns: minmax(0, 1fr); } .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; } }
-    @media (max-width: 760px) { .models-header { padding: 14px 18px 18px; gap: 12px; } .models-header h1 { font-size: 1.5rem; } .models-content { padding: 0 18px 32px; } .models-header-actions { width: 100%; } .default-model-picker { flex: 1 1 246px; padding-inline: 10px; } .default-model-picker select { flex: 1; max-width: none; min-height: 44px; } .tabs button { padding-inline: 10px; } .model-row { padding-block: 20px; } dialog { padding: 20px 16px; } }
-    @media (pointer: coarse), (max-width: 760px) { .default-model-picker select, .models-toggle-btn { min-height: 44px; } .copy-pill { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
+    @media (max-width: 760px) { .models-header { padding: 14px 18px 18px; gap: 12px; } .models-header h1 { font-size: 1.5rem; } .models-content { padding: 0 18px 32px; } .models-header-actions { width: 100%; } .default-model-picker { flex: 1 1 246px; padding-inline: 10px; } .default-model-picker select { flex: 1; max-width: none; min-height: 44px; } .model-row { padding: 14px; } dialog { padding: 20px 16px; } }
+    @media (pointer: coarse), (max-width: 760px) { .default-model-picker select, .models-toggle-btn, .models-toolbar-actions :is(button, a.button), .models-header-actions a.button, .effort-chip, .external-model-btn { min-height: 44px; } .copy-pill { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
 </style>

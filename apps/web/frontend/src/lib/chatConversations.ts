@@ -1,7 +1,34 @@
 import { archiveDayMs, autoArchiveMax } from './corePresentationPolicy';
 
+export interface HandoffStatus {
+    active: boolean;
+    owned: boolean;
+    expires_at_ms: number;
+    ttl_ms: number;
+}
+
+export function handoffStatus(value: unknown, id: string): HandoffStatus | undefined {
+    const row = value as Partial<HandoffStatus> & { conversation_id?: string } | null;
+    if (row?.conversation_id !== id || typeof row.active !== 'boolean' || typeof row.owned !== 'boolean'
+        || typeof row.expires_at_ms !== 'number' || typeof row.ttl_ms !== 'number') return;
+    return { active: row.active, owned: row.owned, expires_at_ms: row.expires_at_ms, ttl_ms: row.ttl_ms };
+}
+
+export type ChatPermissionProfile = 'workspace_auto' | 'cautious' | 'allow_all';
+
+export function isPermissionProfile(value: unknown): value is ChatPermissionProfile {
+    return value === 'workspace_auto' || value === 'cautious' || value === 'allow_all';
+}
+
+export function parsePermissionProfile(value: unknown): ChatPermissionProfile {
+    if (isPermissionProfile(value)) return value;
+    throw new Error('chatConversations.invalidResponse');
+}
+
 /** Actual CLI Web conversation routes. Request bodies use camelCase. */
 export interface ChatConversation {
+    handoff?: { active: boolean; expires_at_ms: number };
+    permissionProfile?: ChatPermissionProfile;
     expertContextOwner?: {roomId:string;participantId:string;agentId:string;agentRevision:number|null;isCurrent:boolean};
     expertParentConversationId?: string;
     isPinned: boolean;
@@ -109,7 +136,14 @@ export function parseChatConversation(value: unknown): ChatConversation {
           ? object.isAutoArchived
           : undefined;
     return {...(expertContextOwner ? {expertContextOwner} : {}),...(typeof object.expertParentConversationId === 'string' ? {expertParentConversationId:object.expertParentConversationId} : {}), ...(rawWorkspaceRoot ? { workspaceRoot: rawWorkspaceRoot } : {}), ...(rawBotId ? { botId: rawBotId } : {}), ...(rawBotName ? { botName: rawBotName } : {}), ...(rawBotAvatarColor ? { botAvatarColor: rawBotAvatarColor } : {}), ...(rawBotAvatarImage ? { botAvatarImage: rawBotAvatarImage } : {}), ...(rawBotModelOverride ? { botModelOverride: rawBotModelOverride } : {}), ...(rawAutoArchived !== undefined ? { isAutoArchived: rawAutoArchived } : {}), ...(rawPreview ? { preview: rawPreview } : {}), ...(lastUserMessageAt ? { lastUserMessageAt } : {}), isPinned: object.isPinned, conversationId: object.conversationId as string, title: object.title as string, createdAt: object.createdAt as string, updatedAt: object.updatedAt as string, selectedModelSource: object.selectedModelSource as string, selectedModelId: object.selectedModelId as string, executionBackend: object.executionBackend as string,
+        handoff: parseHandoffBadge(object.handoff),
+        permissionProfile: isPermissionProfile(object.permissionProfile) ? object.permissionProfile : undefined,
         revision: object.revision as number, configurationRevision: object.configurationRevision as number };
+}
+function parseHandoffBadge(value: unknown): ChatConversation['handoff'] {
+    const badge = value as Partial<NonNullable<ChatConversation['handoff']>> | undefined;
+    if (typeof badge?.active === 'boolean' && typeof badge.expires_at_ms === 'number')
+        return { active: badge.active, expires_at_ms: badge.expires_at_ms };
 }
 export function conversationPinRequest(configuration: unknown, expectedPinned: boolean): { expectedRevision: number; isPinned: boolean } {
     const value = configuration as { configurationRevision?: unknown; isPinned?: unknown };

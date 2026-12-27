@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -24,11 +25,19 @@ import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
 
+// New Core reports status explicitly, including successful non-text replies.
+// Older v2 streams expose only cancellation and the optional stop reason.
+internal fun JsonObject.coreTurnStatus(): String? = when {
+    this["cancelled"] == JsonPrimitive(true) -> "cancelled"
+    else -> str("status") ?: str("stop_reason")?.let { "incomplete" }
+}
+
 /**
  * Normalized events and interactive host callback requests emitted by the unified
  * Rust Core `AgentEngine` turn pump (`nola_core_agent_turn_*`).
  */
 sealed interface CoreAgentTurnEvent {
+    data class UserMessageCommitted(val conversationId: String, val messageId: String) : CoreAgentTurnEvent
     data class SessionStarted(val sessionId: String, val runId: String, val model: String) : CoreAgentTurnEvent
     data class TextDelta(val delta: String) : CoreAgentTurnEvent
     data class ReasoningDelta(val delta: String) : CoreAgentTurnEvent
@@ -47,6 +56,7 @@ sealed interface CoreAgentTurnEvent {
         val isError: Boolean,
         val summary: String,
         val fullOutputRef: String?,
+        val cancelled: Boolean = false,
     ) : CoreAgentTurnEvent
 
     data class Compacted(
@@ -97,12 +107,14 @@ sealed interface CoreAgentTurnEvent {
         val stopReason: String?,
         val cancelled: Boolean,
         val usage: JsonObject?,
+        val status: String? = null,
     ) : CoreAgentTurnEvent
 
     data class TurnFailed(
         val error: String,
         val canonicalError: CanonicalError?,
         val cancelled: Boolean,
+        val code: String? = null,
     ) : CoreAgentTurnEvent
 }
 
@@ -213,6 +225,12 @@ class CoreAgentTurnSession internal constructor(
                 when (obj["kind"]?.jsonPrimitive?.contentOrNull) {
                     "idle", "engine_turn_completed" -> continue
                     "eof" -> break
+                    "user_message_committed" -> emit(
+                        CoreAgentTurnEvent.UserMessageCommitted(
+                            conversationId = obj["conversation_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            messageId = obj["message_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        ),
+                    )
                     "session_started" -> emit(
                         CoreAgentTurnEvent.SessionStarted(
                             sessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
@@ -248,6 +266,7 @@ class CoreAgentTurnSession internal constructor(
                             isError = obj["is_error"]?.jsonPrimitive?.booleanOrNull == true,
                             summary = obj["summary"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                             fullOutputRef = obj["full_output_ref"]?.jsonPrimitive?.contentOrNull,
+                            cancelled = obj["cancelled"] == JsonPrimitive(true),
                         ),
                     )
                     "compacted" -> emit(
@@ -298,6 +317,7 @@ class CoreAgentTurnSession internal constructor(
                         ),
                     )
                     "turn_completed" -> {
+                        val status = obj.coreTurnStatus()
                         emit(
                             CoreAgentTurnEvent.TurnCompleted(
                                 sessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
@@ -305,8 +325,9 @@ class CoreAgentTurnSession internal constructor(
                                 steps = obj["steps"]?.jsonPrimitive?.intOrNull ?: 0,
                                 finalText = obj["final_text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                                 stopReason = obj["stop_reason"]?.jsonPrimitive?.contentOrNull,
-                                cancelled = obj["cancelled"]?.jsonPrimitive?.booleanOrNull == true,
+                                cancelled = status == "cancelled",
                                 usage = obj["usage"] as? JsonObject,
+                                status = status,
                             ),
                         )
                         break
@@ -319,6 +340,7 @@ class CoreAgentTurnSession internal constructor(
                             CoreAgentTurnEvent.TurnFailed(
                                 error = obj["error"]?.jsonPrimitive?.contentOrNull ?: "Turn failed",
                                 canonicalError = canon,
+                                code = obj["code"]?.jsonPrimitive?.contentOrNull ?: canon?.code,
                                 cancelled = obj["cancelled"]?.jsonPrimitive?.booleanOrNull == true,
                             ),
                         )

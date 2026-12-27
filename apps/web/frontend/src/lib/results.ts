@@ -1,8 +1,13 @@
 import { t, type Locale } from './i18n.ts';
 
+/** Scheduled occurrences and manual Web runs use different Core namespaces. */
+export function executionConversationRoute(conversationId: string): '/automation-session' | '/chat' {
+    return conversationId.startsWith('automation:') || conversationId.startsWith('auto-') ? '/automation-session' : '/chat';
+}
+
 export function executionConversationLink(conversationId: unknown, runId: unknown): string | undefined {
     if (typeof conversationId !== 'string' || !conversationId.trim() || typeof runId !== 'string' || !runId.trim()) return;
-    return `/chat?conversation=${encodeURIComponent(conversationId)}&run=${encodeURIComponent(runId)}`;
+    return executionConversationRoute(conversationId) + '?' + new URLSearchParams({ conversation: conversationId, run: runId });
 }
 const resultStatusAliases: Record<string, string> = {
     waiting_for_input: 'waiting_input',

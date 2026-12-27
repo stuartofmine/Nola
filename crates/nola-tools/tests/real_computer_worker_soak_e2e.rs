@@ -416,7 +416,8 @@ fn worker_crash_auto_recovery_and_no_temp_png_leak() {
         let recovery_actions = [
             json!({"action": "status"}),
             json!({"action": "get_position"}),
-            json!({"action": "list_apps"}),
+            // Exercise the native worker even on machines with Codex installed.
+            json!({"action": "list_apps", "include_background": true}),
         ];
 
         for (round, action) in recovery_actions.iter().enumerate() {
@@ -668,4 +669,92 @@ fn localized_permission_guidance_across_turns() {
             assert!(wait.payload.ui_summary().contains(settings));
         }
     }
+}
+
+/// Exercise the real native worker even on a developer Mac with Codex installed.
+/// Re-enter the harness to avoid changing the parent process's discovery path.
+#[cfg(target_os = "macos")]
+#[test]
+fn real_native_computer_without_codex_plugin() {
+    let _guard = WORKER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let work = tempfile::tempdir().unwrap();
+    if std::env::var_os("NOLA_E2E_CUA_EMPTY_HOME").is_none() {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "real_native_computer_without_codex_plugin",
+                "--test-threads=1",
+            ])
+            .env("NOLA_REAL_HOME", work.path())
+            .env("NOLA_E2E_CUA_EMPTY_HOME", "1")
+            .env_remove("OPENAI_API_KEY")
+            .stdin(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let home = PathBuf::from(std::env::var_os("NOLA_REAL_HOME").unwrap());
+    assert!(home.is_dir() && !home.join(".codex").exists());
+    let ctx = ToolContext::new(work.path()).with_session_id(nola_types::new_id());
+    let apps = json!({"action":"list_apps"});
+    assert!(nola_tools::computer::try_codex(&ctx, &apps, || false).is_none());
+    // The native worker validates the limit before it sends any Apple events.
+    let rejected = ComputerTool.execute(&ctx, json!({"action":"list_apps","max_apps":0}));
+    assert!(rejected.is_error);
+    assert!(error_message(&rejected).contains("max_apps"));
+    let status = ComputerTool.execute(&ctx, json!({"action":"status"}));
+    assert!(!status.is_error);
+    assert!(extract_req_id(&status).is_some());
+    assert!(!home.join(".codex").exists());
+}
+
+/// Opt in on a Mac with the signed app and its Computer Use plugin enabled.
+/// No model turn or UI mutation, no app names or snapshots in the test log.
+#[cfg(target_os = "macos")]
+#[test]
+fn real_codex_computer_use_routes_and_fails_closed() {
+    if std::env::var("NOLA_E2E_CODEX_COMPUTER_USE").as_deref() != Ok("1") {
+        return;
+    }
+    let _guard = WORKER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let work = tempfile::tempdir().unwrap();
+    let mut ctx = ToolContext::new(work.path()).with_session_id(nola_types::new_id());
+    let requested = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let recorded = requested.clone();
+    ctx.desktop_approval = Some(std::sync::Arc::new(move |_, params, _| {
+        recorded.lock().unwrap().push(params.clone());
+        false
+    }));
+    let list = || ComputerTool.execute(&ctx, json!({"action":"list_apps"}));
+    let first = list();
+    let payload = payload_json(&first);
+    assert!(!first.is_error, "Computer Use unavailable, backend={:?}, code={:?}", payload.get("backend"), payload.get("error"));
+    assert_eq!(payload["backend"], "codex_computer_use");
+    let rows = payload["details"]["apps"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    assert!(serde_json::to_vec(&payload).unwrap().len() < nola_tools::DEFAULT_SPILL_THRESHOLD_BYTES);
+    let second = list();
+    assert!(!second.is_error);
+    assert!(extract_req_id(&second).unwrap() > extract_req_id(&first).unwrap());
+    let absent = ComputerTool.execute(&ctx, json!({"action":"observe", "app":format!("nola.e2e.{}", nola_types::new_id())}));
+    assert!(absent.is_error);
+    assert_eq!(payload_json(&absent)["backend"], "codex_computer_use");
+    assert_eq!(payload_json(&absent)["do_not_replay"], true);
+    assert!(requested.lock().unwrap().is_empty());
+    if let Some(calc) = rows.iter().find(|a| a["bundle_id"] == "com.apple.calculator") {
+        // A display name must resolve to exactly this bundle ID before the
+        // real broker asks for access. Decline, then check for no AX replay.
+        let denied = ComputerTool.execute(&ctx, json!({"action":"observe","app":calc["name"]}));
+        let prompts = requested.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0]["app"], "com.apple.calculator");
+        assert_eq!(prompts[0]["requested_action"], "observe");
+        assert!(denied.is_error);
+        assert_eq!(payload_json(&denied)["backend"], "codex_computer_use");
+        assert_eq!(payload_json(&denied)["do_not_replay"], true);
+    }
+    let invalid = ComputerTool.execute(&ctx, json!({"action":"click_element","element_id":"cua:expired:1"}));
+    assert!(invalid.is_error);
+    assert_eq!(payload_json(&invalid)["do_not_replay"], true);
 }

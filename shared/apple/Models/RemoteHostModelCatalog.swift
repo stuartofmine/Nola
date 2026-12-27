@@ -65,7 +65,47 @@ nonisolated enum AppleRemoteHostModelCatalog {
         } else { revision = nil }
         return DefaultIntent(profile: profile, defaultRevision: revision, origin: origin)
     }
+    enum EffectiveSelection: Equatable, Sendable {
+        case intent(DefaultIntent)
+        case localModelID(String)
+    }
+    static func freezeEffective(
+        selectedModelID: String?,
+        settings: [String: Any],
+        expectedHostID: String
+    ) throws -> EffectiveSelection {
+        let trimmed = selectedModelID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasOverride = !trimmed.isEmpty
+            && !["automatic", "inherit", "web-host"].contains(trimmed.lowercased())
+        if hasOverride {
+            let all = try profiles(settings: settings, expectedHostID: expectedHostID)
+            if let match = all.first(where: { $0.profileID == trimmed || $0.modelName == trimmed }) {
+                if match.profileID.hasPrefix("local:") {
+                    return .localModelID(match.profileID)
+                }
+                return .intent(DefaultIntent(profile: match, defaultRevision: nil, origin: "conversation"))
+            }
+            if trimmed.hasPrefix("local:") {
+                return .localModelID(trimmed)
+            }
+        }
+        if let resolution = settings["default_chat_model_resolution"] as? [String: Any],
+           resolution["kind"] as? String == "resolved",
+           let id = resolution["profile_id"] as? String,
+           id.hasPrefix("local:") {
+            return .localModelID(id)
+        }
+        return .intent(try freezeDefault(settings: settings, expectedHostID: expectedHostID))
+    }
     static func validateUnchanged(_ frozen: DefaultIntent, settings: [String: Any]) throws {
+        if frozen.origin == "conversation" {
+            let currentProfiles = try profiles(settings: settings, expectedHostID: frozen.profile.hostID)
+            guard let match = currentProfiles.first(where: { $0.profileID == frozen.profile.profileID }),
+                  match.revision == frozen.profile.revision else {
+                throw Failure.changedDefault
+            }
+            return
+        }
         let current = try freezeDefault(settings: settings, expectedHostID: frozen.profile.hostID)
         guard current.profile.profileID == frozen.profile.profileID,
               current.profile.revision == frozen.profile.revision,

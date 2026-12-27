@@ -54,6 +54,7 @@ data class StreamingTurnState(
     val activeToolEvents: List<HostAgentToolEvent> = emptyList(),
     val isStreaming: Boolean = false,
     val conversationId: String? = null,
+    val assistantMessageId: String? = null,
 )
 
 @Immutable
@@ -118,6 +119,7 @@ data class ChatUiState(
     val expertContextParentId: String? = null,
     val taskChildOwner: com.nola.domain.projection.ConversationProjectionV1.TaskChildOwner? = null,
     val queuedMessages: List<com.nola.data.local.QueuedMessageItem> = emptyList(),
+    @androidx.annotation.StringRes val queueErrorRes: Int? = null,
     val rejectedQueuedUiAction: com.nola.data.remote.api.RemoteSubmissionReceipt? = null,
     val cancellingQueuedUiAction: Boolean = false,
     val messages: List<ConversationMessage> = emptyList(),
@@ -214,12 +216,16 @@ data class ChatUiState(
     val hostWorkspaceSwitching: Boolean = false,
     val hostWorkspaceError: String? = null,
     val hostDisplayName: String? = null,
-    val hostOnline: Boolean = false,
+    // null while the selected computer is being verified for the first time.
+    val hostOnline: Boolean? = null,
+    val hostConnectionErrorRes: Int? = null,
     val hostModels: List<com.nola.data.remote.dto.HostModelProfileDto> = emptyList(),
     val hostDefaultModelName: String? = null,
     val activeHostModelOverride: String? = null,
     val hostModelSwitching: Boolean = false,
 ) {
+    val permissionBlocksSubmission: Boolean get() = permissionSaving || permissionSaveFailed
+
     // Updated only at admission/observation/save boundaries, never by a render-time query.
     val permissionApplicationStatus: String get() {
         if (permissionSaving) return "saving"
@@ -283,6 +289,15 @@ internal fun contextUsageMessageMeta(state: ChatUiState): Map<String, String> {
     }
 }
 
+/** Empty means require idle. An unknown active turn cannot authorize an interruption. */
+internal val ChatUiState.queueTargetRunId: String?
+    get() = when {
+        executionTeardownPending || processingState == ProcessingState.AwaitingRecovery -> null
+        processingState.isGenerating -> activeTurnId?.takeIf { it.isNotBlank() && activeResponseId != null }
+        hostGoalInProgress -> null
+        else -> ""
+    }
+
 internal fun ChatUiState.beginAssistantTurn(
     responseId: String,
     startedAt: Long,
@@ -310,6 +325,7 @@ internal fun ChatUiState.beginAssistantTurn(
     coreTaskProjection = AgentCoreTaskProjection(),
     traceProjection = AgentTraceProjection(),
     error = null,
+    queueErrorRes = null,
     pendingCommandId = null,
     pendingExpertHostAdmission = null,
     expertHostConfirmationStatus = null,

@@ -20,8 +20,19 @@ enum MacPromptLibrary {
     }
 
     static func defaultTemplateID(using store: MacApplicationPort) throws -> UUID? {
-        guard let setting = try store.productSetting(key: MacProductSettingKeys.defaultPromptTemplate) else { return nil }
-        guard let raw = try? JSONDecoder().decode(String.self, from: Data(setting.valueJSON.utf8)),
+        let value = try store.productSetting(key: MacProductSettingKeys.defaultPromptTemplate)?.valueJSON
+        return try validatedDefault(value, using: store)
+    }
+
+    static func defaultTemplateIDAsync(using store: MacApplicationPort) async throws -> UUID? {
+        let key = MacProductSettingKeys.defaultPromptTemplate
+        let value = try await MacConversationReadTask.run { try store.productSetting(key: key)?.valueJSON }
+        return try validatedDefault(value, using: store)
+    }
+
+    private static func validatedDefault(_ value: String?, using store: MacApplicationPort) throws -> UUID? {
+        guard let value else { return nil }
+        guard let raw = try? JSONDecoder().decode(String.self, from: Data(value.utf8)),
               let id = UUID(uuidString: raw) else { throw PromptTemplateReadError.unavailable }
         let scoped = PromptTemplateService(logger: .shared, persistence: MacPromptTemplatePersistence(store: store))
         _ = try scoped.requireReadableTemplate(id: id)

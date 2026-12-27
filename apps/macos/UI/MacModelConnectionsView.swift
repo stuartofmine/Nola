@@ -23,28 +23,6 @@ private enum MacModelConnectionsCache {
 }
 
 struct MacModelConnectionsView: View {
-    private enum ProviderPreset: String, CaseIterable, Identifiable {
-        case openai, anthropic, gemini, deepseek, openrouter, ollama, custom
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .openai: "OpenAI"; case .anthropic: "Anthropic"; case .gemini: "Google Gemini"
-            case .deepseek: "DeepSeek"; case .openrouter: "OpenRouter"; case .ollama: "Ollama"
-            case .custom: String(localized: "Custom", table: "ModelCenter")
-            }
-        }
-        var defaultEndpoint: String {
-            switch self {
-            case .openai: "https://api.openai.com/v1"; case .anthropic: "https://api.anthropic.com/v1"
-            case .gemini: "https://generativelanguage.googleapis.com/v1beta"; case .deepseek: "https://api.deepseek.com/v1"
-            case .openrouter: "https://openrouter.ai/api/v1"; case .ollama: "http://127.0.0.1:11434/v1"; case .custom: ""
-            }
-        }
-        var defaultWire: String {
-            switch self { case .openai: "responses"; case .anthropic: "anthropic"; case .gemini: "gemini"; default: "chat_completions" }
-        }
-    }
-
     private enum ModelFilter: String, CaseIterable, Identifiable {
         case all, enabled
         var id: String { rawValue }
@@ -101,21 +79,37 @@ struct MacModelConnectionsView: View {
     @State private var hoveredConnectionID: String?
     @State private var search = ""
     @State private var modelSearch = ""
+    @State private var manualModelID = ""
     @State private var modelFilter: ModelFilter = .all
     @State private var expandedModelID: String?
     @State private var copiedEndpointID: String?
 
     // Add API sheet form state
-    private var selectedPreset: ProviderPreset {
+    private enum SetupField { case endpoint, key }
+    @FocusState private var focusedSetupField: SetupField?
+    @State private var presets: [AppleModelProviderPreset] = []
+    @State private var presetLoadFailed = false
+    @State private var presetAttempt = 0
+    private var selectedPreset: AppleModelProviderPreset? {
         let address = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        return ProviderPreset.allCases.first { $0.defaultEndpoint == address && $0.defaultWire == wire } ?? .custom
+        return presets.first { !$0.isCustom && $0.endpoint == address && $0.wire == wire }
+    }
+    private var requiresKey: Bool {
+        selectedPreset?.requiresAPIKey == true && secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    private var suggestedName: String {
+        selectedPreset?.defaultName ?? URLComponents(string: endpoint.trimmingCharacters(in: .whitespacesAndNewlines))?.host ?? ""
+    }
+    private var connectionName: String {
+        let entered = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return entered.isEmpty ? suggestedName : entered
     }
     @State private var clearedDraftKey = false
     @State private var showsAdvancedProtocol = false
-    @State private var name = "OpenAI"
-    @State private var endpoint = "https://api.openai.com/v1"
+    @State private var name = ""
+    @State private var endpoint = ""
     @State private var secret = ""
-    @State private var wire = "responses"
+    @State private var wire = "chat_completions"
 
     // Edit API sheet form state
     @State private var editName = ""
@@ -744,6 +738,19 @@ struct MacModelConnectionsView: View {
                 Text(String(localized: "Ultra is a ChatGPT multi-agent mode, not a model reasoning effort. Nola uses the single-model reasoning levels available for each model.", table: "ModelCenter"))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            if connection.document.connection.source != "nola_chatgpt" {
+                HStack(spacing: 8) {
+                    TextField(String(localized: "Add model ID manually (e.g. ep-2025..., MiniMax-M2)", table: "ModelCenter"), text: $manualModelID)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("model-connection-manual-model-id")
+                        .onSubmit { addManualModel(to: connection) }
+                    Button(String(localized: "Add model", table: "ModelCenter")) { addManualModel(to: connection) }
+                        .buttonStyle(MacActionButtonStyle())
+                        .disabled(busy || manualModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("model-connection-add-manual-model")
+                }
+            }
             if allModels.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(String(localized: "No models discovered yet", table: "ModelCenter")).font(.body.weight(.semibold))
@@ -777,6 +784,30 @@ struct MacModelConnectionsView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func addManualModel(to connection: MacModelConnectionSnapshot) {
+        let trimmed = manualModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let wire = connection.document.connection.protocols.first ?? "chat_completions"
+        let key = "\(wire):\(trimmed)"
+        perform {
+            let updated = try await Task.detached(priority: .userInitiated) { [service] in
+                try service.addManualModel(connection, modelID: trimmed)
+            }.value
+            var nextEnabled = savedEnabled[connection.id, default: []]
+            nextEnabled.insert(key)
+            if let matched = updated.document.catalog?.models.first(where: { $0.model_id.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                nextEnabled.insert(matched.id)
+            }
+            try await Task.detached(priority: .userInitiated) { [service] in
+                try service.enable(updated, modelIDs: nextEnabled)
+            }.value
+            manualModelID = ""
+            enabled[connection.id] = nextEnabled
+            savedEnabled[connection.id] = nextEnabled
+            status = String(localized: "Enabled models are available in the chat model picker.", table: "ModelCenter")
         }
     }
 
@@ -835,9 +866,9 @@ struct MacModelConnectionsView: View {
             if case .api = target {
                 Divider()
                 HStack(spacing: 16) {
-                    Text("model.setup.discovery_intro")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text(requiresKey
+                        ? LocalizedStringKey("model.setup.key_needed") : LocalizedStringKey("model.setup.discovery_intro"))
+                        .font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     Button("model.setup.connect_discover", action: createAndDiscover)
@@ -845,13 +876,17 @@ struct MacModelConnectionsView: View {
                         .keyboardShortcut(.defaultAction)
                         .fixedSize()
                         .accessibilityIdentifier("model.setup.connect")
-                        .disabled(isEditorBusy || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !Self.isValidEndpoint(endpoint))
+                        .disabled(isEditorBusy || connectionName.isEmpty || !Self.isValidEndpoint(endpoint) || requiresKey)
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
             }
         }
-        .frame(minWidth: 480, idealWidth: 560, minHeight: 420, idealHeight: 580)
+        .frame(minWidth: 480, idealWidth: 560, minHeight: 420, idealHeight: target == .api ? 480 : 580)
+        .defaultFocus($focusedSetupField, target == .api ? .key : nil)
+        .task(id: presetAttempt) {
+            if target == .api { await loadPresets() }
+        }
         .background(MacDesignColor.canvas)
         .interactiveDismissDisabled(isEditorBusy)
     }
@@ -868,7 +903,7 @@ struct MacModelConnectionsView: View {
     }
 
     private func createAndDiscover() {
-        let connectionName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let connectionName = self.connectionName
         let url = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         let connectionWire = wire
         let key = secret
@@ -876,7 +911,10 @@ struct MacModelConnectionsView: View {
             let created = try await Task.detached(priority: .userInitiated) { [service] in
                 try service.create(name: connectionName, endpoint: url, wireProtocol: connectionWire, secret: key)
             }.value
-            applyPreset(.openai)
+            secret = ""
+            name = ""
+            endpoint = ""
+            if let first = presets.first { applyPreset(first) }
             // Use the committed Core snapshot directly. A second perform()
             // would be refused while this operation owns the busy state.
             reloadTask?.cancel()
@@ -898,36 +936,60 @@ struct MacModelConnectionsView: View {
 
     private var apiConnectionSection: some View {
         Group {
-            Section("1. " + String(localized: "Provider preset", table: "ModelCenter")) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 8)], alignment: .leading, spacing: 8) {
-                    ForEach(ProviderPreset.allCases) { preset in
-                        let isSelected = selectedPreset == preset
-                        Button { if !isSelected { applyPreset(preset) } } label: {
-                            Text(preset.title).font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
-                                .foregroundStyle(isSelected ? MacDesignColor.brand : .primary).frame(maxWidth: .infinity).padding(.vertical, 7).padding(.horizontal, 10)
-                                .background(isSelected ? MacDesignColor.brand.opacity(0.12) : MacDesignColor.subtleFill,
-                                            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous))
-                                .overlay { RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous).strokeBorder(isSelected ? MacDesignColor.brand : MacDesignColor.borderSubtle, lineWidth: isSelected ? 1.25 : 0.75) }
-                        }.buttonStyle(.plain).accessibilityAddTraits(isSelected ? .isSelected : []).accessibilityIdentifier("model.preset." + preset.rawValue)
+            Section {
+                if presetLoadFailed {
+                    HStack {
+                        Text("model.setup.presets_unavailable")
+                        Spacer()
+                        Button(String(localized: "Retry", table: "ModelCenter")) { presetAttempt += 1 }
                     }
-                }.padding(.vertical, 2)
+                } else if presets.isEmpty {
+                    HStack {
+                        Text(String(localized: "Provider preset", table: "ModelCenter"))
+                        Spacer()
+                        ProgressView().controlSize(.small)
+                    }
+                } else {
+                    Picker(String(localized: "Provider preset", table: "ModelCenter"), selection: Binding(
+                        get: { selectedPreset?.id ?? "custom" },
+                        set: { id in
+                            guard let preset = presets.first(where: { $0.id == id }) else { return }
+                            applyPreset(preset)
+                            focusedSetupField = preset.isCustom ? .endpoint : .key
+                        }
+                    )) {
+                        ForEach(presets) { preset in
+                            Text(preset.isCustom ? String(localized: "Custom", table: "ModelCenter") : preset.title)
+                                .tag(preset.id)
+                                .accessibilityIdentifier("model.preset." + preset.id)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("model.setup.provider")
+                }
             }
-            Section("2. " + String(localized: "model.setup.endpoint_title")) {
-                TextField(String(localized: "Connection name", table: "ModelCenter"), text: $name)
+            Section(String(localized: "model.setup.endpoint_title")) {
+                TextField(String(localized: "Connection name", table: "ModelCenter"), text: $name, prompt: Text(verbatim: suggestedName))
+                    .autocorrectionDisabled()
                 TextField(String(localized: "API endpoint", table: "ModelCenter"),
                           text: Binding(get: { endpoint }, set: { changeAddress($0, editing: false) }),
                           prompt: Text(verbatim: "https://api.example.com/v1"))
-                    .autocorrectionDisabled().accessibilityIdentifier("model.setup.endpoint")
-                SecureField(String(localized: "API key · optional for anonymous endpoints", table: "ModelCenter"), text: $secret)
+                    .modifier(MacEndpointInput())
+                    .accessibilityIdentifier("model.setup.endpoint")
+                    .focused($focusedSetupField, equals: .endpoint)
+                SecureField(selectedPreset?.requiresAPIKey == true
+                    ? String(localized: "API Key", table: "ModelCenter")
+                    : String(localized: "API key · optional for anonymous endpoints", table: "ModelCenter"), text: $secret)
+                    .focused($focusedSetupField, equals: .key)
                     .accessibilityIdentifier("model.setup.key")
                     .onChange(of: secret) { _, value in if !value.isEmpty { clearedDraftKey = false } }
                 if clearedDraftKey { credentialNotice("model.setup.key_cleared") }
-                if selectedPreset == .ollama {
+                if selectedPreset?.id == "ollama" {
                     Label("model.setup.ollama_note", systemImage: "info.circle")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.callout)
                 }
                 DisclosureGroup(String(localized: "Advanced", table: "ModelCenter"), isExpanded: $showsAdvancedProtocol) { protocolPicker(selection: $wire).padding(.top, 4) }
+                    .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true))
                 if !endpoint.isEmpty && !Self.isValidEndpoint(endpoint) {
                     Text(String(localized: "Enter an HTTP or HTTPS address without embedded credentials.", table: "ModelCenter")).font(.callout).foregroundStyle(MacDesignColor.danger)
                 }
@@ -943,10 +1005,12 @@ struct MacModelConnectionsView: View {
         return Group {
             Section(String(localized: "Connection details", table: "ModelCenter")) {
                 TextField(String(localized: "Connection name", table: "ModelCenter"), text: $editName)
+                    .autocorrectionDisabled()
                 TextField(String(localized: "API endpoint", table: "ModelCenter"),
                           text: Binding(get: { editEndpoint }, set: { changeAddress($0, editing: true) }),
                           prompt: Text(verbatim: "https://api.example.com/v1"))
-                    .autocorrectionDisabled().accessibilityIdentifier("model.edit.endpoint")
+                    .modifier(MacEndpointInput())
+                    .accessibilityIdentifier("model.edit.endpoint")
                 protocolPicker(selection: $editWire)
                 if !editEndpoint.isEmpty && !Self.isValidEndpoint(editEndpoint) {
                     Text(String(localized: "Enter an HTTP or HTTPS address without embedded credentials.", table: "ModelCenter")).font(.callout).foregroundStyle(MacDesignColor.danger)
@@ -1090,11 +1154,28 @@ struct MacModelConnectionsView: View {
         }
         if editing { editEndpoint = value } else { endpoint = value }
     }
-    private func applyPreset(_ preset: ProviderPreset) {
-        changeAddress(preset.defaultEndpoint, editing: false)
-        wire = preset.defaultWire
-        name = preset == .custom ? "" : preset.title
-        showsAdvancedProtocol = preset == .custom
+    private func loadPresets() async {
+        guard presets.isEmpty else { return }
+        presetLoadFailed = false
+        do {
+            let received = try await service.providerPresets()
+            guard !Task.isCancelled else { return }
+            presets = received
+            if endpoint.isEmpty, name.isEmpty, secret.isEmpty, !showsAdvancedProtocol, let first = received.first {
+                applyPreset(first)
+            }
+        } catch {
+            if !Task.isCancelled {
+                presetLoadFailed = true
+                if endpoint.isEmpty, name.isEmpty, secret.isEmpty { focusedSetupField = .endpoint }
+            }
+        }
+    }
+
+    private func applyPreset(_ preset: AppleModelProviderPreset) {
+        changeAddress(preset.endpoint, editing: false)
+        wire = preset.wire
+        showsAdvancedProtocol = preset.isCustom
     }
     private func applyPendingActionIfNeeded() {
         guard let pendingAction, handledPendingActionRevision != pendingActionRevision else { return }
@@ -1678,5 +1759,35 @@ private struct MacModelCapabilityOverrideEditor: View {
             _ = try service.setCapabilityOverride(connection, model: model, capabilities: capabilities)
             NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil); onSave()
         } catch { onError(error.localizedDescription) }
+    }
+}
+
+/// SwiftUI uses AppKit's shared field editor. Keep URL input literal (including
+/// dashes and replacement shortcuts), then restore the editor for ordinary prose.
+private struct MacEndpointInput: ViewModifier {
+    @FocusState private var focused: Bool
+    @State private var editing: (field: NSTextField, editor: NSTextView, checks: NSTextCheckingTypes)?
+
+    func body(content: Content) -> some View {
+        content
+            .textContentType(.URL)
+            .autocorrectionDisabled()
+            .focused($focused)
+            .onReceive(NotificationCenter.default.publisher(for: NSControl.textDidBeginEditingNotification)) { note in
+                guard focused, editing == nil, let field = note.object as? NSTextField,
+                      field.contentType == .URL, let editor = field.currentEditor() as? NSTextView else { return }
+                editing = (field, editor, editor.enabledTextCheckingTypes)
+                editor.enabledTextCheckingTypes = 0
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSControl.textDidEndEditingNotification)) { note in
+                if let field = note.object as? NSTextField, editing?.field === field { restore() }
+            }
+            .onDisappear { restore() }
+    }
+
+    private func restore() {
+        guard let editing else { return }
+        editing.editor.enabledTextCheckingTypes = editing.checks
+        self.editing = nil
     }
 }

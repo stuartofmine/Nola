@@ -1,5 +1,51 @@
 # 当前验收范围
 
+## 在内存有限的电脑上验收命令和待发消息
+
+以下检查只在明确启用后使用 OpenAI API，会产生费用。先将 `OPENAI_API_KEY` 安全注入当前环境，不要写进命令行、Xcode Scheme 或工程文件。逐条运行，每条结束后再开始下一条。它们都不需要启动本地模型或移动端模拟器。
+
+- Core 检查并行读取、取消写入、结束时停止、九种语言的历史记录，以及协作节点提问后收到的随机文件标记。只运行下面明确指定的两个付费用例。测试设备和主节点均是隔离的本机进程，协作进程无模型密钥。
+- macOS 通过真实 NolaMac Test 应用检查命令审批、展开、结束、历史回看，以及另一端移除同文消息后的点击行为。已有最新 Test 产物时可追加 `--no-build`。脚本只向测试进程提供凭据，构建时只使用一个任务。命令详情需把说明和超时参数与可复制的命令分开，审批仍显示完整信息。
+- Web 需要已构建的前端和最新的 `target/debug/nola`。浏览器会核对结果到达前后命令和复制按钮的位置、键盘焦点、历史回看、并行读取、跨会话提问及重连后的队列归属。
+- Android 通过真实 JVM 客户端连接隔离的 Nola Host。它验证单次发送、回执及历史中的模型信息，界面仍需另行在设备上检查。
+- 协作节点通过本机隔离进程验证提问、回答和取消。使用 `--openai` 时仅测试由主节点调用模型的路径，Worker 和中继都不接收供应商密钥。中继用例还需要已构建的 `transport/relay/build/nola-relay-node`。
+
+```sh
+NOLA_E2E_OPENAI=1 cargo test --jobs 1 --locked -p nola-app --test real_runtime_e2e -- --ignored --exact --test-threads=1 tool_activity::real_tool_activity_order_and_history worker_dialogue::real_coordinator_resumes_worker_question < /dev/null
+python3 scripts/e2e/mac_activity_openai.py --openai --evidence build/e2e-evidence/mac-activity
+NOLA_E2E_OPENAI=1 node --test --test-concurrency=1 --test-name-pattern='live command activity|parallel file activity|slash now and text-only|another client removing|stopping a local command|queue ownership on|live questions across conversations|different host run during reconnect|single new-chat click|rapid new chats|permission controls across|real worker clarification|conversation-scoped quotes|automatic context compaction' apps/web/tests/real_browser_e2e.mjs
+python3 scripts/run_mobile_real_scenario_e2e.py --android-openai-queue
+python3 scripts/real_worker_questions_e2e.py --openai
+python3 scripts/real_worker_questions_e2e.py --openai --relay
+```
+
+### iOS 端单独验收
+
+仅在已有运行中的测试模拟器、最新 Test 构建和测试计划时运行以下付费场景。每次选取一个场景，脚本会检查队列与草稿，使用独立 Host 访问 OpenAI。它不会启动新模拟器或改动实体设备。
+
+```sh
+python3 scripts/e2e/ios_queue_openai.py --openai --scenario stale --appearance light \
+    --ios-xctestrun "$IOS_XCTESTRUN" --simulator-id "$IOS_SIMULATOR" --evidence "$OUT"
+```
+
+## 终端队列和 Codex 会话恢复的手动验收
+
+这些场景会调用官方 OpenAI Responses API，可能按模型用量计费。它们独立于默认套件。需要能使用工具的模型、已构建的 `target/debug/nola`、Python 3.10 及以上版本和支持 PTY 的终端。Codex 场景需要组织允许使用 Codex，仅能访问普通 Responses API 时仍可能被拒绝。脚本区分服务返回的失败事件、连接提前结束和未触发取消，只报告受限的错误码。运行前还要确认 PATH 中有 `git`、`pgrep` 和支持 `exec --json --ephemeral` 的 Codex CLI。
+
+先通过安全方式向当前进程注入 `OPENAI_API_KEY`，再将以下命令中的 `MODEL_ID` 换成已授权的模型名称。不要把密钥写入命令、配置文件或日志。
+
+```sh
+python3 scripts/real_codex_resume_e2e.py --openai --model MODEL_ID --case mixed
+python3 scripts/real_codex_resume_e2e.py --openai --model MODEL_ID --case read --case failure --case cancel
+python3 scripts/real_tui_queue_e2e.py --openai --model MODEL_ID --case fifo --case stop --case now --case head --case full --case offline
+python3 scripts/real_tui_queue_e2e.py --openai --model MODEL_ID --case parallel --case cancel-batch
+```
+
+- [Codex 恢复脚本](../../scripts/real_codex_resume_e2e.py)在临时工作区里启动 Nola Web 主机。它检查真实 CLI 子进程、流式工具事件、历史和中英文终端的 `/resume`、`Ctrl+T`。混合用例先让 Nola 读取文件，再在同一会话用 Codex 运行命令。另三项分别核对读取成功、命令失败但整轮成功，以及执行期间被取消。
+- [终端队列脚本](../../scripts/real_tui_queue_e2e.py)检查排队顺序、停止、显式插队、队满后的草稿、断连暂停和工具回看。最后两个用例要求模型在同一回复中发出两次指定调用。断连场景仅使用未监听的回环端口，不向该进程传入模型凭据。
+
+脚本使用隔离的用户目录和数据库。设置 `NOLA_E2E_EVIDENCE_DIR` 后，可在其 `tui/` 子目录查看 `codex-resume.json` 和 `queue.json` 的验证结果。运行前先确认使用的模型和用例，以免重复计费。
+
 ## 消息内的专家提及（2026-11-20）
 
 | 入口 | 已验证的行为 |

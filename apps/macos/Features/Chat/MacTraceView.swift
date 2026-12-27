@@ -9,8 +9,11 @@ struct MacTraceRow: View {
     let trace: MacAssistantTrace
     let allowsCollapse: Bool
     @Environment(\.macOpenFileReference) private var openFileReference
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isExpanded: Bool
+    @Environment(\.journalSingleTool) private var singleTool
+    @Environment(\.journalPresentationOwner) private var owner
+    @Environment(\.journalProcessPartIDs) private var processPartIDs
+    @Environment(\.locale) private var locale
+    @State private var localExpanded: Bool
     @State private var showsFullResult = false
 
     init(
@@ -20,12 +23,46 @@ struct MacTraceRow: View {
     ) {
         self.trace = trace
         self.allowsCollapse = allowsCollapse
-        _isExpanded = State(
+        _localExpanded = State(
             initialValue: allowsCollapse
                 ? initiallyExpanded
                 ?? MacAssistantTraceTimelinePolicy.initiallyExpandsDetails(for: trace.state)
                 : true
         )
+    }
+
+    private var isCommand: Bool { AppleToolDisplayName.isCommand(trace.capabilityID) }
+
+    private func localizedSummary(_ text: String) -> String {
+        AppleToolSummary.localized(text, capabilityID: trace.capabilityID, locale: locale)
+    }
+
+    /// Some v2 projections expose the same status as summary, preview and a
+    /// structured result. Preserve additional fields and independent output.
+    private var summaryOnly: Bool {
+        guard let tool = trace.tool, let summary = tool.summary, !summary.isEmpty else { return false }
+        guard let result = tool.output else { return tool.outputPreview == nil || tool.outputPreview == summary }
+        guard let fields = result.journalObject else { return false }
+        return fields.count == 2 && fields["summary"]?.journalString == summary && fields["is_error"]?.journalBool != nil
+    }
+
+    private var inlineDetails: Bool {
+        // Keep a standalone file link accessible even without a payload.
+        singleTool && trace.kind == .tool && (trace.tool != nil || fileReadOperation == nil)
+    }
+    private var isExpanded: Bool {
+        get {
+            if inlineDetails || !allowsCollapse { return true }
+            return trace.externalID.flatMap { owner?.expansions[$0]?.userChoice } ?? localExpanded
+        }
+        nonmutating set {
+            if let id = trace.externalID, let owner {
+                if newValue { owner.retainProcessExpansion(partIDs: [id], in: processPartIDs) }
+                var choice = owner.expansions[id] ?? MacJournalActivityExpansion()
+                choice.setExpanded(newValue)
+                owner.expansions[id] = choice
+            } else { localExpanded = newValue }
+        }
     }
 
     private var headerIsButton: Bool {
@@ -38,16 +75,16 @@ struct MacTraceRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            traceHeader
+            if !inlineDetails { traceHeader }
 
             ReasoningReveal(expanded: isExpanded) {
                 VStack(alignment: .leading, spacing: 8) {
                     payload
                     if let tool = trace.tool {
-                        if let summary = tool.summary {
-                            traceDetailBlock(title: String(localized: "Summary"), text: summary)
+                        if let summary = tool.summary, !summaryOnly {
+                            traceDetailBlock(title: String(localized: "Summary"), text: localizedSummary(summary))
                         }
-                        if let preview = tool.outputPreview, tool.output != nil {
+                        if let preview = tool.outputPreview, tool.output != nil, preview != tool.summary {
                             // A structured result, including null, does not
                             // erase the independently supplied preview.
                             traceDetailBlock(title: String(localized: "Preview"), text: preview)
@@ -74,9 +111,10 @@ struct MacTraceRow: View {
                         fileLinks(secondaryFileLinks)
                     }
                 }
-                .padding(.leading, headerInsets.leading + 16 + 8)
-                .padding(.trailing, headerInsets.trailing)
-                .padding(.top, 6)
+                .padding(.leading, inlineDetails ? 0 : headerInsets.leading + 24)
+                .padding(.trailing, inlineDetails ? 0 : headerInsets.trailing)
+                .padding(.top, inlineDetails ? 0 : 6)
+                .onAppear { if inlineDetails { isExpanded = true } }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -85,17 +123,24 @@ struct MacTraceRow: View {
     private var payload: some View {
         let arguments = trace.tool != nil || fileReadOperation == nil
             ? MacToolTraceDisplayPolicy.parameters(for: trace) : nil
-        let output = displayedResult ?? (trace.state == .failed ? trace.detail : "")
+        let output: String
+        if summaryOnly, let summary = trace.tool?.summary {
+            output = localizedSummary(summary)
+        } else if trace.tool == nil {
+            output = localizedSummary(displayedResult ?? (trace.state == .failed ? trace.detail : ""))
+        } else {
+            output = displayedResult ?? (trace.state == .failed ? trace.detail : "")
+        }
         return AppleToolPayload(
             outputTitle: String(localized: "Result"),
-            inputTitle: String(localized: "Parameters"),
+            inputTitle: isCommand ? String(localized: "Command") : String(localized: "Parameters"),
             hasOutput: !output.isEmpty,
             hasInput: arguments?.isEmpty == false,
             outputCopyText: output.isEmpty ? nil : output,
             inputCopyText: arguments
         ) {
             payloadText(output, failed: trace.state == .failed)
-            if resultIsTruncated {
+            if !summaryOnly && resultIsTruncated {
                 Button(showsFullResult ? String(localized: "Show Less") : String(localized: "Show All")) {
                     showsFullResult.toggle()
                 }
@@ -133,7 +178,7 @@ struct MacTraceRow: View {
     }
 
     private func toggleDetails() {
-        withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) {
+        withAnimation(ReasoningMotion.reveal) {
             isExpanded.toggle()
         }
     }
@@ -177,15 +222,18 @@ struct MacTraceRow: View {
                 .font(.system(size: 11.5, weight: .semibold))
                 .layoutPriority(1)
             } else {
-                Text(MacToolPresentationPolicy.displayTitle(for: trace))
+                Text(isCommand ? MacToolPresentationPolicy.displayTitle(for: trace.capabilityID)
+                    : MacToolPresentationPolicy.displayTitle(for: trace))
                 .font(.system(size: 11.5, weight: .semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .layoutPriority(1)
             }
 
-            if let detail = MacToolTraceDisplayPolicy.headerDetail(for: trace) {
-                Text("· \(detail)")
+            if isCommand, let program = AppleToolDisplayName.commandPreview(capabilityID: trace.capabilityID, arguments: trace.arguments) {
+                Text(verbatim: program).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
+            } else if !isCommand, let detail = MacToolTraceDisplayPolicy.headerDetail(for: trace) {
+                Text("· \(localizedSummary(detail))")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

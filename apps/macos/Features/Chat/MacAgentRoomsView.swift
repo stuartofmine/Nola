@@ -84,8 +84,9 @@ private struct MacRoomOwnerControls: View {
                 MacUserInputCard(request: request, submit: { model.resolveUserInput(request: request, answers: $0) },
                     cancel: { model.resolveUserInput(request: request, answers: [], decline: true) },
                     later: { model.deferUserInputWait(request) },
-                    errorMessage: model.selectedUserInputSubmissionError)
-                    .id(request.id).disabled(model.resolvingUserInputWaitIDs.contains(request.id))
+                    errorMessage: model.selectedUserInputSubmissionError,
+                    draft: model.userInputDraft(for: request))
+                    .id(request).disabled(model.resolvingUserInputWaits.contains(request))
             } else if let error = model.selectedUserInputSubmissionError {
                 MacInlineNotice(message: error, kind: .failure, dismiss: { model.dismissUserInputSubmissionError() })
             }
@@ -1551,7 +1552,7 @@ struct MacBotsCenterView: View {
                     }
 
                     if !isCreating && selectedBot != nil {
-                        Picker("", selection: $activeTab) {
+                        Picker(String(), selection: $activeTab) {
                             ForEach(DetailTab.allCases) { tab in
                                 let dirty = AppleBotWorkspaceDocs.Document(rawValue: tab.rawValue)
                                     .map { docDrafts.changed($0, since: docs) } ?? hasSettingsEdits
@@ -1771,12 +1772,18 @@ struct MacBotsCenterView: View {
                                                 Text(botCopy("executionEngine"))
                                                     .font(.caption.weight(.medium))
                                                     .foregroundStyle(.secondary)
-                                                Picker("", selection: $form.backend) {
+                                                Picker(botCopy("executionEngine"), selection: $form.backend) {
                                                     Text("Nola (Default)").tag("")
                                                     Text(verbatim: "Codex").tag("codex")
                                                     Text(verbatim: "Claude Code").tag("claude_code")
-                                                    Text(verbatim: "Antigravity").tag("antigravity")
+                                                    Text(verbatim: "Antigravity CLI").tag("antigravity")
                                                     Text(verbatim: "OpenCode").tag("opencode")
+                                                    Text(verbatim: "DeepSeek Harness").tag("dsh")
+                                                    Text(verbatim: "Cursor Agent").tag("cursor_agent")
+                                                    Text(verbatim: "Kimi Code").tag("kimi_code")
+                                                    Text(verbatim: "Qwen Code").tag("qwen_code")
+                                                    Text(verbatim: "GitHub Copilot CLI").tag("copilot_cli")
+                                                    Text(verbatim: "Goose").tag("goose")
                                                 }
                                                 .labelsHidden()
                                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1798,7 +1805,7 @@ struct MacBotsCenterView: View {
                                                 Text(botCopy("reasoningEffort"))
                                                     .font(.caption.weight(.medium))
                                                     .foregroundStyle(.secondary)
-                                                Picker("", selection: $form.reasoningEffort) {
+                                                Picker(botCopy("reasoningEffort"), selection: $form.reasoningEffort) {
                                                     Text(botCopy("automatic")).tag("")
                                                     Text(String(localized: "reasoning.effort.none", table: "Reasoning")).tag("none")
                                                     Text(String(localized: "reasoning.effort.minimal", table: "Reasoning")).tag("minimal")
@@ -1815,7 +1822,7 @@ struct MacBotsCenterView: View {
                                                 Text(botCopy("permissionProfile"))
                                                     .font(.caption.weight(.medium))
                                                     .foregroundStyle(.secondary)
-                                                Picker("", selection: $form.permissionProfile) {
+                                                Picker(botCopy("permissionProfile"), selection: $form.permissionProfile) {
                                                     Text(botCopy("inheritHostDefault")).tag("")
                                                     ForEach(MacPermissionMode.allCases) { mode in
                                                         Text(mode.title).tag(mode.permissionProfile)

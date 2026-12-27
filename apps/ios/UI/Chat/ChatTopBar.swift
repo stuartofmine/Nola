@@ -49,12 +49,14 @@ struct ChatTopBar: View {
     var onShowWorkTools: () -> Void = {}
     var onBack: (() -> Void)? = nil
     var onSearch: (() -> Void)? = nil
+    var conversationActions: IOSConversationActions?
     var reasoningEfforts: [String] = []
     var reasoningPreference: String = "automatic"
     var reasoningSelectionEnabled = true
     var onSelectReasoning: (String) -> Void = { _ in }
     var onShowHostModels: (() -> Void)? = nil
     var verifyHostEndpoint: IOSVerifyHostEndpoint? = nil
+    var verifyConversationActive = false
     var verifyConversationID: String? = nil
     var onChooseHostProject: (() -> Void)? = nil
     var botIdentity: AppleBotReplyIdentity? = nil
@@ -75,7 +77,7 @@ struct ChatTopBar: View {
         case .actions:
             HStack(spacing: 4) {
                 if hostConnectionPhase == .connected, let verifyHostEndpoint {
-                    IOSVerifyNodesStatusIndicator(endpoint: verifyHostEndpoint, conversationID: verifyConversationID, onChooseProject: onChooseHostProject)
+                    IOSVerifyNodesStatusIndicator(endpoint: verifyHostEndpoint, conversationID: verifyConversationID, conversationActive: verifyConversationActive, onChooseProject: onChooseHostProject)
                 }
                 Button(action: onShowResources) {
                     Image("nola-file").renderingMode(.template).resizable().scaledToFit()
@@ -222,7 +224,7 @@ struct ChatTopBar: View {
             if roomTitle == nil {
                 HStack(spacing: 6) {
                     if hostConnectionPhase == .connected, let verifyHostEndpoint {
-                        IOSVerifyNodesStatusIndicator(endpoint: verifyHostEndpoint, conversationID: verifyConversationID, onChooseProject: onChooseHostProject)
+                        IOSVerifyNodesStatusIndicator(endpoint: verifyHostEndpoint, conversationID: verifyConversationID, conversationActive: verifyConversationActive, onChooseProject: onChooseHostProject)
                     }
                     actionsMenu
                 }
@@ -261,13 +263,14 @@ struct ChatTopBar: View {
     // The same model picker is used in the phone navigation bar and wider layouts.
     var modelPicker: some View {
             Menu {
-                if presentation == .model {
-                    if selectedModel?.isWebBackend == true, let onShowHostModels {
-                        Button(action: onShowHostModels) {
-                            Label(String(localized: "chat.host_workspace.models_section"), systemImage: "desktopcomputer")
-                        }
-                        .accessibilityIdentifier("chat.host_model.pill")
+                if selectedModel?.isWebBackend == true, let onShowHostModels {
+                    Button(action: onShowHostModels) {
+                        Label(String(localized: "chat.host_workspace.models_section"), systemImage: "desktopcomputer")
                     }
+                    .accessibilityIdentifier("chat.host_model.pill")
+                    Divider()
+                }
+                if presentation == .model {
                     if !reasoningEfforts.isEmpty {
                         ReasoningEffortMenu(efforts: reasoningEfforts, preference: reasoningPreference,
                             disabled: !reasoningSelectionEnabled, compact: true, select: onSelectReasoning)
@@ -375,6 +378,7 @@ struct ChatTopBar: View {
                 Button(String(localized: "chat.search.loaded.title"), systemImage: "magnifyingglass", action: onSearch)
                     .accessibilityIdentifier("chat.topbar.search")
             }
+            if let conversationActions { IOSConversationActionButtons(actions: conversationActions) }
             Button(String(localized: "chat.access.title"), systemImage: "hand.raised", action: onShowAccess)
                 .accessibilityIdentifier("chat.access.open")
             Divider()
@@ -433,6 +437,24 @@ struct ChatTopBar: View {
         .help(String(localized: "chat.more_settings.title"))
     }
 
+    // The settings sheet builds this menu without mounting the top bar.
+    // Resolve appearance in the label that SwiftUI actually presents.
+    private struct ExecutionBackendRowLabel: View {
+        @Environment(\.colorScheme) private var colorScheme
+        let name: String
+
+        var body: some View {
+            HStack {
+                Text("chat.execution_unit.choose")
+                Spacer(minLength: 8)
+                Label(name, systemImage: "terminal")
+            }
+            .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+    }
+
     func executionBackendMenu(fillsRow: Bool = false) -> some View {
         Menu {
             if selectedExecutionBackend?.capabilities.supports_permission_bridge == false {
@@ -452,14 +474,7 @@ struct ChatTopBar: View {
             }
         } label: {
             if fillsRow {
-                HStack {
-                    Text("chat.execution_unit.choose").foregroundStyle(actionForeground)
-                    Spacer(minLength: 8)
-                    Label(selectedExecutionBackend?.display_name ?? "Nola", systemImage: "terminal")
-                        .foregroundStyle(actionForeground)
-                }
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .contentShape(Rectangle())
+                ExecutionBackendRowLabel(name: selectedExecutionBackend?.display_name ?? "Nola")
             } else {
                 Label(selectedExecutionBackend?.display_name ?? "Nola", systemImage: "terminal")
                     .foregroundStyle(actionForeground)

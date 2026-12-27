@@ -18,10 +18,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.nola.R
 import com.nola.data.remote.dto.VerifyDestination
 import com.nola.data.remote.dto.VerifyNodes
 import com.nola.data.remote.dto.HostConversationProject
@@ -29,7 +31,9 @@ import com.nola.data.remote.dto.VerifyRunSummary
 import com.nola.data.remote.dto.WorkerTask
 import com.nola.data.remote.dto.WorkerTaskIssue
 import com.nola.ui.components.rememberWorkerPairingStrings
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
@@ -83,9 +87,12 @@ internal fun WorkerTaskEditor(
         loading = true
         var error = "unavailable"
         try {
-            val current = withTimeout(12_000) { viewModel.verifyNodes(target) }
-            error = "projectUnavailable"
-            val folder = withTimeout(12_000) { viewModel.conversationProject(target) }
+            val (current, folder) = supervisorScope {
+                val projectRead = async { withTimeout(12_000) { viewModel.conversationProject(target) } }
+                val devices = withTimeout(12_000) { viewModel.verifyNodes(target) }
+                error = "projectUnavailable"
+                devices to projectRead.await()
+            }
             ensureActive()
             nodes = current
             project = folder
@@ -102,15 +109,17 @@ internal fun WorkerTaskEditor(
     val forModel = draft.forModel == true
     val options = remember(nodes, forModel) { nodes?.let { VerifyDestination.options(it, forModel) }.orEmpty() }
     val group = if (draft.selection == null) options.singleOrNull() else options.firstOrNull { it.id == draft.selection }
-    val request = project?.let { if (group != null) draft.request(it, group) else null }
+    // The confirmation displays and submits one immutable, reviewed task.
+    val preview = confirmation
+    val request = preview ?: project?.let { if (group != null) draft.request(it, group) else null }
     val missing = when {
+        preview != null -> preview.inputIssue()
         project?.folder.isNullOrBlank() -> "requireGit"
         nodes?.host?.onlineNodes == 0 -> "noNodes"
         options.isEmpty() -> "noMatch"
         group == null -> "selectTarget"
         else -> request?.inputIssue()
     }
-    val preview = confirmation
 
     fun back() {
         if (busy) return
@@ -122,7 +131,7 @@ internal fun WorkerTaskEditor(
     }
 
     fun proceed() {
-        if (busy || loading || missing != null || request == null) return
+        if (busy || loading || confirmation != preview || missing != null || request == null) return
         focus.clearFocus()
         issue = null
         list.requestScrollToItem(0)
@@ -135,8 +144,9 @@ internal fun WorkerTaskEditor(
             try {
                 val receipt = viewModel.dispatchWorkerTask(target, preview)
                 ensureActive()
-                draft.accepted(preview)
                 onFinish(receipt)
+                confirmation = null
+                draft.accepted(preview)
             } catch (failure: WorkerTaskIssue) {
                 ensureActive()
                 confirmation = null
@@ -146,6 +156,7 @@ internal fun WorkerTaskEditor(
                 ensureActive()
                 // The Host may have accepted this request. Inspect history before retrying.
                 onFinish(null)
+                confirmation = null
             } finally {
                 busy = false
             }
@@ -178,18 +189,18 @@ internal fun WorkerTaskEditor(
                 item("summary") {
                     TaskHeading(copy("destination"))
                     TaskDestination(preview.group, true)
-                    SecondaryCopy(copy("snapshotNotice"))
+                    TaskGuidance(copy("snapshotNotice"))
                 }
                 item("project") { ProjectFolder(preview.project, null) }
                 item("details") {
-                    TaskHeading(copy(if (forModel) "modelCheck" else "taskCommand"))
+                    TaskHeading(copy(if (preview.forModel) "modelCheck" else "taskCommand"))
                     SelectionContainer {
                         Text(
                             preview.prompt, modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                            fontFamily = if (forModel) FontFamily.Default else FontFamily.Monospace,
+                            fontFamily = if (preview.forModel) FontFamily.Default else FontFamily.Monospace,
                         )
                     }
-                    if (forModel) {
+                    if (preview.forModel) {
                         TaskHeading(copy("files"))
                         SelectionContainer {
                             Text(
@@ -198,9 +209,19 @@ internal fun WorkerTaskEditor(
                             )
                         }
                     }
-                    SecondaryCopy(copy(if (forModel) "modelNotice" else "commandNotice"))
+                    TaskGuidance(copy(if (preview.forModel) "modelNotice" else "commandNotice"))
                 }
-            } else if (nodes != null || !loading) {
+            } else if (nodes == null && loading) {
+                item("loading") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(stringResource(R.string.verify_preparing_task), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            } else {
                 item("mode") {
                     TaskHeading(copy("taskDetails"))
                     WorkerChoiceGroup(
@@ -222,7 +243,7 @@ internal fun WorkerTaskEditor(
                     }
                     item("files") {
                         TaskInput(draft.fileText, { draft.fileText = it }, copy("files"), "worker.task.files")
-                        SecondaryCopy(copy("paths"))
+                        TaskGuidance(copy("paths"))
                     }
                 } else {
                     item("command") {
@@ -230,7 +251,7 @@ internal fun WorkerTaskEditor(
                     }
                 }
                 item("notice") {
-                    SecondaryCopy(copy(if (forModel) "modelNotice" else "commandNotice"))
+                    TaskGuidance(copy(if (forModel) "modelNotice" else "commandNotice"))
                 }
                 if (options.isNotEmpty()) {
                     item("destination") { TaskHeading(copy("destination")) }
@@ -238,16 +259,18 @@ internal fun WorkerTaskEditor(
                         TaskDestination(choice, choice == group) { draft.selection = choice.id }
                     }
                 }
-                if (project?.folder?.isNotBlank() == true) {
-                    item("project") { project?.let { ProjectFolder(it, onProject) } }
+                project?.let { current ->
+                    item("project") { ProjectFolder(current, onProject) }
                 }
             }
         }
         Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 12.dp)) {
             if (issue != null || (!loading && missing != null)) Text(
-                copy(issue ?: missing.orEmpty()),
+                if (issue == null && missing == "requireGit" && project != null) {
+                    stringResource(R.string.verify_select_host_project)
+                } else copy(issue ?: missing.orEmpty()),
                 color = if (issue != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                style = MaterialTheme.typography.bodyMedium, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
             )
             Button(
                 onClick = ::proceed,
@@ -255,7 +278,7 @@ internal fun WorkerTaskEditor(
                     .testTag(if (preview == null) "worker.task.review" else "worker.task.send"),
                 enabled = !loading && !busy && request != null && missing == null,
             ) {
-                if (busy || loading) {
+                if (busy || (loading && nodes != null)) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
                     Spacer(Modifier.width(8.dp))
                 }
@@ -263,6 +286,11 @@ internal fun WorkerTaskEditor(
             }
         }
     }
+}
+
+@Composable
+private fun TaskGuidance(text: String) {
+    Text(text, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
 }
 
 @Composable
@@ -286,8 +314,8 @@ private fun ProjectFolder(project: HostConversationProject, onChange: (() -> Uni
     val copy = rememberWorkerPairingStrings()
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         TaskHeading(copy("projectOnHost"))
-        SelectionContainer {
-            Text(project.folder.orEmpty(), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+        project.folder?.takeIf { it.isNotBlank() }?.let { path ->
+            SelectionContainer { Text(path, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium) }
         }
         if (onChange != null) OutlinedButton(onClick = onChange, modifier = Modifier.testTag("worker.task.project")) {
             Text(copy("chooseProject"))

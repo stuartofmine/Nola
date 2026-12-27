@@ -352,6 +352,7 @@ struct ParsedTurnRequest {
     user_message_id: String,
     assistant_message_id: String,
     persist_user_message: bool,
+    queued_message_id: Option<String>,
     attachment_caption: Option<(String, String)>,
     attachments: Vec<Value>,
     is_edited_resend: bool,
@@ -460,23 +461,18 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     let disable_builtin_tools = obj.arr_any(&["disable_builtin_tools"]).into_iter().flatten()
         .filter_map(|v| v.as_str().map(str::trim)).filter(|s| !s.is_empty()).map(ToString::to_string).collect();
     let cfg = crate::config::load_active_config(store);
-    let mut explicit_perm = None;
-    for key in ["permission_profile", "permissionProfile"] {
-        if let Some(raw) = obj.get(key) {
-            let p = PermissionProfile::parse_strict(raw.as_str().ok_or("permission profile must be a string")?)?;
-            if explicit_perm.is_some_and(|prev| prev != p) { return Err("conflicting permission profiles".into()); }
-            explicit_perm = Some(p);
-        }
-    }
-    let turn_policy = crate::turn_context::resolve_turn_policy(
-        store, &cfg, Some(&conversation_id), obj.bool_any(&["memory_enabled", "memoryEnabled", "auto_recall_memory"]), explicit_perm,
-    );
+    let turn_policy = crate::turn_context::resolve_session_turn_policy(
+        store, &cfg, &conversation_id, obj.bool_any(&["memory_enabled", "memoryEnabled", "auto_recall_memory"]),
+        None, crate::runtime_state::request_permission_profile(req)?,
+    ).map_err(|error| error.to_string())?;
     let publish_live_journal = obj.bool_any(&["publish_live_journal"]).unwrap_or(true);
 
     Ok(ParsedTurnRequest {
         goal_instruction: obj.get("goal_instruction").filter(|v| !v.is_null()).cloned(),
         conversation_id, run_id, user_message_id, assistant_message_id,
         persist_user_message: obj.bool_any(&["persist_user_message"]).unwrap_or(publish_live_journal),
+        queued_message_id: obj.get("queued_message_id").filter(|v| !v.is_null())
+            .map(|id| id.as_str().unwrap_or_default().to_owned()),
         attachment_caption: obj.str_any(&["user_content_json"]).and_then(|raw| {
             let meta = serde_json::from_str::<Value>(raw).ok()?;
             let payload = meta["nola.attachments"].as_str().filter(|s| !s.is_empty())?;
@@ -583,6 +579,10 @@ fn run_agent_turn_worker(
             "error": canon.user_message, "canonical_error": canon, "error_detail": canon, "cancelled": cancelled,
         }));
     };
+    if let Err((code, message)) = crate::continuity::authorize(&store, &req.conversation_id) {
+        emit_turn_failed(CanonicalError::from_code(code, message), false);
+        return;
+    }
     let effective_workspace_root = match crate::turn_context::live_turn_workspace(&store, &req.conversation_id, &workspace_root) {
         Ok(root) => root,
         Err((code, message)) => {
@@ -619,6 +619,8 @@ fn run_agent_turn_worker(
     }
     if req.mobile_safe_builtins {
         for name in DESKTOP_ONLY_BUILTIN_TOOLS { reg.unregister(name); }
+    } else {
+        crate::macos_productivity::register_macos_productivity_tools(&mut reg);
     }
     for name in &req.disable_builtin_tools { reg.unregister(name); }
     for spec in &req.device_tools {
@@ -730,6 +732,7 @@ fn run_agent_turn_worker(
     let checkpoint = cfg!(unix) && req.publish_live_journal && req.persist_user_message;
     let checkpoint_key = format!("embedded_turn:{}", req.conversation_id);
     struct EmbeddedTurnSlotGuard {
+        permit: Option<crate::continuity::TurnPermit>,
         runtime: Arc<nola_engine::ConversationRuntime>,
         store: Store,
         conversation_id: String,
@@ -750,15 +753,32 @@ fn run_agent_turn_worker(
                     Ok(())
                 });
             }
+            self.permit.take();
             self.runtime.release_turn_slot(&self.conversation_id, &self.cancel_flag);
         }
     }
     let mut turn_guard = EmbeddedTurnSlotGuard {
-        runtime: Arc::clone(&runtime), store: store.clone(), conversation_id: req.conversation_id.clone(),
+        permit: None, runtime: Arc::clone(&runtime), store: store.clone(), conversation_id: req.conversation_id.clone(),
         cancel_flag: Arc::clone(&cancel), checkpoint_key: checkpoint.then(|| checkpoint_key.clone()),
         run_id: req.run_id.clone(), assistant_message_id: req.assistant_message_id.clone(),
     };
 
+    match crate::continuity::TurnPermit::reserve(&store, &req.conversation_id) {
+        Ok(permit) => turn_guard.permit = Some(permit),
+        Err((code, message)) => {
+            emit_turn_failed(CanonicalError::from_code(code, message), false);
+            return;
+        }
+    }
+    if let Some(id) = &req.queued_message_id {
+        if req.goal_instruction.is_some() || req.is_edited_resend || !req.attachments.is_empty()
+            || req.attachment_caption.is_some() || !req.media.is_empty()
+            || !runtime.reserve_queued_turn(&req.conversation_id, &cancel, id, &req.prompt)
+        {
+            emit_turn_failed(CanonicalError::from_code("queued_message_stale", "queued_message_stale"), false);
+            return;
+        }
+    }
     let execution = if let Some(instruction) = &req.goal_instruction {
         let lease = match crate::conversation_goals::begin_device_execution(
             &store, &req.conversation_id, &req.run_id, &req.assistant_message_id, instruction,
@@ -795,15 +815,32 @@ fn run_agent_turn_worker(
             if tx.conversation_deleted(&req.conversation_id)? {
                 return Err(nola_store::StoreError::Other("conversation_deleted".into()));
             }
-            if tx.get_session(&req.conversation_id)?.is_none() {
-                tx.upsert_session(&nola_types::Session {
-                    id: req.conversation_id.clone(),
-                    title: nola_engine::conversation_title::message_title(&event).unwrap_or_default(),
-                    workspace_root: workspace_root.display().to_string(),
-                    model_connection: Some(req.route.connection_id.clone()),
-                    model_id: Some(req.route.model.clone()),
-                    created_at_ms, updated_at_ms: created_at_ms,
-                })?;
+            match tx.get_session(&req.conversation_id)? {
+                None => {
+                    tx.upsert_session(&nola_types::Session {
+                        id: req.conversation_id.clone(),
+                        title: nola_engine::conversation_title::message_title(&event).unwrap_or_default(),
+                        workspace_root: workspace_root.display().to_string(),
+                        model_connection: Some(req.route.connection_id.clone()),
+                        model_id: Some(req.route.model.clone()),
+                        created_at_ms, updated_at_ms: created_at_ms,
+                    })?;
+                }
+                Some(mut sess) => {
+                    let visible = nola_engine::conversation_title::user_display_text(&event);
+                    if let Some(new_title) = nola_engine::conversation_title::auto_title_if_placeholder(
+                        tx,
+                        &req.conversation_id,
+                        Some(&sess.title),
+                        visible,
+                    )? {
+                        if !new_title.is_empty() && new_title != sess.title {
+                            sess.title = new_title;
+                            sess.updated_at_ms = created_at_ms;
+                            tx.upsert_session(&sess)?;
+                        }
+                    }
+                }
             }
             let user = tx.append_event(&req.conversation_id, "user_message", event, 50_000)?;
             if checkpoint {
@@ -824,11 +861,15 @@ fn run_agent_turn_worker(
             emit_turn_failed(CanonicalError::from(&error), false);
             return;
         }
+        if req.queued_message_id.is_some() { runtime.commit_queued_turn(&req.conversation_id, &cancel); }
         let _ = ev_tx.send(json!({
             "kind": "user_message_committed", "conversation_id": req.conversation_id, "message_id": req.user_message_id,
         }));
     }
 
+    if !req.persist_user_message && req.queued_message_id.is_some() {
+        runtime.commit_queued_turn(&req.conversation_id, &cancel);
+    }
     runtime.set_control_state(&req.conversation_id, control_state);
     runtime.begin_turn(&req.conversation_id, req.run_id.clone(), req.route.model.clone(), Arc::clone(&cancel));
     drop(admission);
@@ -972,9 +1013,6 @@ fn run_agent_turn_worker(
         emit_cancelled();
         return;
     }
-    let cancelled = cancel.load(Ordering::Acquire)
-        || matches!(&result, Ok(res) if res.cancelled)
-        || matches!(&result, Err(nola_engine::AgentError::Cancelled));
     let compiled_inline_ui = ui_compiler.as_ref().is_some_and(|c| c.surface_count() > 0);
     let artifact = match &result {
         Ok(res) => {
@@ -983,20 +1021,18 @@ fn run_agent_turn_worker(
             } else {
                 res.final_text.as_str()
             };
-            runtime.finish_turn_ok(&req.conversation_id, clean, res.usage.clone(), cancelled)
+            runtime.finish_turn_ok(&req.conversation_id, clean, res.usage.clone(), res.cancelled)
         }
-        Err(_) if cancelled => runtime.finish_turn_ok(&req.conversation_id, "", Default::default(), true),
         Err(err) => runtime.finish_turn_error_canonical(&req.conversation_id, CanonicalError::from(err)),
     };
     let Some(artifact) = artifact else { emit_cancelled(); return };
-    let status = if cancelled {
-        "cancelled"
-    } else if result.is_err() {
-        "failed"
-    } else if result.as_ref().is_ok_and(|res| res.stop_reason.is_some()) {
-        "incomplete"
-    } else {
-        "completed"
+    let cancelled = artifact.cancelled;
+    let status = match &result {
+        Ok(res) => nola_engine::runtime::turn_completion_status(
+            cancelled, res.stop_reason.as_deref(), &artifact.text, !artifact.ui_surfaces.is_empty(),
+        ),
+        Err(_) if cancelled => "cancelled",
+        Err(_) => "failed",
     };
     if req.persist_user_message {
         let tools: Vec<_> = artifact.tool_calls.iter().map(|t| t.to_legacy_web_json()).collect();
@@ -1005,13 +1041,14 @@ fn run_agent_turn_worker(
             "id": req.assistant_message_id, "run_id": req.run_id, "role": "assistant",
             "content": artifact.text, "reasoning": artifact.reasoning, "toolCalls": tools,
             "uiSurfaces": artifact.ui_surfaces, "status": status, "cancelled": cancelled,
+            "stop_reason": result.as_ref().ok().and_then(|res| res.stop_reason.as_deref()),
             "usage": artifact.usage, "created_at_ms": now_ms(),
         });
         crate::turn_context::apply_reply_attribution_fields(
             &mut event, model_id, true, req.execution_backend.as_deref(),
             req.expert_id.as_deref(), req.expert_name.as_deref(),
         );
-        if let Err(error) = &result { event["error"] = json!(error.user_friendly_message()); }
+        if let Some(error) = &artifact.error { event["error"] = json!(error); }
         if let Err(error) = store.with_write_tx(|tx| {
             if tx.conversation_deleted(&req.conversation_id)? {
                 return Err(nola_store::StoreError::Other("conversation_deleted".into()));
@@ -1033,6 +1070,10 @@ fn run_agent_turn_worker(
     }
     if let Some(j) = journal.as_mut() {
         for frame in j.finish_and_seal(&store, status, &artifact.text, &artifact.reasoning, status == "failed") {
+            if frame["type"] == "error" {
+                emit_turn_failed(CanonicalError::from_code("storage_error", "storage_error"), false);
+                return;
+            }
             let _ = ev_tx.send(json!({"kind": "journal_committed", "frame": frame}));
         }
     }
@@ -1040,8 +1081,9 @@ fn run_agent_turn_worker(
         Ok(res) => json!({
             "kind": "turn_completed", "session_id": res.session_id, "run_id": req.run_id,
             "steps": res.steps, "final_text": artifact.text, "usage": res.usage,
-            "stop_reason": res.stop_reason, "cancelled": cancelled,
+            "stop_reason": res.stop_reason, "cancelled": cancelled, "status": status,
         }),
+        Err(_) if cancelled => { emit_cancelled(); return; }
         Err(err) => {
             let canon = CanonicalError::from(&err);
             json!({
@@ -1069,10 +1111,14 @@ fn normalize_agent_event(ev: &AgentEvent, run_id: &str) -> Value {
         AgentEvent::ToolStarted { call_id, name, arguments } => json!({
             "kind": "tool_started", "call_id": call_id, "name": name, "arguments": arguments, "meta": tool_meta(name),
         }),
-        AgentEvent::ToolFinished { call_id, name, is_error, summary, effects, full_output_ref } => json!({
-            "kind": "tool_finished", "call_id": call_id, "name": name, "is_error": is_error,
-            "summary": summary, "effects": effects, "full_output_ref": full_output_ref, "meta": tool_meta(name),
-        }),
+        AgentEvent::ToolFinished { call_id, name, is_error, summary, effects, full_output_ref, cancelled } => {
+            let mut event = json!({
+                "kind": "tool_finished", "call_id": call_id, "name": name, "is_error": is_error,
+                "summary": summary, "effects": effects, "full_output_ref": full_output_ref, "meta": tool_meta(name),
+            });
+            if *cancelled { event["cancelled"] = json!(true); }
+            event
+        }
         AgentEvent::Compacted { tokens_before, tokens_after, micro_tools, summary_messages } => json!({
             "kind": "compacted", "tokens_before": tokens_before, "tokens_after": tokens_after,
             "micro_tools": micro_tools, "summary_messages": summary_messages,

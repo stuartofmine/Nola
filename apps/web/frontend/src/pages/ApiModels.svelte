@@ -22,6 +22,10 @@
     let loaded = $state(cachedLoaded);
     let loadController: AbortController | undefined;
 
+    export function hasEndpoints() {
+        return loaded && profiles.length > 0;
+    }
+
     async function load() {
         loadController?.abort();
         const controller = new AbortController();
@@ -63,4 +67,6 @@
 </section>
 {/if}
 <ModelConnections onChanged={load} />
-<style>.profile-settings { margin-bottom: 24px; }</style>
+<style>
+    .profile-settings { container: catalog / inline-size; min-width: 0; margin-bottom: 24px; }
+</style>

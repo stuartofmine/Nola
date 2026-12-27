@@ -28,36 +28,27 @@ extension ChatManager {
         guard let store = container.conversationStore else { return nil }
         do {
             let creationModel = try selectedModelInfo ?? ModelSelectionManager.lastSelectedModel(using: container.applicationRuntime)
+            // The first turn can begin as soon as creation returns. Commit its
+            // permission profile in the same Core transaction as its model.
+            let pendingDraftMode = draftPermissionSelection
             let conv: Conversation
             if let selectedModelInfo = creationModel {
                 guard let configured = store as? any ConfiguredConversationCreationStore else {
-                    throw ChatManagerError.failedToCreateConversation("Configured conversation creation unavailable")
+                    throw IOSConversationPermissionError()
                 }
                 conv = try configured.createConfiguredConversation(title: title, language: language, model: selectedModelInfo,
-                    parameters: initialParameters ?? ModelParametersStore.shared.loadParameters(for: selectedModelInfo.id, isLocal: selectedModelInfo.isLocal))
-            } else { conv = try store.createConversation(title: title, language: language) }
+                    parameters: initialParameters ?? ModelParametersStore.shared.loadParameters(for: selectedModelInfo.id, isLocal: selectedModelInfo.isLocal),
+                    permission: pendingDraftMode)
+            } else if let configured = store as? any ConfiguredConversationCreationStore {
+                conv = try configured.createConversation(title: title, language: language, permission: pendingDraftMode)
+            } else {
+                guard pendingDraftMode == nil else { throw IOSConversationPermissionError() }
+                conv = try store.createConversation(title: title, language: language)
+            }
+            if let pendingDraftMode, conv.permissionMode != pendingDraftMode { throw IOSConversationPermissionError() }
             newlyCreatedConversationID = conv.id
             defer { newlyCreatedConversationID = nil }
-            let pendingDraftMode = draftPermissionMode
-            if pendingDraftMode != .workspaceAuto {
-                if let expectedRevision = conv.configurationRevision,
-                   let permissionStore = store as? any ConversationPermissionStore {
-                    try? permissionStore.setConversationPermission(.init(
-                        conversationID: conv.id.uuidString,
-                        expectedRevision: expectedRevision,
-                        expectedRunID: nil,
-                        expectedSourceHostID: nil,
-                        profile: pendingDraftMode.rawValue,
-                        updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
-                    ))
-                } else {
-                    _ = try? container.applicationRuntime.patchConversationControlState(
-                        conversationID: conv.id.uuidString,
-                        patch: AppleConversationControlPatch(permissionProfile: pendingDraftMode.rawValue)
-                    )
-                }
-                permissionCommittedModes[conv.id] = pendingDraftMode
-            }
+            permissionCommittedModes[conv.id] = conv.permissionMode
             if selectOnCreate {
                 self.currentConversationId = conv.id
                 self.currentExecutionBackend = conv.executionBackend
@@ -69,9 +60,7 @@ extension ChatManager {
                 session.currentExecutionBackend = conv.executionBackend
                 session.knownUnsubmittedConversationID = conv.id
                 session.currentConversationId = conv.id
-                if pendingDraftMode != .workspaceAuto {
-                    session.permissionCommittedModes[conv.id] = pendingDraftMode
-                }
+                session.permissionCommittedModes[conv.id] = conv.permissionMode
                 conversationExecutions[conv.id] = session
             }
             return conv.id
@@ -343,6 +332,23 @@ extension ChatManager {
         }
         updateCachedHostPinnedSHA256(for: resolvedId, model: loaded.selectedModelInfo)
         return loaded
+    }
+
+    func conversationForSubmission(_ id: UUID) throws -> Conversation {
+        guard let conversation = conversation(for: id), conversation.id == id else {
+            throw IOSConversationPermissionError()
+        }
+        return conversation
+    }
+
+    func conversationForDispatch(_ id: UUID, expectedRevision: Int64?) throws -> Conversation {
+        let conversation = try conversationForSubmission(id)
+        let effective = try container.applicationRuntime.effectivePermissions(for: id.uuidString)
+        guard conversation.permissionMode == effective,
+              expectedRevision == nil || conversation.configurationRevision == expectedRevision else {
+            throw IOSConversationPermissionError()
+        }
+        return conversation
     }
 
     @discardableResult

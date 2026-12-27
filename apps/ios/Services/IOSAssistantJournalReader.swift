@@ -358,6 +358,11 @@ actor IOSAssistantJournalReader {
             fields["markdown"] = .string(fields["visibility"] == .string("public") ? body("markdown") : "")
         case "reasoning": fields["summary"] = .string(body("reasoning_summary"))
         case "tool":
+            // The shared decoder handles strings and inline stages. Only
+            // this reader has the journal body for a field reference.
+            if fields["execution_stage"]?.journalObject?["kind"] == .string("field") {
+                fields["execution_stage"] = try? text(fields["execution_stage"])
+            }
             fields["input"] = try structured("tool_input")
             fields["output"] = part.bodies["tool_output"] == nil ? nil : try structured("tool_output")
             fields["output_preview"] = part.bodies["tool_output_text"].map { .string($0.text) }
@@ -414,6 +419,24 @@ actor IOSAssistantJournalReader {
         let result = try JSONDecoder().decode(IOSConversationProjectionV1.Part.self, from: JSONEncoder().encode(AgentCoreJSONValue.object(fields)))
         if case .tool(let tool) = result, let full = tool.fullOutput,
            full.messageID != head.identity.assistant_message_id { throw invalid() }
+        // Core records a completed compaction as a builtin journal marker.
+        // Keep its place in the transcript without adding an executed tool.
+        if case .tool(let tool) = result, tool.capabilityID == "context.compacted",
+           tool.origin.kind == "builtin" || tool.origin.kind == "core",
+           tool.state == .completed, tool.permission == nil, tool.fullOutput == nil {
+            let input = tool.input.journalObject
+            let output = tool.output?.journalObject
+            func count(_ key: String) -> Int? {
+                (input?[key] ?? output?[key])?.journalInt64.flatMap { Int(exactly: $0) }
+            }
+            let after = count("tokens_after")
+            var title = AppleV2StreamEventPayload.compactionSummary(tokensBefore: count("tokens_before"), tokensAfter: after)
+            if after == nil, let raw = tool.summary ?? output?["summary"]?.journalString,
+               !raw.isEmpty, raw != tool.capabilityID {
+                title += " · " + AppleToolSummary.localized(raw, capabilityID: tool.capabilityID)
+            }
+            return .journalDetail(id: tool.partID, revision: tool.revision, kind: tool.capabilityID, title: title, content: "")
+        }
         if case .uiSurface(let value) = result {
             guard value.surface.revision > 0,
                   value.surface.identity.owner.message_id == head.identity.assistant_message_id,

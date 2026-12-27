@@ -102,6 +102,8 @@ fn placeholder(t: &str) -> bool {
             trimmed,
             "New Conversation"
                 | "New conversation"
+                | "New Chat"
+                | "New chat"
                 | "新对话"
                 | "新對話"
                 | "新しい会話"
@@ -113,6 +115,53 @@ fn placeholder(t: &str) -> bool {
         )
 }
 
+fn is_bot_name_placeholder(tx: &StoreTx<'_>, id: &str, current: &str) -> Result<bool, StoreError> {
+    let trimmed = current.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    let settings = read_settings(tx, &format!("conv_settings:{id}"))?;
+    let meta = read_settings(tx, &format!("conv_meta:{id}"))?;
+    let bot_name = settings["botName"]
+        .as_str()
+        .or_else(|| settings["bot_name"].as_str())
+        .or_else(|| meta["botName"].as_str())
+        .or_else(|| meta["bot_name"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    Ok(bot_name.is_some_and(|bn| trimmed.eq_ignore_ascii_case(bn) || trimmed == bn))
+}
+
+fn is_manual_title(tx: &StoreTx<'_>, id: &str) -> Result<bool, StoreError> {
+    let settings = read_settings(tx, &format!("conv_settings:{id}"))?;
+    let meta = read_settings(tx, &format!("conv_meta:{id}"))?;
+    Ok(matches!(settings["titleSource"].as_str(), Some("user" | "manual"))
+        || matches!(meta["titleSource"].as_str(), Some("user" | "manual")))
+}
+
+/// Returns a replacement title when the session currently holds an empty/localized
+/// placeholder or its Bot's bare default name (and the user has not manually renamed it).
+pub fn auto_title_if_placeholder(
+    tx: &StoreTx<'_>,
+    id: &str,
+    current: Option<&str>,
+    prompt: &str,
+) -> Result<Option<String>, StoreError> {
+    if let Some(title) = current {
+        if !placeholder(title) && !is_bot_name_placeholder(tx, id, title)? {
+            return Ok(None);
+        }
+        if is_manual_title(tx, id)? {
+            return Ok(None);
+        }
+        if let Some(caption) = tx.first_user_value(id, |_, payload| Some(message_title(payload)))? {
+            return Ok(caption.filter(|c| !c.trim().is_empty()));
+        }
+    }
+    Ok(normalized(mobile_attachment_caption(prompt).unwrap_or(prompt))
+        .filter(|t| !t.trim().is_empty()))
+}
+
 pub(crate) fn run_title(
     tx: &StoreTx<'_>,
     id: &str,
@@ -120,11 +169,10 @@ pub(crate) fn run_title(
     prompt: &str,
 ) -> Result<String, StoreError> {
     if let Some(title) = current {
-        if !placeholder(title) {
+        if !placeholder(title) && !is_bot_name_placeholder(tx, id, title)? {
             return Ok(title.to_owned());
         }
-        let settings = read_settings(tx, &format!("conv_settings:{id}"))?;
-        if matches!(settings["titleSource"].as_str(), Some("user" | "manual")) {
+        if is_manual_title(tx, id)? {
             return Ok(title.to_owned());
         }
         // An empty attachment caption is authoritative. Do not fall through

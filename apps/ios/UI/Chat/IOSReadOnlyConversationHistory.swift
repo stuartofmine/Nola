@@ -7,20 +7,23 @@ struct IOSReadOnlyConversationHistory: View {
     let selection: Selection
     let runtime: IOSApplicationRuntime
     @Environment(\.dismiss) private var dismiss
+    @State private var actions = IOSConversationActions()
     @State private var messages: [ChatMessage] = []
     @State private var title = ""
     @State private var beforeOrdinal: Int64?
     @State private var loaded = false
     @State private var loading = false
     @State private var error: String?
+    private var isAutomation: Bool { AppleActivityConversation.isAutomation(selection.id) }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
                     if let error {
-                        Text(error).foregroundStyle(.secondary)
+                        Text(error).foregroundStyle(.primary)
                         Button("common.retry") { Task { await load() } }
+                            .frame(minHeight: 44)
                     } else if (loading || !loaded) && messages.isEmpty {
                         ProgressView().frame(maxWidth: .infinity)
                     } else if beforeOrdinal != nil {
@@ -28,7 +31,10 @@ struct IOSReadOnlyConversationHistory: View {
                             .disabled(loading)
                             .frame(maxWidth: .infinity, minHeight: 44)
                     } else if messages.isEmpty {
-                        Text("chat.history.no_messages").foregroundStyle(.secondary)
+                        Text(isAutomation
+                            ? String(localized: "activity.automationNoMessages")
+                            : String(localized: "chat.history.no_messages"))
+                            .frame(maxWidth: .infinity, alignment: .center)
                     }
                     ForEach(messages) { message in
                         ChatBubble(conversationID: nil, message: message, isLatestAssistant: false,
@@ -40,15 +46,37 @@ struct IOSReadOnlyConversationHistory: View {
                 .padding(20)
             }
             .background(DesignTokens.chatBackgroundColor)
-            .navigationTitle(title)
+            .navigationTitle(title.isEmpty && isAutomation ? String(localized: "activity.automationTabFallback") : title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.done) { dismiss() } } }
+            .toolbar {
+                if loaded && !actions.locked {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Menu { IOSConversationActionButtons(actions: actions, allowsSideQuestion: false) } label: {
+                            Label("chat.more_settings.title", systemImage: "ellipsis.circle")
+                        }
+                        .accessibilityIdentifier("chat.history.more")
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) { Button(L10n.done) { dismiss() } }
+            }
             .safeAreaInset(edge: .bottom) {
-                Text("chat.history.otherClientReadOnly").font(.footnote)
+                Text(isAutomation
+                    ? String(localized: "activity.automationReadOnly")
+                    : String(localized: "chat.history.otherClientReadOnly"))
+                    .font(.footnote)
                     .foregroundStyle(DesignTokens.secondaryContentColor)
                     .frame(maxWidth: .infinity).padding(12).background(DesignTokens.backgroundColor)
             }
             .accessibilityIdentifier("chat.history.exactReader")
+            .disabled(actions.locked)
+            .allowsHitTesting(!actions.locked)
+            .accessibilityHidden(actions.locked)
+            .blur(radius: actions.locked ? 16 : 0)
+            .overlay {
+                if actions.locked { IOSLockedConversation { dismiss() } }
+            }
+            .modifier(IOSConversationActionPresentation(actions: actions))
+            .task(id: selection.id) { await actions.observe(.local(runtime, selection.id)) }
             .task { await load() }
         }
     }
@@ -78,6 +106,10 @@ struct IOSReadOnlyConversationHistory: View {
             title = IOSConversationTitlePresentationPolicy.displayTitle(window.projection.title,
                 conversationID: owner, fallback: L10n.chatConversationDefaultTitle)
             loaded = true
-        } catch is CancellationError {} catch { self.error = error.localizedDescription }
+        } catch is CancellationError {
+            return
+        } catch {
+            self.error = isAutomation ? String(localized: "activity.automationUnavailable") : error.localizedDescription
+        }
     }
 }

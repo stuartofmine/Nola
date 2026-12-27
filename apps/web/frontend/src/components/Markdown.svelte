@@ -1,7 +1,5 @@
 <script module lang="ts">
-    import { MediaQuery } from 'svelte/reactivity';
     import type { InlineNode, MarkdownBlock } from '../lib/markdown';
-    const reducedMotionQuery = new MediaQuery('(prefers-reduced-motion: reduce)');
     const proseScriptCache = new WeakMap<readonly InlineNode[], 'ja' | 'ko' | null>();
     type MermaidDiagramComponent = typeof import('./MermaidDiagram.svelte').default;
     type SvgDiagramComponent = typeof import('./SvgDiagram.svelte').default;
@@ -98,7 +96,7 @@
         }
         if (prevStreaming) {
             prevStreaming = false; lastNonStreamingSource = currentSource;
-            if (!reducedMotionQuery.current && previousStableLen + previousTail.length > 0) {
+            if (previousStableLen + previousTail.length > 0) {
                 settling = true; clearTimeout(settleTimer);
                 settleTimer = setTimeout(() => { settleTimer = undefined; settling = false; previousStableLen = 0; previousTail = ''; previousPrefixResets = cache.prefixResets; visiblePrefix = 0; }, 160);
                 return;
@@ -267,9 +265,9 @@
     blockquote::before { content: ''; position: absolute; left: 4px; top: 6px; bottom: 6px; width: 3px; border-radius: 999px; background: color-mix(in srgb, var(--info) 78%, transparent); }
     .markdown :global(:not(pre) > code) { font-family: var(--font-code); font-size: .865em; font-weight: 450; background: color-mix(in srgb, var(--content) 6%, transparent); border: none; border-radius: 5px; padding: .12em .38em; }
     .code-block { margin: 1em 0; border: 1px solid color-mix(in srgb, var(--content) 10%, transparent); border-radius: 10px; background: var(--md-code-bg); overflow: hidden; contain: layout style paint; }
-    .code-header { display: flex; justify-content: space-between; align-items: center; gap: 6px; min-height: 36px; padding: 4px 12px; background: color-mix(in srgb, var(--content) 4%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--content) 8%, transparent); font-size: .85em; color: var(--muted); }
+    .code-header { display: flex; justify-content: space-between; align-items: center; gap: 6px; min-height: 36px; padding: 3px 10px 3px 12px; background: color-mix(in srgb, var(--content) 4%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--content) 8%, transparent); font-size: .85em; color: var(--muted); }
     .code-header > span { margin-inline-end: auto; max-width: 60%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 10.5px; font-weight: 600; line-height: 1.2; text-transform: uppercase; letter-spacing: 0.05em; padding: 2.5px 7px; border-radius: 999px; background: color-mix(in srgb, var(--content) 6%, transparent); color: var(--muted); }
-    .code-header button, .table-header button, .table-modal-head button { display: inline-grid; place-items: center; width: 30px; min-width: 30px; min-height: max(30px, var(--control-hit-size, 30px)); padding: 0; border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
+    .code-header button, .table-header button, .table-modal-head button { display: inline-grid; place-items: center; width: 30px; min-width: 30px; min-height: 30px; padding: 0; border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
     .code-header button[aria-pressed="true"] { color: var(--content); background: var(--composer-pill-hover-bg); }
     .code-header button.copied, .table-header button.copied, .table-modal-head button.copied { color: var(--success); }
     pre { margin: 0; padding: 12px; overflow: auto; max-height: 480px; white-space: pre; word-break: normal; overflow-wrap: normal; line-height: 1.5; tab-size: 4; background: transparent; }
@@ -291,23 +289,23 @@
     .markdown :global(a.inline-reference) { display: inline-flex; align-items: center; min-height: 26px; padding: 2px 8px; margin: 0 2px; border-radius: 999px; background: color-mix(in srgb, var(--muted) 12%, transparent); color: var(--muted); font-size: .84rem; font-weight: 400; line-height: 1.3; text-decoration: none; vertical-align: baseline; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
     .markdown :global(a.inline-reference:hover), .markdown :global(a.inline-reference:focus-visible) { background: color-mix(in srgb, var(--muted) 22%, transparent); color: var(--content); text-decoration: none; }
     .markdown :global(a.inline-reference strong) { font-weight: 400; }
-    .table-card { margin: 1.1em 0; border: 1px solid var(--hairline); border-radius: 14px; overflow: hidden; contain: layout style paint; background: var(--surface); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03); }
+    .table-card { margin: 1.1em 0; border: 1px solid var(--hairline); border-radius: var(--panel-radius); overflow: hidden; contain: layout style paint; background: var(--surface); box-shadow: var(--surface-shadow); }
     .table-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 34px; padding: 4px 10px 4px 14px; background: transparent; border-bottom: 1px solid var(--hairline); font-size: 12px; font-weight: 500; color: var(--muted); }
     .table-actions { display: flex; align-items: center; gap: 4px; }
     .code-header button:hover, .code-header button:focus-visible, .table-header button:hover, .table-header button:focus-visible, .table-modal-head button:hover, .table-modal-head button:focus-visible { color: var(--content); background: var(--composer-pill-hover-bg); }
+    pre:focus-visible, .table-scroll:focus-visible { outline-offset: -2px; }
     .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-    table { border-collapse: collapse; min-width: 100%; font-size: 13.5px; line-height: 1.55; font-variant-numeric: tabular-nums; }
+    table { border-collapse: collapse; min-width: 100%; font-size: .875rem; line-height: 1.55; font-variant-numeric: tabular-nums; }
     th, td { padding: 10px 14px; border-bottom: 1px solid var(--hairline); min-width: 64px; max-width: 380px; text-align: left; vertical-align: top; overflow-wrap: break-word; }
-    th { padding: 9px 14px; background: color-mix(in srgb, var(--surface-subtle) 55%, var(--surface)); border-bottom: 1px solid var(--border); color: var(--muted); font-size: 12.5px; font-weight: 600; letter-spacing: 0.01em; white-space: nowrap; }
+    th { padding: 9px 14px; background: color-mix(in srgb, var(--surface-subtle) 55%, var(--surface)); border-bottom: 1px solid var(--border); color: var(--muted); font-size: .8125rem; font-weight: 600; letter-spacing: 0.01em; white-space: nowrap; }
     td { background: var(--surface); color: var(--content); }
     tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--surface-subtle) 28%, var(--surface)); }
     tbody tr:hover td { background: color-mix(in srgb, var(--surface-subtle) 62%, var(--surface)); }
     tbody tr:last-child td { border-bottom: 0; }
-    .table-modal { width: min(94vw, 1240px); max-height: 88vh; padding: 0; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); color: var(--content); box-shadow: 0 24px 64px rgba(0,0,0,.32); }
-    .table-modal::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(4px); }
+    .table-modal { width: min(94vw, 1240px); max-height: 88vh; padding: 0; border: 1px solid var(--dialog-border); border-radius: var(--panel-radius); background: var(--dialog-bg); color: var(--content); box-shadow: var(--dialog-shadow); }
     .table-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--canvas); font-size: .88em; font-weight: 600; color: var(--muted); }
     .table-modal-body { overflow: auto; max-height: calc(88vh - 52px); } .table-modal-body th, .table-modal-body td { max-width: 520px; }
     hr { border: 0; border-top: 1px solid var(--border); margin: 1.3em 0; } .copy-notice { margin: 0; }
-    @media (pointer: coarse) { .code-header button, .table-header button, .table-modal-head button { width: 44px; min-width: 44px; min-height: 44px; } }
+    @media (pointer: coarse), (max-width: 760px) { .code-header button, .table-header button, .table-modal-head button { width: 44px; min-width: 44px; min-height: 44px; } }
     @media (max-width: 760px) { .markdown { line-height: 1.8; } .markdown :global(p) { margin: 0.75em 0; } .markdown :global(li) { margin-block: 0.3em; } pre { line-height: 1.6; } th, td { padding: 7px 9px; min-width: 64px; font-size: 13px; } }
 </style>

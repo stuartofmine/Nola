@@ -95,9 +95,36 @@ nonisolated func appleCorePlanAutomation(_ request: [String: Any]) -> [String: A
 
 nonisolated final class AppleCoreAgentTurnPump: @unchecked Sendable {
     #if canImport(NolaCore)
-    private var handle: OpaquePointer?
-    #endif
+    // Each in-flight call borrows the same owner. close() removes it from
+    // circulation and wakes the worker immediately, even during a long poll.
+    private nonisolated final class Handle {
+        let raw: OpaquePointer
+        init(_ raw: OpaquePointer) { self.raw = raw }
+
+        func cancel() {
+            withExtendedLifetime(self) { nola_core_agent_turn_cancel(raw) }
+        }
+
+        // Rust's Drop joins its worker. Hand off the final release if the
+        // last reference happened to be held by a main-thread cancellation.
+        private nonisolated struct Release: @unchecked Sendable {
+            let raw: OpaquePointer
+            func perform() { nola_core_agent_turn_free(raw) }
+        }
+        deinit {
+            let release = Release(raw: raw)
+            if Thread.isMainThread {
+                DispatchQueue.global(qos: .utility).async { release.perform() }
+            } else {
+                release.perform()
+            }
+        }
+    }
+    private var handle: Handle?
     private let lock = NSLock()
+    // Core uses a single-consumer channel. Only polling is serialized.
+    private let pollLock = NSLock()
+    #endif
     static var isAvailable: Bool {
         #if canImport(NolaCore)
         return nola_core_agent_turn_abi_version() == 1
@@ -112,14 +139,16 @@ nonisolated final class AppleCoreAgentTurnPump: @unchecked Sendable {
         let raw = reqData.withUnsafeBytes { nola_core_agent_turn_start(application, $0.bindMemory(to: UInt8.self).baseAddress, $0.count, &errPtr) }
         if let errPtr { nola_core_free_c_string(errPtr) }
         guard let raw else { return nil }
-        self.handle = raw
+        self.handle = Handle(raw)
     }
-    private func currentHandle() -> OpaquePointer? { lock.lock(); defer { lock.unlock() }; return handle }
+    private func currentHandle() -> Handle? { lock.withLock { handle } }
     #endif
     func poll(waitMs: UInt32 = 200) -> [String: Any]? {
         #if canImport(NolaCore)
+        pollLock.lock()
+        defer { pollLock.unlock() }
         guard let current = currentHandle() else { return ["kind": "eof"] }
-        guard let ptr = nola_core_agent_turn_poll(current, waitMs) else { return nil }
+        guard let ptr = withExtendedLifetime(current, { nola_core_agent_turn_poll(current.raw, waitMs) }) else { return nil }
         defer { nola_core_free_c_string(ptr) }
         return (try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr)))) as? [String: Any]
         #else
@@ -129,20 +158,22 @@ nonisolated final class AppleCoreAgentTurnPump: @unchecked Sendable {
     @discardableResult func respond(_ payload: [String: Any]) -> Bool {
         #if canImport(NolaCore)
         guard let current = currentHandle() else { return false }
-        return (coreJSONCall(payload) { nola_core_agent_turn_respond(current, $0, $1) }?["ok"] as? Bool) == true
+        return withExtendedLifetime(current) {
+            (coreJSONCall(payload) { nola_core_agent_turn_respond(current.raw, $0, $1) }?["ok"] as? Bool) == true
+        }
         #else
         return false
         #endif
     }
     func cancel() {
         #if canImport(NolaCore)
-        if let current = currentHandle() { nola_core_agent_turn_cancel(current) }
+        currentHandle()?.cancel()
         #endif
     }
     func close() {
         #if canImport(NolaCore)
-        lock.lock(); let current = handle; handle = nil; lock.unlock()
-        if let current { nola_core_agent_turn_cancel(current); nola_core_agent_turn_free(current) }
+        let current = lock.withLock { let current = handle; handle = nil; return current }
+        current?.cancel()
         #endif
     }
     deinit { close() }

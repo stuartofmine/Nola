@@ -22,6 +22,7 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideKtorClient(): HttpClient = HttpClient(CIO) {
+        followRedirects = false
         install(HttpTimeout) {
             requestTimeoutMillis = 60_000
             connectTimeoutMillis = 20_000
@@ -32,6 +33,7 @@ object NetworkModule {
         }
         install(Logging) {
             level = LogLevel.INFO
+            sanitizeHeader { it.equals("X-Nola-Handoff-Key", ignoreCase = true) }
         }
     }
 

@@ -436,6 +436,8 @@ struct ChatComposer<AccessControl: View>: View {
     let onRemoveAttachment: (UUID) -> Void
     let onSend: () -> Void
     let onStop: () -> Void
+    var permissionReady = true
+    var queueReady = true
     var onQueueMessage: (() -> Void)? = nil
     var mentionsVisible = false
     var mentionCommand: (String) -> Bool = { _ in false }
@@ -457,7 +459,7 @@ struct ChatComposer<AccessControl: View>: View {
     }
 
     private var canSend: Bool {
-        isGenerating || (!isImportingAttachments && isEditable && (ComposerCommand.parse(inputText)?.command != nil || !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty))
+        isGenerating || (permissionReady && !isImportingAttachments && isEditable && (ComposerCommand.parse(inputText)?.command != nil || !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty))
     }
 
     var body: some View {
@@ -472,6 +474,13 @@ struct ChatComposer<AccessControl: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 2)
                     .transition(.opacity)
+            }
+            if isGenerating, onQueueMessage == nil, !isImportingAttachments {
+                Text(verbatim: AppleQueueCopy.textOnly)
+                    .font(.footnote).foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.top, 8)
+                    .accessibilityIdentifier("chat.queue.textOnly")
             }
             VStack(spacing: 2) {
                 messageEditor.frame(maxWidth: .infinity).padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 2)
@@ -556,7 +565,8 @@ struct ChatComposer<AccessControl: View>: View {
                 mentionsVisible: mentionsVisible, mentionCommand: mentionCommand, mentionEditor: mentionEditor,
                 onMarkedTextChange: { if hasMarkedText != $0 { hasMarkedText = $0 } },
                 onCommandSend: {
-                    if isGenerating && !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let onQueueMessage {
+                    if isGenerating && queueReady && !hasMarkedText &&
+                        !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let onQueueMessage {
                         onQueueMessage()
                     } else if canSend && !isGenerating {
                         onSend()
@@ -591,6 +601,7 @@ struct ChatComposer<AccessControl: View>: View {
                 .transition(.scale(scale: 0.85).combined(with: .opacity))
                 .accessibilityIdentifier("chat.composer.queue")
                 .accessibilityLabel(AppleQueueCopy.queueSend)
+                .disabled(!queueReady || hasMarkedText)
             }
 
             Button {

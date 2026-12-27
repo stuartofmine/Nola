@@ -69,6 +69,7 @@ struct IOSWorkspaceManagementContent: View {
 
 struct IOSWorkspaceManagementSheet: View {
     let destination: IOSWorkspaceDestination
+    var initialModelSection: IOSModelSetupSection = .service
     let notificationKey: String?
     var onModelConfigured: ((ModelInfo) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
@@ -76,7 +77,7 @@ struct IOSWorkspaceManagementSheet: View {
     var body: some View {
         Group {
             if destination == .models {
-                ModelsView(onConfigured: onModelConfigured)
+                ModelsView(initialSection: initialModelSection, onConfigured: onModelConfigured)
             } else {
                 NavigationStack {
                     IOSWorkspaceManagementContent(destination: destination, notificationKey: notificationKey, onModelConfigured: onModelConfigured)
@@ -1267,6 +1268,14 @@ struct IOSWorkspacePageHeading: View {
 private enum IOSActivityHubSegment: String, CaseIterable, Identifiable {
     case all, attention, running, automation
     var id: String { rawValue }
+    var emptyState: AppleActivityEmptyState.Kind {
+        switch self {
+        case .all: .all
+        case .attention: .attention
+        case .running: .running
+        case .automation: .background
+        }
+    }
     func query(after cursor: AppleActivityCursor?) -> AppleActivityQuery {
         AppleActivityQuery(source: self == .automation ? "background" : nil,
             needs_response: self == .attention, query: "", cursor: cursor, limit: 40,
@@ -1298,6 +1307,7 @@ struct IOSConversationActivityView: View {
     @State private var loadError: String?
     @State private var actionError: String?
     @State private var selectedEntry: AppleActivityEntry?
+    @State private var sourceAfterDismiss: String?
     @State private var showScheduledActions = false
     private var pageInset: CGFloat { horizontalSizeClass == .regular ? 24 : 20 }
 
@@ -1364,35 +1374,17 @@ struct IOSConversationActivityView: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
-                    switch selectedSegment {
-                    case .all:
-                        if attentionEntries.isEmpty && runningEntries.isEmpty && briefingEntries.isEmpty && !isLoading {
-                            emptyStateCard
-                        } else {
-                            if !attentionEntries.isEmpty {
-                                attentionSection(attentionEntries)
-                            }
-                            if !runningEntries.isEmpty {
-                                runningSection(runningEntries)
-                            }
-                            if !briefingEntries.isEmpty {
-                                briefingsSection(briefingEntries)
-                            }
-                        }
-                    case .attention:
-                        if attentionEntries.isEmpty && !isLoading {
-                            emptyStateCard
-                        } else {
-                            attentionSection(attentionEntries)
-                        }
-                    case .running:
-                        if runningEntries.isEmpty && !isLoading {
-                            emptyStateCard
-                        } else {
-                            runningSection(runningEntries)
-                        }
-                    case .automation:
-                        automationSegmentContent
+                    if selectedSegment == .automation { upcomingPlans }
+                    if !attentionEntries.isEmpty { attentionSection(attentionEntries) }
+                    if !runningEntries.isEmpty { runningSection(runningEntries) }
+                    if !briefingEntries.isEmpty { briefingsSection(briefingEntries) }
+                    if loadedAt != nil, !isLoading, loadError == nil, entries.isEmpty,
+                       selectedSegment != .automation || queuedPlans.isEmpty {
+                        AppleActivityEmptyState(
+                            kind: selectedSegment.emptyState,
+                            openAutomations: { showScheduledActions = true },
+                            reset: selectedSegment == .all ? nil : { selectSegment(.all) }
+                        )
                     }
 
                     if cursor != nil {
@@ -1446,14 +1438,18 @@ struct IOSConversationActivityView: View {
                 .navigationTitle(IOSWorkspaceDestination.plans.informationTitle)
                 .navigationBarTitleDisplayMode(.inline)
         }
-        .sheet(item: $selectedEntry) { entry in
+        .sheet(item: $selectedEntry, onDismiss: {
+            guard let id = sourceAfterDismiss else { return }
+            sourceAfterDismiss = nil
+            openConversation(id)
+        }) { entry in
             let runtime = container.applicationRuntime
             NavigationStack {
                 AppleActivityDetailView(
                     entry: entry,
                     load: { target in try await Task.detached { try IOSWorkspaceReadFacts.activityDetail(runtime: runtime, entry: target) }.value },
-                    openSource: { openConversation($0) },
-                    canOpenSource: { UUID(uuidString: $0) != nil }
+                    openSource: { sourceAfterDismiss = $0 },
+                    canOpenSource: canOpenConversation
                 )
             }
         }
@@ -1494,6 +1490,7 @@ struct IOSConversationActivityView: View {
         guard selectedSegment != segment else { return }
         loadRevision &+= 1
         entries = []
+        queuedPlans = []
         cursor = nil
         loadedAt = nil
         loadError = nil
@@ -1573,7 +1570,7 @@ struct IOSConversationActivityView: View {
     }
 
     private func attentionCard(_ entry: AppleActivityEntry) -> some View {
-        let canJump = !entry.conversation_id.isEmpty && UUID(uuidString: entry.conversation_id) != nil
+        let canJump = canOpenConversation(entry.conversation_id)
         let isFailed = entry.status == "failed" || entry.status == "error"
         let borderColor = isFailed ? IOSHubPalette.redDot.opacity(0.40) : IOSHubPalette.amberBorder(colorScheme)
         return VStack(alignment: .leading, spacing: 12) {
@@ -1702,7 +1699,7 @@ struct IOSConversationActivityView: View {
             .padding(.horizontal, 2)
 
             ForEach(items) { entry in
-                let canJump = !entry.conversation_id.isEmpty && UUID(uuidString: entry.conversation_id) != nil
+                let canJump = canOpenConversation(entry.conversation_id)
                 Button {
                     if canJump { openConversation(entry.conversation_id) }
                     else { selectedEntry = entry }
@@ -1837,7 +1834,7 @@ struct IOSConversationActivityView: View {
     // MARK: Automation Segment
 
     @ViewBuilder
-    private var automationSegmentContent: some View {
+    private var upcomingPlans: some View {
         if !queuedPlans.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -1892,49 +1889,17 @@ struct IOSConversationActivityView: View {
                 .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
         }
-
-        if !attentionEntries.isEmpty { attentionSection(attentionEntries) }
-        if !runningEntries.isEmpty { runningSection(runningEntries) }
-        if !briefingEntries.isEmpty { briefingsSection(briefingEntries) }
-        if entries.isEmpty && queuedPlans.isEmpty && !isLoading && loadError == nil {
-            emptyStateCard
-        }
-    }
-
-    private var emptyStateCard: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "checkmark.circle")
-                .font(.system(size: 26, weight: .regular))
-                .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
-            Text(
-                selectedSegment == .attention
-                    ? "activity.emptyResponse"
-                    : (selectedSegment == .all ? "information.activity.empty" : "activity.emptyFiltered")
-            )
-            .font(.subheadline)
-            .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
-            .multilineTextAlignment(.center)
-            if selectedSegment != .all {
-                Button("activity.resetFilters") { selectSegment(.all) }
-                    .buttonStyle(.plain)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .hubGlass(in: Capsule(), showShadow: false)
-                    .accessibilityIdentifier("activity.resetFilters")
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 40)
-        .padding(.horizontal, 20)
     }
 
     // MARK: Actions & Loading
 
+    private func canOpenConversation(_ id: String) -> Bool {
+        AppleActivityConversation.isAutomation(id) || UUID(uuidString: id) != nil
+    }
+
     private func openConversation(_ id: String) {
-        if UUID(uuidString: id) != nil {
-            NotificationCenter.default.post(name: .nolaOpenChatTab, object: id)
-        }
+        guard canOpenConversation(id) else { return }
+        NotificationCenter.default.post(name: .nolaOpenChatTab, object: id)
     }
 
     private func executeAction(_ action: AppleActivityAction, for entry: AppleActivityEntry) async {

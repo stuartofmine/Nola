@@ -1,10 +1,11 @@
 <script module lang="ts">
-    import type { CapabilitySettings } from '../lib/capabilities';
-    type ExecutionBackendInfo = { id: string; display_name: string; capabilities: { supports_permission_bridge: boolean } };
-    let cachedSettings: CapabilitySettings | undefined, cachedExecutionBackends: ExecutionBackendInfo[] = [];
+    import type { CapabilitySnapshot } from '../lib/capabilities';
+    const capabilityEndpoint = '/api/agent/settings?view=capabilities';
+    let cachedSettings: CapabilitySnapshot | undefined;
 </script>
 
 <script lang="ts">
+    import McpLaunchEditor from '../components/McpLaunchEditor.svelte';
     import PluginOrigin from '../components/PluginOrigin.svelte';
     import { onMount, tick, untrack } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
@@ -13,6 +14,7 @@
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { locale, t } from '../lib/i18n';
     import { randomId } from '../lib/randomId';
+    import { desktopPluginsChanged } from '../lib/desktopPluginPages';
     import { safeExternalHttpUrl } from '../lib/safeUrl';
     import { workspaceBeforeUnload, workspaceDialog, workspaceElements, workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
     import type { ConfirmationHandle } from '../lib/confirmation';
@@ -51,15 +53,27 @@
         if (isCapabilityListTab && untrack(() => !settings && !refreshing)) void load();
     });
 
-    let settings = $state<CapabilitySettings | undefined>(cachedSettings);
-    let executionBackends = $state<ExecutionBackendInfo[]>(cachedExecutionBackends);
+    let settings = $state.raw<CapabilitySnapshot | undefined>(cachedSettings);
+    let nameInput = $state<HTMLInputElement>();
     let skillReview = $state<{ expected_revision: number; pending: boolean; previous: unknown; current: Capability[] }>();
     let reviewDialog = $state<HTMLDialogElement>(null!), dialog = $state<HTMLDialogElement>(null!), githubDialog = $state<HTMLDialogElement>(null!);
     let retryButton = $state<HTMLButtonElement>();
+    let searchInput = $state<HTMLInputElement>();
     let query = $state(''), source = $state('all'), busy = $state(false), refreshing = $state(false), reviewLoading = $state(false);
     let error = $state(''), errorDetail = $state(''), dialogError = $state(''), dialogErrorDetail = $state(''), notice = $state('');
     let noticeParams = $state<Record<string, string | number>>({});
     let original = $state<Capability>(), selected = $state<number | null>(null), draft = $state(capabilityDraft({ name: '' }));
+    const editorConflict = $derived(dialogError === 'capability.conflict');
+    const editorBusy = $derived(busy || (editorConflict && refreshing));
+    // The editor's index and revision belong to the snapshot that opened it. A background
+    // refresh may reorder this list, but must not silently move the write to another row.
+    let editorBaseline: CapabilitySnapshot | undefined;
+    let pluginsChanged = $state(false);
+    $effect(() => {
+        if (!pluginsChanged || !isCapabilityListTab || !pageLocation.active() || original || refreshing || busy) return;
+        pluginsChanged = false;
+        void load();
+    });
     let githubQuery = $state(''), githubResults = $state<GithubSkillSearchResult[]>([]), githubSearched = $state(false), githubSearching = $state(false);
     let githubInstallingSource = $state<string | null>(null), githubSource = $state(''), githubSkillPath = $state(''), githubError = $state('');
     let githubSearchRead: AbortController | undefined, read: AbortController | undefined, reviewRead: AbortController | undefined, disposed = false;
@@ -81,10 +95,19 @@
         return String(item.description || item.summary || t($locale, 'capability.noDescription'));
     }
     const items = $derived(settings ? mode === 'skills' ? settings.skills : settings.mcp_servers : []);
-    const filtered = $derived(items.map((item, index) => ({ item, index })).filter(({ item }) =>
-        (source === 'all' || (source === 'builtin') === isBuiltIn(item)) &&
-        `${capabilityName(item)} ${displayDescription(item)} ${item.description || item.summary || ''} ${item.category_name || ''}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
-    const dirty = $derived(!!original && JSON.stringify(draft) !== JSON.stringify(capabilityDraft(original)));
+    const hasEntries = $derived(items.length > 0);
+    const identity = (item: Capability) => mode === 'skills' ? item.id : item.server_id;
+    const search = $derived(query.trim().toLocaleLowerCase());
+    const matchesSource = (item: Capability) => mode === 'mcp' || source === 'all' || (source === 'builtin') === isBuiltIn(item);
+    const matchesSearch = (item: Capability) => !search ||
+        `${capabilityName(item)} ${displayDescription(item)} ${item.description || item.summary || ''} ${item.category_name || ''}`.toLocaleLowerCase().includes(search);
+    const filtered = $derived(items.map((item, index) => ({ item, index })).filter(({ item }) => matchesSource(item) && matchesSearch(item)));
+    const originalDraft = $derived(original && capabilityDraft(original));
+    const dirty = $derived(!!originalDraft && (draft.name !== originalDraft.name || draft.enabled !== originalDraft.enabled ||
+        draft.description !== originalDraft.description || draft.primary !== originalDraft.primary));
+    const editorTitle = $derived(!original || selected !== null
+        ? (original ? displayName(original) : '')
+        : t($locale, mode === 'skills' ? 'capability.addSkill' : stdioMcp(original) ? 'capability.addLocalMcp' : 'capability.addMcp'));
     const sections = $derived.by(() => {
         if (mode === 'mcp') return capabilitySections(filtered, mode);
         return ([...builtInCategories, 'builtin', 'custom'] as const).map(id => ({
@@ -98,18 +121,18 @@
         if (disposed) return;
         const conflict = cause instanceof ApiError && (cause.code === 'skill_settings_conflict' || cause.code === 'mcp_settings_conflict');
         const nextError = conflict ? 'capability.conflict' : cause instanceof CapabilityValidationError ? cause.key : 'capability.requestFailed';
-        const nextDetail = conflict || cause instanceof CapabilityValidationError ? '' : errorMessage(cause);
+        const offline = cause instanceof TypeError && !navigator.onLine;
+        const nextDetail = conflict || offline || cause instanceof CapabilityValidationError ? '' : errorMessage(cause);
         if (inDialog) { dialogError = nextError; dialogErrorDetail = nextDetail; } else { error = nextError; errorDetail = nextDetail; }
     }
     async function load() {
         if (refreshing || busy) return;
         read?.abort(); const controller = new AbortController(); read = controller; refreshing = true;
         try {
-            const result = capabilitySnapshot(await api<unknown>('/api/agent/settings', { signal: controller.signal }));
+            const result = capabilitySnapshot(await api<unknown>(capabilityEndpoint, { signal: controller.signal }));
             if (!controller.signal.aborted) {
                 const restoreResultFocus = !!retryButton && document.activeElement === retryButton;
-                executionBackends = cachedExecutionBackends = result.execution_backends;
-                settings = cachedSettings = { skills: result.skills ?? [], mcp_servers: result.mcp_servers ?? [], skill_settings_backup_key: result.skill_settings_backup_key };
+                settings = cachedSettings = result;
                 error = errorDetail = '';
                 await tick();
                 if (restoreResultFocus && !controller.signal.aborted && document.activeElement === document.body) pageElements.element('capability-panel')?.focus({ preventScroll: true });
@@ -121,7 +144,16 @@
             }
         } finally { refreshing = false; }
     }
-    onMount(() => { if (isCapabilityListTab) void load(); return () => { disposed = true; read?.abort(); reviewRead?.abort(); githubSearchRead?.abort(); }; });
+    onMount(() => {
+        if (isCapabilityListTab) void load();
+        const invalidate = () => { cachedSettings = undefined; pluginsChanged = true; };
+        window.addEventListener(desktopPluginsChanged, invalidate);
+        return () => {
+            disposed = true;
+            window.removeEventListener(desktopPluginsChanged, invalidate);
+            read?.abort(); reviewRead?.abort(); githubSearchRead?.abort();
+        };
+    });
 
     function openGithubInstall() { if (!busy && settings && mode === 'skills') { githubError = notice = ''; noticeParams = {}; githubDialog.showModal(); } }
     function closeGithubInstall(event?: Event) {
@@ -156,11 +188,21 @@
         } catch (cause) { if (!disposed) githubError = errorMessage(cause); }
         finally { if (!disposed) githubInstallingSource = null; }
     }
-    function edit(item?: Capability, index: number | null = null) {
+    async function edit(item?: Capability, index: number | null = null) {
         if (busy) return;
         try {
             const next = item ?? { name: t($locale, mode === 'skills' ? 'capability.newSkill' : 'capability.newMcp'), enabled: mode === 'skills', ...(mode === 'skills' ? { id: randomId(), category_id: 'custom' } : { server_id: randomId() }) };
-            selected = index; original = next; draft = capabilityDraft(original); dialogError = dialogErrorDetail = notice = ''; dialog.showModal();
+            selected = index;
+            editorBaseline = settings;
+            original = next;
+            draft = capabilityDraft(next);
+            dialogError = dialogErrorDetail = notice = '';
+            if (!dialog.open) dialog.showModal();
+            await tick();
+            if (index === null && dialog.open && matchMedia('(pointer: fine) and (min-width: 761px)').matches) {
+                nameInput?.focus({ preventScroll: true });
+                nameInput?.select();
+            }
         } catch (cause) { showError(cause); }
     }
     function addLocalMcp() { try { edit({ server_id: randomId(), name: t($locale, 'capability.newMcp'), command: '', enabled: false }); } catch (cause) { showError(cause); } }
@@ -187,24 +229,64 @@
         finally { busy = false; }
         await load();
     }
-    async function close(event?: Event) {
-        event?.preventDefault(); if (busy) return;
+    async function close(event?: Event, reopen = false) {
+        event?.preventDefault(); if (editorBusy) return;
         if (dirty && !await confirmation.ask({ title: t($locale, 'capability.discardTitle'), description: t($locale, 'capability.discardBody'), confirmLabel: t($locale, 'capability.discard'), cancelLabel: t($locale, 'capability.keepEditing'), destructive: true })) return;
-        if (!disposed) { dialog.close(); original = undefined; dialogError = dialogErrorDetail = ''; }
+        if (disposed) return;
+        const conflict = editorConflict;
+        if (conflict && reopen) {
+            // Keep the original draft visible until the reload actually succeeds.
+            const id = original && identity(original);
+            const tab = activeTab;
+            await load();
+            if (disposed || error || activeTab !== tab || !dialog.open) return;
+            const index = items.findIndex(item => identity(item) === id);
+            if (id && index >= 0) {
+                await edit(items[index], index);
+                if (pageLocation.active() && matchMedia('(pointer: fine) and (min-width: 761px)').matches) nameInput?.focus();
+                return;
+            }
+        }
+        dialog.close(); original = undefined; editorBaseline = undefined; dialogError = dialogErrorDetail = '';
+        if (conflict && !reopen) await load();
     }
     async function persist(replacement?: Capability, inlineIndex?: number) {
-        if (disposed || busy || !settings) return;
         const inDialog = inlineIndex === undefined;
+        const baseline = inDialog ? editorBaseline : settings;
+        if (disposed || busy || !baseline || (inDialog && editorConflict)) return;
+        const tab = activeTab;
+        const savedId = inDialog && replacement && identity(replacement);
+        let revealIndex = -1;
+        read?.abort();
         busy = true; error = dialogError = dialogErrorDetail = notice = '';
         try {
-            const result = capabilitySnapshot(await api<unknown>('/api/agent/settings', { method: 'POST', body: JSON.stringify(capabilityMutation(settings, mode, inlineIndex ?? selected, replacement)) }));
+            const result = capabilitySnapshot(await api<unknown>(capabilityEndpoint, { method: 'POST', body: JSON.stringify(capabilityMutation(baseline, mode, inlineIndex ?? selected, replacement)) }));
             if (disposed) return;
-            settings = cachedSettings = result; executionBackends = cachedExecutionBackends = result.execution_backends;
-            if (inDialog) { dialog.close(); original = undefined; }
+            settings = cachedSettings = result;
+            if (!hasEntries) { query = ''; source = 'all'; }
+            if (savedId && activeTab === tab) {
+                // Use the Host's final identity and order, preserving filters that still match.
+                revealIndex = items.findIndex(item => identity(item) === savedId);
+                const saved = items[revealIndex];
+                if (saved && !matchesSource(saved)) source = 'all';
+                if (saved && !matchesSearch(saved)) query = '';
+            }
+            if (inDialog) { dialog.close(); original = undefined; editorBaseline = undefined; }
             notice = replacement ? 'capability.saved' : 'capability.deleted';
         } catch (cause) {
             showError(cause instanceof CapabilityValidationError && cause.key === 'capability.loadFailed' ? new CapabilityValidationError('capability.requestFailed') : cause, inDialog);
+            return;
         } finally { busy = false; }
+        if (!inDialog) return;
+        await tick();
+        if (disposed || activeTab !== tab || !pageLocation.active() || dialog.open) return;
+        const target = pageElements.query<HTMLButtonElement>(`.capability-open[data-index="${revealIndex}"]`);
+        if (target) {
+            target.focus({ preventScroll: true });
+            target.closest('.capability')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        } else if (document.activeElement === document.body) {
+            pageElements.element('capability-panel')?.focus({ preventScroll: true });
+        }
     }
     async function save(event: SubmitEvent) { event.preventDefault(); if (original && !busy) { try { await persist(updatedCapability(original, draft, mode)); } catch (cause) { showError(cause, true); } } }
     async function remove() {
@@ -218,6 +300,12 @@
         if (!await confirmation.ask({ title: t($locale, 'capability.restoreTitle'), description: t($locale, 'capability.restoreBody'), confirmLabel: t($locale, 'capability.restore') }) || disposed || !original) return;
         try { await persist(restoredSkill(original)); } catch (cause) { showError(cause, true); }
     }
+    function clearFilters() {
+        query = '';
+        source = 'all';
+        searchInput?.focus();
+    }
+
     function switchTab(next: CapabilityTab) {
         activeTab = next; visitedTabs[next] = true;
         if (next === 'skills' || next === 'mcp') { mode = next; source = 'all'; query = notice = ''; if (settings) error = errorDetail = ''; else void load(); }
@@ -236,53 +324,79 @@
 <svelte:window onbeforeunload={beforeUnload} />
 <svelte:head>{#if pageLocation.active()}<title>{t($locale, plugins ? 'plugin.title' : experts ? 'rooms.experts' : toolsetsTab ? 'customTools.tabTitle' : 'shell.quickNav.expertsSkills')} — Nola</title>{/if}</svelte:head>
 <ConfirmationDialog bind:this={confirmation} />
+{#snippet addAction()}
+    <button type="button" class="primary" data-testid="capability-add" disabled={busy || !settings} onclick={() => edit()}>
+        {t($locale, mode === 'skills' ? 'capability.addSkill' : 'capability.addMcp')}
+    </button>
+{/snippet}
 {#snippet listActions()}
     <div class="actions">
-        {#if mode === 'skills'}<button type="button" disabled={busy || !settings} onclick={openGithubInstall}>{t($locale, 'capability.githubInstallButton')}</button>{/if}
-        {#if mode === 'mcp'}<button type="button" disabled={busy || !settings} onclick={addLocalMcp}>{t($locale, 'capability.addLocalMcp')}</button>{/if}
-        <button type="button" class="primary" disabled={busy || !settings} onclick={() => edit()}>{t($locale, mode === 'skills' ? 'capability.addSkill' : 'capability.addMcp')}</button>
+        {#if !hasEntries}{@render addAction()}{/if}
+        {#if mode === 'skills'}
+            <button type="button" disabled={busy || !settings} onclick={openGithubInstall}>{t($locale, 'capability.githubInstallButton')}</button>
+        {:else}
+            <button type="button" disabled={busy || !settings} onclick={addLocalMcp}>{t($locale, 'capability.addLocalMcp')}</button>
+        {/if}
+        {#if hasEntries}{@render addAction()}{/if}
     </div>
+{/snippet}
+{#snippet scopeInfo()}
+    <details class="scope-disclosure" aria-label={t($locale, 'execution.scope.host')}>
+        <summary class="disclosure-toggle scope-disclosure-summary"><span>{t($locale, 'execution.scope.host')}</span></summary>
+        <div class="scope-disclosure-body">
+            <p class="muted">{t($locale, 'execution.scope.child')}</p>
+            {#each (settings?.execution_backends ?? []).filter(b => !b.capabilities.supports_permission_bridge) as backend}<p class="muted">{backend.display_name}: {t($locale, 'execution.scope.noApprovalBridge')}</p>{/each}
+        </div>
+    </details>
 {/snippet}
 {#if !hostedInWorkspace}
 <header class="page-header">
     <div><h1>{t($locale, 'shell.quickNav.expertsSkills')}</h1><p class="muted">{t($locale, 'capability.subtitle')}</p></div>
-    {#if isCapabilityListTab}{@render listActions()}{:else}<div class="actions"></div>{/if}
+    {#if isCapabilityListTab && hasEntries}{@render listActions()}{/if}
 </header>
 {/if}
 <div class="content management-content" class:hosted-in-workspace={hostedInWorkspace}>
     <div class="capabilities-toolbar">
         <div class="tabs" role="tablist" aria-label={t($locale, 'capability.type')}>
-            {#each allTabs as value}<button type="button" id="capability-{value}" role="tab" aria-selected={activeTab === value} aria-controls="capability-panel" tabindex={activeTab === value ? 0 : -1} onkeydown={tabKey} onclick={() => switchTab(value)}>{t($locale, tabLabelKeys[value])}</button>{/each}
+            {#each allTabs as value (value)}
+                <button type="button" id="capability-{value}" role="tab" aria-selected={activeTab === value}
+                    aria-controls={value === 'skills' || value === 'mcp' ? 'capability-panel' : `capability-panel-${value}`}
+                    tabindex={activeTab === value ? 0 : -1} onkeydown={tabKey} onclick={() => switchTab(value)}>
+                    {t($locale, tabLabelKeys[value])}
+                </button>
+            {/each}
         </div>
-        {#if hostedInWorkspace && isCapabilityListTab}{@render listActions()}{/if}
+        {#if hostedInWorkspace && isCapabilityListTab && hasEntries}{@render listActions()}{/if}
     </div>
-    {#if visitedTabs.plugins}<div class="capability-panel" role="tabpanel" aria-labelledby="capability-plugins" hidden={!plugins}><HarnessPlugins /></div>{/if}
-    {#if visitedTabs.experts}<div class="capability-panel" role="tabpanel" aria-labelledby="capability-experts" hidden={!experts}><ExpertRoomManager standalone={true} /></div>{/if}
-    {#if visitedTabs.toolsets}<div class="capability-panel" role="tabpanel" aria-labelledby="capability-toolsets" hidden={!toolsetsTab}><CustomToolsAndToolsets /></div>{/if}
+    <div class="capability-panel" role="tabpanel" id="capability-panel-plugins" aria-labelledby="capability-plugins" hidden={!plugins}>
+        {#if visitedTabs.plugins}<HarnessPlugins />{/if}
+    </div>
+    <div class="capability-panel" role="tabpanel" id="capability-panel-experts" aria-labelledby="capability-experts" hidden={!experts}>
+        {#if visitedTabs.experts}<ExpertRoomManager standalone={true} />{/if}
+    </div>
+    <div class="capability-panel" role="tabpanel" id="capability-panel-toolsets" aria-labelledby="capability-toolsets" hidden={!toolsetsTab}>
+        {#if visitedTabs.toolsets}<CustomToolsAndToolsets />{/if}
+    </div>
     <div class="capability-list-panel" hidden={!isCapabilityListTab}>
-        <details class="scope-disclosure" aria-label={t($locale, 'execution.scope.host')}>
-            <summary class="scope-disclosure-summary"><span>{t($locale, 'execution.scope.host')}</span></summary>
-            <div class="scope-disclosure-body">
-                <p class="muted">{t($locale, 'execution.scope.child')}</p>
-                {#each executionBackends.filter(b => !b.capabilities.supports_permission_bridge) as backend}<p class="muted">{backend.display_name}: {t($locale, 'execution.scope.noApprovalBridge')}</p>{/each}
-            </div>
-        </details>
+        {#if hasEntries}{@render scopeInfo()}{/if}
         <div class="retained-settings">{#if skillReview?.pending || settings?.skill_settings_backup_key}<button type="button" disabled={busy || reviewLoading} aria-busy={reviewLoading} onclick={openSkillReview}>{t($locale, 'capability.reviewTitle')}</button>{/if}</div>
         {#if skillReview?.pending}<p class="notice" role="status">{t($locale, 'capability.reviewHint')}</p>{/if}
-        <div class="capability-filters">
-            <label><span class="sr-only">{t($locale, 'capability.search')}</span><input type="search" bind:value={query} placeholder={t($locale, 'capability.searchHint')} /></label>
-            {#if mode === 'skills'}<label><span class="sr-only">{t($locale, 'capability.source')}</span><select bind:value={source}><option value="all">{t($locale, 'capability.all')}</option><option value="builtin">{t($locale, 'capability.builtin')}</option><option value="custom">{t($locale, 'capability.custom')}</option></select></label>{/if}
-        </div>
+        {#if hasEntries}
+            <div class="capability-filters">
+                <label><span class="sr-only">{t($locale, 'capability.search')}</span><input type="search" bind:this={searchInput} bind:value={query} placeholder={t($locale, 'capability.searchHint')} /></label>
+                {#if mode === 'skills'}<label><span class="sr-only">{t($locale, 'capability.source')}</span><select bind:value={source}><option value="all">{t($locale, 'capability.all')}</option><option value="builtin">{t($locale, 'capability.builtin')}</option><option value="custom">{t($locale, 'capability.custom')}</option></select></label>{/if}
+            </div>
+        {/if}
         {#if error}<div class="notice error" role="alert">{t($locale, error, { detail: errorDetail })} <button type="button" bind:this={retryButton} onclick={load} aria-disabled={refreshing || busy}>{t($locale, 'capability.reload')}</button></div>{/if}
         {#if notice}<p role="status">{t($locale, notice, noticeParams)}</p>{/if}
-        <div id="capability-panel" role="tabpanel" aria-labelledby="capability-{mode}" aria-busy={refreshing || busy}>
+        <div id="capability-panel" role="tabpanel" tabindex="-1" aria-labelledby="capability-{mode}" aria-busy={refreshing || busy}>
             {#if !settings && refreshing}<p role="status">{t($locale, 'capability.loading')}</p>{:else if settings}
                 {#each sections as section (section.id)}
                 <section class="category" aria-label={t($locale, section.titleKey)}>
                     <h2>{t($locale, section.titleKey)} <span class="muted">{section.entries.length.toLocaleString($locale)}</span></h2>
-                    <div class="gallery">{#each section.entries as { item, index }}
+                    <div class="gallery">{#each section.entries as { item, index } (identity(item) || item)}
                         <div class="card capability"><div class="capability-row">
-                            <button type="button" class="capability-open" onclick={() => edit(item, index)} disabled={busy}>
+                            <button type="button" class="capability-open" data-index={index} onclick={() => edit(item, index)} disabled={busy}>
                                 <span class="capability-title-row">
                                     <span class="capability-icon" class:connection={mode === 'mcp'} data-tone={mode === 'skills' ? skillTone(item) : undefined}><PrototypeIcon name={mode === 'mcp' ? 'link' : 'puzzle'} size={17} /></span>
                                     <strong>{displayName(item)}</strong>
@@ -306,36 +420,104 @@
                         </div></div>
                     {/each}</div>
                 </section>
-                {:else}<div class="card"><h2>{t($locale, query || source !== 'all' ? 'capability.noMatches' : 'capability.empty')}</h2><p class="muted">{t($locale, query || source !== 'all' ? 'capability.noMatchesHint' : 'capability.emptyHint')}</p></div>{/each}
+                {:else}
+                    {#if hasEntries}
+                        <div class="capability-empty">
+                            <span class="nola-empty-icon" aria-hidden="true"><PrototypeIcon name="search" size={20} /></span>
+                            <h2 aria-live="polite">{t($locale, 'capability.noMatches')}</h2>
+                            {#if mode === 'skills'}<p>{t($locale, 'capability.noMatchesHint')}</p>{/if}
+                            <button type="button" onclick={clearFilters}>{t($locale, 'activity.clear_filters')}</button>
+                        </div>
+                    {:else if !error}
+                        <div class="capability-empty">
+                            <span class="nola-empty-icon" aria-hidden="true">
+                                <PrototypeIcon name={mode === 'mcp' ? 'link' : 'puzzle'} size={22} />
+                            </span>
+                            <h2>{t($locale, 'capability.empty')}</h2>
+                            {#if mode === 'mcp'}<p>{t($locale, 'securityPolicy.domainDesc.mcp')}</p>{/if}
+                            {@render listActions()}
+                        </div>
+                    {/if}
+                {/each}
             {/if}
         </div>
+        {#if !hasEntries && settings}{@render scopeInfo()}{/if}
     </div>
 </div>
 {#if isCapabilityListTab}
-<dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-label={t($locale, mode === 'skills' ? 'capability.skillSettings' : 'capability.mcpSettings')}>
-    {#if original}<form onsubmit={save} aria-busy={busy}>
-        <h2>{displayName(original)}</h2>
-        {#if dialogError}<p class="error" role="alert">{t($locale, dialogError, { detail: dialogErrorDetail })}</p>{/if}
-        <fieldset disabled={busy}>
-            <label class="row"><input class="check" type="checkbox" role="switch" bind:checked={draft.enabled} />{t($locale, 'capability.enable')}</label>
-            <p class="muted">{t($locale, 'capability.permissionHint')}</p>
-            <label>{t($locale, 'capability.name')}<input bind:value={draft.name} readonly={mode === 'skills' && isBuiltIn(original)} required /></label>
-            <label>{t($locale, 'capability.description')}<textarea bind:value={draft.description} required={mode === 'skills'} rows="3" readonly={mode === 'skills' && isBuiltIn(original)}></textarea></label>
-            {#if mode === 'skills'}<label>{t($locale, 'capability.content')}<textarea class="instructions" required bind:value={draft.primary} rows="12"></textarea></label><small>{t($locale, 'capability.characterCount', { count: draft.primary.length.toLocaleString($locale) })}</small>
-            {:else if stdioMcp(original)}<label>{t($locale, 'capability.launch')}<textarea class="instructions" bind:value={draft.primary} placeholder={'{"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path"]}'} required rows="7"></textarea></label>
-            {:else}<label>{t($locale, 'capability.endpoint')}<input type="url" bind:value={draft.primary} required /></label><p class="muted">{t($locale, 'capability.discoveryHint')}</p>{/if}
-        </fieldset>
-        {#if mode === 'mcp'}
-            <section><h2>{t($locale, 'capability.catalogTitle')}</h2><p class="muted">{original.protocol_version ? `MCP ${original.protocol_version}` : t($locale, 'capability.notDiscovered')}</p>
-                {#each capabilityCatalog(original) as group}<details open={group.entries.length > 0 && group.entries.length <= 6}><summary>{t($locale, group.titleKey)} · {group.entries.length.toLocaleString($locale)}</summary>{#each group.entries as entry}<p title={entry.description}>{entry.name}</p>{/each}</details>{/each}
-            </section>
-        {/if}
-        <div class="actions">
-            {#if mode === 'skills' && isBuiltIn(original) && typeof original.default_content === 'string'}<button type="button" disabled={busy || (!dirty && original.content === original.default_content)} onclick={restore}>{t($locale, 'capability.restore')}</button>{/if}
-            {#if selected !== null && (mode !== 'skills' || !isBuiltIn(original))}<button type="button" class="danger" disabled={busy} onclick={remove}>{t($locale, 'capability.delete')}</button>{/if}
-            <button type="button" disabled={busy} onclick={() => close()}>{t($locale, 'capability.cancel')}</button><button type="submit" class="primary" disabled={busy || (selected !== null && !dirty)}>{t($locale, busy ? 'capability.saving' : 'capability.save')}</button>
-        </div>
-    </form>{/if}
+<dialog class="capability-editor" use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }}
+    bind:this={dialog} oncancel={close} aria-label={editorTitle}>
+    {#if original}
+        {@const locked = mode === 'skills' && isBuiltIn(original)}
+        <form onsubmit={save} aria-busy={editorBusy}>
+            <h2>{editorTitle}</h2>
+            <div class="editor-fields">
+                <fieldset disabled={editorBusy}>
+                    <label>
+                        {t($locale, 'capability.name')}
+                        <input bind:this={nameInput} bind:value={draft.name} readonly={locked} required />
+                    </label>
+                    {#if mode === 'mcp'}
+                        {#if stdioMcp(original)}
+                            <McpLaunchEditor bind:value={draft.primary} />
+                        {:else}
+                            <label>
+                                {t($locale, 'capability.endpoint')}
+                                <input type="url" bind:value={draft.primary} placeholder="https://example.com/mcp" spellcheck="false" required />
+                            </label>
+                        {/if}
+                    {/if}
+                    <label>
+                        {t($locale, mode === 'skills' ? 'capability.description' : 'capability.optionalDescription')}
+                        <textarea bind:value={draft.description} required={mode === 'skills'} rows="2" readonly={locked}></textarea>
+                    </label>
+                    {#if mode === 'skills'}
+                        <label>
+                            {t($locale, 'capability.content')}
+                            <textarea class="instructions" required bind:value={draft.primary} rows="10"></textarea>
+                        </label>
+                        <small>{t($locale, 'capability.characterCount', { count: draft.primary.length.toLocaleString($locale) })}</small>
+                    {/if}
+                    <label class="enable-setting">
+                        <span>{t($locale, 'capability.enable')}</span>
+                        <input type="checkbox" role="switch" bind:checked={draft.enabled} />
+                    </label>
+                    <p class="enable-hint">{t($locale, mode === 'mcp' ? 'capability.discoveryHint' : 'capability.permissionHint')}</p>
+                </fieldset>
+                {#if mode === 'mcp' && selected !== null}
+                    <section class="capability-catalog">
+                        <h3>{t($locale, 'capability.catalogTitle')}</h3>
+                        <p class="muted">{original.protocol_version ? 'MCP ' + original.protocol_version : t($locale, 'capability.notDiscovered')}</p>
+                        {#each capabilityCatalog(original).filter(group => group.entries.length) as group (group.key)}
+                            <details open={group.entries.length <= 6}>
+                                <summary class="disclosure-toggle">{t($locale, group.titleKey)} · {group.entries.length.toLocaleString($locale)}</summary>
+                                {#each group.entries as entry}<p title={entry.description}>{entry.name}</p>{/each}
+                            </details>
+                        {/each}
+                    </section>
+                {/if}
+            </div>
+            {#if editorConflict && error}
+                <p class="error" role="alert">{t($locale, error, { detail: errorDetail })}</p>
+            {:else if dialogError}
+                <p class="error" role="alert">{t($locale, dialogError, { detail: dialogErrorDetail })}</p>
+            {/if}
+            <div class="actions">
+                {#if editorConflict}
+                    <button type="button" disabled={editorBusy} onclick={() => close()}>{t($locale, 'capability.cancel')}</button>
+                    <button type="button" class="primary" disabled={editorBusy} onclick={() => close(undefined, true)}>{t($locale, refreshing ? 'capability.loading' : 'capability.reload')}</button>
+                {:else}
+                    {#if locked && typeof original.default_content === 'string'}
+                        <button type="button" class="alternative" disabled={busy || (!dirty && original.content === original.default_content)} onclick={restore}>{t($locale, 'capability.restore')}</button>
+                    {:else if selected !== null && !locked}
+                        <button type="button" class="alternative danger" disabled={busy} onclick={remove}>{t($locale, 'capability.delete')}</button>
+                    {/if}
+                    <button type="button" disabled={busy} onclick={() => close()}>{t($locale, 'capability.cancel')}</button>
+                    <button type="submit" class="primary" disabled={busy || (selected !== null && !dirty)}>{t($locale, busy ? 'capability.saving' : 'capability.save')}</button>
+                {/if}
+            </div>
+        </form>
+    {/if}
 </dialog>
 <dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) reviewDialog.close(); }} bind:this={reviewDialog} oncancel={event => { if (busy) event.preventDefault(); }} aria-label={t($locale, 'capability.reviewTitle')}>
     {#if skillReview}
@@ -348,7 +530,7 @@
         {:else if skillReview.previous && typeof skillReview.previous === 'object'}
             {#each Object.entries(skillReview.previous as Record<string, unknown>) as [key, value]}<p>{key}{#if typeof value === 'boolean'} · {t($locale, value ? 'capability.enabled' : 'capability.disabled')}{:else if value && typeof value === 'object' && 'enabled' in value} · {t($locale, (value as { enabled?: boolean }).enabled === false ? 'capability.disabled' : 'capability.enabled')}{/if}</p>{/each}
         {:else}<p class="muted">{t($locale, 'capability.empty')}</p>{/if}
-        <details><summary>{t($locale, 'capability.coreSettings')}</summary>{#each skillReview.current as item}<p>{displayName(item)} · {t($locale, item.enabled === false ? 'capability.disabled' : 'capability.enabled')}</p>{/each}</details>
+        <details><summary class="disclosure-toggle">{t($locale, 'capability.coreSettings')}</summary>{#each skillReview.current as item}<p>{displayName(item)} · {t($locale, item.enabled === false ? 'capability.disabled' : 'capability.enabled')}</p>{/each}</details>
         <div class="actions"><button type="button" disabled={busy} onclick={() => reviewDialog.close()}>{t($locale, 'capability.cancel')}</button>{#if skillReview.pending}<button type="button" class="primary" disabled={busy} onclick={confirmSkillReview}>{t($locale, 'capability.useCore')}</button>{/if}</div>
     {/if}
 </dialog>
@@ -400,8 +582,10 @@
     .capabilities-toolbar .actions button, .page-header .actions button { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: 13px; }
     .capabilities-toolbar .actions button.primary:not(:disabled), .page-header .actions button.primary:not(:disabled), .capability-panel :global(button.primary:not(:disabled)) { background: var(--btn-primary-fill); border-color: var(--btn-primary-border); color: var(--btn-primary-fg); font-weight: 600; box-shadow: var(--primary-inset-shadow); }
     @media (hover: hover) {
-        .capabilities-toolbar .actions button.primary:not(:disabled):hover, .page-header .actions button.primary:not(:disabled):hover, .capability-panel :global(button.primary:not(:disabled):hover) { background: var(--btn-primary-hover-fill); border-color: var(--btn-primary-hover-border); color: var(--btn-primary-fg); }
-        .gallery .capability:has(.capability-open:hover) { border-color: color-mix(in srgb, var(--content) 20%, transparent); background: var(--surface-elevated); transform: translateY(-1px); box-shadow: var(--dark-card-hover-shadow); }
+        .capabilities-toolbar .actions button.primary:not(:disabled):hover, .page-header .actions button.primary:not(:disabled):hover, .capability-panel :global(button.primary:not(:disabled):hover) { background: var(--primary-hover-bg); border-color: var(--btn-primary-hover-border); color: var(--btn-primary-fg); }
+        .gallery .capability:has(.capability-open:hover:not(:disabled)) {
+            background: color-mix(in srgb, var(--content) 4%, var(--surface));
+        }
     }
     .capabilities-toolbar .actions button.primary:not(:disabled):active, .page-header .actions button.primary:not(:disabled):active, .capability-panel :global(button.primary:not(:disabled):active) { background: var(--btn-primary-pressed-fill); border-color: var(--btn-primary-hover-border); color: var(--btn-primary-fg); }
     .capability-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
@@ -409,31 +593,108 @@
     .capability-filters input, .capability-filters select { border-radius: 8px; min-height: 34px; border: 1px solid var(--input-border); transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, background-color var(--motion-fast) ease; }
     .capability-filters input { padding-inline: 14px; }
     .capability-filters input:focus-visible, .capability-filters select:focus-visible { border-color: var(--info); box-shadow: 0 0 0 3px var(--focus-ring); outline: none; }
+    .capability-empty {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        justify-items: center;
+        gap: 12px;
+        padding: clamp(44px, 12vh, 128px) 8px;
+        text-align: center;
+        overflow-wrap: anywhere;
+    }
+    .capability-empty h2, .capability-empty p { margin: 0; max-width: 45ch; text-wrap: balance; }
+    .capability-empty h2 { font-size: 17px; font-weight: 600; }
+    .capability-empty p { font-size: 14px; line-height: 1.55; }
+    .capability-empty .actions { justify-content: center; margin-top: 4px; min-width: 0; max-width: 100%; }
+    .capability-empty button { min-height: var(--control-hit-size); max-width: 100%; white-space: normal; }
     .category { display: grid; gap: 10px; margin-bottom: 24px; }
-    .category h2 { font-size: 13px; font-weight: 600; letter-spacing: 0.01em; color: var(--muted); }
-    .category h2 .muted { font-size: 12px; margin-left: 5px; font-weight: 500; opacity: 0.8; }
+    .category h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--content); }
+    .category h2 .muted { font-size: 13px; margin-inline-start: 6px; font-weight: 500; font-variant-numeric: tabular-nums; }
     .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(306px, 100%), 1fr)); gap: 12px; }
     .hosted-in-workspace { padding-top: 16px; gap: 14px; }
-    .gallery .capability { padding: 15px 16px 11px; border: 1px solid var(--hairline); border-radius: 14px; align-content: stretch; box-shadow: var(--dark-card-rim-lg); transition: border-color var(--motion-base) ease, background-color var(--motion-base) ease, transform 180ms var(--motion-spring), box-shadow var(--motion-base) ease; }
-    .gallery .capability:focus-within { border-color: var(--info); box-shadow: 0 0 0 3px var(--focus-ring); }
-    .capability-panel :global(.card), .capability-panel :global(.expert-card), .capability-panel :global(.ct-card) { border-radius: 14px; border-color: var(--hairline); }
-    .capabilities-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; padding-bottom: 2px; }
-    .capabilities-toolbar > .tabs { max-width: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 3px; gap: 2px; border-radius: 10px; -webkit-overflow-scrolling: touch; }
-    .capabilities-toolbar > .tabs::-webkit-scrollbar { display: none; }
-    .capabilities-toolbar > .tabs button { flex: none; min-height: 30px; padding-inline: 14px; border-radius: 8px; font-size: 13px; font-weight: 500; white-space: nowrap; }
+    .gallery .capability {
+        min-width: 0;
+        scroll-margin-block: 8px var(--mobile-navigation-clearance, 8px);
+        padding: 0;
+        border: 0;
+        border-radius: var(--panel-radius);
+        background: var(--surface);
+        box-shadow: none;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        transition: background-color var(--motion-fast) ease;
+    }
+    .gallery .capability:has(.capability-open:focus-visible) { outline: 2px solid var(--info); outline-offset: 2px; }
+    .capabilities-toolbar {
+        container: capabilityToolbar / inline-size;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px;
+        min-width: 0;
+        padding-bottom: 2px;
+    }
+    .capabilities-toolbar > .tabs { max-width: 100%; padding: 3px; gap: 2px; border-radius: 12px; }
+    .capabilities-toolbar > .tabs button {
+        min-height: 30px;
+        padding-inline: 14px;
+        border-radius: 9px;
+        font-size: 13px;
+        text-wrap: balance;
+        hyphens: auto;
+        outline-offset: -2px;
+    }
+    @container capabilityToolbar (max-width: 30rem) {
+        .capabilities-toolbar > .tabs {
+            width: 100%;
+            display: grid;
+            grid-template-columns: repeat(6, minmax(0, 1fr));
+        }
+        .capabilities-toolbar > .tabs button { grid-column: span 2; padding-inline: 4px; }
+        .capabilities-toolbar > .tabs button:nth-last-child(-n+2) { grid-column: span 3; }
+    }
     #capability-panel, .capability-panel { min-width: 0; } .capability-list-panel { display: contents; }
-    .capability { text-align: start; min-width: 0; overflow-wrap: anywhere; padding: 16px 20px; gap: 6px; }
-    .capability-open { display: grid; align-content: start; gap: 10px; white-space: normal; min-width: 0; text-align: start; border: 0; border-radius: 10px; background: transparent; box-shadow: none; padding: 2px 0; min-height: 0; }
+    .capability-open {
+        display: grid;
+        align-content: start;
+        gap: 8px;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        min-width: 0;
+        text-align: start;
+        border: 0;
+        border-radius: var(--panel-radius) var(--panel-radius) 0 0;
+        background: transparent;
+        color: var(--content);
+        box-shadow: none;
+        padding: 16px 16px 12px;
+    }
     .capability-open:hover:not(:disabled), .capability-open:active:not(:disabled) { background: transparent; border-color: transparent; }
     .capability-open:focus-visible { outline: none; box-shadow: none; }
     .capability-title-row { display: flex; align-items: center; flex-wrap: nowrap; gap: 10px; }
     .capability-title-row strong { flex: 1; min-width: 0; font-size: var(--text-panel, 0.875rem); font-weight: 600; line-height: 1.35; letter-spacing: -0.008em; overflow-wrap: anywhere; }
     .capability-category { font-size: .8125rem; } .capability-switch { display: inline-flex; align-items: center; flex: none; padding: 0; min-height: 32px; }
-    .capability .summary { font-size: 13px; font-weight: 400; line-height: 1.55; }
+    .capability .summary { font-size: 14px; font-weight: 400; line-height: 1.5; }
     .summary { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+    .capability-editor { --editor-inset: clamp(16px, 4vw, 24px); padding: 0; overflow: hidden; }
+    .capability-editor form { display: flex; flex-direction: column; gap: 0; max-height: calc(100dvh - 34px); }
+    .capability-editor h2 { padding: 18px var(--editor-inset) 12px; font-size: 17px; max-height: 20dvh; overflow: auto; flex: none; }
+    .editor-fields { min-height: 0; padding: 4px var(--editor-inset) 18px; overflow: auto; overscroll-behavior: contain; scroll-padding-block: 8px; }
+    .editor-fields label { gap: 6px; font-weight: 550; }
+    .editor-fields input, .editor-fields textarea { font-weight: 400; }
+    .editor-fields input:not([type="checkbox"]) { min-height: var(--control-hit-size); }
+    .enable-setting { display: flex; align-items: center; justify-content: space-between; min-height: var(--control-hit-size); padding-top: 10px; border-top: 1px solid var(--row-divider); cursor: pointer; }
+    .enable-hint { font-size: 14px; line-height: 1.5; margin: -6px 0 0; }
+    .capability-catalog { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--row-divider); }
+    .capability-catalog h3 { font-size: var(--text-section); margin: 0; }
+    .capability-editor .error { padding: 8px var(--editor-inset); max-height: 22dvh; overflow: auto; margin: 0; font-size: 14px; flex: none; }
+    .capability-editor .actions { flex: none; border-top: 1px solid var(--row-divider); padding: 14px var(--editor-inset); }
+    .capability-editor .actions button { min-width: 74px; min-height: var(--control-hit-size); }
+    .capability-editor .alternative { margin-inline-end: auto; }
     fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 12px; }
     textarea { width: 100%; resize: vertical; min-height: 72px; font: inherit; color: inherit; background: var(--input-bg); border: 1px solid var(--input-border); border-radius: var(--radius-control); padding: 12px; }
-    .instructions { font-family: ui-monospace, monospace; } .check { width: auto; }
+    .instructions { font-family: ui-monospace, monospace; }
     details { border-bottom: 1px solid var(--border); padding: 10px 0; overflow-wrap: anywhere; } summary { cursor: pointer; }
     .github-dialog { width: min(640px, calc(100vw - 32px)); } .github-modal { display: grid; gap: 16px; } .github-modal h2, .github-modal h3 { margin: 0; }
     .github-search-form, .github-direct-form { display: grid; gap: 10px; } .github-direct-form { border-top: 1px solid var(--border); padding-top: 14px; }
@@ -444,17 +705,33 @@
     .github-result-head a { font-weight: 600; color: var(--content); text-decoration: none; overflow-wrap: anywhere; } .github-result-head a:hover { text-decoration: underline; }
     .github-stars { display: inline-flex; align-items: center; gap: 4px; font-size: .8125rem; white-space: nowrap; }
     .github-result-desc { margin: 0; font-size: .875rem; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .scope-disclosure { border: 1px solid var(--hairline); border-radius: 10px; background: color-mix(in srgb, var(--content) 3%, var(--surface)); padding: 4px 12px; font-size: 13px; }
-    .scope-disclosure-summary { cursor: pointer; color: var(--muted); user-select: none; min-height: 30px; padding-block: 4px; }
-    .scope-disclosure-body { margin-top: 6px; padding: 8px 0 4px; border-top: 1px solid var(--hairline); display: grid; gap: 4px; } .scope-disclosure-body p { margin: 0; font-size: 12.5px; }
+    .scope-disclosure { border: 0; border-radius: var(--field-radius); background: var(--group-bg); padding: 0 14px; font-size: 14px; }
+    .scope-disclosure-summary { display: flex; align-items: center; width: 100%; color: var(--content); cursor: pointer; font-weight: 550; user-select: none; min-height: 44px; padding-block: 6px; }
+    .scope-disclosure-body { padding: 10px 0 14px; border-top: 1px solid var(--row-divider); display: grid; gap: 6px; } .scope-disclosure-body p { margin: 0; font-size: 14px; line-height: 1.55; color: var(--content); }
     .capability-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; color: var(--tone-other-fg); background: var(--tone-other-bg); border: 0; border-radius: 10px; }
     .capability-icon[data-tone='code'] { color: var(--tone-code-fg); background: var(--tone-code-bg); }
     .capability-icon[data-tone='research'] { color: var(--tone-research-fg); background: var(--tone-research-bg); }
     .capability-icon[data-tone='writing'] { color: var(--tone-writing-fg); background: var(--tone-writing-bg); }
     .capability-icon.connection { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); }
-    .capability-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; margin-top: 2px; border-top: 1px solid color-mix(in srgb, var(--hairline) 70%, transparent); }
+    .capability-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-inline: 16px; padding-block: 4px 6px; border-top: 1px solid var(--row-divider); }
     .capability-footer .capability-badge { display: inline-flex; align-items: center; gap: 5px; padding: 0; border-radius: 0; background: transparent; border: 0; color: var(--muted); font-size: 12px; font-weight: 500; line-height: 1.4; }
     .capability-badge-icon { flex: none; opacity: 0.78; }
-    .capability-row { display: grid; grid-template-rows: 1fr auto; gap: 8px; min-width: 0; }
-    @media (max-width: 760px) { .capability-filters label { flex: 1 1 90px; } .capability-filters label:first-child { flex: 2 1 130px; } }
+    .capability-row { display: grid; grid-template-rows: 1fr auto; min-width: 0; }
+    @media (pointer: coarse), (max-width: 760px) {
+        .capabilities-toolbar > .tabs button, .capabilities-toolbar .actions button, .page-header .actions button,
+        .capability-filters input, .capability-filters select, .capability-switch { min-height: 44px; }
+        .capability-editor { --control-hit-size: 44px; }
+        .editor-fields textarea, .editor-fields input:not([type="checkbox"]) { font-size: 1rem; }
+        .capability-editor .actions button { min-width: min(66px, 28%); padding-inline: 10px; }
+    }
+    @media (max-width: 760px) {
+        .capability-empty { gap: 10px; padding-block: clamp(12px, 35dvh - 230px, 68px); }
+        .capability-filters label { flex: 1 1 90px; }
+        .capability-filters label:first-child { flex: 2 1 130px; }
+        .github-result-item { flex-wrap: wrap; }
+        .github-result-info { flex: 1 1 min(192px, 100%); }
+    }
+    @media (max-width: 760px) and (max-height: 660px) {
+        .capability-empty .nola-empty-icon { display: none; }
+    }
 </style>

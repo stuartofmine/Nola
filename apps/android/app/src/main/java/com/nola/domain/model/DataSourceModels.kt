@@ -96,8 +96,26 @@ data class CustomDataSourceConfig(
     @kotlinx.serialization.Transient val canonicalAuthorization: String? = null,
     @kotlinx.serialization.Transient val canonicalObservedAt: Long? = null,
 ) {
+    // Presentation of the Core record only. Consumption still requires a fresh
+    // resolve_for_conversation with the actual model route and conversation.
+    val connectionState: UnifiedDataSourceConnectionState
+        get() = when {
+            !enabled || accessPolicy == DataSourceAccessPolicy.Blocked -> UnifiedDataSourceConnectionState.Disabled
+            lastError != null -> UnifiedDataSourceConnectionState.Error
+            canonicalAuthorization != null && canonicalAuthorization != "authorized" && canonicalAuthorization != "not_required" ->
+                UnifiedDataSourceConnectionState.NeedsPermission
+            validationContract?.isUsable == true && lastSuccessfulReadAt != null -> UnifiedDataSourceConnectionState.Ready
+            else -> UnifiedDataSourceConnectionState.Unavailable
+        }
+
     val isUsable: Boolean
-        get() = enabled && lastError == null && validationContract?.isUsable == true && cachedContent.isNotBlank()
+        get() = connectionState == UnifiedDataSourceConnectionState.Ready && cachedContent.isNotBlank()
+
+    val needsAttention: Boolean
+        get() = when (connectionState) {
+            UnifiedDataSourceConnectionState.Disabled, UnifiedDataSourceConnectionState.Ready -> false
+            else -> true
+        }
 }
 
 @Serializable
@@ -315,11 +333,6 @@ object DataSourceCatalogBuilder {
     }
 
     private fun customSource(source: CustomDataSourceConfig): UnifiedDataSource {
-        val connectionState = when {
-            source.lastError != null -> UnifiedDataSourceConnectionState.Error
-            source.validationContract?.isUsable == true -> UnifiedDataSourceConnectionState.Ready
-            else -> UnifiedDataSourceConnectionState.Unavailable
-        }
         val scopes = buildSet {
             add(UnifiedDataSourcePrivacyScope.LocalStorage)
             if (source.allowCloudContext) add(UnifiedDataSourcePrivacyScope.AllowCloudContext)
@@ -335,7 +348,7 @@ object DataSourceCatalogBuilder {
                 UnifiedDataSourceCapability.Watchable
             ),
             privacy = UnifiedDataSourcePrivacyPolicy(scopes = scopes),
-            connectionState = connectionState,
+            connectionState = source.connectionState,
             lastSyncedAt = source.lastSuccessfulReadAt,
             metadata = mapOf(
                 "customSourceId" to source.id,

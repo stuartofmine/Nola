@@ -23,38 +23,17 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
     case analyzing
     case working
 
-    static func from(capabilityID: String) -> Self {
-        let stage = CorePresentationPolicy.toolStage(capabilityID)
+    /// Current journal and history entries carry the same Core classification.
+    /// Older entries use the generated capability table, never rendered text.
+    static func from(capabilityID: String, executionStage: String? = nil) -> Self {
+        let stage = executionStage ?? CorePresentationPolicy.toolStage(capabilityID)
         switch stage {
         case "command": return .running
         case "web": return .webSearch
         case "toolLookup": return .searching
+        case "savingMemory": return .savingMemory
         default: return Self(rawValue: stage) ?? .working
         }
-    }
-
-    /// Classifies a tool call into a calm semantic phase using its structured
-    /// `capability_id` plus its Rust-formatted action title (0-token local refinement
-    /// for shell build/test/device/git sub-phases).
-    static func from(capabilityID: String, title: String?) -> MacExecutionStage {
-        let base = from(capabilityID: capabilityID)
-        guard base == .running, let rawTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines), !rawTitle.isEmpty else {
-            return base
-        }
-        let lower = rawTitle.lowercased()
-        if lower.hasPrefix("adb ") || lower.contains("uiautomator") || lower.contains("screencap") || lower.contains("simctl") {
-            return .inspectingDevice
-        }
-        if lower.hasPrefix("cargo test") || lower.hasPrefix("xcode test") || lower.contains("pytest") || lower.contains("node --test") || (lower.hasPrefix("gradle ") && lower.contains("test")) {
-            return .testing
-        }
-        if lower.hasPrefix("gradle ") || lower.hasPrefix("xcode ") || lower.hasPrefix("cargo build") || lower.hasPrefix("cargo check") || lower.contains("vite build") || lower.contains("run build") {
-            return .building
-        }
-        if lower.hasPrefix("git ") {
-            return .git
-        }
-        return base
     }
 
     var symbolName: String {
@@ -82,7 +61,7 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
     var runningNarrative: String {
         switch self {
         case .reading:
-            return String(localized: "process.stage.running.reading", defaultValue: "Reading code…")
+            return String(localized: "process.stage.running.reading", defaultValue: "Reading files…")
         case .searching:
             return String(localized: "process.stage.running.searching", defaultValue: "Searching codebase…")
         case .editing:
@@ -125,7 +104,7 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
     var groupTitle: String {
         switch self {
         case .reading:
-            return String(localized: "process.stage.group.reading", defaultValue: "Reading code")
+            return String(localized: "process.stage.group.reading", defaultValue: "Reading files")
         case .searching:
             return String(localized: "process.stage.group.searching", defaultValue: "Searching codebase")
         case .editing:
@@ -179,6 +158,7 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
         case .inspectingDevice:
             return String(format: String(localized: "process.stage.done.inspecting_device", defaultValue: "Device %lld"), value)
         case .running:
+            if value == 1 { return String(localized: "Ran a command", table: "Chat") }
             return String(format: String(localized: "process.stage.done.command", defaultValue: "Ran %lld commands"), value)
         case .desktop:
             return String(format: String(localized: "process.stage.done.desktop", defaultValue: "Desktop %lld"), value)
@@ -197,6 +177,7 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
         case .analyzing:
             return String(format: String(localized: "process.stage.done.analyzing", defaultValue: "Analyzed %lld"), value)
         case .working:
+            if value == 1 { return String(localized: "Completed one step", table: "Chat") }
             return String(format: String(localized: "process.stage.done.working", defaultValue: "%lld steps"), value)
         }
     }
@@ -211,16 +192,10 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
             }
             counts[stage, default: 0] += 1
         }
-        var selected = Array(order.prefix(3))
-        if order.contains(.compacting), !selected.contains(.compacting) {
-            selected.append(.compacting)
-        }
-        let fragments = selected.compactMap { stage -> String? in
-            guard let count = counts[stage], count > 0 else { return nil }
-            return stage.completedFragment(count: count)
-        }
-        if !fragments.isEmpty {
-            return fragments.joined(separator: " · ")
+        // Long runs use the total rather than silently dropping the later kinds.
+        if order.count <= 3 {
+            return order.map { $0.completedFragment(count: counts[$0, default: 0]) }
+                .joined(separator: " · ")
         }
         return String(
             format: String(localized: "process.stage.done.summary_steps", defaultValue: "Execution · %lld steps"),
@@ -274,50 +249,8 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
 
     static func formattedDuration(seconds: Int) -> String? {
         guard seconds > 0 else { return nil }
-        if seconds < 60 {
-            return "\(seconds)s"
-        }
-        let minutes = seconds / 60
-        let remainder = seconds % 60
-        return remainder > 0 ? "\(minutes)m \(remainder)s" : "\(minutes)m"
-    }
-}
-
-nonisolated enum MacAssistantProcessTitlePolicy {
-    static func title(
-        traces: [MacAssistantTrace],
-        isStreaming: Bool
-    ) -> String {
-        let toolTraces = traces.filter { $0.kind == .tool }
-
-        if isStreaming {
-            if let runningTool = toolTraces.last(where: { $0.state == .running || $0.state == .waiting }) {
-                return MacExecutionStage.from(capabilityID: runningTool.capabilityID, title: runningTool.title).runningNarrative
-            }
-            if !toolTraces.isEmpty || traces.contains(where: { $0.kind == .thinking }) {
-                return String(localized: "Thinking")
-            }
-            return MacExecutionStage.analyzing.runningNarrative
-        }
-
-        if !toolTraces.isEmpty {
-            let stages = toolTraces.map { MacExecutionStage.from(capabilityID: $0.capabilityID, title: $0.title) }
-            if let summary = MacExecutionStage.completedSummary(stages: stages) {
-                return summary
-            }
-            return String(
-                format: String(localized: "process.stage.done.summary_steps", defaultValue: "Execution · %lld steps"),
-                Int64(toolTraces.count)
-            )
-        }
-
-        // Tool names and status strings are not evidence of model reasoning.
-        guard traces.contains(where: { $0.kind == .thinking }) else {
-            if !traces.isEmpty, traces.allSatisfy({ $0.kind == .status }) {
-                return String(localized: "Status")
-            }
-            return String(localized: "Activity")
-        }
-        return String(localized: "Thinking Process")
+        return Duration.seconds(seconds).formatted(
+            .units(allowed: [.minutes, .seconds], width: .narrow, zeroValueUnits: .hide)
+        )
     }
 }

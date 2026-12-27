@@ -44,7 +44,7 @@ nonisolated public struct SubagentRoutingConfig: Codable, Equatable, Sendable {
         [defaultSubagentModel, fastModel, strongModel].compactMap { $0 }.count
     }
 
-    enum CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey, CaseIterable, Sendable {
         case defaultSubagentModel = "default_subagent_model"
         case fastModel = "fast_model"
         case strongModel = "strong_model"
@@ -71,12 +71,26 @@ nonisolated public struct SubagentRoutingConfig: Codable, Equatable, Sendable {
     }
 
     public func encode(to encoder: Encoder) throws {
-        // Encode all three keys explicitly (including JSON null for nil) so Rust Core's
-        // apply_subagent_routing_object clears slots that the user resets back to Auto.
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(Self.normalizedSlot(defaultSubagentModel), forKey: .defaultSubagentModel)
-        try container.encode(Self.normalizedSlot(fastModel), forKey: .fastModel)
-        try container.encode(Self.normalizedSlot(strongModel), forKey: .strongModel)
+        try Update(config: self, slots: Set(CodingKeys.allCases)).encode(to: encoder)
+    }
+
+    // Core merges the supplied slots in one transaction. Omitted keys preserve
+    // another editor’s changes, while an explicit null restores chat inheritance.
+    nonisolated struct Update: Encodable, Sendable {
+        let config: SubagentRoutingConfig
+        let slots: Set<CodingKeys>
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            let clean = config.normalized
+            for slot in slots {
+                switch slot {
+                case .defaultSubagentModel: try container.encode(clean.defaultSubagentModel, forKey: slot)
+                case .fastModel: try container.encode(clean.fastModel, forKey: slot)
+                case .strongModel: try container.encode(clean.strongModel, forKey: slot)
+                }
+            }
+        }
     }
 }
 
@@ -118,9 +132,10 @@ nonisolated extension AppleApplicationCommandExecutor {
     @discardableResult
     func saveSubagentRoutingConfig(
         _ config: SubagentRoutingConfig,
+        slots: Set<SubagentRoutingConfig.CodingKeys> = Set(SubagentRoutingConfig.CodingKeys.allCases),
         updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)
     ) throws -> AppleCanonicalProductSetting {
-        let data = try JSONEncoder().encode(config.normalized)
+        let data = try JSONEncoder().encode(SubagentRoutingConfig.Update(config: config, slots: slots))
         let valueJSON = String(decoding: data, as: UTF8.self)
         return try putProductSetting(
             key: SubagentRoutingConfig.settingKey,

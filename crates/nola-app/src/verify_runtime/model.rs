@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A single, bounded, tool-free model call for a leased verification task.
+//! Leased model execution with bounded, opt-in clarification.
 use super::envelope::Grant;
 use super::*;
 use crate::config;
@@ -68,15 +68,8 @@ fn route(cfg: &config::AppliedConfig) -> Result<ModelRouteConfig, String> {
     Ok(route)
 }
 
-pub(crate) fn infer(
-    route: &ModelRouteConfig,
-    job: &VerifyJobRecord,
-    repo: &Path,
-    oid: &str,
-    cancel: Arc<AtomicBool>,
-) -> Result<String, String> {
-    let prepared = prepare(job, repo, oid)?;
-    infer_prepared(route, prepared, cancel)
+pub(super) fn supports_questions(store: &Store) -> bool {
+    route(&config::load_active_config(store)).is_ok_and(|r| r.capabilities.tool_calls)
 }
 
 pub(crate) fn prepare(
@@ -136,28 +129,27 @@ pub(crate) fn prepare(
     Ok((request, client))
 }
 
-pub(crate) fn infer_prepared(
+pub(crate) fn infer_prepared_with_questions(
     route: &ModelRouteConfig,
     prepared: (StructuredModelRequest, nola_llm::LlmClient),
     cancel: Arc<AtomicBool>,
+    ask: Option<&mut dialogue::Ask<'_>>,
 ) -> Result<String, String> {
     let (mut request, client) = prepared;
     request.max_output_tokens = route.max_output_tokens.unwrap_or(2048).clamp(1, 4096);
-    let output = client
-        .complete_cancellable(
-            route,
-            &request,
-            &Default::default(),
-            Some(cancel),
-            false,
-            &mut |_| {},
-        )
-        .map_err(|_| "Verification model call failed")?
-        .content;
-    if output.trim().is_empty() || output.len() > 128 * 1024 {
-        return Err("Empty or oversized verification model reply".into());
-    }
-    Ok(output)
+    dialogue::run_dialogue(
+        request,
+        |request| {
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("Verification cancelled".into());
+            }
+            let reply = client.complete_cancellable(
+                route, request, &Default::default(), Some(Arc::clone(&cancel)), false, &mut |_| {},
+            ).map_err(|_| "Verification model call failed".to_owned())?;
+            dialogue::check_reply(reply, route)
+        },
+        ask.filter(|_| route.capabilities.tool_calls),
+    )
 }
 
 // Explicit allowlist: never serialize ModelRouteConfig, which contains credentials.
@@ -174,6 +166,20 @@ pub(crate) fn pull_payload(store: &Store, job: Option<VerifyJobRecord>) -> Value
             .unwrap_or(Value::Null);
     }
     value
+}
+
+fn host_lease_active(
+    view: &StoreSnapshot<'_>, worker: &VerifyWorkerTokenRecord, id: &str, lease: &str,
+) -> Result<bool, StoreError> {
+    let Some(job) = view.get_module_record::<VerifyJobRecord>(KIND_VERIFY_JOB, id)? else {
+        return Ok(false);
+    };
+    Ok(job.claimed_token_id.as_ref() == Some(&worker.token_id)
+        && job.claimed_by_node_id.as_ref() == Some(&worker.node_id)
+        && job.lease_id.as_deref() == Some(lease) && job.lease_expires_at_ms > now_ms()
+        && job.status == "running" && !job.cancel_requested && authorization_active(view, worker)?
+        && view.get_module_record::<VerifyRunRecord>(KIND_VERIFY_RUN, &job.run_id)?
+            .is_some_and(|run| run.phase == "VERIFYING" && run.epoch == job.epoch))
 }
 
 // Only the host reads its vault. The worker cannot supply a prompt, endpoint or model override.
@@ -204,12 +210,22 @@ pub(crate) fn host_infer(
         return Err(("stale_lease", "Host model selection changed".into()));
     }
     config::ensure_fresh_route_credentials(store, &mut route);
-    if !store
-        .insert_module_record("verify_model_invocation", lease, &json!({"job_id":id}))
-        .map_err(|e| ("storage_error", e.to_string()))?
-    {
-        return Err(("stale_lease", "Model call already consumed".into()));
+    let admitted = store.with_write_tx(|tx| {
+        if !host_lease_active(&tx.snapshot(), worker, id, lease)?
+            || tx.get_module_record::<Value>("verify_model_invocation", lease)?.is_some()
+        {
+            return Ok(false);
+        }
+        tx.put_module_record("verify_model_invocation", lease, &json!({"job_id":id}))?;
+        Ok(true)
+    }).map_err(storage_error)?;
+    if !admitted {
+        return Err(("stale_lease", "Model invocation expired or already consumed".into()));
     }
+    let active = || store.with_read_snapshot(|view| host_lease_active(view, worker, id, lease))
+        .map_err(storage_error);
+    let started = std::time::Instant::now();
+    let timeout = std::time::Duration::from_secs(job.hard_timeout_sec.clamp(1, 3600).into());
     let cancel = Arc::new(AtomicBool::new(false));
     let result = std::thread::scope(|scope| {
         let (done, receiver) = std::sync::mpsc::channel::<()>();
@@ -219,27 +235,25 @@ pub(crate) fn host_infer(
                 receiver.recv_timeout(std::time::Duration::from_millis(500)),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout)
             ) {
-                if load_job(store, id)
-                    .and_then(|j| check_lease(store, &j, Some(lease)))
-                    .is_err()
-                {
+                if started.elapsed() >= timeout || !active().unwrap_or(false) {
                     flag.store(true, std::sync::atomic::Ordering::Release);
                     break;
                 }
             }
         });
-        let output = infer(
-            &route,
-            &job,
-            Path::new(&run.sandbox_path),
-            &run.snapshot_oid,
-            cancel,
-        );
+        let mut ask = |text: &str| questions::ask_on_host(store, worker, id, lease, &cancel, text);
+        let output = prepare(&job, Path::new(&run.sandbox_path), &run.snapshot_oid)
+            .and_then(|prepared| infer_prepared_with_questions(
+                &route, prepared, Arc::clone(&cancel),
+                (job.question_protocol == 1).then_some(&mut ask as &mut dialogue::Ask<'_>),
+            ));
         drop(done);
         output
     })
     .map_err(|e| ("model_failed", e))?;
-    check_lease(store, &load_job(store, id)?, Some(lease))?;
+    if started.elapsed() >= timeout || !active()? {
+        return Err(("stale_lease", "Model invocation expired".into()));
+    }
     Ok(json!({"ok":true,"model":route.model,"output":result}))
 }
 

@@ -53,6 +53,47 @@ fn is_official_deepseek_host(route: &ModelRouteConfig) -> bool {
     host == "api.deepseek.com" || host.ends_with(".deepseek.com")
 }
 
+fn uses_thinking_type_object(route: &ModelRouteConfig, host: &str) -> bool {
+    if is_official_deepseek_host(route) {
+        return true;
+    }
+    let model = route.model.to_ascii_lowercase();
+    let is_zhipu = host == "open.bigmodel.cn"
+        || host.ends_with(".bigmodel.cn")
+        || host == "api.z.ai"
+        || host.ends_with(".z.ai");
+    let is_volc = host.ends_with(".volces.com") || host == "volces.com";
+    if is_zhipu || is_volc {
+        return true;
+    }
+    model.contains("glm-4.5")
+        || model.contains("glm-4.6")
+        || model.contains("glm-4.7")
+        || model.contains("glm-5")
+        || model.contains("doubao-seed")
+}
+
+fn is_dashscope_host(host: &str) -> bool {
+    host == "dashscope.aliyuncs.com"
+        || host.ends_with(".dashscope.aliyuncs.com")
+        || host == "dashscope-intl.aliyuncs.com"
+        || host.ends_with(".dashscope-intl.aliyuncs.com")
+}
+
+fn extract_reasoning_details_text(obj: &Value) -> Option<String> {
+    let arr = obj.get("reasoning_details").and_then(Value::as_array)?;
+    let mut parts = Vec::new();
+    for item in arr {
+        if let Some(t) = str_field(item, "text")
+            .or_else(|| str_field(item, "summary"))
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(t);
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
 fn user_content_value(text: &str, media: &[MediaAttachment]) -> Value {
     if media.is_empty() {
         return Value::String(text.to_string());
@@ -115,12 +156,18 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
             }));
         }
 
-        // Only assistant messages AFTER the last user turn keep `reasoning_content`
-        // (avoids mutating historical turns or polluting KV prefixes across turns).
-        let last_user_idx = req
+        // Keep `reasoning_content` for every assistant step in the active turn (after the
+        // last completed assistant final-answer message), even if mid-turn user guidance was
+        // injected between tool calls, so DeepSeek-R1/V3.2 and Kimi-K2.5/Thinking never 400.
+        let active_turn_start_idx = req
             .history
             .iter()
-            .rposition(|m| matches!(m, HistoryMessage::User { .. }));
+            .rposition(|m| matches!(m, HistoryMessage::Assistant { tool_calls, .. } if tool_calls.is_empty()))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let active_turn_has_reasoning = req.history[active_turn_start_idx..].iter().any(|m| {
+            matches!(m, HistoryMessage::Assistant { reasoning: Some(r), .. } if !r.is_empty())
+        });
 
         let mut buffered_tool_media: Vec<MediaAttachment> = Vec::new();
         for (idx, msg) in req.history.iter().enumerate() {
@@ -133,10 +180,28 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
             }
             match msg {
                 HistoryMessage::User { content, media } => {
-                    messages.push(json!({
-                        "role": "user",
-                        "content": user_content_value(content, media),
-                    }));
+                    // Coalesce consecutive text-only user messages so strict alternating-role
+                    // chat templates (Mistral, Gemma/Llama vLLM) never reject adjacent users.
+                    let coalesced = media.is_empty()
+                        && messages
+                            .last_mut()
+                            .and_then(Value::as_object_mut)
+                            .filter(|prev| {
+                                prev.get("role").and_then(Value::as_str) == Some("user")
+                                    && prev.get("content").is_some_and(Value::is_string)
+                            })
+                            .map(|prev| {
+                                if !content.is_empty() {
+                                    append_paragraph(prev, "content", content);
+                                }
+                            })
+                            .is_some();
+                    if !coalesced {
+                        messages.push(json!({
+                            "role": "user",
+                            "content": user_content_value(content, media),
+                        }));
+                    }
                 }
                 HistoryMessage::Assistant {
                     content,
@@ -144,9 +209,15 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
                     tool_calls,
                     ..
                 } => {
-                    let in_active_turn = last_user_idx.map(|u| idx > u).unwrap_or(true);
-                    let reasoning_str = if in_active_turn && route.capabilities.reasoning {
-                        reasoning.as_deref().filter(|s| !s.is_empty())
+                    let in_active_turn = idx >= active_turn_start_idx;
+                    let captured_reasoning = reasoning.as_deref().filter(|s| !s.is_empty());
+                    let needs_tool_reasoning_field = in_active_turn
+                        && !tool_calls.is_empty()
+                        && (captured_reasoning.is_some()
+                            || route.capabilities.reasoning
+                            || active_turn_has_reasoning);
+                    let reasoning_str = if in_active_turn {
+                        captured_reasoning
                     } else {
                         None
                     };
@@ -172,8 +243,17 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
                     if !coalesced {
                         let mut obj = serde_json::Map::new();
                         obj.insert("role".into(), Value::String("assistant".into()));
-                        obj.insert("content".into(), Value::String(content.clone()));
-                        if let Some(r) = reasoning_str {
+                        if content.is_empty() && !tool_calls.is_empty() {
+                            obj.insert("content".into(), Value::Null);
+                        } else {
+                            obj.insert("content".into(), Value::String(content.clone()));
+                        }
+                        if needs_tool_reasoning_field {
+                            obj.insert(
+                                "reasoning_content".into(),
+                                Value::String(reasoning_str.unwrap_or("").to_string()),
+                            );
+                        } else if let Some(r) = reasoning_str {
                             obj.insert("reasoning_content".into(), Value::String(r.to_string()));
                         }
                         if !tool_calls.is_empty() {
@@ -197,7 +277,6 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
                 }
                 HistoryMessage::Tool {
                     call_id,
-                    tool_name,
                     payload,
                     media,
                     ..
@@ -205,7 +284,6 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
                     messages.push(json!({
                         "role": "tool",
                         "tool_call_id": call_id,
-                        "name": tool_name,
                         "content": payload.to_model_string(),
                     }));
                     buffered_tool_media.extend(media.iter().cloned());
@@ -261,8 +339,7 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
             None if official_openai => "max_completion_tokens",
             None => "max_tokens",
         };
-        if params.enable_thinking == Some(false) && (host == "dashscope.aliyuncs.com"
-            || host.ends_with(".dashscope.aliyuncs.com")) {
+        if params.enable_thinking == Some(false) && is_dashscope_host(host) {
             let model = route.model.to_ascii_lowercase();
             if ["qwen3", "qwen-3", "qwq"].iter().any(|name| model.contains(name)) {
                 body.insert("enable_thinking".into(), json!(false));
@@ -322,11 +399,17 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
             body.insert("reasoning_effort".into(), json!("none"));
         }
         if let Some(effort) = raw_effort {
-            if is_official_deepseek_host(route) {
+            if uses_thinking_type_object(route, host) {
                 if effort.eq_ignore_ascii_case("none") {
                     body.insert("thinking".into(), json!({"type": "disabled"}));
                 } else if route.capabilities.reasoning {
                     body.insert("thinking".into(), json!({"type": "enabled"}));
+                }
+            } else if is_dashscope_host(host) {
+                if effort.eq_ignore_ascii_case("none") {
+                    body.insert("enable_thinking".into(), json!(false));
+                } else if route.capabilities.reasoning {
+                    body.insert("enable_thinking".into(), json!(true));
                 }
             } else if route.capabilities.reasoning {
                 if let Some(mapped) = wire_effort {
@@ -334,8 +417,10 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
                 }
             }
         }
-        if let Some(cache_key) = route.prompt_cache_key.as_deref().filter(|s| !s.is_empty()) {
-            body.insert("prompt_cache_key".into(), Value::String(cache_key.to_string()));
+        if official_openai {
+            if let Some(cache_key) = route.prompt_cache_key.as_deref().filter(|s| !s.is_empty()) {
+                body.insert("prompt_cache_key".into(), Value::String(cache_key.to_string()));
+            }
         }
         if route.capabilities.tool_calls && !req.prefix_stable_tools.is_empty() {
             let tools: Vec<Value> = req
@@ -347,7 +432,7 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
                         "function": {
                             "name": t.name,
                             "description": t.description,
-                            "parameters": t.parameters,
+                            "parameters": crate::streaming::sanitize_tool_parameters(&t.parameters),
                         }
                     })
                 })
@@ -393,7 +478,8 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
         let content = str_field(msg, "content").unwrap_or("").to_string();
         let reasoning = str_field(msg, "reasoning_content")
             .or_else(|| str_field(msg, "reasoning"))
-            .map(ToString::to_string);
+            .map(ToString::to_string)
+            .or_else(|| extract_reasoning_details_text(msg));
         let stop_reason = map_finish_reason(str_field(choice, "finish_reason").unwrap_or("stop"));
 
         let mut tool_calls = Vec::new();
@@ -474,6 +560,8 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
                 .or_else(|| str_field(delta, "reasoning"))
             {
                 acc.push_reasoning(r, on_delta)?;
+            } else if let Some(rd) = extract_reasoning_details_text(delta) {
+                acc.push_reasoning(&rd, on_delta)?;
             }
             if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
                 for (pos, tc) in calls.iter().enumerate() {

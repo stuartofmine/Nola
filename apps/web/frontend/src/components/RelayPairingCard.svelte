@@ -36,7 +36,11 @@
         role: string;
         pairing_url: string;
         qr_svg?: string | null;
+        worker_node_id?: string | null;
+        worker_os?: string | null;
         worker_command?: string | null;
+        worker_posix_command?: string | null;
+        worker_powershell_command?: string | null;
     }
 
     let status = $state<RelayStatusResponse | null>(null);
@@ -44,7 +48,11 @@
     let busy = $state(false);
     let errorKey = $state('');
     let latestPair = $state<RelayPairResult | null>(null);
-    let copied = $state(false);
+    let workerOs = $state<'auto' | 'windows' | 'macos' | 'linux'>('auto');
+    let workerCap = $state<'default' | 'gui' | 'headless'>('default');
+    let customRelaysInput = $state('');
+    let customAppUrlInput = $state('');
+    let copiedTag = $state('');
     let alive = true;
     const clientViaRelay = $derived(isRelayTransportActive() || status?.via_relay === true);
 
@@ -54,7 +62,11 @@
         errorKey = '';
         try {
             const res = await api<RelayStatusResponse>('/api/relay/status', { cache: 'no-store' });
-            if (alive) status = res;
+            if (alive) {
+                status = res;
+                if (!customRelaysInput && res.relays?.length) customRelaysInput = res.relays.join(', ');
+                if (!customAppUrlInput && res.app_url) customAppUrlInput = res.app_url;
+            }
         } catch {
             if (alive) errorKey = 'settings.relay.loadFailed';
         } finally {
@@ -79,15 +91,69 @@
         }
     }
 
+    async function saveCustomRelays() {
+        if (busy) return;
+        busy = true;
+        errorKey = '';
+        try {
+            const relays = customRelaysInput
+                .split(/[,\n]/)
+                .map(s => s.trim())
+                .filter(Boolean);
+            const payload: Record<string, unknown> = {};
+            if (relays.length) payload.relays = relays;
+            if (customAppUrlInput.trim()) payload.app_url = customAppUrlInput.trim();
+            const res = await api<RelayStatusResponse>('/api/relay/config', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+            if (alive) {
+                status = res;
+                customRelaysInput = res.relays.join(', ');
+                customAppUrlInput = res.app_url;
+            }
+        } catch {
+            if (alive) errorKey = 'settings.relay.actionFailed';
+        } finally {
+            if (alive) busy = false;
+        }
+    }
+
+    async function resetRelays() {
+        if (busy) return;
+        busy = true;
+        errorKey = '';
+        try {
+            const res = await api<RelayStatusResponse>('/api/relay/config', {
+                method: 'POST',
+                body: JSON.stringify({ reset_relays: true }),
+            });
+            if (alive) {
+                status = res;
+                customRelaysInput = res.relays.join(', ');
+                customAppUrlInput = res.app_url;
+            }
+        } catch {
+            if (alive) errorKey = 'settings.relay.actionFailed';
+        } finally {
+            if (alive) busy = false;
+        }
+    }
+
     async function mintPairing(role: 'mobile' | 'worker') {
         if (busy) return;
         busy = true;
         errorKey = '';
-        copied = false;
+        copiedTag = '';
         try {
+            const body: Record<string, unknown> = { role, auto_enable: true };
+            if (role === 'worker') {
+                body.os = workerOs;
+                body.allowed_caps = [workerCap];
+            }
             const res = await api<RelayPairResult>('/api/relay/pairings', {
                 method: 'POST',
-                body: JSON.stringify({ role }),
+                body: JSON.stringify(body),
             });
             if (alive) {
                 latestPair = res;
@@ -137,12 +203,12 @@
         }
     }
 
-    async function copyLink() {
-        if (!latestPair?.pairing_url) return;
-        const ok = await copyTextToClipboard(latestPair.pairing_url);
+    async function copyValue(value: string | null | undefined, tag: string) {
+        if (!value) return;
+        const ok = await copyTextToClipboard(value);
         if (alive && ok) {
-            copied = true;
-            setTimeout(() => { if (alive) copied = false; }, 2000);
+            copiedTag = tag;
+            setTimeout(() => { if (alive && copiedTag === tag) copiedTag = ''; }, 2000);
         }
     }
 
@@ -219,37 +285,94 @@
                 <button type="button" class="primary" disabled={busy} onclick={() => void mintPairing('mobile')}>
                     {t($locale, 'settings.relay.pairMobile')}
                 </button>
-                <button type="button" disabled={busy} onclick={() => void mintPairing('worker')}>
-                    {t($locale, 'settings.relay.pairWorker')}
-                </button>
                 <button type="button" class="danger" disabled={busy} onclick={() => void rotateRoom()}>
                     {t($locale, 'settings.relay.rotateRoom')}
                 </button>
             </div>
 
+            <div class="actions worker-pair-controls">
+                <select aria-label={t($locale, 'settings.relay.workerOS')} bind:value={workerOs} disabled={busy}>
+                    <option value="auto">{t($locale, 'settings.relay.osAuto')}</option>
+                    <option value="windows">Windows</option>
+                    <option value="macos">macOS</option>
+                    <option value="linux">Linux</option>
+                </select>
+                <select aria-label={t($locale, 'settings.relay.workerCap')} bind:value={workerCap} disabled={busy}>
+                    <option value="default">default</option>
+                    <option value="gui">gui</option>
+                    <option value="headless">headless</option>
+                </select>
+                <button type="button" disabled={busy} onclick={() => void mintPairing('worker')}>
+                    {t($locale, 'settings.relay.pairWorker')}
+                </button>
+            </div>
+
             {#if latestPair}
-                <div class="pair-box">
-                    {#if latestPair.qr_svg}
-                        <div class="qr-frame" aria-label={t($locale, 'settings.relay.pairMobile')}>
-                            {@html latestPair.qr_svg}
-                        </div>
-                    {/if}
-                    <div class="pair-details">
-                        <input
-                            type="text"
-                            readonly
-                            class="pair-url"
-                            value={latestPair.pairing_url}
-                            onclick={e => e.currentTarget.select()}
-                        />
-                        <div class="actions">
-                            <button type="button" onclick={copyLink}>
-                                {t($locale, copied ? 'settings.relay.copied' : 'settings.relay.copyLink')}
-                            </button>
+                {#if latestPair.role === 'worker'}
+                    <div class="pair-box worker-pair-box">
+                        <div class="pair-details">
+                            <p class="muted"><strong>{latestPair.worker_node_id ?? latestPair.device_id}</strong> · {latestPair.worker_os ?? workerOs}</p>
+                            {#if latestPair.worker_posix_command}
+                                <label class="cmd-label">
+                                    <span>macOS / Linux</span>
+                                    <div class="cmd-row">
+                                        <input type="text" readonly class="pair-url" value={latestPair.worker_posix_command} onclick={e => e.currentTarget.select()} />
+                                        <button type="button" onclick={() => void copyValue(latestPair?.worker_posix_command, 'posix')}>
+                                            {t($locale, copiedTag === 'posix' ? 'settings.relay.copied' : 'settings.relay.copyCmd')}
+                                        </button>
+                                    </div>
+                                </label>
+                            {/if}
+                            {#if latestPair.worker_powershell_command}
+                                <label class="cmd-label">
+                                    <span>Windows (PowerShell)</span>
+                                    <div class="cmd-row">
+                                        <input type="text" readonly class="pair-url" value={latestPair.worker_powershell_command} onclick={e => e.currentTarget.select()} />
+                                        <button type="button" onclick={() => void copyValue(latestPair?.worker_powershell_command, 'ps')}>
+                                            {t($locale, copiedTag === 'ps' ? 'settings.relay.copied' : 'settings.relay.copyCmd')}
+                                        </button>
+                                    </div>
+                                </label>
+                            {/if}
                         </div>
                     </div>
-                </div>
+                {:else}
+                    <div class="pair-box">
+                        {#if latestPair.qr_svg}
+                            <div class="qr-frame" aria-label={t($locale, 'settings.relay.pairMobile')}>
+                                {@html latestPair.qr_svg}
+                            </div>
+                        {/if}
+                        <div class="pair-details">
+                            <input
+                                type="text"
+                                readonly
+                                class="pair-url"
+                                value={latestPair.pairing_url}
+                                onclick={e => e.currentTarget.select()}
+                            />
+                            <div class="actions">
+                                <button type="button" onclick={() => void copyValue(latestPair?.pairing_url, 'link')}>
+                                    {t($locale, copiedTag === 'link' ? 'settings.relay.copied' : 'settings.relay.copyLink')}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                {/if}
             {/if}
+
+            <details class="relay-advanced">
+                <summary>{t($locale, 'settings.relay.advancedServers')}</summary>
+                <p class="muted">{t($locale, 'settings.relay.customRelaysHint')}</p>
+                <div class="advanced-fields">
+                    <input type="text" bind:value={customRelaysInput} placeholder="wss://r1.example.com/ws, wss://r2.example.com/ws" disabled={busy} />
+                    <input type="text" bind:value={customAppUrlInput} placeholder="https://app.nola.top" disabled={busy} />
+                    <div class="actions">
+                        <button type="button" disabled={busy} onclick={() => void saveCustomRelays()}>{t($locale, 'settings.relay.saveServers')}</button>
+                        <button type="button" disabled={busy} onclick={() => void resetRelays()}>{t($locale, 'settings.relay.resetServers')}</button>
+                    </div>
+                </div>
+            </details>
 
             <div class="devices-section">
                 <h3>{t($locale, 'settings.relay.devices')}</h3>
@@ -260,7 +383,7 @@
                         {#each status.paired_devices as dev (dev.device_id)}
                             <li class="device-item">
                                 <span class="device-meta">
-                                    <strong>{dev.label}</strong>
+                                    <strong>{dev.worker_node_id ?? dev.label}</strong>
                                     <span class="role-badge">{dev.role}</span>
                                     <code>{dev.device_id}</code>
                                 </span>
@@ -277,27 +400,45 @@
 </section>
 
 <style>
-    .relay-card { display: grid; gap: 12px; padding: 16px 20px; }
-    .relay-card h2 { margin: 0; font-size: 1rem; font-weight: 600; }
-    .relay-card h3 { margin: 0 0 6px; font-size: 0.875rem; font-weight: 600; }
-    .relay-switch-row { display: flex; align-items: center; justify-content: space-between; min-height: 40px; }
-    .relay-meta { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; align-items: center; }
-    .relay-meta dt { color: var(--muted); font-size: 0.85rem; }
+    .relay-card {
+        container-type: inline-size;
+        display: grid;
+        gap: 16px;
+        padding: 20px 24px;
+        font-size: var(--text-body, 0.9375rem);
+        line-height: 1.6;
+    }
+    .relay-card h2 { margin: 0; font-size: 1.125rem; font-weight: 600; color: var(--content); }
+    .relay-card h3 { margin: 0 0 8px; font-size: 1rem; font-weight: 600; color: var(--content); }
+    .relay-switch-row { display: flex; align-items: center; justify-content: space-between; min-height: 42px; font-size: var(--text-body, 0.9375rem); font-weight: 550; }
+    .relay-meta { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 18px; align-items: center; }
+    .relay-meta dt { color: var(--content); font-size: var(--text-body, 0.9375rem); font-weight: 550; }
     .relay-meta dd { margin: 0; min-width: 0; }
-    .room-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem; word-break: break-all; }
-    .relay-pills { display: flex; flex-wrap: wrap; gap: 6px; }
-    .relay-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface); color: var(--muted); }
+    .room-code { font-family: var(--font-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 0.875rem; word-break: break-all; }
+    .relay-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+    .relay-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 0.84375rem; padding: 4px 11px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface); color: var(--muted); }
     .relay-pill.online { color: var(--content); border-color: color-mix(in srgb, #22c55e 45%, var(--hairline)); }
-    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
     .relay-pill.online .dot { background: #22c55e; }
-    .pair-box { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; padding: 12px; border: 1px solid var(--hairline); border-radius: 12px; background: color-mix(in srgb, var(--content) 3%, transparent); }
-    .qr-frame { width: 168px; height: 168px; flex: none; border-radius: 10px; overflow: hidden; background: #ffffff; padding: 6px; border: 1px solid var(--hairline); }
+    .pair-box { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; padding: 16px; border: 1px solid var(--hairline); border-radius: 12px; background: color-mix(in srgb, var(--content) 3%, transparent); }
+    .qr-frame { width: 184px; height: 184px; flex: none; border-radius: 10px; overflow: hidden; background: #ffffff; padding: 8px; border: 1px solid var(--hairline); }
     .qr-frame :global(svg) { width: 100%; height: 100%; display: block; }
-    .pair-details { flex: 1 1 220px; min-width: 0; display: grid; gap: 8px; }
-    .pair-url { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem; }
-    .device-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-    .device-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--hairline); border-radius: 10px; }
-    .device-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; font-size: 0.85rem; }
-    .role-badge { font-size: 0.72rem; padding: 1px 7px; border-radius: 999px; background: var(--accent-subtle); color: var(--content); }
-    .danger-link { border: 0; border-radius: 6px; background: transparent; color: var(--danger-button-text, var(--danger)); font-size: 0.82rem; padding: 4px 8px; cursor: pointer; }
+    .pair-details { flex: 1 1 240px; min-width: 0; display: grid; gap: 10px; }
+    .pair-url { width: 100%; font-family: var(--font-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 0.875rem; min-height: 38px; padding: 6px 10px; }
+    .device-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+    .device-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border: 1px solid var(--hairline); border-radius: 10px; }
+    .device-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; font-size: var(--text-body, 0.9375rem); }
+    .role-badge { font-size: 0.8125rem; padding: 2px 8px; border-radius: 999px; background: var(--accent-subtle); color: var(--content); }
+    .danger-link { border: 0; border-radius: 6px; background: transparent; color: var(--danger-button-text, var(--danger)); font-size: 0.90625rem; padding: 6px 10px; cursor: pointer; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: flex-start; }
+    .worker-pair-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: flex-start; }
+    .worker-pair-controls select { width: auto; min-width: 148px; flex: 0 1 auto; min-height: 38px; padding: 6px 28px 6px 12px; border-radius: 8px; border: 1px solid var(--hairline); background: var(--surface); color: var(--content); font-size: var(--text-body, 0.9375rem); }
+    .cmd-label { display: grid; gap: 6px; font-size: 0.90625rem; font-weight: 550; color: var(--content); }
+    .cmd-row { display: flex; gap: 8px; align-items: center; }
+    .cmd-row .pair-url { flex: 1 1 auto; }
+    .relay-advanced { border: 1px solid var(--hairline); border-radius: 10px; overflow: hidden; }
+    .relay-advanced summary { display: flex; align-items: center; justify-content: space-between; width: 100%; box-sizing: border-box; cursor: pointer; user-select: none; padding: 11px 14px; font-size: var(--text-body, 0.9375rem); font-weight: 550; }
+    .relay-advanced summary:hover { background: color-mix(in srgb, var(--content) 4%, transparent); }
+    .relay-advanced > p, .relay-advanced .advanced-fields { padding: 0 14px 12px; font-size: var(--text-body, 0.9375rem); }
+    .advanced-fields { display: grid; gap: 10px; margin-top: 8px; }
 </style>

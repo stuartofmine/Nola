@@ -105,7 +105,9 @@ class DataSourcesViewModel internal constructor(
     private var sourceReadPending = false
 
     init {
-        loadData(refreshSources = true, silent = _uiState.value.hasLoaded)
+        // Opening the picker or management page should not start remote reads.
+        // Explicit refresh and Core freshness checks own those operations.
+        loadData(refreshSources = false, silent = _uiState.value.hasLoaded)
     }
 
     fun refresh() {
@@ -286,52 +288,44 @@ private suspend fun loadDataSourcesSnapshot(
     previous: DataSourcesUiState,
     fallbackErrorMessage: () -> String
 ): DataSourcesUiState {
-                val refreshResult = sourceOperation {
-                    if (refreshSources) dataSourceRepository.refreshAll()
-                }
-                val profileResult = sourceOperation { memoryProfileDataStore.getSnapshot() }
-                val profile = profileResult.getOrNull()
-                val health = if (!refreshSources) previous.health else sourceOperation {
-                    healthDataSource.readSummary(days = 7)
-                }.getOrElse { error ->
-                    val availability = healthDataSource.availability()
-                    AndroidHealthSummary(
-                        availability = availability,
-                        permissionState = if (availability == AndroidHealthAvailability.Available) {
-                            AndroidHealthPermissionState.Missing
-                        } else {
-                            AndroidHealthPermissionState.Unavailable
-                        },
-                        error = error.localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage()
-                    )
-                }
-                return DataSourcesUiState(
-                    isRefreshing = false,
-                    health = health,
-                    enabledDocumentCount = profile?.uploadedDocuments?.count { it.enabled && it.content.isNotBlank() }
-                        ?: previous.enabledDocumentCount,
-                    documentCharacterCount = profile?.uploadedDocuments
-                        ?.filter { it.enabled }
-                        ?.sumOf { it.content.length }
-                        ?: previous.documentCharacterCount,
-                    enabledToolCount = profile?.mcpServers?.count { it.enabled }
-                        ?: previous.enabledToolCount,
-                    enabledSkillCount = profile?.uploadedSkills?.count { it.enabled && it.content.isNotBlank() }
-                        ?: previous.enabledSkillCount,
-                    lastSuccessfulReadAt = health?.updatedAt
-                        ?.takeIf { health.permissionState == AndroidHealthPermissionState.Granted && health.error == null }
-                        ?: profile?.customDataSources?.mapNotNull { it.lastSuccessfulReadAt }?.maxOrNull()?.let(Instant::ofEpochMilli)
-                        ?: previous.lastSuccessfulReadAt,
-                    customSources = profile?.customDataSources ?: previous.customSources,
-                    recentUsage = profile?.dataSourceUsageRecords?.sortedByDescending { it.usedAt }?.take(20)
-                        ?: previous.recentUsage,
-                    validatingSourceId = previous.validatingSourceId,
-                    indexingSourceId = previous.indexingSourceId,
-                    busySourceIds = previous.busySourceIds,
-                    operationError = (refreshResult.exceptionOrNull() ?: profileResult.exceptionOrNull())?.let { error ->
-                        error.localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage()
-                    }
-                )
+    val refreshResult = sourceOperation {
+        if (refreshSources) dataSourceRepository.refreshAll()
+    }
+    // Let loadData keep the previous snapshot on a failed local read. A failed
+    // read must never count as a successful first load of an empty directory.
+    val profile = memoryProfileDataStore.getSnapshot()
+    val health = if (!refreshSources && previous.health != null) previous.health else sourceOperation {
+        healthDataSource.readSummary(days = 7)
+    }.getOrElse { error ->
+        val availability = healthDataSource.availability()
+        AndroidHealthSummary(
+            availability = availability,
+            permissionState = if (availability == AndroidHealthAvailability.Available) {
+                AndroidHealthPermissionState.Missing
+            } else {
+                AndroidHealthPermissionState.Unavailable
+            },
+            error = error.localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage(),
+        )
+    }
+    val enabledDocuments = profile.uploadedDocuments.filter { it.enabled && it.content.isNotBlank() }
+    val lastSourceRead = profile.customDataSources.mapNotNull { it.lastSuccessfulReadAt }.maxOrNull()?.let(Instant::ofEpochMilli)
+    val lastHealthRead = health.updatedAt.takeIf {
+        health.permissionState == AndroidHealthPermissionState.Granted && health.error == null
+    }
+    return DataSourcesUiState(
+        health = health,
+        enabledDocumentCount = enabledDocuments.size,
+        documentCharacterCount = enabledDocuments.sumOf { it.content.length },
+        enabledToolCount = profile.mcpServers.count { it.enabled },
+        enabledSkillCount = profile.uploadedSkills.count { it.enabled && it.content.isNotBlank() },
+        lastSuccessfulReadAt = listOfNotNull(lastHealthRead, lastSourceRead).maxOrNull(),
+        customSources = profile.customDataSources,
+        recentUsage = profile.dataSourceUsageRecords.sortedByDescending { it.usedAt }.take(20),
+        operationError = refreshResult.exceptionOrNull()?.let { error ->
+            error.localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage()
+        },
+    )
 }
 
 private inline fun <T> sourceOperation(block: () -> T): Result<T> = try {

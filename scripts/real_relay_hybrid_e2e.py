@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Real-environment 6-DoD E2E verification for RFC-002 Distributed Relay & Hybrid Transport.
+"""Local real-environment coverage of six RFC-002 relay and hybrid transport scenarios.
 
 Spins up 3 real official NATS v2.10 + stateless Auth Callout + Encrypted Blob Store relay nodes
 (`r1`, `r2`, `r3`), a real `nola server --relay`, a real `nola-tailcat` helper, a real
@@ -26,7 +26,10 @@ import time
 import urllib.error
 import urllib.request
 import zlib
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 NOLA_BIN = ROOT / "target/debug/nola"
@@ -35,6 +38,19 @@ TAILCAT_BIN = ROOT / "transport/tailcat/build/nola-tailcat"
 NATS_PROD_CONF = ROOT / "transport/relay/deploy/nats-server.conf"
 PWA_DIST_DIR = ROOT / "apps/web/app/static/ui"
 EVIDENCE_DIR = Path(os.environ.get("NOLA_E2E_EVIDENCE_DIR", ROOT / "build/e2e-evidence")) / "relay"
+
+
+def isolated_nola_environment(root: Path, db: Path, vault: Path):
+    # Keep this fixture on the GUI service PATH. Unrelated CLIs on the user's
+    # shell PATH can spawn an updater and write to HOME even after host exit.
+    env = {name: value for name, value in os.environ.items()
+           if name in ("LANG", "LC_ALL", "TZ", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT")}
+    env.update(HOME=str(root), NOLA_HOME=str(root / ".nola"), TMPDIR=str(root),
+               NOLA_DB_PATH=str(db), NOLA_VAULT_PATH=str(vault),
+               XDG_CONFIG_HOME=str(root / ".config"), XDG_DATA_HOME=str(root / ".local/share"),
+               XDG_CACHE_HOME=str(root / ".cache"),
+               PATH="/usr/bin:/bin:/usr/sbin:/sbin" if os.name == "posix" else os.environ["PATH"])
+    return env
 
 
 def pick_free_port() -> int:
@@ -347,6 +363,471 @@ class CdpSession:
         self.ws.close()
 
 
+def read_pairing_qr(png: bytes) -> str:
+    """Decode the displayed pixels offline. Do not write the unclaimed invitation to disk."""
+    try:
+        import io
+        import zxingcpp
+        from PIL import Image
+    except ImportError:
+        if sys.platform != "darwin":
+            raise RuntimeError("Install Pillow and zxing-cpp to decode real QR screenshots") from None
+        code = """
+import Foundation
+import Vision
+let data = FileHandle.standardInput.readDataToEndOfFile()
+let request = VNDetectBarcodesRequest()
+request.symbologies = [.qr]
+try VNImageRequestHandler(data: data).perform([request])
+guard let matches = request.results, matches.count == 1,
+      let payload = matches[0].payloadStringValue else { exit(1) }
+print(payload, terminator: "")
+"""
+        # The invitation travels via stdin only.
+        with tempfile.TemporaryDirectory(prefix="nola-vision-") as tmp:
+            source = Path(tmp) / "scan.swift"
+            source.write_text(code, encoding="utf-8")
+            return subprocess.run(["xcrun", "swift", str(source)], input=png, capture_output=True,
+                                  check=True).stdout.decode("utf-8")
+    with Image.open(io.BytesIO(png)) as image:
+        found = zxingcpp.read_barcodes(image, formats=zxingcpp.BarcodeFormat.QRCode)
+        assert len(found) == 1 and found[0].valid, "Expected one readable pairing QR on screen"
+        return found[0].text
+
+
+@dataclass(frozen=True, repr=False)
+class PhoneInvitation:
+    image: Path
+    device_id: str
+    expires_at_sec: int
+
+    @property
+    def number(self) -> str:
+        return self.device_id[-6:].upper()
+
+
+class MobilePairingHost:
+    """Real isolated host for native scanner tests. Only the client sees the QR."""
+
+    def __init__(self, workspace: Path, relay_port: int, request, *, direct_port: int, direct_token: str):
+        self._direct_port = direct_port
+        self._direct_token = direct_token
+        self.workspace = workspace
+        self.relay_port = relay_port
+        self._request = request
+        self.host_id = request("/api/web/session")["hostId"]
+        self._invitations: list[PhoneInvitation] = []
+
+    def relay_connection_count(self) -> int:
+        """Count inbound sockets only on this test's private loopback relay."""
+        data = subprocess.run(["lsof", "-nP", f"-iTCP:{self.relay_port}", "-sTCP:ESTABLISHED", "-Fn"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=True).stdout
+        return sum(line.startswith(b"n") and b"->" in line and
+                   line.split(b"->", 1)[0].endswith(f":{self.relay_port}".encode()) for line in data.splitlines())
+
+    def direct_credentials(self) -> tuple[int, str]:
+        """Loopback only. Pass to the isolated emulator via stdin, never logs or argv."""
+        return self._direct_port, self._direct_token
+
+    def invite(self, label: str, *, worker: bool = False, ttl_seconds: int | None = None) -> PhoneInvitation:
+        try:
+            import cairosvg
+        except (ImportError, OSError):
+            raise RuntimeError("Native QR tests require Cairo and CairoSVG") from None
+        args = {"role": "mobile", "label": label}
+        if worker:
+            args = {"role": "worker", "node_id": label, "os": "macos", "allowed_caps": ["default"]}
+        if ttl_seconds is not None:
+            args["ttl_seconds"] = ttl_seconds
+        data = self._request("/api/relay/pairings", args)
+        # Never keep credentials in the workspace exported to the phone.
+        image = self.workspace.parent / f"invitation-{secrets.token_hex(4)}.png"
+        invitation = PhoneInvitation(image, data["device_id"], data["expires_at_sec"])
+        self._invitations.append(invitation)
+        svg = data["qr_svg"]
+        size = int(ElementTree.fromstring(svg).attrib["viewBox"].split()[2]) * 7
+        png = cairosvg.svg2png(bytestring=svg.encode(), output_width=size, output_height=size)
+        if read_pairing_qr(png) != data["pairing_url"]:
+            raise AssertionError("The generated QR does not match the issued invitation")
+        with image.open("xb") as out:
+            if hasattr(os, "fchmod"):
+                os.fchmod(out.fileno(), 0o600)
+            out.write(png)
+        return invitation
+
+    def bound(self, invitation: PhoneInvitation) -> bool:
+        rows = self._request("/api/relay/status")["paired_devices"]
+        return any(row["device_id"] == invitation.device_id and row["bound"] for row in rows)
+
+    def revoke(self, invitation: PhoneInvitation):
+        if invitation not in self._invitations:
+            return
+        self._request(f"/api/relay/pairings/{invitation.device_id}/revoke", {})
+        invitation.image.unlink(missing_ok=True)
+        self._invitations.remove(invitation)
+
+    def close(self):
+        for invitation in self._invitations.copy():
+            self.revoke(invitation)
+
+
+@contextmanager
+def real_mobile_pairing_host():
+    """A desktop and a single loopback relay. Each test forwards only the ports it needs."""
+    with tempfile.TemporaryDirectory(prefix="nola-mobile-pair-") as tmp:
+        root = Path(tmp)
+        workspace = root / ("nola-scan-qa-" + secrets.token_hex(4))
+        workspace.mkdir()
+        port = pick_free_port()
+        origin = f"http://127.0.0.1:{port}"
+        node = RelayNodeProcess("r1", root / "blobs", f"{origin},https://app.nola.top")
+        server = None
+        token = secrets.token_hex(24)
+        env = isolated_nola_environment(root, root / "test.db", root / "test-vault.json")
+        env["NOLA_WEB_ACCESS_TOKEN"] = token
+
+        def request(path, body=None):
+            return http_json(origin + path, body, headers={"Authorization": f"Bearer {token}"})[1]
+
+        try:
+            relay = node.start()
+            server = subprocess.Popen([
+                str(NOLA_BIN), "--db", env["NOLA_DB_PATH"], "--project", str(workspace),
+                "web", "--host", "127.0.0.1", "--port", str(port), "--web-root", str(ROOT / "apps/web"),
+                "--relay", "--relays", relay["ws_url"],
+            ], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            wait_for(lambda: request("/api/health").get("ok"), desc="mobile pairing host")
+            wait_for(lambda: request("/api/relay/status")["relay_health"][0]["connected"],
+                     desc="local desktop relay connection")
+            request("/api/relay/config", {"app_url": origin})
+            host = MobilePairingHost(workspace, node.port, request, direct_port=port, direct_token=token)
+            try:
+                yield host
+            finally:
+                host.close()
+        finally:
+            if server and server.poll() is None:
+                server.terminate()
+                try:
+                    server.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait(timeout=3)
+            node.stop()
+
+
+def verify_proxy_receipts(web_origin, auth_headers, app_url):
+    """Real daemon and SQLite command journal, with a separate client installation."""
+    if os.name != "posix":
+        return  # The daemon's Unix socket transport is only available on Unix.
+    import sqlite3
+    from contextlib import closing
+
+    with tempfile.TemporaryDirectory(prefix="nola-phone-", dir="/tmp") as tmp:
+        root = Path(tmp)
+        sock, db = root / "d.sock", root / "client.db"
+        env = isolated_nola_environment(root, db, root / "vault.json")
+        process = subprocess.Popen(
+            [str(NOLA_BIN), "--db", str(db), "--project", tmp, "daemon", "--socket", str(sock)],
+            cwd=tmp, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+        def command(name, request_id, **args):
+            envelope = {"protocol_version": 1, "client_id": "pairing-check", "request_id": request_id,
+                        "command": {"type": name, "arguments": args}}
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(20)
+                client.connect(str(sock))
+                client.sendall(json.dumps(envelope).encode() + b"\n")
+                with client.makefile("rb") as reader:
+                    result = json.loads(reader.readline())
+                assert result["request_id"] == request_id
+                return result
+
+        invitation = None
+        try:
+            wait_for(lambda: sock.exists() and command("health", "ready")["result"]["ok"], desc="relay client daemon")
+            _, invitation = http_json(f"{web_origin}/api/relay/pairings",
+                                      body={"role": "mobile", "app_url": app_url}, headers=auth_headers)
+            url = invitation["pairing_url"]
+
+            def start():
+                return command("relay_client_start", "open-mobile", pairing_url=url)
+
+            receipt = start()
+            assert receipt["status"] == "committed"
+            info = receipt["result"]
+            _, me = http_json(info["local_origin"] + "/api/mobile/me",
+                              headers={"Authorization": "Bearer " + info["local_access_token"]})
+            assert me["authenticated"] and me["hostId"] == http_json(
+                web_origin + "/api/web/session", headers=auth_headers)[1]["hostId"]
+            # A mobile SSE caller may receive a regular JSON reply (including error paths).
+            _, fallback = http_json(info["local_origin"] + "/api/mobile/me", timeout=4,
+                                    headers={"Authorization": "Bearer " + info["local_access_token"],
+                                             "Accept": "text/event-stream"})
+            assert fallback["authenticated"] and fallback["hostId"] == me["hostId"]
+            for accept in ("application/json", "text/event-stream"):
+                _, encrypted = http_json(info["local_origin"] + "/api/mobile/me", timeout=4, headers={
+                    "Authorization": "Bearer " + info["local_access_token"],
+                    "X-Nola-Mobile-Crypto": "aes-gcm-v1", "Accept": accept,
+                })
+                assert encrypted["type"] == "encrypted" and "hostId" not in encrypted
+            print("[PASS] Regular and encrypted fallback responses preserved for mobile SSE clients")
+            mobile_headers = {"Authorization": "Bearer " + info["local_access_token"]}
+            _, chat = http_json(info["local_origin"] + "/api/mobile/chat/conversations",
+                                body={"title": "Relay phone check"}, headers=mobile_headers)
+            conversation = chat.get("id") or chat.get("conversation_id") or chat["conversation"]["id"]
+            url_events = (info["local_origin"] + "/api/mobile/chat/conversations/" + conversation
+                          + "/tasks/events?afterCursor=0&oneshot=1")
+            for encrypted_stream in (False, True):
+                headers = {**mobile_headers, "Accept": "text/event-stream"}
+                if encrypted_stream:
+                    headers["X-Nola-Mobile-Crypto"] = "aes-gcm-v1"
+                with urllib.request.urlopen(urllib.request.Request(url_events, headers=headers), timeout=8) as response:
+                    assert response.headers.get_content_type() == "text/event-stream"
+                    body = response.read().decode()
+                assert "data: [DONE]" in body
+                payload, = [json.loads(line[6:]) for line in body.splitlines()
+                            if line.startswith("data: ") and line != "data: [DONE]"]
+                if encrypted_stream:
+                    assert payload["type"] == "encrypted" and conversation not in body
+                else:
+                    assert payload["conversationId"] == conversation
+            print("[PASS] Paired phone created a real chat and received plain and encrypted task snapshots")
+            if start() != receipt:
+                raise AssertionError("A live relay command must resolve to the same local proxy")
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+                raw, = conn.execute("SELECT value_json FROM kv WHERE key=?", ("cmd_receipt:open-mobile",)).fetchone()
+            if any(value in raw for value in (url, info["local_access_token"], info["local_origin"])):
+                raise AssertionError("Saved command receipt included an invitation or proxy credential")
+            closed = command("relay_client_stop", "close-mobile", tunnel_id=info["tunnel_id"])
+            assert closed["status"] == "committed" and closed["result"]["stopped"]
+            retry = start()
+            assert retry["status"] == "rejected" and "result" not in retry
+            print("[PASS] Live daemon receipt, redacted SQLite record, no tunnel resurrection after closing")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=3)
+            if invitation:
+                http_json(f"{web_origin}/api/relay/pairings/{invitation['device_id']}/revoke",
+                          body={}, headers=auth_headers)
+
+
+def verify_qr_workflow(cdp_port, web_origin, pwa_origin, web_token):
+    headers = {"Authorization": f"Bearer {web_token}"}
+
+    def state():
+        return http_json(f"{web_origin}/api/relay/status", headers=headers)[1]
+
+    def tab():
+        _, target = http_json(f"http://127.0.0.1:{cdp_port}/json/new?about:blank", method="PUT")
+        session = CdpSession(target["webSocketDebuggerUrl"])
+        session.call("Page.enable")
+        return session
+
+    def rendered(client, selector, description):
+        wait_for(lambda: client.eval(f"!!document.querySelector({json.dumps(selector)})"),
+                 timeout=30.0, desc=description)
+
+    def theme(client, name):
+        client.eval(f"document.documentElement.dataset.appearance = '{name}'")
+        client.eval("document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))")
+
+    http_json(f"{web_origin}/api/relay/config", body={"app_url": pwa_origin}, headers=headers)
+    before = {row["device_id"] for row in state()["paired_devices"]}
+    host = tab()
+    client = None
+    try:
+        host.call("Page.navigate", {"url": web_origin + "/api/health"})
+        wait_for(lambda: host.eval("location.pathname === '/api/health' && document.readyState === 'complete'"),
+                 desc="host origin")
+        login = host.eval(
+            f"fetch('/api/web/login', {{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{token:{json.dumps(web_token)}}})}}).then(r=>r.status)"
+        )
+        assert login == 200, "Test browser could not sign in"
+        host.eval("localStorage.setItem('nola.web.locale', 'zh-Hans')")
+        host.call("Page.navigate", {"url": web_origin + "/connections"})
+        rendered(host, "[data-testid=create-mobile]:enabled", "ready to generate a mobile invitation")
+        host.eval("document.querySelector('[data-testid=create-mobile]').click()")
+        rendered(host, "[data-testid=mobile-invite] img", "phone invitation")
+        rendered(host, "[data-copy=mobile-link]:enabled", "a ready relay before sharing a pairing link")
+        host.eval("document.querySelector('[data-testid=mobile-invite] img').decode().then(() => true)")
+        added = [row for row in state()["paired_devices"] if row["device_id"] not in before]
+        assert len(added) == 1 and added[0]["role"] == "mobile" and not added[0]["bound"]
+        device_id = added[0]["device_id"]
+        urls = []
+        for name in ("light", "dark"):
+            theme(host, name)
+            host.eval("document.querySelector('[data-testid=mobile-invite] img').scrollIntoView({block:'center',behavior:'instant'})")
+            image = host.call("Page.captureScreenshot", {"format": "png"})
+            urls.append(read_pairing_qr(base64.b64decode(image["data"])))
+        assert urls[0] == urls[1] and urls[0].startswith(pwa_origin + "/#v="), "Unexpected screen QR payload"
+
+        # A second browser tab uses the actual decoded QR. The static site has no API.
+        client = tab()
+        client.call("Emulation.setDeviceMetricsOverride", {
+            "width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True,
+        })
+        # A corrupted or wrong-kind link never gets a connect button, binds the
+        # device, or persists its fragment. A review can be cancelled and retried.
+        for bad in (urls[0] + "&v=1", urls[0] + "&wt=unexpected"):
+            client.call("Page.navigate", {"url": bad})
+            rendered(client, '[data-testid=invitation-review] [role=alert]', "reject a malformed invitation")
+            assert client.eval("!location.hash && !sessionStorage.getItem('nola.relay.session.v1')"
+                               " && !document.querySelector('[data-testid=confirm-invitation]')")
+            client.call("Page.navigate", {"url": "about:blank"})
+            wait_for(lambda: client.eval("location.href === 'about:blank'"), desc="clear the rejected invitation")
+
+        client.call("Page.navigate", {"url": urls[0]})
+        rendered(client, '[data-testid=cancel-invitation]', "allow cancellation before pairing")
+        client.eval("document.querySelector('[data-testid=cancel-invitation]').click()")
+        rendered(client, '[data-testid=invitation-review] h1[role=status]', "cancel invite")
+        assert client.eval("!location.hash && !sessionStorage.getItem('nola.relay.session.v1')"
+                           " && !document.querySelector('[data-testid=invitation-id], [data-testid=restore-connection]')")
+        assert not any(d["device_id"] == device_id and d["bound"] for d in state()["paired_devices"])
+        # Re-opening the very same invite can be a same-document hash change.
+        client.call("Page.navigate", {"url": urls[0]})
+        wait_for(lambda: client.eval("location.hash === '' && !!document.body && document.body.innerText.length > 10"),
+                 timeout=30, desc="PWA fragment scrubbed and rendered")
+        rendered(client, '[data-testid=confirm-invitation]', "review invite without establishing a connection")
+        assert client.eval("document.querySelector('[data-testid=invitation-id]').innerText").endswith(device_id[-6:].upper())
+        assert host.eval("document.querySelector('[data-testid=invitation-number]').innerText").endswith(device_id[-6:].upper())
+        assert client.eval("!sessionStorage.getItem('nola.relay.session.v1')")
+        for name in ("light", "dark"):
+            theme(client, name)
+            client.screenshot(EVIDENCE_DIR / f"relay_review_{name}.png")
+        assert not any(d["device_id"] == device_id and d["bound"] for d in state()["paired_devices"])
+        client.eval("document.querySelector('[data-testid=confirm-invitation]').click()")
+        wait_for(lambda: client.eval("!document.querySelector('[data-testid=invitation-review]') && !!sessionStorage.getItem('nola.relay.session.v1')"),
+                 timeout=24.0, desc="verified relay session")
+        wait_for(lambda: any(d["device_id"] == device_id and d["bound"] for d in state()["paired_devices"]),
+                 timeout=30, desc="host receipt for the scanned device")
+        client.eval("localStorage.setItem('nola.web.locale', 'zh-Hans')")
+
+        # Scan a different, real invitation in this same paired tab. Cancelling
+        # and refreshing may neither bind the new device nor auto-open the old one.
+        _, extra = http_json(f"{web_origin}/api/relay/pairings", headers=headers,
+                             body={"role": "mobile", "ttl_seconds": 300, "auto_enable": False})
+        extra_id = extra["device_id"]
+        original_saved = ("JSON.parse(sessionStorage.getItem('nola.relay.session.v1'))?.deviceId === "
+                          + json.dumps(device_id))
+        try:
+            client.call("Page.navigate", {"url": extra["pairing_url"]})
+            rendered(client, "[data-testid=cancel-invitation]", "review the second invitation in the same tab")
+            assert client.eval("document.querySelector('[data-testid=invitation-id]').innerText").endswith(extra_id[-6:].upper())
+            assert client.eval("!location.hash && " + original_saved)
+            client.eval("document.querySelector('[data-testid=cancel-invitation]').click()")
+            rendered(client, "[data-testid=restore-connection]:enabled", "offer return to the previous pairing")
+            old_document = client.eval("performance.timeOrigin")
+            client.call("Page.reload")
+            wait_for(lambda: client.eval(f"performance.timeOrigin !== {old_document} && "
+                                         "!!document.querySelector('[data-testid=restore-connection]:enabled')"),
+                     desc="still waiting for an explicit return after reload")
+            assert client.eval("!location.hash && !document.querySelector('[data-testid=confirm-invitation]') && " + original_saved)
+            assert client.eval("document.querySelector('[data-testid=restore-connection]').innerText").endswith(device_id[-6:].upper())
+            for name in ("light", "dark"):
+                theme(client, name)
+                client.screenshot(EVIDENCE_DIR / f"relay_restore_{name}.png")
+            client.eval("document.querySelector('[data-testid=restore-connection]').click()")
+            wait_for(lambda: client.eval("!document.querySelector('[data-testid=invitation-review]') && "
+                                         "!history.state?.nolaRelayReview && " + original_saved),
+                     timeout=24, desc="verified original pairing after cancelling a different invitation")
+            bound = {d["device_id"]: d["bound"] for d in state()["paired_devices"]}
+            assert bound[device_id] and not bound[extra_id]
+        finally:
+            http_json(f"{web_origin}/api/relay/pairings/{extra_id}/revoke", body={}, headers=headers)
+        print("[PASS] Cancelling a second invitation preserves the first pairing until explicit return")
+
+        # Control a real chat through the browser, then read the same draft
+        # directly from the issuing desktop's canonical Core snapshot.
+        def host_chat_ids():
+            rows = http_json(f"{web_origin}/api/chat/conversations", headers=headers)[1]["conversations"]
+            return {row["id"] for row in rows}
+
+        existing_ids = host_chat_ids()
+        client.call("Page.navigate", {"url": pwa_origin + "/chat?new=1"})
+        rendered(client, "#chat-composer:enabled", "remote chat composer")
+        rendered(client, "#chat-sidebar-panel button.new-conversation:enabled", "remote new conversation")
+        client.eval("document.querySelector('#chat-sidebar-panel button.new-conversation').click()")
+        wait_for(lambda: client.eval("!!new URL(location.href).searchParams.get('conversation')"
+                                     " && !!document.querySelector('#chat-composer:enabled')"),
+                 timeout=20, desc="remote chat selection")
+        conversation = client.eval("new URL(location.href).searchParams.get('conversation')")
+        assert conversation and host_chat_ids() - existing_ids == {conversation}
+        client.eval("document.querySelector('#chat-composer').focus()")
+        draft = "电脑工作区配对验证 · " + secrets.token_hex(3)
+        client.call("Input.insertText", {"text": draft})
+        snapshot = f"{web_origin}/api/chat/conversations/{conversation}/runtime-snapshot"
+        wait_for(lambda: http_json(snapshot, headers=headers)[1]["control"]["draft_text"] == draft,
+                 timeout=15, desc="the phone's draft on the issuing computer")
+        print("[PASS] Browser pairing created a desktop chat and synchronized its draft")
+        client.call("Page.navigate", {"url": pwa_origin + "/connections"})
+        rendered(client, "[data-testid=current-connection] code", "authenticated PWA after reload")
+        actual = client.eval("document.querySelector('[data-testid=current-connection] code').textContent")
+        expected = http_json(f"{web_origin}/api/web/session", headers=headers)[1]["hostId"]
+        assert actual == expected, "the scanned link must lead to the issuing host"
+        assert client.eval("!location.hash && !document.querySelector('[data-testid=create-mobile]')")
+        for name in ("light", "dark"):
+            theme(client, name)
+            client.screenshot(EVIDENCE_DIR / f"relay_pwa_{name}.png")
+
+        client.eval("document.querySelector('[data-testid=current-connection] button.danger').click()")
+        rendered(client, '[data-testid=invitation-review] h1[role=status]', "close relay session")
+        assert client.eval("!location.hash && !sessionStorage.getItem('nola.relay.session.v1')")
+        host.call("Page.bringToFront")
+        rendered(host, "[data-testid=mobile-invite] .success", "pairing receipt in the Connections page")
+        assert host.eval("!document.querySelector('[data-testid=mobile-invite] img, [data-copy=mobile-link]')")
+        for name in ("light", "dark"):
+            theme(host, name)
+            host.screenshot(EVIDENCE_DIR / f"relay_settings_{name}.png")
+        def device_row(target_id):
+            return ("Array.from(document.querySelectorAll('.records li')).find(row=>row.innerText.includes("
+                    + json.dumps(target_id[-6:].upper()) + "))")
+
+        def revoke(page, target_id, expected):
+            row = device_row(target_id)
+            wait_for(lambda: page.eval(f"!!{row}"), desc="target device in the host window")
+            page.eval(f"{row}.querySelector('button').click()")
+            rendered(page, "dialog[open] .confirmation .danger", "confirm device revocation")
+            page.eval("document.querySelector('dialog[open] .confirmation .danger').click()")
+            wait_for(lambda: {d["device_id"] for d in state()["paired_devices"]} == expected,
+                     desc="only the selected device revoked")
+            wait_for(lambda: page.eval(f"!{row}"), desc="revoked device removed in that window")
+
+        # A sibling invitation must not consume the receipt for the phone we scanned.
+        other = tab()
+        try:
+            other.call("Page.navigate", {"url": web_origin + "/connections"})
+            rendered(other, "[data-testid=create-mobile]:enabled", "second host window")
+            other.eval("document.querySelector('[data-testid=create-mobile]').click()")
+            rendered(other, "[data-testid=pending-mobile]", "second invitation created by the other window")
+            sibling_id, = {row["device_id"] for row in state()["paired_devices"]} - before - {device_id}
+            host.call("Page.bringToFront")
+            revoke(host, sibling_id, before | {device_id})
+            rendered(host, "[data-testid=mobile-invite] .success", "original receipt after unrelated revocation")
+            # Revoke the paired phone in the other window. The first window must
+            # reconcile both the device row and its success banner on return.
+            other.call("Page.bringToFront")
+            revoke(other, device_id, before)
+            host.call("Page.bringToFront")
+            wait_for(lambda: host.eval(f"!{device_row(device_id)} && "
+                                      "!document.querySelector('[data-testid=mobile-invite] .success') && "
+                                      "!!document.querySelector('[data-testid=create-mobile]:enabled')"),
+                     desc="pairing receipt reconciled with another window")
+            print("[PASS] Device-specific receipts and revocation across two Connections windows")
+        finally:
+            other.close()
+    finally:
+        if client:
+            client.close()
+        host.close()
+
+
 def main():
     assert NOLA_BIN.is_file(), f"Missing {NOLA_BIN}; run cargo build --locked -p nola-app --bin nola"
     assert RELAY_NODE_BIN.is_file(), f"Missing {RELAY_NODE_BIN}; run ./transport/relay/build-relay.sh"
@@ -358,9 +839,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="nola-rfc002-e2e-") as tmp:
         root = Path(tmp)
-        env = dict(os.environ)
-        env["HOME"] = str(root)
-        env["NOLA_HOME"] = str(root / ".nola")
+        env = isolated_nola_environment(root, root / "client.db", root / "client-vault.json")
         web_token = secrets.token_hex(24)
         env["NOLA_WEB_ACCESS_TOKEN"] = web_token
 
@@ -377,6 +856,7 @@ def main():
         desktop = None
         tunnel1 = None
         tunnel2 = None
+        worker_proc = None
         chrome = None
         try:
             r1_info = r1.start()
@@ -406,6 +886,8 @@ def main():
             web_port = pick_free_port()
             web_origin = f"http://127.0.0.1:{web_port}"
             desktop_env = dict(env)
+            desktop_env["NOLA_DB_PATH"] = str(root / "nola.db")
+            desktop_env["NOLA_VAULT_PATH"] = str(root / "host-vault.json")
             desktop_env["NOLA_TAILCAT_HELPER"] = str(TAILCAT_BIN)
             desktop = subprocess.Popen(
                 [
@@ -450,16 +932,26 @@ def main():
             frag_parts.append(f"relays={asymmetric_relays_b64}")
             asym_url = base_url + "#" + "&".join(frag_parts)
 
+            def start_phone(url, phone_env):
+                process = subprocess.Popen(
+                    [str(NOLA_BIN), "relay", "connect", "--stdin", "--json"],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=phone_env,
+                )
+                try:
+                    process.stdin.write(url + "\n")
+                    process.stdin.close()
+                    info = json.loads(process.stdout.readline())
+                    assert info["local_origin"].startswith("http://127.0.0.1:") and info["local_access_token"]
+                    return process, info
+                except BaseException:
+                    process.terminate()
+                    process.wait(timeout=5)
+                    raise
+
             t0 = time.monotonic()
-            tunnel1 = subprocess.Popen(
-                [str(NOLA_BIN), "relay", "connect", "--stdin", "--json"],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
-            )
-            tunnel1.stdin.write(asym_url + "\n")
-            tunnel1.stdin.close()
-            t1_info = json.loads(tunnel1.stdout.readline())
+            tunnel1, t1_info = start_phone(asym_url, env)
             elapsed = time.monotonic() - t0
-            assert t1_info["active_relay"] == r2_info["ws_url"], f"expected r2, got {t1_info}"
+            assert t1_info["active_relay"] == r2_info["ws_url"], "expected r2 after first relay failed"
             assert elapsed < 5.0, f"failover took {elapsed:.2f}s (>= 5s)"
 
             t1_hdr = {"Authorization": f"Bearer {t1_info['local_access_token']}"}
@@ -476,6 +968,25 @@ def main():
             tunnel1.wait(timeout=5)
             tunnel1 = None
 
+            # A phone restart must keep its original enrollment and reach the
+            # same desktop without requiring a second QR or disturbing callers.
+            tunnel1, restored = start_phone(asym_url, env)
+            if restored["local_access_token"] != t1_info["local_access_token"]:
+                raise AssertionError("A restart invalidated the saved phone credential")
+            restored_hdr = t1_hdr
+
+            def check_restored_phone():
+                _, profile = http_json(f"{restored['local_origin']}/api/mobile/me", headers=restored_hdr)
+                assert profile["authenticated"] and profile["hostId"] == sess["hostId"]
+
+            def relay_sessions():
+                _, status = http_json(f"{web_origin}/api/relay/status", headers=auth_hdr)
+                return [h["connected_since_ms"] for h in status["relay_health"] if h["connected"]]
+
+            check_restored_phone()
+            existing_sessions = relay_sessions()
+            assert len(existing_sessions) == 3
+
             # =========================================================================
             # DoD 2: Active Failover (kill r1 -> <5s failover to r2) & Smooth Failback (restart r1)
             # =========================================================================
@@ -485,16 +996,21 @@ def main():
                 method="POST", headers=auth_hdr,
             )
             failover_url = mob_pair2["pairing_url"] + "&probe_ms=500"
-            tunnel2 = subprocess.Popen(
-                [str(NOLA_BIN), "relay", "connect", "--stdin", "--json"],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
-            )
-            tunnel2.stdin.write(failover_url + "\n")
-            tunnel2.stdin.close()
-            t2_info = json.loads(tunnel2.stdout.readline())
-            assert t2_info["active_relay"] == r1_info["ws_url"], f"expected initial r1, got {t2_info}"
+            second_env = dict(env, NOLA_DB_PATH=str(root / "phone-2.db"),
+                              NOLA_VAULT_PATH=str(root / "phone-2-vault.json"))
+            tunnel2, t2_info = start_phone(failover_url, second_env)
+            assert t2_info["active_relay"] == r1_info["ws_url"], "expected initial r1"
             t2_hdr = {"Authorization": f"Bearer {t2_info['local_access_token']}"}
             assert http_json(f"{t2_info['local_origin']}/api/health", headers=t2_hdr)[0] == 200
+
+            _, second = http_json(f"{t2_info['local_origin']}/api/mobile/me", headers=t2_hdr)
+            assert second["authenticated"] and second["hostId"] == sess["hostId"]
+            check_restored_phone()
+            assert existing_sessions == relay_sessions(), "another QR reset an active connection"
+            tunnel1.terminate()
+            tunnel1.wait(timeout=5)
+            tunnel1 = None
+            print("[PASS] Restarted original client, added another phone without restarting the relay")
 
             # Kill r1 mid-session -> client must fail over to r2 within 5s and continue serving API!
             r1_saved_port = r1.port
@@ -513,6 +1029,8 @@ def main():
             tunnel2.terminate()
             tunnel2.wait(timeout=5)
             tunnel2 = None
+
+            verify_proxy_receipts(web_origin, auth_hdr, pwa_origin)
 
             # =========================================================================
             # DoD 3: Zero-Knowledge, Proto Version Gate, Anti-MITM & Subject/Blob ACLs
@@ -673,49 +1191,7 @@ def main():
             )
             wait_for(lambda: http_json(f"http://127.0.0.1:{cdp_port}/json/version")[0] == 200, timeout=10.0, desc="Chrome CDP")
 
-            # 5a. Open standalone Static PWA (app.nola.top simulation) with #v=1&... pairing fragment!
-            _, mob_pair_pwa = http_json(
-                f"{web_origin}/api/relay/pairings",
-                body={"role": "mobile", "label": "e2e-chrome-pwa", "app_url": pwa_origin},
-                method="POST", headers=auth_hdr,
-            )
-            pwa_url = mob_pair_pwa["pairing_url"]
-            # Create tab navigating to pwa_url
-            _, tab = http_json(
-                f"http://127.0.0.1:{cdp_port}/json/new?{urllib.request.quote(pwa_url, safe='')}",
-                method="PUT",
-            )
-            tab_ws = tab["webSocketDebuggerUrl"]
-
-            # Keep a persistent CDP session on tab_ws so Emulation.setDeviceMetricsOverride (390x844 mobile PWA)
-            # stays active across navigation and Light/Dark screenshot captures.
-            pwa_cdp = CdpSession(tab_ws)
-            try:
-                # Verify #fragment was IMMEDIATELY scrubbed and Relay session loaded
-                wait_for(
-                    lambda: pwa_cdp.eval("window.location.hash === '' && document.body.innerText.length > 10"),
-                    timeout=15.0, desc="PWA fragment scrubbed & rendered",
-                )
-                hash_after = pwa_cdp.eval("window.location.hash")
-                assert hash_after == "", f"Secret #fragment was NOT scrubbed: {hash_after}"
-                # Emulate mobile phone viewport (390x844 @2x) for authentic standalone Static PWA layout verification
-                pwa_cdp.call("Emulation.setDeviceMetricsOverride", {
-                    "width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True,
-                })
-                # Navigate to Settings -> Connections over E2EE Relay (also verifying sessionStorage survives page reload after #fragment scrub!)
-                pwa_cdp.eval("window.location.assign('/settings?section=connections');")
-                wait_for(
-                    lambda: pwa_cdp.eval("document.querySelector('.relay-card .relay-pill') !== null && (document.body.innerText.includes('R1') || document.body.innerText.includes('r1'))"),
-                    timeout=15.0, desc="PWA Settings -> Connections loaded over E2EE Relay",
-                )
-                pwa_cdp.eval("document.documentElement.setAttribute('data-appearance', 'light'); document.querySelector('.relay-card')?.scrollIntoView({block: 'center'});")
-                time.sleep(0.3)
-                pwa_cdp.screenshot(EVIDENCE_DIR / "relay_pwa_light.png")
-                pwa_cdp.eval("document.documentElement.setAttribute('data-appearance', 'dark'); document.querySelector('.relay-card')?.scrollIntoView({block: 'center'});")
-                time.sleep(0.3)
-                pwa_cdp.screenshot(EVIDENCE_DIR / "relay_pwa_dark.png")
-            finally:
-                pwa_cdp.close()
+            verify_qr_workflow(cdp_port, web_origin, pwa_origin, web_token)
 
             # 5a-fallback: Verify pre-Safari 17.4 pure-TS RFC 7748 X25519 fallback derives identical K_session over E2EE Relay!
             _, mob_pair_fb = http_json(
@@ -736,9 +1212,14 @@ def main():
                     lambda: fb_cdp.eval("window.location.hash === '' && document.body && document.body.innerText.length > 10"),
                     timeout=15.0, desc="fallback X25519 PWA fragment scrubbed & booted",
                 )
-                fb_cdp.eval("window.location.assign('/settings?section=connections');")
+                wait_for(lambda: fb_cdp.eval("!!document.querySelector('[data-testid=confirm-invitation]')"),
+                         desc="review fallback invitation")
+                fb_cdp.eval("document.querySelector('[data-testid=confirm-invitation]').click()")
+                wait_for(lambda: fb_cdp.eval("!!sessionStorage.getItem('nola.relay.session.v1')"),
+                         timeout=24.0, desc="fallback relay authentication")
+                fb_cdp.eval("window.location.assign('/connections');")
                 wait_for(
-                    lambda: fb_cdp.eval("document.querySelector('.relay-card .relay-pill') !== null"),
+                    lambda: fb_cdp.eval("document.querySelector('[data-testid=current-connection] code') !== null"),
                     timeout=15.0, desc="fallback X25519 PWA Settings -> Connections loaded over E2EE Relay",
                 )
                 fb_ok = fb_cdp.eval("globalThis.__NOLA_FORCE_FALLBACK_X25519 === true && window.location.hash === ''")
@@ -746,39 +1227,7 @@ def main():
             finally:
                 fb_cdp.close()
 
-            # 5b. Open Desktop Host Settings -> Connections in Chrome, click Generate Mobile QR, capture Light & Dark screenshots!
-            host_settings_url = f"{web_origin}/settings?section=connections"
-            _, host_tab = http_json(
-                f"http://127.0.0.1:{cdp_port}/json/new?{urllib.request.quote(host_settings_url, safe='')}",
-                method="PUT",
-            )
-            host_ws = host_tab["webSocketDebuggerUrl"]
-            host_cdp = CdpSession(host_ws)
-            try:
-                wait_for(lambda: host_cdp.eval("document.readyState === 'complete'"), timeout=10.0, desc="host tab ready")
-                login_status = host_cdp.eval(
-                    f"fetch('/api/web/login', {{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{token:{json.dumps(web_token)}}})}}).then(r => r.status)"
-                )
-                assert login_status == 200, f"expected 200 from /api/web/login, got {login_status}"
-                host_cdp.eval("window.location.assign('/settings?section=connections');")
-                wait_for(
-                    lambda: host_cdp.eval("document.querySelector('.relay-card button.primary') !== null"),
-                    timeout=15.0, desc="host RelayPairingCard rendered",
-                )
-                host_cdp.eval("document.querySelector('.relay-card button.primary').click();")
-                wait_for(
-                    lambda: host_cdp.eval("document.querySelector('.relay-card .qr-frame svg') !== null"),
-                    timeout=10.0, desc="QR SVG rendered in RelayPairingCard",
-                )
-                host_cdp.eval("document.documentElement.setAttribute('data-appearance', 'light'); document.querySelector('.relay-card')?.scrollIntoView({block: 'center'});")
-                time.sleep(0.3)
-                host_cdp.screenshot(EVIDENCE_DIR / "relay_settings_light.png")
-                host_cdp.eval("document.documentElement.setAttribute('data-appearance', 'dark'); document.querySelector('.relay-card')?.scrollIntoView({block: 'center'});")
-                time.sleep(0.3)
-                host_cdp.screenshot(EVIDENCE_DIR / "relay_settings_dark.png")
-            finally:
-                host_cdp.close()
-            print(f"[PASS] DoD 5: Chrome static PWA #fragment scrubbing, E2EE Relay rendering & Light/Dark QR screenshots captured in {EVIDENCE_DIR}")
+            print("[PASS] DoD 5: Light/dark QR scans, host binding, static PWA reload, fallback and revocation")
 
             # =========================================================================
             # DoD 6: CSWSH Origin Rejection, Blob 413 & LRU Eviction, and 1C1G Memory Check
@@ -847,7 +1296,7 @@ def main():
                 for c in conns:
                     c.close()
 
-            print("\n=== ALL 6 RFC-002 REAL-ENVIRONMENT E2E DoD GATES PASSED ===")
+            print("\n=== ALL 6 LOCAL RFC-002 RELAY SCENARIOS PASSED ===")
         finally:
             if chrome:
                 chrome.terminate()
@@ -855,20 +1304,20 @@ def main():
                     chrome.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     chrome.kill()
-            for t in (tunnel1, tunnel2):
-                if t:
-                    t.terminate()
-                    t.wait(timeout=5)
-            if desktop:
-                desktop.terminate()
-                try:
-                    desktop.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    desktop.kill()
+                    chrome.wait(timeout=3)
+            for process in (tunnel1, tunnel2, worker_proc, desktop):
+                if process is not None and process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=3)
             r1.stop()
             r2.stop()
             r3.stop()
             pwa_httpd.shutdown()
+            pwa_httpd.server_close()
 
 
 if __name__ == "__main__":

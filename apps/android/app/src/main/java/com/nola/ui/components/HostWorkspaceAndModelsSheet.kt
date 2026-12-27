@@ -30,6 +30,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nola.R
 import com.nola.data.remote.api.HostWorkspaceDirectoryListing
+import com.nola.data.remote.dto.ExecutionBackendAvailability
+import com.nola.data.remote.dto.ExecutionBackendDto
 import com.nola.data.remote.dto.HostModelProfileDto
 import kotlinx.coroutines.flow.collectLatest
 
@@ -58,12 +60,24 @@ internal fun HostWorkspaceAndModelsSheet(
     currentWorkspaceRoot: String?, isScratchWorkspace: Boolean, listing: HostWorkspaceDirectoryListing?,
     loading: Boolean, switching: Boolean, error: String?, hostModels: List<HostModelProfileDto>,
     hostDefaultModelName: String?, activeHostModelOverride: String?, modelSwitching: Boolean = false,
+    executionBackends: List<ExecutionBackendDto> = emptyList(),
+    currentExecutionBackend: String = "nola",
+    selectedReasoningEffort: String? = null,
+    onSelectBackend: ((String) -> Unit)? = null,
+    onSelectReasoningEffort: ((String) -> Unit)? = null,
     onBrowse: (String?) -> Unit, onSelectWorkspace: ((String) -> Unit)?, onSelectModel: ((String?) -> Unit)?,
-    onManageHostModels: (() -> Unit)? = null, onDismiss: () -> Unit,
+    onManageHostModels: (() -> Unit)? = null, onChooseConversation: (() -> Unit)? = null, onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
-    LaunchedEffect(directoryHostKey, selectedTab) { if (directoryHostKey != null && selectedTab == 0 && !loading && listing == null) onBrowse(null) }
+    val chatDirectory = onSelectWorkspace != null || onChooseConversation != null
+    var directoryRequested by remember(directoryHostKey) { mutableStateOf(false) }
+    LaunchedEffect(directoryHostKey, selectedTab, chatDirectory) {
+        if (selectedTab == 0 && !directoryRequested && !loading && (chatDirectory || (directoryHostKey != null && listing == null))) {
+            directoryRequested = true
+            onBrowse(null)
+        }
+    }
     val isDark = NolaColors.isDark
     val blueTint = HostAccentBlue.copy(alpha = if (isDark) 0.16f else 0.10f)
     val blueBorder = HostAccentBlue.copy(alpha = if (isDark) 0.65f else 0.50f)
@@ -72,7 +86,7 @@ internal fun HostWorkspaceAndModelsSheet(
         Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().testTag("chat.host.workspace.sheet")) {
             Surface(shape = RoundedCornerShape(999.dp), color = NolaColors.segmentTrack, border = BorderStroke(1.dp, NolaColors.glassBorder), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Row(Modifier.fillMaxWidth().padding(3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(0 to R.string.host_sheet_tab_directory, 1 to R.string.host_sheet_tab_models).forEach { (i, res) ->
+                    listOf(0 to R.string.host_workspace_pill_default, 1 to R.string.tab_models).forEach { (i, res) ->
                         val sel = selectedTab == i
                         Surface(
                             shape = RoundedCornerShape(999.dp), color = if (sel) NolaColors.segmentSelected else Color.Transparent,
@@ -90,18 +104,46 @@ internal fun HostWorkspaceAndModelsSheet(
             }
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(stringResource(R.string.host_sheet_current_host_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(
+                        painterResource(R.drawable.nola_host), stringResource(R.string.models_web_host),
+                        Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Text(hostDisplayName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, false))
                     Box(Modifier.size(8.dp).clip(CircleShape).background(if (hostOnline) HostOnlineGreen else MaterialTheme.colorScheme.outline))
-                    if (isScratchWorkspace && selectedTab == 0) { Spacer(Modifier.width(4.dp)); NolaBadge(text = stringResource(R.string.host_workspace_sandbox_badge), tint = MaterialTheme.colorScheme.tertiary) }
+                    if (isScratchWorkspace && selectedTab == 0 && onChooseConversation == null) { Spacer(Modifier.width(4.dp)); NolaBadge(text = stringResource(R.string.host_workspace_sandbox_badge), tint = MaterialTheme.colorScheme.tertiary) }
                 }
                 error?.takeIf { it.isNotBlank() }?.let { err ->
                     Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.errorContainer, border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)), modifier = Modifier.fillMaxWidth().testTag("host.sheet.error")) {
                         Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
                     }
                 }
-                if (selectedTab == 0) HostDirectoryTab(currentWorkspaceRoot, listing, loading, switching, error, blueTint, blueBorder, onBrowse, onSelectWorkspace)
-                else HostModelsTab(hostModels, hostDefaultModelName, activeHostModelOverride, modelSwitching, blueTint, blueBorder, onSelectModel, onManageHostModels)
+                if (selectedTab == 0) {
+                    if (onChooseConversation != null) {
+                        Text(stringResource(R.string.host_workspace_choose_conversation), style = MaterialTheme.typography.bodyLarge)
+                        Button(
+                            onClick = onChooseConversation,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("host.sheet.chooseConversation"),
+                        ) { Text(stringResource(R.string.chat_choose_conversation)) }
+                    }
+                    HostDirectoryTab(
+                        currentWorkspaceRoot, listing, loading, switching, error, blueTint, blueBorder,
+                        onBrowse, onSelectWorkspace, showCurrent = onChooseConversation == null,
+                    )
+                } else HostModelsTab(
+                    hostModels = hostModels,
+                    hostDefaultModelName = hostDefaultModelName,
+                    activeHostModelOverride = activeHostModelOverride,
+                    modelSwitching = modelSwitching,
+                    blueTint = blueTint,
+                    blueBorder = blueBorder,
+                    executionBackends = executionBackends,
+                    currentExecutionBackend = currentExecutionBackend,
+                    selectedReasoningEffort = selectedReasoningEffort,
+                    onSelectBackend = onSelectBackend,
+                    onSelectReasoningEffort = onSelectReasoningEffort,
+                    onSelectModel = onSelectModel,
+                    onManageHostModels = onManageHostModels,
+                )
                 Spacer(Modifier.height(12.dp))
             }
         }
@@ -113,12 +155,13 @@ internal fun HostWorkspaceAndModelsSheet(
 private fun HostDirectoryTab(
     currentWorkspaceRoot: String?, listing: HostWorkspaceDirectoryListing?, loading: Boolean, switching: Boolean,
     error: String?, blueTint: Color, blueBorder: Color, onBrowse: (String?) -> Unit, onSelectWorkspace: ((String) -> Unit)?,
+    showCurrent: Boolean,
 ) {
     var showCustomPath by rememberSaveable { mutableStateOf(false) }
     var customDraft by rememberSaveable { mutableStateOf(currentWorkspaceRoot.orEmpty()) }
     val activePath = currentWorkspaceRoot?.takeIf { it.isNotBlank() }
 
-    Surface(shape = RoundedCornerShape(20.dp), color = blueTint, border = BorderStroke(1.dp, blueBorder), modifier = Modifier.fillMaxWidth().testTag("host.sheet.active_workspace")) {
+    if (showCurrent) Surface(shape = RoundedCornerShape(20.dp), color = blueTint, border = BorderStroke(1.dp, blueBorder), modifier = Modifier.fillMaxWidth().testTag("host.sheet.active_workspace")) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(painterResource(R.drawable.nola_folder), contentDescription = null, tint = HostAccentBlue, modifier = Modifier.size(18.dp))
             Text(
@@ -192,7 +235,7 @@ private fun HostDirectoryTab(
                 }
             }
         }
-        if (dir.recentWorkspaces.isNotEmpty()) {
+        if (showCurrent && dir.recentWorkspaces.isNotEmpty()) {
             SheetSectionLabel(R.string.host_workspace_recent)
             Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, border = BorderStroke(1.dp, NolaColors.glassBorder), modifier = Modifier.fillMaxWidth()) {
                 Column {
@@ -245,33 +288,163 @@ private fun HostDirectoryTab(
 @Composable
 private fun HostModelsTab(
     hostModels: List<HostModelProfileDto>, hostDefaultModelName: String?, activeHostModelOverride: String?,
-    modelSwitching: Boolean, blueTint: Color, blueBorder: Color, onSelectModel: ((String?) -> Unit)?, onManageHostModels: (() -> Unit)?,
+    modelSwitching: Boolean, blueTint: Color, blueBorder: Color,
+    executionBackends: List<ExecutionBackendDto>,
+    currentExecutionBackend: String,
+    selectedReasoningEffort: String?,
+    onSelectBackend: ((String) -> Unit)?,
+    onSelectReasoningEffort: ((String) -> Unit)?,
+    onSelectModel: ((String?) -> Unit)?, onManageHostModels: (() -> Unit)?,
 ) {
-    if (hostModels.isEmpty()) Text(stringResource(R.string.host_overview_no_models), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
-    else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        hostModels.forEach { profile ->
-            val label = profile.displayName.ifBlank { profile.modelName.ifBlank { profile.profileId } }
-            val modelVal = profile.modelName.ifBlank { profile.profileId.ifBlank { label } }
-            val isDefault = hostDefaultModelName != null && (label.equals(hostDefaultModelName, true) || modelVal.equals(hostDefaultModelName, true))
-            val isActive = if (activeHostModelOverride.isNullOrBlank()) isDefault else listOf(modelVal, profile.profileId, label).any { activeHostModelOverride.equals(it, true) }
-            Surface(
-                shape = RoundedCornerShape(20.dp), color = if (isActive) blueTint else MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, if (isActive) blueBorder else NolaColors.glassBorder),
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                    .clickable(enabled = !modelSwitching && onSelectModel != null) { onSelectModel?.invoke(if (isDefault) null else modelVal) }
-                    .testTag("host.sheet.model.${profile.profileId.ifBlank { modelVal }}"),
-            ) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(painterResource(R.drawable.nola_models), contentDescription = null, tint = if (isActive) HostAccentBlue else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, false))
-                            if (isDefault) NolaBadge(text = stringResource(R.string.host_model_default_badge), tint = HostAccentBlue)
+    val isDark = NolaColors.isDark
+    val primaryColor = MaterialTheme.colorScheme.primary
+    fun backendAccent(id: String): Color = when (id) {
+        "codex" -> if (isDark) Color(0xFF2DD4BF) else Color(0xFF0D9488)
+        "claude_code" -> if (isDark) Color(0xFFE88B68) else Color(0xFFC96442)
+        "antigravity" -> if (isDark) Color(0xFF818CF8) else Color(0xFF4F46E5)
+        "opencode" -> if (isDark) Color(0xFFA5B4FC) else Color(0xFF6366F1)
+        "dsh" -> if (isDark) Color(0xFF7C94FF) else Color(0xFF4D6BFE)
+        "cursor_agent" -> if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
+        "kimi_code" -> if (isDark) Color(0xFF22D3EE) else Color(0xFF0891B2)
+        "qwen_code" -> if (isDark) Color(0xFFC084FC) else Color(0xFF7C3AED)
+        "copilot_cli" -> if (isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+        "goose" -> if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
+        else -> primaryColor
+    }
+    val isExternal = currentExecutionBackend != "nola"
+    val activeBackend = executionBackends.firstOrNull { it.id == currentExecutionBackend }
+    val runtimeAccent = backendAccent(currentExecutionBackend)
+
+    if (executionBackends.isNotEmpty()) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            executionBackends.forEach { backend ->
+                val selected = backend.id == currentExecutionBackend
+                val enabled = backend.availabilityState == ExecutionBackendAvailability.Available && onSelectBackend != null
+                val chipTone = backendAccent(backend.id)
+                Surface(
+                    onClick = { if (enabled) onSelectBackend?.invoke(backend.id) },
+                    enabled = backend.availabilityState == ExecutionBackendAvailability.Available && onSelectBackend != null,
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (selected) chipTone.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, if (selected) chipTone.copy(alpha = 0.45f) else Color.Transparent),
+                ) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(if (backend.availabilityState == ExecutionBackendAvailability.Available) chipTone else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)))
+                        Text(backend.displayName, style = MaterialTheme.typography.labelLarge, color = if (backend.availabilityState == ExecutionBackendAvailability.Available) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
+                        backend.version?.takeIf { it.isNotBlank() && backend.id != "nola" }?.let { ver ->
+                            Text("v$ver", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (profile.modelName.isNotBlank() && profile.modelName != label) Text(profile.modelName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    if (modelSwitching && isActive) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    else if (isActive) Icon(Icons.Filled.Check, contentDescription = null, tint = HostAccentBlue, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+
+    if (isExternal) {
+        val backendModels = activeBackend?.models.orEmpty()
+        if (backendModels.isEmpty()) {
+            Text(stringResource(R.string.host_overview_no_models), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
+        } else {
+            var externalQuery by remember(currentExecutionBackend) { mutableStateOf("") }
+            val filtered = remember(backendModels, externalQuery) {
+                val q = externalQuery.trim()
+                if (q.isEmpty()) backendModels
+                else backendModels.filter { it.displayName.contains(q, ignoreCase = true) || it.id.contains(q, ignoreCase = true) }
+            }
+            if (backendModels.size > 8) {
+                OutlinedTextField(
+                    value = externalQuery,
+                    onValueChange = { externalQuery = it },
+                    singleLine = true,
+                    placeholder = { Text(stringResource(R.string.common_search)) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                filtered.forEach { m ->
+                    val isDefault = m.id == activeBackend?.defaultModelId
+                    val isSelected = if (activeHostModelOverride.isNullOrBlank()) isDefault else activeHostModelOverride == m.id
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (isSelected) runtimeAccent.copy(alpha = if (isDark) 0.16f else 0.10f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, if (isSelected) runtimeAccent.copy(alpha = 0.55f) else NolaColors.glassBorder),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                            .clickable(enabled = !modelSwitching && onSelectModel != null) { onSelectModel?.invoke(if (isDefault) null else m.id) },
+                    ) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(m.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            m.contextWindow?.takeIf { it > 0 }?.let { ctx -> Text("${ctx / 1000}k", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            if (isSelected) Icon(Icons.Filled.Check, contentDescription = null, tint = runtimeAccent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+        val modelEfforts = (backendModels.firstOrNull { it.id == activeHostModelOverride }
+            ?: backendModels.firstOrNull { it.id == activeBackend?.defaultModelId })?.reasoningEfforts
+            ?: backendModels.firstOrNull()?.reasoningEfforts.orEmpty()
+        if (modelEfforts.isNotEmpty() && onSelectReasoningEffort != null) {
+            val activeEff = selectedReasoningEffort?.takeUnless { it.isBlank() || it.equals("automatic", ignoreCase = true) }
+                ?: activeBackend?.defaultReasoningEffort
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                modelEfforts.forEach { level ->
+                    val isSel = level.equals(activeEff, ignoreCase = true)
+                    Surface(
+                        onClick = { onSelectReasoningEffort(level) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isSel) runtimeAccent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        border = BorderStroke(1.dp, if (isSel) runtimeAccent.copy(alpha = 0.45f) else Color.Transparent),
+                    ) {
+                        Text(level, style = MaterialTheme.typography.labelMedium, color = if (isSel) runtimeAccent else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                    }
+                }
+            }
+        }
+    } else {
+        if (hostModels.isEmpty()) Text(stringResource(R.string.host_overview_no_models), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
+        else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            hostModels.forEach { profile ->
+                val label = profile.displayName.ifBlank { profile.modelName.ifBlank { profile.profileId } }
+                val targetId = profile.profileId.ifBlank { profile.modelName.ifBlank { label } }
+                val isLocal = profile.source == "local" || profile.profileId.startsWith("local:")
+                val isDefault = hostDefaultModelName != null && (label.equals(hostDefaultModelName, true) || profile.modelName.equals(hostDefaultModelName, true))
+                val isActive = if (activeHostModelOverride.isNullOrBlank()) isDefault else listOf(targetId, profile.modelName, profile.profileId, label).any { activeHostModelOverride.equals(it, true) }
+                Surface(
+                    shape = RoundedCornerShape(20.dp), color = if (isActive) blueTint else MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, if (isActive) blueBorder else NolaColors.glassBorder),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                        .clickable(enabled = !modelSwitching && onSelectModel != null) { onSelectModel?.invoke(if (isDefault) null else targetId) }
+                        .testTag("host.sheet.model.${profile.profileId.ifBlank { targetId }}"),
+                ) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(painterResource(R.drawable.nola_models), contentDescription = null, tint = if (isActive) HostAccentBlue else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, false))
+                                if (isDefault) NolaBadge(text = stringResource(R.string.host_model_default_badge), tint = HostAccentBlue)
+                            }
+                            val sub = if (isLocal) stringResource(R.string.models_local_models) else profile.provider?.takeIf { it.isNotBlank() } ?: profile.modelName.takeIf { it.isNotBlank() && it != label }
+                            if (!sub.isNullOrBlank()) Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (modelSwitching && isActive) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        else if (isActive) Icon(Icons.Filled.Check, contentDescription = null, tint = HostAccentBlue, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+        if (onSelectReasoningEffort != null) {
+            val activeEff = selectedReasoningEffort?.takeUnless { it.isBlank() } ?: "automatic"
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("automatic", "low", "medium", "high").forEach { level ->
+                    val isSel = level.equals(activeEff, ignoreCase = true)
+                    Surface(
+                        onClick = { onSelectReasoningEffort(level) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isSel) blueTint else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        border = BorderStroke(1.dp, if (isSel) blueBorder else Color.Transparent),
+                    ) {
+                        Text(level, style = MaterialTheme.typography.labelMedium, color = if (isSel) HostAccentBlue else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                    }
                 }
             }
         }

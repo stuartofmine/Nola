@@ -152,9 +152,13 @@ public final class ModelSelectionManager {
     public static func webBackendModel(baseURL: String? = nil, token: String? = nil, pinnedCertificateSHA256: String? = nil) -> ModelInfo {
         if let baseURL { resetHybridCapabilitiesIfHostChanged(baseURL) }
         let tokenStored = baseURL.flatMap { url in token.map { saveWebHostToken($0, for: url) } } ?? false
+        let hostDisplay = baseURL
+            .flatMap { IOSPairedHostRoster.profile(forBaseURL: $0)?.computerName }
+            .flatMap { let t = $0.trimmingCharacters(in: .whitespacesAndNewlines); return t.isEmpty ? nil : t }
+            ?? NSLocalizedString("chat.model.web_backend", value: "Web backend", comment: "Web host model name")
         return ModelInfo(
             id: "\(webBackendIdPrefix)local-host",
-            name: NSLocalizedString("chat.model.web_backend", value: "Web backend", comment: "Web host model name"),
+            name: hostDisplay,
             source: webBackendSource, isLocal: false, baseURL: baseURL, apiKey: tokenStored ? nil : token,
             upstreamModelId: "web-host", tlsCertificateSHA256: pinnedCertificateSHA256
         )
@@ -176,6 +180,17 @@ public final class ModelSelectionManager {
             Logger.shared.log(.error, "ModelSelectionManager", "Failed to read canonical model selection", metadata: ["error": error.localizedDescription])
             return nil
         }
+    }
+
+    /// Preferred model for new unsent chats: respects the user's last explicit
+    /// execution target selection, including a paired Remote Host.
+    nonisolated public static func preferredNewChatModel(from catalog: [ModelInfo]? = nil) -> ModelInfo? {
+        let models = catalog ?? getAvailableModels()
+        let last = getLastSelectedModel()
+        if let last, models.contains(where: { $0.id == last.id && $0.isWebBackend == last.isWebBackend }) {
+            return last
+        }
+        return last ?? models.first
     }
 
     /// Preferred model for standalone on-device / Bot conversations:
@@ -318,10 +333,13 @@ public final class ModelSelectionManager {
         _ = try? IOSApplicationRuntime.shared?.deleteProductSetting(key: "chat.default_model")
     }
 
-    public static func clearAllWebHostCredentials() {
-        _ = KeychainService.deleteAll(service: pairedWebHostIdentityService)
-        _ = KeychainService.deleteAll(service: webHostTokenService)
+    @discardableResult
+    public static func clearAllWebHostCredentials() -> Bool {
+        let identities = KeychainService.deleteAll(service: pairedWebHostIdentityService)
+        let tokens = KeychainService.deleteAll(service: webHostTokenService)
+        let invitations = NolaRelayClientTransport.clearAllPairings()
         clearSessionCredentials()
+        return identities && tokens && invitations
     }
 
     static func commitSelectedModel(_ model: ModelInfo, using store: IOSApplicationRuntime) throws {
@@ -458,6 +476,33 @@ public final class ModelSelectionManager {
         if model.isWebBackend, let baseURL = model.baseURL, let url = URL(string: baseURL) { forgetWebHostIdentity(for: url) }
     }
 
+    /// A host profile can be reused when switching computers. Only remove the
+    /// selection and profile if Core still points at the forgotten endpoint.
+    static func forgetPairedComputer(_ target: IOSHostPairingTarget) -> Bool {
+        let url = target.url
+        guard IOSPairedHostRoster.forgetPairing(for: url, expectedHostID: target.hostID) else { return false }
+        return removeForgottenComputerProfile(at: url)
+    }
+
+    static func removeForgottenComputerProfile(at url: URL) -> Bool {
+        guard let store = IOSApplicationRuntime.shared else { return true }
+        do {
+            let origin = normalizedWebHostURL(url.absoluteString)
+            let matching = try availableModels(using: store).filter { model in
+                model.isWebBackend && model.baseURL.map(normalizedWebHostURL) == origin
+            }
+            guard !matching.isEmpty else { return true }
+            if let selected = try lastSelectedModel(using: store), matching.contains(where: { $0.id == selected.id }) {
+                try store.deleteProductSetting(key: "chat.default_model")
+            }
+            for model in matching { try store.deleteModelProfile(id: model.id) }
+            return true
+        } catch {
+            Logger.shared.log(.error, "ModelSelectionManager", "Could not remove the forgotten computer from the model catalog")
+            return false
+        }
+    }
+
     public static func hasAvailableModels() -> Bool { !getAvailableModels().isEmpty }
     public static func firstWebBackendModel() -> ModelInfo? { getAvailableModels().first { $0.isWebBackend } }
 
@@ -486,22 +531,69 @@ public final class ModelSelectionManager {
         return saved
     }
 
-    static func saveVerifiedHostPairing(
-        _ identity: String, token: String, for url: URL,
-        storeToken: (String, String) -> Bool = ModelSelectionManager.saveWebHostToken(_:for:)
-    ) throws {
-        let existing = pairedWebHostIdentity(for: url)
-        if let existing, existing != identity { throw WebHostPairingFailure.identityChanged }
-        guard existing != nil || trustWebHostIdentity(identity, for: url) else { throw WebHostPairingFailure.identityStorageFailed }
-        guard storeToken(token, url.absoluteString) else {
-            if existing == nil, !removeWebHostIdentity(for: url) { throw WebHostPairingFailure.rollbackFailed }
+    private struct SavedHostAccess {
+        let url: URL
+        let identity: String?
+        let token: String?
+        let invitation: String?
+
+        init(_ url: URL) {
+            self.url = url
+            identity = ModelSelectionManager.pairedWebHostIdentity(for: url)
+            token = ModelSelectionManager.webHostToken(for: url.absoluteString)
+            invitation = NolaRelayClientTransport.loadPairingURL(for: url)
+        }
+
+        func restore() -> Bool {
+            let identityOK = identity.map { ModelSelectionManager.trustWebHostIdentity($0, for: url) }
+                ?? ModelSelectionManager.removeWebHostIdentity(for: url)
+            let tokenOK = token.map { ModelSelectionManager.saveWebHostToken($0, for: url.absoluteString) }
+                ?? ModelSelectionManager.deleteWebHostToken(for: url.absoluteString)
+            let invitationOK = !AppleHostConnectionSetup.isRelayLogicalOrigin(url) ||
+                (invitation.map { NolaRelayClientTransport.savePairingURL($0, for: url) }
+                 ?? NolaRelayClientTransport.deletePairingURL(for: url))
+            return identityOK && tokenOK && invitationOK
+        }
+    }
+
+    /// The roster has one route per computer. Commit the newly verified route
+    /// before replacing the previous one, keeping old conversations bound to
+    /// their original URL. This runs synchronously on the main actor.
+    static func saveVerifiedHostPairing(_ identity: String, token: String, for url: URL, invitation: String? = nil) throws {
+        let previous = IOSPairedHostRoster.loadProfiles().first { $0.hostID == identity }?.baseURL
+        let displaced = previous.flatMap { prior -> SavedHostAccess? in
+            guard webHostIdentityKey(prior) != webHostIdentityKey(url) else { return nil }
+            return SavedHostAccess(prior)
+        }
+        let target = SavedHostAccess(url)
+        if let stored = target.identity, stored != identity { throw WebHostPairingFailure.identityChanged }
+        if let stored = displaced?.identity, stored != identity { throw WebHostPairingFailure.identityChanged }
+        guard target.identity != nil || trustWebHostIdentity(identity, for: url) else {
+            throw WebHostPairingFailure.identityStorageFailed
+        }
+        if let invitation, !NolaRelayClientTransport.savePairingURL(invitation, for: url) {
+            if target.identity == nil, !removeWebHostIdentity(for: url) { throw WebHostPairingFailure.rollbackFailed }
+            throw WebHostPairingFailure.secureStorageFailed
+        }
+        guard saveWebHostToken(token, for: url.absoluteString) else {
+            guard target.restore() else { throw WebHostPairingFailure.rollbackFailed }
+            throw WebHostPairingFailure.secureStorageFailed
+        }
+        if let displaced, !forgetWebHostIdentity(for: displaced.url) {
+            let restoredOld = displaced.restore()
+            let restoredTarget = target.restore()
+            guard restoredOld && restoredTarget else { throw WebHostPairingFailure.rollbackFailed }
             throw WebHostPairingFailure.secureStorageFailed
         }
     }
 
     @discardableResult
     public static func forgetWebHostIdentity(for baseURL: URL) -> Bool {
-        deleteWebHostToken(for: baseURL.absoluteString) && removeWebHostIdentity(for: baseURL)
+        if AppleHostConnectionSetup.isRelayLogicalOrigin(baseURL),
+           !NolaRelayClientTransport.forget(logicalOrigin: baseURL) { return false }
+        guard deleteWebHostToken(for: baseURL.absoluteString), removeWebHostIdentity(for: baseURL) else { return false }
+        NolaTailcatTransport.unregisterTransient(origin: baseURL)
+        return true
     }
 
     private static func removeWebHostIdentity(for baseURL: URL) -> Bool {
@@ -661,6 +753,16 @@ nonisolated public struct IOSPairedHostProfile: Codable, Identifiable, Equatable
     }
 
     public var baseURL: URL? { URL(string: baseURLString) }
+
+    /// Preserve the stored name for future updates, but never present the
+    /// transport's internal relay hostname as the computer's name.
+    var computerName: String {
+        guard let url = baseURL, AppleHostConnectionSetup.isRelayLogicalOrigin(url),
+              displayName.isEmpty || displayName == url.host || displayName == url.absoluteString else {
+            return displayName
+        }
+        return String(localized: "chat.host_pairing.identity")
+    }
 }
 
 public final class IOSPairedHostRoster {
@@ -764,10 +866,17 @@ public final class IOSPairedHostRoster {
             let result: IOSPairedHostProfile
             if let index = profiles.firstIndex(where: { $0.hostID == hostID || normalizedURL($0.baseURLString) == normalizedTarget }) {
                 var updated = profiles[index]
+                let usesDefaultName = updated.displayName.isEmpty || updated.displayName == defaultDisplayName(for: updated.baseURLString)
+                if normalizedURL(updated.baseURLString) != normalizedTarget {
+                    updated.tlsCertificateSHA256 = nil
+                    updated.lastTransport = nil
+                    updated.lastLatencyMs = nil
+                    updated.isReachable = nil
+                }
                 updated.baseURLString = baseURLString
                 if let tlsCertificateSHA256 { updated.tlsCertificateSHA256 = tlsCertificateSHA256 }
-                if let trimmedName, !trimmedName.isEmpty, updated.displayName.isEmpty || updated.displayName == defaultDisplayName(for: updated.baseURLString) {
-                    updated.displayName = trimmedName
+                if usesDefaultName {
+                    updated.displayName = trimmedName.flatMap { $0.isEmpty ? nil : $0 } ?? defaultDisplayName(for: baseURLString)
                 }
                 if let lastWorkspaceRoot, !lastWorkspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { updated.lastWorkspaceRoot = lastWorkspaceRoot }
                 if let lastModelNames, !lastModelNames.isEmpty { updated.lastModelNames = lastModelNames }
@@ -819,7 +928,8 @@ public final class IOSPairedHostRoster {
     ) {
         withProfiles(userDefaults: userDefaults) { profiles in
             let normalizedTarget = normalizedURL(baseURLString)
-            guard let index = profiles.firstIndex(where: { $0.hostID == hostID || normalizedURL($0.baseURLString) == normalizedTarget }) else { return }
+            // An in-flight probe may finish after this computer changed routes.
+            guard let index = profiles.firstIndex(where: { $0.hostID == hostID && normalizedURL($0.baseURLString) == normalizedTarget }) else { return }
             var updated = profiles[index]
             if let hostDisplayName = hostDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines), !hostDisplayName.isEmpty,
                updated.displayName.isEmpty || updated.displayName == defaultDisplayName(for: updated.baseURLString) { updated.displayName = hostDisplayName }
@@ -850,6 +960,7 @@ public final class IOSPairedHostRoster {
     }
 
     nonisolated public static func transportLabel(for url: URL) -> String {
+        if AppleHostConnectionSetup.isRelayLogicalOrigin(url) { return "Relay E2EE" }
         if case .tailcat = NolaTailcatTransport.currentTransportMode(for: url) { return "Tailcat" }
         if let host = url.host?.lowercased(), isLanHost(host) { return "LAN" }
         return "Direct"
@@ -857,11 +968,11 @@ public final class IOSPairedHostRoster {
 
     nonisolated private static func isLanHost(_ rawHost: String) -> Bool {
         let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
-        if host.hasSuffix(".local") || host == "localhost" || host == "::1" || host.hasPrefix("fe80:") || host.hasPrefix("fc") || host.hasPrefix("fd") { return true }
+        if host.hasSuffix(".local") || host.hasSuffix(".ts.net") || host == "localhost" || host == "::1" || host.hasPrefix("fe80:") || host.hasPrefix("fc") || host.hasPrefix("fd") { return true }
         let octets = host.split(separator: ".").compactMap { Int($0) }
         guard octets.count == 4 else { return false }
         let a = octets[0], b = octets[1]
-        return a == 10 || a == 127 || (a == 192 && b == 168) || (a == 172 && (16...31).contains(b)) || (a == 169 && b == 254)
+        return a == 10 || a == 127 || (a == 100 && (64...127).contains(b)) || (a == 192 && b == 168) || (a == 172 && (16...31).contains(b)) || (a == 169 && b == 254)
     }
 
     nonisolated public static func abbreviateWorkspacePath(_ rawPath: String) -> String {
@@ -873,10 +984,31 @@ public final class IOSPairedHostRoster {
         return trimmed
     }
 
+    /// Verify the pairing that was visible when the user confirmed. Never
+    /// remove a different computer subsequently selected at the same address.
+    static func forgetPairing(for url: URL, expectedHostID: String? = nil, userDefaults: UserDefaults = .standard) -> Bool {
+        if let expectedHostID, ModelSelectionManager.pairedWebHostIdentity(for: url) != expectedHostID {
+            return false
+        }
+        if let profile = profile(forBaseURL: url.absoluteString, userDefaults: userDefaults) {
+            guard expectedHostID == nil || profile.hostID == expectedHostID else { return false }
+            return removeHost(id: profile.id, expected: profile, userDefaults: userDefaults) != nil
+        }
+        return ModelSelectionManager.forgetWebHostIdentity(for: url)
+    }
+
     @discardableResult
     public static func removeHost(id: String, forgetCredentials: Bool = true, userDefaults: UserDefaults = .standard) -> IOSPairedHostProfile? {
-        let removed: IOSPairedHostProfile? = withProfiles(userDefaults: userDefaults) { profiles in
+        removeHost(id: id, expected: nil, forgetCredentials: forgetCredentials, userDefaults: userDefaults)
+    }
+
+    static func removeHost(id: String, expected: IOSPairedHostProfile?, forgetCredentials: Bool = true, userDefaults: UserDefaults = .standard) -> IOSPairedHostProfile? {
+        withProfiles(userDefaults: userDefaults) { profiles in
             guard let index = profiles.firstIndex(where: { $0.id == id }) else { return nil }
+            let current = profiles[index]
+            if let expected, current.hostID != expected.hostID || current.baseURLString != expected.baseURLString { return nil }
+            if forgetCredentials, let url = current.baseURL,
+               !ModelSelectionManager.forgetWebHostIdentity(for: url) { return nil }
             let item = profiles.remove(at: index)
             writeProfilesLocked(profiles, to: userDefaults)
             if userDefaults.string(forKey: activeHostIDKey) == item.id {
@@ -888,12 +1020,6 @@ public final class IOSPairedHostRoster {
             }
             return item
         }
-        if let removed, forgetCredentials, let url = URL(string: removed.baseURLString) {
-            _ = ModelSelectionManager.forgetWebHostIdentity(for: url)
-            NolaTailcatTransport.unregister(baseURL: url)
-            NolaTailcatTransport.unregisterTransient(origin: url)
-        }
-        return removed
     }
 
     public static func removeHost(forBaseURL baseURL: URL, forgetCredentials: Bool = false, userDefaults: UserDefaults = .standard) {
@@ -911,4 +1037,9 @@ public final class IOSPairedHostRoster {
               let token = ModelSelectionManager.webHostToken(for: profile.baseURLString), !token.isEmpty else { return false }
         return true
     }
+}
+
+nonisolated struct IOSHostPairingTarget: Sendable {
+    let url: URL
+    let hostID: String
 }

@@ -72,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -249,8 +250,12 @@ private fun MarkdownTextSegments(
                     } else null
                 }
                 when (structured) {
-                    is MarkdownBlock.CodeBlock -> MarkdownCodeBlock(structured)
-                    is MarkdownBlock.Table -> MarkdownTable(structured)
+                    is MarkdownBlock.CodeBlock -> StreamingStructuredBlockEntrance(enabled = revealAppendedText && streamInProgress) {
+                        MarkdownCodeBlock(structured)
+                    }
+                    is MarkdownBlock.Table -> StreamingStructuredBlockEntrance(enabled = revealAppendedText && streamInProgress) {
+                        MarkdownTable(structured)
+                    }
                     else -> {
                         val segmentModifier = if (streamInProgress) {
                             Modifier.fillMaxWidth()
@@ -270,6 +275,34 @@ private fun MarkdownTextSegments(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun StreamingStructuredBlockEntrance(
+    enabled: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val shouldAnimate = remember { enabled && android.animation.ValueAnimator.areAnimatorsEnabled() }
+    if (!shouldAnimate) {
+        content()
+        return
+    }
+    val progress = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) {
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = androidx.compose.animation.core.tween(durationMillis = 220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        )
+    }
+    Box(
+        modifier = Modifier.graphicsLayer {
+            val p = progress.value
+            alpha = 0.55f + 0.45f * p
+            translationY = (1f - p) * 2.5.dp.toPx()
+        },
+    ) {
+        content()
     }
 }
 
@@ -1480,7 +1513,7 @@ private class MeasuredMarkdownTextView(
         override fun updateDrawState(paint: android.text.TextPaint) {
             val remaining = remaining(ink, android.os.SystemClock.uptimeMillis())
             // Draw only, leaving line measurement and scroll anchors unchanged.
-            paint.baselineShift += (remaining * 2.5f * resources.displayMetrics.density).toInt()
+            paint.baselineShift += (remaining * 1.8f * resources.displayMetrics.density).roundToInt()
             val alphaScale = WaterSurfaceReveal.initialAlpha +
                 (1f - WaterSurfaceReveal.initialAlpha) * (1f - remaining)
             paint.alpha = (paint.alpha * alphaScale).toInt().coerceIn(0, 255)
@@ -1623,23 +1656,42 @@ private class MeasuredMarkdownTextView(
         isLongClickable = isTextSelectable
         pressedLinkSpan = null
         val next = text.toString()
-        if (revealAppendedText && (streamInProgress || acceptedText.isNotEmpty()) &&
-            android.animation.ValueAnimator.areAnimatorsEnabled() && next.startsWith(acceptedText)) {
-            ink.removeAll { remaining(it, now) <= 0f }
-            val start = acceptedText.length
+        val maxPrefix = min(acceptedText.length, next.length)
+        var commonPrefix = 0
+        while (commonPrefix < maxPrefix && acceptedText[commonPrefix] == next[commonPrefix]) {
+            commonPrefix++
+        }
+        if (commonPrefix > 0 && commonPrefix < next.length && Character.isLowSurrogate(next[commonPrefix])) {
+            commonPrefix--
+        }
+        val canRevealAppend = revealAppendedText &&
+            (streamInProgress || acceptedText.isNotEmpty()) &&
+            android.animation.ValueAnimator.areAnimatorsEnabled() &&
+            next.length > commonPrefix &&
+            commonPrefix >= (acceptedText.length - 12).coerceAtLeast(0)
+        if (canRevealAppend) {
+            ink.removeAll { remaining(it, now) <= 0f || it.start >= commonPrefix }
+            for (idx in ink.indices) {
+                val seg = ink[idx]
+                if (seg.end > commonPrefix) {
+                    ink[idx] = seg.copy(end = commonPrefix)
+                }
+            }
+            ink.removeAll { it.end <= it.start }
+            val start = commonPrefix
             val precedingTime = ink.lastOrNull()?.time
             val boundaries = android.icu.text.BreakIterator.getCharacterInstance(java.util.Locale.ROOT)
             boundaries.setText(next)
             // A combining mark / ZWJ continuation can extend the previous delta's
             // last grapheme. Settle that cluster instead of splitting its shaping.
-            var index = if (boundaries.isBoundary(start)) start else {
+            var index = if (start == 0 || boundaries.isBoundary(start)) start else {
                 ink.clear()
                 boundaries.following(start)
             }
             val ranges = mutableListOf<Pair<Int, Int>>()
             while (index in 0 until next.length) {
                 var end = index
-                repeat(4) {
+                repeat(2) {
                     val following = boundaries.following(end)
                     if (following != android.icu.text.BreakIterator.DONE) end = following
                 }

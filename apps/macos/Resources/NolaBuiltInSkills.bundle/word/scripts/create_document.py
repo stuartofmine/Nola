@@ -4,6 +4,8 @@
 import argparse
 import json
 import re
+import tempfile
+import unicodedata
 import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
@@ -115,7 +117,7 @@ def spec_from_html(path):
     parser = DocumentHTMLParser()
     parser.feed(path.read_text(encoding="utf-8"))
     parser.close()
-    return {"title": path.stem, "blocks": parser.blocks}
+    return {"title": path.stem, "show_title": False, "blocks": parser.blocks}
 
 
 def text_run(value, *, bold=False, color=None, font=None, size=None):
@@ -159,14 +161,16 @@ def linked_text_runs(value, relationships, *, bold=False, color=None):
     return "".join(runs) if runs else text_run(text, bold=bold, color=color)
 
 
-def paragraph(value, style=None, *, align=None, keep_next=False, code=False, relationships=None):
+def paragraph(value, style=None, *, align=None, keep_next=False, code=False, relationships=None, list_id=None):
     properties = []
     if style:
         properties.append(f'<w:pStyle w:val="{style}"/>')
-    if align:
-        properties.append(f'<w:jc w:val="{align}"/>')
     if keep_next:
         properties.append("<w:keepNext/>")
+    if list_id is not None:
+        properties.append(f'<w:numPr><w:ilvl w:val="0"/><w:numId w:val="{list_id}"/></w:numPr>')
+    if align:
+        properties.append(f'<w:jc w:val="{align}"/>')
     if code:
         properties.extend([
             '<w:shd w:val="clear" w:color="auto" w:fill="EEF4FA"/>',
@@ -187,7 +191,8 @@ def paragraph(value, style=None, *, align=None, keep_next=False, code=False, rel
 
 
 def display_width(value):
-    return max(1, len(str(value).encode("utf-8")))
+    return max(1, sum(2 if unicodedata.east_asian_width(c) in {"W", "F"} else 1
+                      for c in str(value) if not unicodedata.combining(c)))
 
 
 def table_column_widths(columns, rows, total_width=9000):
@@ -204,22 +209,27 @@ def table_column_widths(columns, rows, total_width=9000):
     return widths
 
 
-def table_cell(value, relationships, *, header=False, alternate=False, width=3000):
-    fill_color = "1769E0" if header else "EEF4FA" if alternate else None
+def numeric_column(rows, i):
+    values = [str(row[i]).strip() for row in rows if str(row[i]).strip() not in {"", "-", "—"}]
+    return values and all(re.fullmatch(r"[-+−]?[$¥€£]?\d[\d,.\s:]*[%％]?", value) for value in values)
+
+
+def table_cell(value, relationships, *, header=False, alternate=False, width=3000, align="left"):
+    fill_color = "112D38" if header else "EFF5F4" if alternate else None
     fill = (
         f'<w:shd w:val="clear" w:color="auto" w:fill="{fill_color}"/>'
         if fill_color
         else ""
     )
-    color = "FFFFFF" if header else "18212B"
+    color = "FFFFFF" if header else "182E36"
     return (
         "<w:tc>"
-        f'<w:tcPr><w:tcW w:w="{width}" w:type="dxa"/><w:vAlign w:val="center"/>{fill}'
+        f'<w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>{fill}'
         '<w:tcMar><w:top w:w="90" w:type="dxa"/><w:left w:w="110" w:type="dxa"/>'
         '<w:bottom w:w="90" w:type="dxa"/><w:right w:w="110" w:type="dxa"/></w:tcMar>'
-        "</w:tcPr>"
+        '<w:vAlign w:val="center"/></w:tcPr>'
         f'<w:p><w:pPr><w:keepLines/><w:spacing w:before="0" w:after="0" '
-        f'w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr>'
+        f'w:line="273" w:lineRule="auto"/><w:jc w:val="{align}"/></w:pPr>'
         f'{linked_text_runs(value, relationships, bold=header, color=color)}</w:p>'
         "</w:tc>"
     )
@@ -232,16 +242,17 @@ def table_block(columns, rows, relationships):
     if any(len(row) != len(columns) for row in rows):
         raise ValueError("table row width does not match columns")
     widths = table_column_widths(columns, rows)
+    align = ["right" if numeric_column(rows, i) else "left" for i in range(len(columns))]
     grid = "".join(f'<w:gridCol w:w="{width}"/>' for width in widths)
     borders = "".join(
-        f'<w:{edge} w:val="single" w:sz="6" w:space="0" w:color="C8D3DF"/>'
-        for edge in ["top", "left", "bottom", "right", "insideH", "insideV"]
+        f'<w:{edge} w:val="single" w:sz="4" w:space="0" w:color="CADBD9"/>'
+        for edge in ("bottom", "insideH")
     )
     header = (
         '<w:tr><w:trPr><w:tblHeader/><w:cantSplit/></w:trPr>'
         + "".join(
-            table_cell(value, relationships, header=True, width=width)
-            for value, width in zip(columns, widths)
+            table_cell(value, relationships, header=True, width=width, align=placement)
+            for value, width, placement in zip(columns, widths, align)
         )
         + "</w:tr>"
     )
@@ -250,8 +261,8 @@ def table_block(columns, rows, relationships):
         body.append(
             '<w:tr><w:trPr><w:cantSplit/></w:trPr>'
             + "".join(
-                table_cell(value, relationships, alternate=row_index % 2 == 1, width=width)
-                for value, width in zip(row, widths)
+                table_cell(value, relationships, alternate=row_index % 2 == 1, width=width, align=placement)
+                for value, width, placement in zip(row, widths, align)
             )
             + "</w:tr>"
         )
@@ -259,9 +270,10 @@ def table_block(columns, rows, relationships):
         "<w:tbl>"
         '<w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="9000" w:type="dxa"/>'
         '<w:tblInd w:w="120" w:type="dxa"/>'
+        f'<w:tblBorders>{borders}</w:tblBorders>'
         '<w:tblLayout w:type="fixed"/><w:tblLook w:val="04A0" w:firstRow="1" '
         'w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/>'
-        f"<w:tblBorders>{borders}</w:tblBorders></w:tblPr>"
+        "</w:tblPr>"
         f"<w:tblGrid>{grid}</w:tblGrid>{header}{''.join(body)}</w:tbl>"
     )
 
@@ -272,35 +284,47 @@ def document_body(spec):
         raise ValueError("spec must contain at least one block")
     output = []
     relationships = []
+    title = str(spec.get("title") or "").strip()
+    duplicate = blocks[0].get("type") == "heading" and str(blocks[0].get("text", "")).strip() == title
+    if spec.get("kicker"):
+        output.append(paragraph(spec["kicker"], "Kicker", relationships=relationships))
+    show_title = title and spec.get("show_title", True)
+    if show_title:
+        output.append(paragraph(title, "Title", relationships=relationships))
+    if spec.get("subtitle"):
+        output.append(paragraph(spec["subtitle"], "Subtitle", relationships=relationships))
     for index, block in enumerate(blocks, start=1):
+        if index == 1 and show_title and duplicate:
+            continue
         kind = block.get("type")
         if kind == "heading":
             level = int(block.get("level", 1))
             if level not in (1, 2, 3):
                 raise ValueError(f"block {index} has unsupported heading level")
             output.append(paragraph(block.get("text", ""), f"Heading{level}", keep_next=True, relationships=relationships))
-        elif kind == "paragraph":
-            output.append(paragraph(block.get("text", ""), "Normal", relationships=relationships))
+        elif kind in ("paragraph", "lead", "caption", "quote"):
+            style = {"paragraph": "Normal", "lead": "Lead", "caption": "Caption", "quote": "Quote"}[kind]
+            output.append(paragraph(block.get("text", ""), style, relationships=relationships))
         elif kind == "code":
             output.append(paragraph(block.get("text", ""), "Code", code=True))
         elif kind == "table":
             output.append(table_block(block.get("columns") or [], block.get("rows") or [], relationships))
-        elif kind == "bullets":
+        elif kind in ("bullets", "numbered"):
             for item in block.get("items") or []:
-                output.append(paragraph(f"•  {item}", "ListParagraph", relationships=relationships))
+                output.append(paragraph(item, "ListParagraph", list_id=index, relationships=relationships))
         elif kind == "page_break":
             output.append('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
         else:
             raise ValueError(f"block {index} has unsupported type: {kind!r}")
     output.append(
-        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
+        '<w:sectPr><w:footerReference w:type="default" r:id="rIdFooter"/><w:pgSz w:w="11906" w:h="16838"/>'
         '<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" '
         'w:header="567" w:footer="567" w:gutter="0"/></w:sectPr>'
     )
     return "".join(output), relationships
 
 
-def materialize_external_blocks(spec, spec_path):
+def materialize_external_blocks(spec, spec_path, output):
     """Resolve bounded workspace-local source references before generation."""
     base = spec_path.resolve().parent
     for index, block in enumerate(spec.get("blocks") or [], start=1):
@@ -316,23 +340,88 @@ def materialize_external_blocks(spec, spec_path):
             raise ValueError(f"block {index} code_file escapes the specification workspace") from error
         if not source.is_file():
             raise ValueError(f"block {index} code_file does not exist: {relative}")
+        if source == output.resolve() or source.stat().st_size > 2 * 1024 * 1024:
+            raise ValueError(f"block {index} must refer to a separate source of at most 2 MiB")
         block.clear()
         block.update({"type": "code", "text": source.read_text(encoding="utf-8")})
     return spec
 
 
 def styles_xml():
+    # Word stores font sizes in half-points, spacing in twentieths of a point.
+    def style(key, label, size, color, before=0, after=120, *, bold=False,
+              keep=False, level=None, detail="", font=""):
+        control = "<w:keepNext/><w:keepLines/>" if keep else ""
+        outline = "" if level is None else f'<w:outlineLvl w:val="{level}"/>'
+        family = f'<w:rFonts w:ascii="{font}" w:hAnsi="{font}"/>' if font else ""
+        emphasis = "<w:b/>" if bold else ""
+        return (
+            f'<w:style w:type="paragraph" w:styleId="{key}"><w:name w:val="{label}"/>'
+            f'<w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>'
+            f'<w:pPr>{control}{detail}<w:spacing w:before="{before}" w:after="{after}"/>{outline}</w:pPr>'
+            f'<w:rPr>{family}{emphasis}<w:color w:val="{color}"/><w:sz w:val="{size}"/>'
+            f'<w:szCs w:val="{size}"/></w:rPr></w:style>'
+        )
+
+    styles = [
+        style("Kicker", "Kicker", 19, "00695E", after=100, bold=True, keep=True),
+        style("Title", "Title", 46, "112D38", after=130, bold=True, keep=True),
+        style("Subtitle", "Subtitle", 23, "47616A", after=210, keep=True),
+        style("Lead", "Lead", 25, "00695E", 80, 190, bold=True),
+        style("Heading1", "heading 1", 31, "112D38", 260, 100, bold=True, keep=True, level=0),
+        style("Heading2", "heading 2", 26, "00695E", 190, 80, bold=True, keep=True, level=1),
+        style("Heading3", "heading 3", 23, "112D38", 140, 65, bold=True, keep=True, level=2),
+        style("Quote", "Quote", 24, "284A53", 100, 145, detail=(
+            '<w:pBdr><w:left w:val="single" w:sz="18" w:space="9" w:color="00695E"/></w:pBdr>')),
+        style("Caption", "Caption", 19, "47616A", 75, 135),
+        style("Code", "Code", 19, "112D38", 60, 90, font="Consolas"),
+        style("ListParagraph", "List Paragraph", 22, "182E36", after=65),
+    ]
     return f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="{WORD_NS}">
-  <w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Aptos" w:hAnsi="Aptos" w:eastAsia="PingFang SC"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:color w:val="18212B"/></w:rPr></w:rPrDefault></w:docDefaults>
-  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:spacing w:after="100" w:line="285" w:lineRule="auto"/></w:pPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="260" w:after="140"/></w:pPr><w:rPr><w:b/><w:color w:val="1769E0"/><w:sz w:val="36"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="220" w:after="100"/></w:pPr><w:rPr><w:b/><w:color w:val="18212B"/><w:sz w:val="30"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:keepNext/></w:pPr><w:rPr><w:b/><w:color w:val="18212B"/><w:sz w:val="25"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Code"><w:name w:val="Code"/><w:basedOn w:val="Normal"/><w:rPr><w:rFonts w:ascii="Menlo" w:hAnsi="Menlo"/><w:sz w:val="18"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="40" w:line="260" w:lineRule="auto"/><w:ind w:left="360" w:hanging="180"/></w:pPr></w:style>
-  <w:style w:type="table" w:default="1" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:color="C8D3DF"/><w:left w:val="single" w:sz="4" w:color="C8D3DF"/><w:bottom w:val="single" w:sz="4" w:color="C8D3DF"/><w:right w:val="single" w:sz="4" w:color="C8D3DF"/><w:insideH w:val="single" w:sz="4" w:color="C8D3DF"/><w:insideV w:val="single" w:sz="4" w:color="C8D3DF"/></w:tblBorders></w:tblPr></w:style>
+  <w:docDefaults><w:rPrDefault><w:rPr>
+    <w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="PingFang SC" w:cs="Arial"/>
+    <w:color w:val="182E36"/><w:sz w:val="22"/><w:szCs w:val="22"/>
+  </w:rPr></w:rPrDefault></w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/>
+    <w:pPr><w:widowControl/><w:spacing w:after="110" w:line="310" w:lineRule="auto"/></w:pPr></w:style>
+  {''.join(styles)}
+  <w:style w:type="table" w:default="1" w:styleId="TableGrid"><w:name w:val="Table Grid"/></w:style>
 </w:styles>'''
+
+
+def numbering_xml(blocks):
+    definitions, instances = [], []
+    for index, block in enumerate(blocks, 1):
+        if block.get("type") not in ("bullets", "numbered"):
+            continue
+        fmt, text = ("bullet", "•") if block["type"] == "bullets" else ("decimal", "%1.")
+        definitions.append(
+            f'<w:abstractNum w:abstractNumId="{index}"><w:multiLevelType w:val="singleLevel"/>'
+            f'<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="{fmt}"/><w:lvlText w:val="{text}"/>'
+            '<w:lvlJc w:val="left"/><w:pPr><w:tabs><w:tab w:val="num" w:pos="420"/></w:tabs>'
+            '<w:ind w:left="420" w:hanging="380"/></w:pPr>'
+            '<w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:b/><w:color w:val="00695E"/></w:rPr>'
+            '</w:lvl></w:abstractNum>'
+        )
+        instances.append(
+            f'<w:num w:numId="{index}"><w:abstractNumId w:val="{index}"/></w:num>'
+        )
+    return f'<w:numbering xmlns:w="{WORD_NS}">{"".join(definitions + instances)}</w:numbering>'
+
+
+def footer_xml(spec):
+    label = str(spec.get("footer") or "")
+    if display_width(label) > 80:
+        raise ValueError("use a shorter running footer")
+    return (
+        f'<w:ftr xmlns:w="{WORD_NS}"><w:p><w:pPr><w:pStyle w:val="Caption"/>'
+        '<w:pBdr><w:top w:val="single" w:sz="6" w:space="8" w:color="CADBD9"/></w:pBdr>'
+        '<w:tabs><w:tab w:val="right" w:pos="9638"/></w:tabs></w:pPr>'
+        f'{text_run(label)}<w:r><w:tab/></w:r>'
+        '<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>'
+        '</w:p></w:ftr>'
+    )
 
 
 def validate_document(spec, output):
@@ -343,10 +432,15 @@ def validate_document(spec, output):
         "word/styles.xml",
         "word/_rels/document.xml.rels",
     }
+    if not output.is_file():
+        raise ValueError("the output must be a regular file")
     with zipfile.ZipFile(output) as package:
         missing_parts = sorted(required_parts - set(package.namelist()))
         if missing_parts:
             raise ValueError(f"generated DOCX is missing package parts: {missing_parts}")
+        for name in package.namelist():
+            if name.endswith((".xml", ".rels")) and name != "word/document.xml":
+                ElementTree.fromstring(package.read(name))
         root = ElementTree.fromstring(package.read("word/document.xml"))
         relationship_root = ElementTree.fromstring(
             package.read("word/_rels/document.xml.rels")
@@ -366,11 +460,11 @@ def validate_document(spec, output):
     for index, block in enumerate(spec["blocks"], start=1):
         kind = block.get("type")
         expected_values = []
-        if kind in ("heading", "paragraph"):
+        if kind in ("heading", "paragraph", "lead", "caption", "quote"):
             expected_values.append(str(block.get("text", "")))
         elif kind == "code":
             expected_values.extend(str(block.get("text", "")).splitlines())
-        elif kind == "bullets":
+        elif kind in ("bullets", "numbered"):
             expected_values.extend(str(value) for value in block.get("items") or [])
         for value in expected_values:
             if value not in document_text:
@@ -432,9 +526,18 @@ def validate_document(spec, output):
         hyperlink.attrib.get(relationship_id_attribute)
         for hyperlink in root.findall(".//w:hyperlink", namespace)
     }
+    # Hyperlinks are scoped to visible prose. A literal URL in a code block
+    # or a metadata-only field must not be converted into an external action.
+    visible = [spec.get("kicker"), spec.get("subtitle")]
+    if spec.get("show_title", True):
+        visible.append(spec.get("title"))
+    for block in spec["blocks"]:
+        if block.get("type") == "code":
+            continue
+        visible.extend(block.get(key) for key in ("text", "items", "columns", "rows"))
     expected_urls = [
         url.rstrip(".,;:!?)]}，。；：！？）】")
-        for value in strings_in(spec)
+        for value in strings_in(visible)
         for url in URL_PATTERN.findall(value)
     ]
     if expected_urls:
@@ -458,7 +561,8 @@ def validate_document(spec, output):
 def build_document(spec, output):
     title = str(spec.get("title") or "Nola Document")
     body, hyperlink_relationships = document_body(spec)
-    output.parent.mkdir(parents=True, exist_ok=True)
+    footer = footer_xml(spec)
+    numbering = numbering_xml(spec["blocks"])
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as package:
         package.writestr(
             "[Content_Types].xml",
@@ -467,6 +571,8 @@ def build_document(spec, output):
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>
+  <Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
   <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
   <Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>
@@ -500,11 +606,15 @@ def build_document(spec, output):
             "word/_rels/document.xml.rels",
             f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>
+  <Relationship Id="rIdNumbering" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
   {''.join(f'<Relationship Id="{relationship_id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{escape(url, {chr(34): "&quot;"})}" TargetMode="External"/>' for relationship_id, url in hyperlink_relationships)}
 </Relationships>''',
         )
         package.writestr("word/styles.xml", styles_xml())
+        package.writestr("word/footer1.xml", footer)
+        package.writestr("word/numbering.xml", numbering)
 
     return validate_document(spec, output)
 
@@ -517,16 +627,31 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args()
+    output = Path(args.output)
+    source_path = Path(args.spec or args.html)
+    if not source_path.is_file():
+        parser.error("the input must be a regular file")
     if args.spec:
-        spec_path = Path(args.spec)
         spec = materialize_external_blocks(
-            json.loads(spec_path.read_text(encoding="utf-8")), spec_path
+            json.loads(source_path.read_text(encoding="utf-8")), source_path, output
         )
     else:
-        spec = spec_from_html(Path(args.html))
-    output = Path(args.output)
-    receipt = validate_document(spec, output) if args.validate_only else build_document(spec, output)
+        spec = spec_from_html(source_path)
+    if args.validate_only:
+        receipt = validate_document(spec, output)
+    else:
+        if source_path.resolve() == output.resolve():
+            parser.error("the input and output must be different files")
+        if output.is_symlink() or (output.exists() and not output.is_file()):
+            parser.error("the output must be a regular file")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=output.parent) as staging:
+            candidate = Path(staging) / output.name
+            receipt = build_document(spec, candidate)
+            candidate.replace(output)
+        receipt["output"] = str(output.resolve())
     print(json.dumps(receipt, ensure_ascii=False, sort_keys=True))
+
 
 
 if __name__ == "__main__":

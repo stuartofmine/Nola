@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Single-job subprocess. Anonymous stdin carries one framed request and acts as a liveness pipe.
+//! Single-job subprocess. Private pipes carry the initial request, optional
+//! bounded clarifications, and one result. EOF remains the parent-death signal.
 use super::*;
 use crate::verify_runtime::envelope::{Grant, Recipient};
 use std::io::Write;
@@ -126,7 +127,7 @@ fn verification_command(
     }
 }
 
-use crate::verify_runtime::{model, VerifyJobRecord};
+use crate::verify_runtime::{dialogue, model, VerifyJobRecord};
 use nola_tools::process_util::{
     configure_process_group, kill_process_group, try_wait_process_group,
 };
@@ -143,6 +144,8 @@ struct Request {
     home: PathBuf,
     host: String,
     config: Option<PathBuf>,
+    // Supplied only by the supervisor after a trusted relay model RPC.
+    relay_reply: Option<Value>,
 }
 
 pub(super) struct Outcome {
@@ -211,6 +214,7 @@ pub(super) fn validate_config(cfg: &WorkerCliConfig) -> Result<(), String> {
         Duration::from_secs(30),
         &AtomicBool::new(false),
         &AtomicBool::new(false),
+        None,
     )?;
     if result.code != Some(0) {
         return Err(result.summary);
@@ -226,18 +230,37 @@ pub(super) fn run(
     timeout: Duration,
     cancel: &AtomicBool,
     stop: &AtomicBool,
+    transport: questions::Transport<'_>,
 ) -> Result<Outcome, String> {
     if let Some(source) = job["model_source"].as_str() {
-        if source != cfg.model_source {
+        if source != cfg.model_source || job["mode"] != "agent_loop" || !job["command"].is_null() {
             return Err("Worker model source mismatch".into());
         }
     }
+    let session = questions::Session {
+        transport,
+        cfg,
+        id: job["job_id"].as_str().ok_or("Missing job ID")?,
+        lease: job["lease_id"].as_str().ok_or("Missing lease")?,
+        cancel,
+        stop,
+        deadline: Instant::now() + timeout,
+    };
     let mut task = job.clone();
     let fields = task.as_object_mut().ok_or("Invalid job")?;
     for key in ["lease_id", "claimed_token_id", "claimed_by_node_id"] {
         fields.remove(key);
     }
-    spawn(cfg, Some(task), repo, home, timeout, cancel, stop)
+    spawn(
+        cfg,
+        Some(task),
+        repo,
+        home,
+        timeout,
+        cancel,
+        stop,
+        Some(&session),
+    )
 }
 
 fn spawn(
@@ -248,7 +271,35 @@ fn spawn(
     timeout: Duration,
     cancel: &AtomicBool,
     stop: &AtomicBool,
+    session: Option<&questions::Session<'_>>,
 ) -> Result<Outcome, String> {
+    let started = Instant::now();
+    let relay_reply = if let (Some(session), Some(task)) = (session, job.as_ref()) {
+        if session.stopped() {
+            return Err("Runner cancelled".into());
+        }
+        match session.transport {
+            questions::Transport::Relay(relay) if task["model_source"] == "host" => {
+                let reply = relay
+                    .model(
+                        session.id,
+                        session.lease,
+                        &task["model_config"],
+                        timeout,
+                        &|| session.stopped(),
+                    )
+                    .map_err(|_| "Relay host model request failed")?;
+                if session.stopped() {
+                    return Err("Runner cancelled".into());
+                }
+                Some(reply)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let interactive = job.as_ref().is_some_and(questions::interactive);
     let local = job.as_ref().is_none_or(|j| j["model_source"] == "worker");
     let req = Request {
         pin: cfg.pin.clone(),
@@ -257,6 +308,7 @@ fn spawn(
         home: home.into(),
         host: cfg.host.clone(),
         config: if local { cfg.config_path.clone() } else { None },
+        relay_reply,
     };
     let mut bytes = serde_json::to_vec(&req).map_err(|_| "Cannot encode runner request")?;
     if bytes.len() > MAX_REQUEST {
@@ -278,38 +330,42 @@ fn spawn(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Cannot launch runner: {e}"))?;
-    let mut pipe = child.stdin.take().unwrap();
-    let started = Instant::now();
+    let pipe = Mutex::new(child.stdin.take().unwrap());
     let mut stdout = child.stdout.take().unwrap();
     let delegated = req
         .job
         .as_ref()
         .is_some_and(|job| job["model_source"] == "delegated");
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let reader = std::thread::spawn(move || {
-        if delegated {
-            let mut key = [0; 64];
-            stdout.read_exact(&mut key)?;
-            let _ = tx.send(key);
-        }
-        let mut out = Vec::new();
-        stdout
-            .take((MAX_RESULT + 1) as u64)
-            .read_to_end(&mut out)
-            .map(|_| out)
-    });
-    let sent = pipe
-        .write_all(&(bytes.len() as u32).to_be_bytes())
-        .and_then(|_| pipe.write_all(&bytes));
-    bytes.zeroize();
-    if delegated && sent.is_ok() {
-        // Bind the ticket to the public key returned by this exact child before releasing it.
-        let bound = (|| -> Option<()> {
-            let key = rx.recv_timeout(Duration::from_secs(5)).ok()?;
-            let task = req.job.as_ref()?;
-            let id = task["job_id"].as_str()?;
-            let client = identity::client(Some(cfg.pin.as_ref()?), Duration::from_secs(5)).ok()?;
-            client
+    std::thread::scope(|scope| {
+        let reader_pipe = &pipe;
+        let reader = scope.spawn(move || {
+            if delegated {
+                let mut key = [0; 64];
+                stdout.read_exact(&mut key)?;
+                let _ = tx.send(key);
+            }
+            questions::read_result(
+                &mut stdout,
+                reader_pipe,
+                session.filter(|_| interactive),
+                MAX_RESULT,
+            )
+        });
+        let mut pipe = pipe.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = pipe
+            .write_all(&(bytes.len() as u32).to_be_bytes())
+            .and_then(|_| pipe.write_all(&bytes));
+        bytes.zeroize();
+        if delegated && sent.is_ok() {
+            // Bind the ticket to the public key returned by this exact child before releasing it.
+            let bound = (|| -> Option<()> {
+                let key = rx.recv_timeout(Duration::from_secs(5)).ok()?;
+                let task = req.job.as_ref()?;
+                let id = task["job_id"].as_str()?;
+                let client =
+                    identity::client(Some(cfg.pin.as_ref()?), Duration::from_secs(5)).ok()?;
+                client
                 .post(format!("{}/api/workers/jobs/{id}/bind", cfg.host))
                 .bearer_auth(&cfg.token)
                 .json(&json!({"key":hex::encode(&key[..32]),"recipient":hex::encode(&key[32..]),"ticket":task["runner_ticket"]}))
@@ -317,46 +373,47 @@ fn spawn(
                 .ok()?
                 .error_for_status()
                 .ok()?;
-            if cancel.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
-                return None;
-            }
-            pipe.write_all(&[1]).ok()
-        })();
-        if bound.is_none() {
-            kill_process_group(&mut child, Duration::ZERO);
-            return Err("Failed to bind trusted runner".into());
-        }
-    }
-    loop {
-        let reason = if sent.is_err() {
-            Some("Runner IPC failed")
-        } else if cancel.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
-            Some("Runner cancelled")
-        } else if started.elapsed() >= timeout {
-            Some("Verification timed out")
-        } else {
-            None
-        };
-        if let Some(reason) = reason {
-            kill_process_group(&mut child, Duration::from_millis(300));
-            return Err(reason.into());
-        }
-        match try_wait_process_group(&mut child) {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) => return Err("Runner exited unexpectedly".into()),
-            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-            Err(_) => {
+                if cancel.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
+                    return None;
+                }
+                pipe.write_all(&[1]).ok()
+            })();
+            if bound.is_none() {
                 kill_process_group(&mut child, Duration::ZERO);
-                return Err("Runner wait failed".into());
+                return Err("Failed to bind trusted runner".into());
             }
         }
-    }
-    drop(pipe);
-    let data = reader
-        .join()
-        .map_err(|_| "Runner IPC failed")?
-        .map_err(|_| "Runner IPC failed")?;
-    Outcome::decode(&data).ok_or_else(|| "Invalid runner result".into())
+        drop(pipe);
+        loop {
+            let reason = if sent.is_err() {
+                Some("Runner IPC failed")
+            } else if cancel.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
+                Some("Runner cancelled")
+            } else if started.elapsed() >= timeout {
+                Some("Verification timed out")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                kill_process_group(&mut child, Duration::from_millis(300));
+                return Err(reason.into());
+            }
+            match try_wait_process_group(&mut child) {
+                Ok(Some(status)) if status.success() => break,
+                Ok(Some(_)) => return Err("Runner exited unexpectedly".into()),
+                Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+                Err(_) => {
+                    kill_process_group(&mut child, Duration::ZERO);
+                    return Err("Runner wait failed".into());
+                }
+            }
+        }
+        let data = reader
+            .join()
+            .map_err(|_| "Runner IPC failed")?
+            .map_err(|_| "Runner IPC failed")?;
+        Outcome::decode(&data).ok_or_else(|| "Invalid runner result".into())
+    })
 }
 
 pub(crate) fn runner_main() -> Result<u8, String> {
@@ -420,16 +477,15 @@ pub(crate) fn runner_main() -> Result<u8, String> {
             format!("nola-runner-v3/{id}/{ticket}/{}", hex::encode(public)).as_bytes()
         )));
     }
-    std::thread::spawn(move || {
-        // Parent death closes the sole writer. Kill the isolated group, including tool children.
-        let _ = stdin.read(&mut [0; 1]);
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(0, libc::SIGKILL);
-        }
-        std::process::exit(1);
-    });
-    let outcome = execute(req, recipient).unwrap_or_else(|e| Outcome {
+    let enabled = req.job.as_ref().is_some_and(questions::interactive);
+    let replies = questions::monitor(stdin, enabled);
+    let mut ask = |text: &str| questions::ask(&replies, text);
+    let outcome = execute(
+        req,
+        recipient,
+        enabled.then_some(&mut ask as &mut dialogue::Ask<'_>),
+    )
+    .unwrap_or_else(|e| Outcome {
         code: Some(-1),
         summary: e.chars().take(1024).collect(),
         log: vec![],
@@ -450,7 +506,11 @@ impl Drop for SecretRoute {
     }
 }
 
-fn execute(req: Request, recipient: Option<Recipient>) -> Result<Outcome, String> {
+fn execute(
+    req: Request,
+    recipient: Option<Recipient>,
+    ask: Option<&mut dialogue::Ask<'_>>,
+) -> Result<Outcome, String> {
     let Some(value) = req.job.as_ref() else {
         let _route = SecretRoute(model::worker_route(req.config)?);
         return Ok(Outcome {
@@ -466,7 +526,7 @@ fn execute(req: Request, recipient: Option<Recipient>) -> Result<Outcome, String
         if job.mode != nola_engine::VerifyTaskMode::AgentLoop || job.command.is_some() {
             return Err("Invalid model job".into());
         }
-        return model_job(&req, &job, value, recipient);
+        return model_job(&req, &job, value, recipient, ask);
     }
     let command = job
         .command
@@ -573,10 +633,11 @@ fn model_job(
     job: &VerifyJobRecord,
     value: &Value,
     recipient: Option<Recipient>,
+    ask: Option<&mut dialogue::Ask<'_>>,
 ) -> Result<Outcome, String> {
     let source = job.model_source.as_deref().ok_or("Missing model source")?;
     let mut remote = None;
-    if matches!(source, "host" | "delegated") {
+    if source == "delegated" || (source == "host" && req.relay_reply.is_none()) {
         if source == "delegated" && (req.pin.is_none() || !model::secure_endpoint(&req.host)) {
             return Err("Insecure grant transport".into());
         }
@@ -585,7 +646,7 @@ fn model_job(
             .ok_or("Host does not support runner tickets")?;
         let response = identity::client(
             req.pin.as_ref(),
-            Duration::from_secs(job.hard_timeout_sec.clamp(1, 310)),
+            Duration::from_secs(job.hard_timeout_sec.clamp(1, 3600)),
         )?
         .post(format!(
             "{}/api/workers/jobs/{}/runner",
@@ -604,10 +665,13 @@ fn model_job(
         remote = Some(response);
     }
     let (name, output) = if source == "host" {
-        let reply: Value = remote
-            .unwrap()
-            .json()
-            .map_err(|_| "Invalid host model reply")?;
+        let reply: Value = match req.relay_reply.as_ref() {
+            Some(reply) => reply.clone(),
+            None => remote
+                .ok_or("Missing host reply")?
+                .json()
+                .map_err(|_| "Invalid host model reply")?,
+        };
         let name = value["model_config"]["model"]
             .as_str()
             .ok_or("Missing host model")?;
@@ -626,11 +690,12 @@ fn model_job(
         match source {
             "worker" => {
                 let local = SecretRoute(model::worker_route(req.config.clone())?);
-                let output =
-                    model::infer_prepared(&local.0, prepared, Arc::new(AtomicBool::new(false)))?;
-                if !local.0.api_key.is_empty() && output.contains(&local.0.api_key) {
-                    return Err("Model response contains credentials".into());
-                }
+                let output = model::infer_prepared_with_questions(
+                    &local.0,
+                    prepared,
+                    Arc::new(AtomicBool::new(false)),
+                    ask,
+                )?;
                 (local.0.model.clone(), output)
             }
             "delegated" => {
@@ -652,26 +717,30 @@ fn model_job(
                 let seed = recipient.ok_or("Missing runner identity")?;
                 let ticket = value["runner_ticket"].as_str().ok_or("Missing ticket")?;
                 let (mut request, client) = prepared;
-                let output = {
+                let (name, tools) = {
                     let mut unlocked = grant.open(&seed, &job.job_id, ticket)?;
                     let route = unlocked.route();
                     request.max_output_tokens =
                         route.max_output_tokens.unwrap_or(2048).clamp(1, 4096);
-                    client
-                        .complete_once_with_ephemeral_key(route, &request)
-                        .map_err(|_| "Verification model call failed")?
-                        .content
+                    (route.model.clone(), route.capabilities.tool_calls)
                 };
-                if output.trim().is_empty() || output.len() > 128 * 1024 {
-                    return Err("Empty or oversized verification model reply".into());
-                }
-                // Reopen only for the exact credential leak check; the key was wiped
-                // before the network wait. Never retain it while processing the reply.
-                let mut check = grant.open(&seed, &job.job_id, ticket)?;
-                if output.contains(&check.route().api_key) {
-                    return Err("Model response contains credentials".into());
-                }
-                (check.route().model.clone(), output)
+                let output = dialogue::run_dialogue(
+                    request,
+                    |request| {
+                        let reply = {
+                            let mut unlocked = grant.open(&seed, &job.job_id, ticket)?;
+                            client
+                                .complete_once_with_ephemeral_key(unlocked.route(), request)
+                                .map_err(|_| "Verification model call failed")?
+                        };
+                        // Wipe the credential before both the provider wait and
+                        // the coordinator wait. No grant is ever sent across IPC.
+                        let mut check = grant.open(&seed, &job.job_id, ticket)?;
+                        dialogue::check_reply(reply, check.route())
+                    },
+                    ask.filter(|_| tools),
+                )?;
+                (name, output)
             }
             _ => return Err("Unsupported model source".into()),
         }

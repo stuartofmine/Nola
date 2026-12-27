@@ -56,10 +56,7 @@ class AgentTraceSession(
         is SseEvent.V2Compacted -> event(
             kind = "context.compacted",
             status = "running",
-            payload = AgentTracePayload(
-                phase = "compacting",
-                summary = source.summary.ifBlank { "context_compacted" },
-            ),
+            payload = AgentTracePayload(phase = "compacting"),
         )
         is SseEvent.V2UiSurface -> {
             val surfaceId = ((source.snapshot["identity"] as? JsonObject)?.get("surface_id") as? JsonPrimitive)?.content
@@ -110,7 +107,12 @@ class AgentTraceSession(
             payload = AgentTracePayload(summary = source.name, toolName = source.name, callId = source.callId),
         )
         is SseEvent.V2ToolFinished -> event(
-            kind = if (source.isError) "tool.failed" else "tool.completed",
+            kind = "tool.completed",
+            status = when {
+                source.cancelled -> "cancelled"
+                source.isError -> "failed"
+                else -> "succeeded"
+            },
             spanId = source.callId,
             payload = AgentTracePayload(summary = source.summary, toolName = source.name, callId = source.callId),
         )

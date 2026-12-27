@@ -28,14 +28,14 @@ struct MacSidebarNavigationButtonBody<Label: View>: View {
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
-        let shape = fillsRow ? AnyShape(Rectangle()) : AnyShape(Capsule(style: .continuous))
+        let shape = fillsRow ? AnyShape(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)) : AnyShape(Capsule(style: .continuous))
         let interaction = isPressed ? MacDesignColor.pressed : isHovering ? MacDesignColor.hover : Color.clear
         label
             .frame(minWidth: MacDesignTokens.Control.iconButton, minHeight: MacDesignTokens.Control.iconButton)
             .background(isEnabled && !isSelected ? interaction : .clear, in: shape)
             .background {
                 if fillsRow {
-                    Rectangle().fill(isSelected ? (contrast == .increased ? Color.primary.opacity(0.14) : MacDesignColor.selected) : .clear)
+                    Color.clear.macSelectionHighlight(isSelected: isSelected, useCapsule: false)
                 } else {
                     Color.clear.macSelectionHighlight(isSelected: isSelected, useCapsule: true)
                 }
@@ -86,22 +86,27 @@ struct MacConversationRow: View {
                         .accessibilityHidden(true)
                 }
                 if let bot = botIdentity {
+                    let isBareBotName = displayTitle.caseInsensitiveCompare(bot.name) == .orderedSame
+                    let trimmedPreview = conversation.preview.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let topicTitle: String = isBareBotName
+                        ? (!trimmedPreview.isEmpty ? trimmedPreview : String(localized: "New Conversation"))
+                        : displayTitle
+                    let topicIsPlaceholder = isBareBotName && trimmedPreview.isEmpty
                     AppleBotAvatarBadge(bot: bot, size: 18)
                     Text(verbatim: bot.name)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(isSelected ? MacDesignColor.brand : bot.bubbleColor.accent(colorScheme))
                         .lineLimit(1)
-                    if displayTitle.caseInsensitiveCompare(bot.name) != .orderedSame {
-                        Text(verbatim: "·")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                        Text(displayTitle)
-                            .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? MacDesignColor.brand : Color("NolaTextPrimary"))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .help(displayTitle)
-                    }
+                        .layoutPriority(1)
+                    Text(verbatim: "·")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                    Text(topicTitle)
+                        .font(.system(size: 13.5, weight: topicIsPlaceholder ? .regular : (isSelected ? .semibold : .medium)))
+                        .foregroundStyle(topicIsPlaceholder ? Color("NolaTextSecondary") : (isSelected ? MacDesignColor.brand : Color("NolaTextPrimary")))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(isBareBotName ? bot.name : "\(bot.name) · \(topicTitle)")
                 } else {
                     Text(displayTitle)
                         .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))

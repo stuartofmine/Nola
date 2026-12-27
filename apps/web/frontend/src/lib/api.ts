@@ -1,7 +1,8 @@
-import { get } from 'svelte/store';
+import { get, readonly, writable } from 'svelte/store';
 import { locale, t } from './i18n.ts';
 import { normalizeEngineStatus, type EngineStatus, type LocalEngine } from './modelAcquisition.ts';
-import { isRelayTransportActive, relayApiResponse } from './relayTransport.ts';
+import { isRelayTransportActive, relayApiResponse, relayTransportRevision, RelayUnavailableError } from './relayTransport.ts';
+import { conversationUrl } from './chatConversations.ts';
 
 export type ErrorCategory =
     | 'validation' | 'auth' | 'not_found' | 'conflict' | 'rate_limit'
@@ -158,12 +159,62 @@ function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal | null): Pr
     });
 }
 
+// A rejected transport is different from a reachable Host rejecting an
+// operation (permissions, model errors or a conflict). Only a fresh read
+// can clear an outage. An older in-flight response cannot win this race.
+const disconnected = writable(false);
+export const hostDisconnected = readonly(disconnected);
+let nextProbe = 0;
+let lastResult = 0;
+export class HostTransportError extends Error {
+    constructor() {
+        super(t(get(locale), 'settings.connections.host.offline'));
+        this.name = 'HostTransportError';
+    }
+}
+
+// A single chat surface owns a lease in this tab. Never store its key in
+// preferences, URLs, GET cache keys or global request defaults.
+export interface ChatHandoffScope {
+    id: string;
+    transport: number;
+    key?: string;
+    blocked: boolean;
+    conflict: (expired: boolean) => void;
+}
+let handoffScope: ChatHandoffScope | undefined;
+export function registerChatHandoff(scope: ChatHandoffScope) {
+    handoffScope = scope;
+    return () => { if (handoffScope === scope) handoffScope = undefined; };
+}
+
+function matchingHandoff(path: string, body?: BodyInit | null) {
+    const scope = handoffScope;
+    if (!scope) return;
+    const base = conversationUrl(scope.id);
+    if (path === base || path.startsWith(base + '?') || path.startsWith(base + '/')) return scope;
+    if (path === '/api/chat/slash-commands/execute' && typeof body === 'string') {
+        try { if (JSON.parse(body)?.conversation_id === scope.id) return scope; } catch { /* unrelated request */ }
+    }
+}
+
 /** Shared same-origin boundary for both JSON requests and streaming responses. */
 export async function apiResponse(path: string, options: RequestInit = {}): Promise<Response> {
     if (!path.startsWith('/api/') || path.includes('\\')) throw new Error('Invalid API path');
     // Interactive terminal frames aren't cached. Typing or resizing must not
     // discard unrelated in-flight catalog, model and MCP reads.
     const headers = new Headers(options.headers);
+    const scope = matchingHandoff(path, options.body);
+    const handoff = path.endsWith('/handoff');
+    if (scope && !handoff) {
+        const prior = headers.get('X-Nola-Handoff-Key');
+        if (scope.transport !== relayTransportRevision() || (prior && prior !== scope.key)
+            || (scope.blocked && isMutatingMethod(options.method))) {
+            throw new ApiError(409, t(get(locale), 'chatConversations.locked'), 'conversation_locked');
+        }
+        if (scope.key) headers.set('X-Nola-Handoff-Key', scope.key);
+    }
+    if (headers.has('X-Nola-Handoff-Key')) options = { ...options, redirect: 'error', cache: 'no-store' };
     if (options.method === 'PATCH' && headers.get('Prefer') === 'return=minimal'
         && /^\/api\/chat\/conversations\/[^/]+\/runtime-state$/.test(path)) {
         // An autosave changes only this conversation. Drop stale in-flight reads
@@ -172,7 +223,7 @@ export async function apiResponse(path: string, options: RequestInit = {}): Prom
         for (const key of inFlightGets.keys()) {
             if (key.includes(owner)) inFlightGets.delete(key);
         }
-    } else if (isMutatingMethod(options.method)
+    } else if (!handoff && isMutatingMethod(options.method)
         && !/^\/api\/chat\/conversations\/[^/]+\/external-terminal\/(input|resize|takeover|stop)$/.test(path)) {
         clearApiCache();
     }
@@ -180,10 +231,37 @@ export async function apiResponse(path: string, options: RequestInit = {}): Prom
     if (typeof options.body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
     const token = csrfToken(document.cookie);
     if (token && options.method && !['GET', 'HEAD'].includes(options.method.toUpperCase())) headers.set('X-Nola-CSRF', token);
-    if (isRelayTransportActive()) {
-        return relayApiResponse(path, { ...options, headers });
+    const relay = isRelayTransportActive();
+    const transport = relayTransportRevision();
+    const monitor = path.startsWith('/api/chat/') || path === '/api/verify/nodes';
+    const sequence = monitor ? ++nextProbe : 0;
+    const current = () => sequence > lastResult && transport === relayTransportRevision() && !options.signal?.aborted;
+    try {
+        const response = await (relay
+            ? relayApiResponse(path, { ...options, headers })
+            : fetch(path, { ...options, headers, credentials: 'same-origin' }));
+        if (scope && !handoff && response.status === 409 && !options.signal?.aborted
+            && (headers.get('X-Nola-Handoff-Key') ?? undefined) === scope.key) {
+            const body = await response.clone().json().catch(() => null);
+            const code = apiErrorFromPayload(409, body).code;
+            if (scope === handoffScope && transport === relayTransportRevision()
+                && (code === 'conversation_locked' || code === 'handoff_expired')) scope.conflict(code === 'handoff_expired');
+        }
+        if (current() && (options.method ?? 'GET').toUpperCase() === 'GET'
+            && (response.ok || response.status === 401 || response.status === 403)) {
+            lastResult = sequence;
+            disconnected.set(false);
+        }
+        return response;
+    } catch (cause) {
+        const linkFailed = relay ? cause instanceof RelayUnavailableError : cause instanceof TypeError;
+        if (!monitor || options.signal?.aborted || isAbortError(cause) || !linkFailed) throw cause;
+        if (current()) {
+            lastResult = sequence;
+            disconnected.set(true);
+        }
+        throw new HostTransportError();
     }
-    return fetch(path, { ...options, headers, credentials: 'same-origin' });
 }
 
 export function extractErrorText(value: unknown, fallback = t(get(locale), 'shell.error.unknown')): string {
@@ -286,7 +364,7 @@ async function fetchJson<T>(path: string, options: RequestInit): Promise<T> {
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
     const isGet = (options.method ?? 'GET').toUpperCase() === 'GET';
-    const bypassCache = options.cache === 'no-store';
+    const bypassCache = options.cache === 'no-store' || Boolean(matchingHandoff(path)?.key);
     const cacheKey = `${get(locale)}:${path}`;
 
     if (isGet && !bypassCache && options.headers === undefined) {
@@ -324,7 +402,29 @@ export function isAbortError(cause: unknown): boolean {
     return (cause instanceof DOMException || cause instanceof Error) && cause.name === 'AbortError';
 }
 
+export function conversationActionError(cause: unknown, fallback: string): string {
+    if (!(cause instanceof ApiError)) return errorMessage(cause);
+    const lang = get(locale);
+    switch (cause.code) {
+        case 'conversation_locked': return t(lang, 'chatConversations.locked');
+        case 'handoff_expired': return t(lang, 'chatConversations.lost');
+        case 'conversation_busy': return t(lang, 'chatConversations.busy');
+        case 'side_question_busy':
+        case 'side_question_unavailable':
+        case 'side_question_failed':
+        case 'invalid_argument':
+            // Core localizes model selection, prompt limits and connection errors.
+            if (cause.message && cause.message !== cause.code) return errorMessage(cause);
+    }
+    return cause.canonical ? errorMessage(cause) : fallback;
+}
+
 export function errorMessage(error: unknown): string {
+    // Only translate the browser's opaque fetch errors. Keep server diagnostics,
+    // aborts and unrelated TypeErrors intact for recovery and troubleshooting.
+    if (error instanceof TypeError && /^(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.?)$/i.test(error.message)) {
+        return t(get(locale), 'shell.login.error.network');
+    }
     return parseCanonicalError(error)?.user_message ?? (error instanceof Error ? error.message : String(error));
 }
 

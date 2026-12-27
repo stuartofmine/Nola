@@ -115,8 +115,8 @@ nonisolated enum ApplePairedReadEnvelope: Equatable, Sendable { case result, sou
 nonisolated protocol AppleLocalQueue: Sendable {
     func executeSlashCommand(conversationID: String?, input: String) throws -> CoreSlashCommandResult
     func conversationRuntimeSnapshot(conversationID: String) throws -> AppleConversationRuntimeSnapshot
-    func enqueueConversationMessage(conversationID: String, content: String, mode: String) throws -> AppleConversationQueueResponse
-    func steerQueuedMessageNow(conversationID: String, itemID: String) throws -> AppleConversationQueueResponse
+    func enqueueConversationMessage(conversationID: String, content: String, mode: String, expectedRunID: String?) throws -> AppleConversationQueueResponse
+    func steerQueuedMessageNow(conversationID: String, itemID: String, expectedRunID: String?) throws -> AppleConversationQueueResponse
     func removeQueuedMessage(conversationID: String, itemID: String) throws -> AppleConversationQueueResponse
 }
 
@@ -157,14 +157,14 @@ nonisolated enum AppleConversationQueue: Sendable {
         }
     }
 
-    func apply(_ action: Action, to id: String) async throws -> AppleConversationQueueResponse {
+    func apply(_ action: Action, to id: String, expectedRunID: String? = nil) async throws -> AppleConversationQueueResponse {
         switch self {
         case .local(let runtime):
             return try await Task.detached(priority: .userInitiated) {
                 switch action {
-                case .enqueueNow(let text): return try runtime.enqueueConversationMessage(conversationID: id, content: text, mode: "steer")
-                case .enqueue(let text): return try runtime.enqueueConversationMessage(conversationID: id, content: text, mode: "queue")
-                case .steer(let item): return try runtime.steerQueuedMessageNow(conversationID: id, itemID: item)
+                case .enqueueNow(let text): return try runtime.enqueueConversationMessage(conversationID: id, content: text, mode: "steer", expectedRunID: expectedRunID)
+                case .enqueue(let text): return try runtime.enqueueConversationMessage(conversationID: id, content: text, mode: "queue", expectedRunID: nil)
+                case .steer(let item): return try runtime.steerQueuedMessageNow(conversationID: id, itemID: item, expectedRunID: expectedRunID)
                 case .remove(let item): return try runtime.removeQueuedMessage(conversationID: id, itemID: item)
                 }
             }.value
@@ -182,8 +182,9 @@ nonisolated enum AppleConversationQueue: Sendable {
                 url.appendPathComponent(item)
                 if case .steer = action { url.appendPathComponent("steer") } else { body = nil }
             }
+            if let expectedRunID { body?["expected_run_id"] = expectedRunID }
             return try await AppleRemoteHostHTTP.sendDecodable(AppleConversationQueueResponse.self, endpoint: endpoint,
-                url: url, method: body == nil ? "DELETE" : "POST", jsonBody: body, encryptBody: true)
+                url: url, method: body == nil ? "DELETE" : "POST", jsonBody: body, encryptBody: true, preserveErrorCode: true)
         case .unavailable: throw AppleRemoteHostClientError.invalidURL
         }
     }
@@ -494,10 +495,49 @@ nonisolated enum AppleRemoteHostHTTP {
 
 nonisolated enum AppleV2StreamEventPayload {
     case sessionStarted(sessionID: String, model: String), streamReset, textDelta(String), reasoningDelta(String)
-    case toolStarted(callID: String, name: String), toolFinished(callID: String, name: String, isError: Bool, summary: String)
+    case toolStarted(callID: String, name: String, arguments: String? = nil)
+    case toolFinished(callID: String, name: String, isError: Bool, summary: String, cancelled: Bool = false)
     case compacted(summary: String), uiSurface(snapshot: Any?), expertReply(expertName: String, content: String)
     case permissionRequested(requestID: String, tool: String, reason: String, allowSessionGrant: Bool, arguments: Any?, preview: String, target: String, suggestedPrefix: String?)
-    case userQuestion(requestID: String, question: String, options: [String]), turnCompleted(sessionID: String, finalText: String)
+    case userQuestionResolved(requestID: String)
+    case userQuestion(requestID: String, question: String, options: [String]), turnCompleted(sessionID: String, finalText: String, cancelled: Bool = false, incomplete: Bool = false)
+
+    /// Both the native pump and remote SSE carry the same Core arguments.
+    /// Clipping the JSON here would make long commands impossible to inspect.
+    static func toolArguments(in event: [String: Any]) -> String? {
+        guard let value = event["arguments"] as? [String: Any],
+              event["sensitive"] as? Bool != true, value["sensitive"] as? Bool != true,
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes])
+        else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func compactionSummary(tokensBefore: Int?, tokensAfter: Int?) -> String {
+        #if os(iOS)
+        let title = String(localized: "chat.context.host.compacted")
+        #else
+        let title = String(localized: "Context compacted")
+        #endif
+        guard let after = tokensAfter, (0...Int(Int32.max)).contains(after) else {
+            return title
+        }
+        #if os(iOS)
+        let total = String.localizedStringWithFormat(String(localized: "model.parameters.tokens_format"), Int32(after))
+        #else
+        let total = String.localizedStringWithFormat(String(localized: "%d tokens"), Int32(after))
+        #endif
+        let before = tokensBefore.flatMap { $0 >= 0 ? $0.formatted() + " → " : nil } ?? ""
+        return "\(title) \(before)\(total)"
+    }
+
+    /// A terminal frame can carry a partial answer. The embedded runner
+    /// and remote Host both keep stop_reason for earlier v2 peers.
+    static func terminalFlags(_ event: [String: Any]) -> (cancelled: Bool, incomplete: Bool) {
+        let status = event["status"] as? String
+        let stopped = !(event["stop_reason"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let cancelled = event["cancelled"] as? Bool == true || status == "cancelled"
+        return (cancelled, !cancelled && (stopped || status == "incomplete" || status == "failed"))
+    }
 
     static func decode(_ o: [String: Any], defaultConversationID: String = "") -> Self? {
         guard let type = o["type"] as? String else { return nil }
@@ -506,12 +546,19 @@ nonisolated enum AppleV2StreamEventPayload {
         case "stream_reset": return .streamReset
         case "text_delta": return .textDelta((o["delta"] as? String) ?? "")
         case "reasoning_delta": return .reasoningDelta((o["delta"] as? String) ?? "")
-        case "tool_started": return .toolStarted(callID: (o["call_id"] as? String) ?? "", name: (o["name"] as? String) ?? "tool")
-        case "tool_finished": return .toolFinished(callID: (o["call_id"] as? String) ?? "", name: (o["name"] as? String) ?? "tool", isError: (o["is_error"] as? Bool) ?? false, summary: (o["summary"] as? String) ?? "")
+        case "tool_started":
+            return .toolStarted(callID: (o["call_id"] as? String) ?? "", name: (o["name"] as? String) ?? "tool",
+                                arguments: toolArguments(in: o))
+        case "tool_finished":
+            return .toolFinished(callID: (o["call_id"] as? String) ?? "", name: (o["name"] as? String) ?? "tool",
+                                 isError: o["is_error"] as? Bool == true, summary: (o["summary"] as? String) ?? "",
+                                 cancelled: o["cancelled"] as? Bool == true)
         case "compacted":
-            let exp = (o["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let sum = (exp?.isEmpty == false) ? exp! : (o["tokens_before"] != nil && o["tokens_after"] != nil) ? "Context compacted (\(o["tokens_before"]!) → \(o["tokens_after"]!) tokens)" : o["tokens_after"].map { "Context compacted (\($0) tokens)" } ?? "Context compacted"
-            return .compacted(summary: sum)
+            if let summary = (o["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+                return .compacted(summary: summary)
+            }
+            return .compacted(summary: compactionSummary(tokensBefore: o["tokens_before"] as? Int,
+                                                          tokensAfter: o["tokens_after"] as? Int))
         case "ui_surface": return .uiSurface(snapshot: o["snapshot"])
         case "expert_reply", "room_reply":
             let p = (o["reply"] as? [String: Any]) ?? o
@@ -523,8 +570,16 @@ nonisolated enum AppleV2StreamEventPayload {
                 tool: (o["tool"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "tool", reason: (o["reason"] as? String) ?? "",
                 allowSessionGrant: o["allow_session_grant"] as? Bool == true, arguments: o["arguments"], preview: AppleRemoteHostHTTP.safeReviewText(from: o),
                 target: (o["target_preview"] as? String) ?? "", suggestedPrefix: pfx?.isEmpty == false ? pfx : nil)
-        case "user_question": return .userQuestion(requestID: (o["request_id"] as? String) ?? "", question: (o["question"] as? String) ?? "", options: (o["options"] as? [String]) ?? [])
-        case "turn_completed" where o["protocol_version"] == nil: return .turnCompleted(sessionID: (o["session_id"] as? String) ?? defaultConversationID, finalText: (o["final_text"] as? String) ?? "")
+        case "user_question", "user_question_resolved":
+            guard let id = o["request_id"] as? String, !id.isEmpty else { return nil }
+            if type == "user_question_resolved" { return .userQuestionResolved(requestID: id) }
+            guard let prompt = o["question"] as? String, !prompt.isEmpty else { return nil }
+            return .userQuestion(requestID: id, question: prompt, options: (o["options"] as? [String]) ?? [])
+        case "turn_completed" where o["protocol_version"] == nil:
+            let flags = terminalFlags(o)
+            return .turnCompleted(sessionID: (o["session_id"] as? String) ?? defaultConversationID,
+                                  finalText: (o["final_text"] as? String) ?? "", cancelled: flags.cancelled,
+                                  incomplete: flags.incomplete)
         default: return nil
         }
     }

@@ -149,6 +149,7 @@ nonisolated enum CorePresentationPolicy {{
         let value = effectiveCompactionPercent(current)
         return autoCompactPresets.contains(value) ? autoCompactPresets : (autoCompactPresets + [value]).sorted()
     }}
+    static let commandPreviewPrograms: Set<String> = [{literals(values("COMMAND_PREVIEW_PROGRAMS"))}]
     static let toolStages = [{literals(values("TOOL_STAGES"))}]
     static let excerptLinkPattern = {excerpt}
     static let externalWebSchemes: [String] = [{literals(schemes)}]
@@ -174,6 +175,7 @@ internal object CorePresentationPolicy {{
     const val autoCompactDefault = {default_percent}
     val autoCompactRange = {presets[0]}..{presets[-1]}
     val autoCompactPresets = listOf({literals(presets)})
+    val commandPreviewPrograms = setOf({literals(values("COMMAND_PREVIEW_PROGRAMS"))})
     val toolStages = listOf({literals(values("TOOL_STAGES"))})
     const val excerptLinkPattern = {excerpt}
     val externalWebSchemes = setOf({literals(schemes)})
@@ -192,6 +194,7 @@ export const autoCompactMin = {presets[0]};
 export const autoCompactMax = {presets[-1]};
 export const excerptLinkPattern = {excerpt};
 export const backendStages = [{literals(values("BACKEND_STAGES"))}] as const;
+export const commandPreviewPrograms: ReadonlySet<string> = new Set([{literals(values("COMMAND_PREVIEW_PROGRAMS"))}]);
 export const toolStages = [{literals(values("TOOL_STAGES"))}] as const;
 export const externalWebSchemes: readonly string[] = [{literals([scheme + ':' for scheme in schemes])}];
 export const genericLinkLabels: readonly string[] = [{literals(labels)}];

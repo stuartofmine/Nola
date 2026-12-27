@@ -27,11 +27,12 @@ private func iosVerifyOSAccent(_ os: String, dark: Bool) -> Color {
 struct IOSVerifyNodesStatusIndicator: View {
     let endpoint: IOSVerifyHostEndpoint
     let conversationID: String?
+    var conversationActive = false
     var onChooseProject: (() -> Void)? = nil
     @State private var showingSheet = false
 
     var body: some View {
-        IOSVerifyPanel(client: endpoint.client, owner: conversationID ?? "", showingSheet: $showingSheet,
+        IOSVerifyPanel(client: endpoint.client, owner: conversationID ?? "", conversationActive: conversationActive, showingSheet: $showingSheet,
                        onChooseProject: onChooseProject)
             .id(endpoint.id)
             .id(conversationID)
@@ -43,6 +44,7 @@ struct IOSVerifyNodesStatusIndicator: View {
 struct IOSVerifyPanel: View {
     let client: AppleRemoteHostEndpoint
     let owner: String
+    var conversationActive = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     @State private var status: AppleVerifyNodesPayload?
@@ -83,17 +85,24 @@ struct IOSVerifyPanel: View {
         return String.localizedStringWithFormat(String(localized: "verify.online_count"), host.online_nodes, host.total_nodes)
     }
 
+    private var active: Bool { !nodeFailed && (conversationActive || status?.host.hasActivity == true) }
+
+    private var summary: String {
+        if nodeFailed { return String(localized: "verify.unavailable") }
+        guard status != nil else { return String(localized: "verify.pending") }
+        return workerLabel(active ? "activity" : "sharedHost") + " · " + availability
+    }
+
     var body: some View {
         Button { showingSheet = true } label: {
             HStack(spacing: 5) {
-                Image(systemName: nodeFailed ? "exclamationmark.triangle" : "point.3.connected.trianglepath.dotted")
-                    .font(.system(size: 15, weight: .medium))
+                AppleCollaborationGlyph(shared: status != nil && !nodeFailed, active: active, unavailable: nodeFailed)
                 if !nodeFailed, let host = status?.host, host.total_nodes > 0 {
                     Text(verbatim: String(host.online_nodes))
                         .font(.subheadline.monospacedDigit().weight(.semibold))
                 }
             }
-            .foregroundStyle(nodeFailed || status?.host.invoked == true ? Color.orange : Color.primary)
+            .foregroundStyle(nodeFailed ? Color.orange : Color.primary)
             .frame(minWidth: 38, minHeight: 34)
             .padding(.horizontal, 3)
             .glassSurface(in: Capsule())
@@ -102,8 +111,7 @@ struct IOSVerifyPanel: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("verify.title"))
-        .accessibilityValue(Text(nodeFailed ? String(localized: "verify.unavailable") :
-                                    (status != nil ? availability : String(localized: "verify.pending"))))
+        .accessibilityValue(Text(verbatim: summary))
         .accessibilityIdentifier("chat.verify.nodes.indicator")
         .task(id: key) { await poll(key) }
         .sheet(isPresented: $showingSheet, onDismiss: {
@@ -219,11 +227,13 @@ struct IOSVerifyPanel: View {
             if status.nodes.count > 2 {
                 DisclosureGroup(availability) {
                     ForEach(status.nodes) { node in nodeRow(node) }
-                }.font(.headline)
+                }
+                .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true))
+                .font(.headline)
             } else {
                 Text(availability).font(.headline)
                 if status.nodes.isEmpty {
-                    Text("verify.empty").font(.subheadline).foregroundStyle(.secondary)
+                    Text("verify.empty").font(.subheadline).foregroundStyle(.primary)
                 } else {
                     ForEach(status.nodes) { node in nodeRow(node) }
                 }
@@ -239,7 +249,7 @@ struct IOSVerifyPanel: View {
             } else {
                 pairButton
                 if owner.isEmpty && status.host.online_nodes > 0 {
-                    Text(workerLabel("requireGit")).font(.footnote).foregroundStyle(.secondary)
+                    Text(workerLabel("requireGit")).font(.subheadline).foregroundStyle(.primary)
                 }
             }
         }
@@ -284,7 +294,7 @@ struct IOSVerifyPanel: View {
                 }
                 Text(host.invoked
                      ? String.localizedStringWithFormat(String(localized: "verify.active"), host.active_runs)
-                     : String(localized: "verify.host_idle"))
+                     : host.hasActivity || conversationActive ? workerLabel("activity") : String(localized: "verify.host_idle"))
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
@@ -328,10 +338,18 @@ struct IOSVerifyPanel: View {
                 Label(device, systemImage: iosVerifyOSIcon(job.target_os))
                     .font(.caption.weight(.medium)).lineLimit(2).truncationMode(.middle)
                 Spacer()
-                Text(workerLabel(job.statusKey)).font(.caption).foregroundStyle(.secondary)
+                Text(workerLabel(job.statusKey))
+                    .font(job.waitingForCoordinator ? .subheadline.weight(.medium) : .caption)
+                    .foregroundStyle(job.waitingForCoordinator ? Color.primary : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if job.waitingForCoordinator {
+                Label(workerLabel("coordinatorHint"), systemImage: "bubble.left.and.bubble.right")
+                    .font(.subheadline).foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Text(verbatim: text)
-                .font(job.command?.isEmpty == false ? .footnote.monospaced() : .subheadline)
+                .font(job.command?.isEmpty == false ? .subheadline.monospaced() : .subheadline)
                 .textSelection(.enabled)
             if let summary = job.summary, !summary.isEmpty {
                 DisclosureGroup(workerLabel("results")) {
@@ -339,7 +357,9 @@ struct IOSVerifyPanel: View {
                         .font(.footnote).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 6)
-                }.font(.subheadline.weight(.medium))
+                }
+                .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true))
+                .font(.subheadline.weight(.medium))
             }
         }
     }
@@ -361,7 +381,7 @@ struct IOSVerifyPanel: View {
             if let branch = entry.verifiedBranch {
                 Label(branch, systemImage: "arrow.triangle.branch").font(.caption.monospaced()).textSelection(.enabled)
             } else if run.phase == "AWAITING_APPROVAL" {
-                Text("verify.review_note").font(.footnote).foregroundStyle(.secondary)
+                Text("verify.review_note").font(.subheadline).foregroundStyle(.primary)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) { decisionButtons(run) }.fixedSize(horizontal: true, vertical: false)
                     VStack(alignment: .leading, spacing: 8) { decisionButtons(run) }
@@ -417,7 +437,7 @@ struct IOSVerifyPanel: View {
             if request.expanded { refreshingDecision = false }
             failures = nodeFailed || runsFailed ? min(failures + 1, 4) : 0
             let seconds = failures > 0 ? min(30, 2 << failures) :
-                (status?.host.invoked == true ? 3 : (request.expanded ? 6 : 12))
+                (status?.host.hasActivity == true ? 3 : (request.expanded ? 6 : 12))
             do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
         }
     }

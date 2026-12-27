@@ -134,6 +134,7 @@ class WebHostHttpClientFactory @Inject constructor(
         createClient(certificateSha256, allowSelfSignedPin)
 
     private fun createClient(certificateSha256: String?, allowSelfSignedPin: Boolean = false): HttpClient = HttpClient(CIO) {
+        followRedirects = false
         install(HttpTimeout) {
             requestTimeoutMillis = 30_000
             connectTimeoutMillis = 10_000
@@ -154,6 +155,7 @@ class WebHostHttpClientFactory @Inject constructor(
         }
         install(Logging) {
             level = LogLevel.INFO
+            sanitizeHeader { it.equals("X-Nola-Handoff-Key", ignoreCase = true) }
         }
     }.let { client -> if (certificateSha256 == null) tailcat?.route(client) ?: client else client }
 }

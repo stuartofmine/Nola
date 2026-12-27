@@ -35,7 +35,7 @@ class AndroidConversationDataTools @Inject constructor(
         const val CONTACTS = "system:contacts"
         const val CALENDARS = "system:calendars"
         const val REMINDERS = "system:reminders"
-        private const val CUSTOM = "data_source_query"
+        internal const val CUSTOM = "data_source_query"
         private const val EVENTS = "device_search_calendar_events"
         private const val HEALTH = "device_read_health"
         private const val PEOPLE = "device_search_contacts"

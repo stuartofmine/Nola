@@ -13,6 +13,7 @@ struct ChatSmoothStreamingMarkdownView: View {
     let isStreaming: Bool
     let showsActivity: Bool
     let conversationID: String?
+    private let initialWasEmpty: Bool
     @StateObject private var presentation: AppleMarkdownPresentationScheduler
 
     init(content: String, isStreaming: Bool, showsActivity: Bool = true, conversationID: String? = nil) {
@@ -20,32 +21,50 @@ struct ChatSmoothStreamingMarkdownView: View {
         self.content = content
         self.isStreaming = isStreaming
         self.conversationID = conversationID
-        _presentation = StateObject(wrappedValue: AppleMarkdownPresentationScheduler(.init(content: content, isStreaming: isStreaming)))
+        self.initialWasEmpty = content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        _presentation = StateObject(wrappedValue: AppleMarkdownPresentationScheduler(
+            .init(content: content, isStreaming: isStreaming),
+            pacesBursts: true
+        ))
     }
 
     var body: some View {
         let current = isStreaming ? presentation.snapshot : AppleMarkdownRenderSnapshot(content: content, isStreaming: false)
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
             if !current.isStreaming {
                 ChatMarkdownView(content: current.content, isMutableTail: false, conversationID: conversationID)
                     .environment(\.appleStreamingRevealMode, presentation.hasStreamed ? .settling : .inactive)
                     .accessibilityIdentifier("chat.assistant.markdown.committed.0")
             } else {
-                ForEach(presentation.buffer.renderBlocks(settleTail: false)) { block in
+                let visibleBlocks = presentation.buffer.renderBlocks(settleTail: false).compactMap { block -> (block: AppleStreamingMarkdownRenderBlock, source: String)? in
                     let blockSource = block.isMutableTail
                         ? AppleStreamingMarkdownTailNormalizer.stabilize(block.markdown)
                         : block.markdown
-                    if !blockSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        ChatMarkdownView(content: blockSource, isMutableTail: block.isMutableTail, conversationID: conversationID)
-                            .environment(\.appleStreamingRevealMode, block.isMutableTail ? .appendOnly : .inactive)
+                    return blockSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : (block, blockSource)
+                }
+                ForEach(Array(visibleBlocks.enumerated()), id: \.element.block.id) { index, entry in
+                    let isNewStreamBlock = initialWasEmpty || entry.block.ordinal >= presentation.initialBlockCount
+                    let revealMode: AppleStreamingRevealMode = if entry.block.isMutableTail {
+                        isNewStreamBlock ? .newBlock : .appendOnly
+                    } else {
+                        isNewStreamBlock ? .settling : .inactive
                     }
+                    let topGap: CGFloat = index == 0
+                        ? 0
+                        : ChatMarkdownView.interPartitionTopSpacing(previousSource: visibleBlocks[index - 1].source, currentSource: entry.source)
+                    ChatMarkdownView(content: entry.source, isMutableTail: entry.block.isMutableTail, conversationID: conversationID)
+                        .environment(\.appleStreamingRevealMode, revealMode)
+                        .padding(.top, topGap)
                 }
             }
             if showsActivity && current.isStreaming {
-                ChatStreamingActivityIndicator().frame(height: 8, alignment: .leading)
+                ChatStreamingActivityIndicator()
+                    .frame(height: 8, alignment: .leading)
+                    .padding(.top, 8)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .transaction { $0.animation = nil }
         .onChange(of: AppleMarkdownRenderSnapshot(content: content, isStreaming: isStreaming), initial: true) { _, next in
             presentation.submit(next)
         }
@@ -155,10 +174,34 @@ struct ChatMarkdownView: View {
         .fontDesign(nil)
     }
 
-    private func blockTopSpacing(before block: ChatMarkdownBlock, after previous: ChatMarkdownBlock) -> CGFloat {
+    static func blockTopSpacing(before block: ChatMarkdownBlock, after previous: ChatMarkdownBlock) -> CGFloat {
         if case .heading = previous { return 6 }
         if case .heading(let level, _) = block { return level <= 2 ? 22 : 18 }
         return 10
+    }
+
+    static func interPartitionTopSpacing(previousSource: String, currentSource: String) -> CGFloat {
+        let prevTrimmed = previousSource.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lastPrevLine = prevTrimmed.split(separator: "\n", omittingEmptySubsequences: true).last.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+        if lastPrevLine.hasPrefix("#") {
+            let level = lastPrevLine.prefix { $0 == "#" }.count
+            if (1...6).contains(level), lastPrevLine.dropFirst(level).first == " " {
+                return 6
+            }
+        }
+        let currTrimmed = currentSource.trimmingCharacters(in: .whitespacesAndNewlines)
+        let firstCurrLine = currTrimmed.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+        if firstCurrLine.hasPrefix("#") {
+            let level = firstCurrLine.prefix { $0 == "#" }.count
+            if (1...6).contains(level), firstCurrLine.dropFirst(level).first == " " {
+                return level <= 2 ? 22 : 18
+            }
+        }
+        return 10
+    }
+
+    private func blockTopSpacing(before block: ChatMarkdownBlock, after previous: ChatMarkdownBlock) -> CGFloat {
+        Self.blockTopSpacing(before: block, after: previous)
     }
 
     private func headingTracking(_ level: Int) -> CGFloat {
@@ -218,16 +261,29 @@ struct ChatMarkdownView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 2)
+            .modifier(ChatStreamingBlockEntranceModifier())
         case .code(let language, let text):
-            if !isMutableTail, language?.lowercased() == "svg" { AppleSafeSvgDiagramView(source: text) }
-            else { ChatMarkdownCodeBlock(language: language, text: text) }
+            if !isMutableTail, language?.lowercased() == "svg" {
+                AppleSafeSvgDiagramView(source: text)
+                    .modifier(ChatStreamingBlockEntranceModifier())
+            } else {
+                ChatMarkdownCodeBlock(language: language, text: text)
+                    .modifier(ChatStreamingBlockEntranceModifier())
+            }
         case .math(let text):
             ChatMarkdownMathBlock(text: text)
+                .modifier(ChatStreamingBlockEntranceModifier())
         case .mermaid(let text):
-            if isMutableTail { ChatMarkdownCodeBlock(language: "mermaid", text: text) }
-            else { AppleMermaidV11DiagramView(source: text) }
+            if isMutableTail {
+                ChatMarkdownCodeBlock(language: "mermaid", text: text)
+                    .modifier(ChatStreamingBlockEntranceModifier())
+            } else {
+                AppleMermaidV11DiagramView(source: text)
+                    .modifier(ChatStreamingBlockEntranceModifier())
+            }
         case .table(let table):
             ChatMarkdownTableBlock(table: table)
+                .modifier(ChatStreamingBlockEntranceModifier())
         case .image(let alt, let url):
             if !isMutableTail {
                 ChatResolvedImageView(uri: url, altText: alt.isEmpty ? nil : alt, conversationID: conversationID, maxHeight: 300).padding(.vertical, 2)
@@ -851,12 +907,44 @@ private enum SelectableMessageTextCache {
     static func storeSize(_ size: CGSize, for key: String, proposedWidth: CGFloat?) { sizeCache.setObject(NSValue(cgSize: size), forKey: sizeKey(key, proposedWidth)) }
 }
 
+private struct ChatStreamingBlockEntranceModifier: ViewModifier {
+    @Environment(\.appleStreamingRevealMode) private var revealMode
+    @State private var appeared = false
+
+    private var shouldAnimate: Bool {
+        revealMode == .newBlock || revealMode == .appendOnly
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(!shouldAnimate || appeared ? 1 : 0.55)
+            .offset(y: !shouldAnimate || appeared ? 0 : 2.5)
+            .onAppear {
+                guard shouldAnimate, !appeared else {
+                    appeared = true
+                    return
+                }
+                withAnimation(.easeOut(duration: 0.22)) {
+                    appeared = true
+                }
+            }
+    }
+}
+
+private final class SelectableMessageTextDisplayLinkProxy: NSObject {
+    weak var coordinator: SelectableMessageText.Coordinator?
+    @objc func tick(_ link: CADisplayLink) {
+        MainActor.assumeIsolated {
+            coordinator?.handleDisplayLinkTick()
+        }
+    }
+}
+
 /// Native selection handles within the transcript, without a message preview.
 struct SelectableMessageText: UIViewRepresentable {
     let value: AttributedString
     var userBubble = false
     @Environment(\.appleStreamingRevealMode) private var revealMode
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.font) private var font
     @Environment(\.lineSpacing) private var spacing
     @Environment(\.openURL) private var openURL
@@ -868,7 +956,8 @@ struct SelectableMessageText: UIViewRepresentable {
         }
 
         private var reveal: AppleInlineAppendRevealState?
-        private var animation: Task<Void, Never>?
+        private var displayLink: CADisplayLink?
+        private weak var animatedView: UITextView?
         private var paintedRange: NSRange?
         var source: NSAttributedString?
         var currentCacheKey: String?
@@ -893,21 +982,60 @@ struct SelectableMessageText: UIViewRepresentable {
         }
 
         func updateInk(in view: UITextView, mode: AppleStreamingRevealMode, changed: Bool) {
-            guard mode != .inactive else { if reveal != nil { stop(in: view) }; return }
-            let streaming = mode != .settling, now = Date()
+            let now = Date()
+            if mode == .inactive {
+                guard let currentReveal = reveal, !currentReveal.segments.isEmpty else {
+                    if reveal != nil { stop(in: view) }
+                    return
+                }
+                if currentReveal.completedAt == nil {
+                    reveal = currentReveal.updating(text: view.text ?? "", streaming: false, at: now)
+                }
+                paint(view, at: now)
+                if reveal?.segments.isEmpty == false {
+                    startDisplayLink(for: view)
+                } else {
+                    stopDisplayLink()
+                }
+                return
+            }
+            let streaming = mode != .settling
             guard changed || (reveal != nil && !streaming && reveal?.completedAt == nil) else { return }
             let text = view.text ?? ""
             reveal = reveal?.updating(text: text, streaming: streaming, at: now)
                 ?? AppleInlineAppendRevealState(text: text, streaming: streaming, visiblePrefixCount: mode == .appendOnly ? Int.max : 0, at: now)
             paint(view, at: now)
-            guard animation == nil, reveal?.segments.isEmpty == false else { return }
-            animation = Task { @MainActor [weak self, weak view] in
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
-                    guard let self, let view else { return }
-                    self.paint(view, at: Date())
-                    if self.reveal?.segments.isEmpty != false { self.animation = nil; return }
-                }
+            if reveal?.segments.isEmpty == false {
+                startDisplayLink(for: view)
+            } else {
+                stopDisplayLink()
+            }
+        }
+
+        private func startDisplayLink(for view: UITextView) {
+            animatedView = view
+            guard displayLink == nil else { return }
+            let proxy = SelectableMessageTextDisplayLinkProxy()
+            proxy.coordinator = self
+            let link = CADisplayLink(target: proxy, selector: #selector(SelectableMessageTextDisplayLinkProxy.tick(_:)))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+
+        private func stopDisplayLink() {
+            displayLink?.invalidate()
+            displayLink = nil
+            animatedView = nil
+        }
+
+        func handleDisplayLinkTick() {
+            guard let view = animatedView else {
+                stopDisplayLink()
+                return
+            }
+            paint(view, at: Date())
+            if reveal?.segments.isEmpty != false {
+                stopDisplayLink()
             }
         }
 
@@ -925,7 +1053,7 @@ struct SelectableMessageText: UIViewRepresentable {
             view.attributedText = output
         }
 
-        func stop(in view: UITextView) { animation?.cancel(); animation = nil; clearInk(view); reveal = nil }
+        func stop(in view: UITextView) { stopDisplayLink(); clearInk(view); reveal = nil }
 
         private func paint(_ view: UITextView, at now: Date) {
             guard let source, source.length == view.textStorage.length else { return }
@@ -943,7 +1071,7 @@ struct SelectableMessageText: UIViewRepresentable {
             guard var cursor = text.index(text.endIndex, offsetBy: first.range.lowerBound - last.range.upperBound, limitedBy: text.startIndex) else { return }
             var previous: TimeInterval?
             for segment in state.segments {
-                let elapsed = now.timeIntervalSince(segment.startedAt), step = AppleStreamingRevealTiming.glyphsPerDraw
+                let elapsed = now.timeIntervalSince(segment.startedAt), step = 2
                 for index in stride(from: 0, to: segment.range.count, by: step) {
                     let end = text.index(cursor, offsetBy: min(step, segment.range.count - index), limitedBy: text.endIndex) ?? text.endIndex
                     let range = NSRange(cursor..<end, in: text)
@@ -986,9 +1114,8 @@ struct SelectableMessageText: UIViewRepresentable {
             value: value, font: font, spacing: spacing, userBubble: userBubble,
             readingFontRaw: readingFontPref.rawValue, fontScaleRaw: fontScalePref.rawValue,
             isDark: context.environment.colorScheme == .dark, dynamicTypeSize: context.environment.dynamicTypeSize)
-        let effectiveReveal: AppleStreamingRevealMode = reduceMotion ? .inactive : revealMode
         if context.coordinator.lastRenderSignature == signature {
-            context.coordinator.updateInk(in: view, mode: effectiveReveal, changed: false)
+            context.coordinator.updateInk(in: view, mode: revealMode, changed: false)
             return
         }
 
@@ -1065,7 +1192,7 @@ struct SelectableMessageText: UIViewRepresentable {
         context.coordinator.currentCacheKey = cacheKey
         context.coordinator.cachedNaturalWidth = naturalWidth
         context.coordinator.lastRenderSignature = signature
-        context.coordinator.updateInk(in: view, mode: effectiveReveal, changed: changed)
+        context.coordinator.updateInk(in: view, mode: revealMode, changed: changed)
         if userBubble { view.tintColor = color }
         view.linkTextAttributes = [
             .foregroundColor: AppleInlineReferenceStyle.uiLinkColor,

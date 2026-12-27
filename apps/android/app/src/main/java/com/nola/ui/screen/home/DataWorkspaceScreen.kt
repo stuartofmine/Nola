@@ -432,15 +432,16 @@ private fun InformationDataSourceRow(
     source: CustomDataSourceConfig,
     onClick: () -> Unit,
 ) {
-    val needsAttention = source.enabled && (!source.lastError.isNullOrBlank() || source.lastSuccessfulReadAt == null)
-    val isConnected = source.enabled && !needsAttention && (source.isUsable || source.lastSuccessfulReadAt != null)
+    val needsAttention = source.needsAttention
+    val isConnected = source.connectionState == UnifiedDataSourceConnectionState.Ready
     val dotColor = when {
         needsAttention -> NolaColors.warning
         isConnected -> NolaColors.success
         else -> NolaColors.inkMuted.copy(alpha = 0.45f)
     }
     val statusText = when {
-        !source.enabled -> stringResource(R.string.data_sources_status_disabled)
+        source.connectionState == UnifiedDataSourceConnectionState.Disabled -> stringResource(R.string.data_sources_status_disabled)
+        source.connectionState == UnifiedDataSourceConnectionState.NeedsPermission -> stringResource(R.string.data_sources_status_access_needed)
         needsAttention -> stringResource(R.string.information_source_needs_attention)
         source.lastSuccessfulReadAt != null -> relativeTime(Instant.ofEpochMilli(source.lastSuccessfulReadAt))
         else -> stringResource(R.string.information_source_synced)
@@ -624,7 +625,7 @@ internal fun WorkspaceSegment(title: String, testTag: String, selected: Boolean,
 }
 
 @Composable
-private fun DataSourcesScreen(showHeaderTitle: Boolean = true, viewModel: DataSourcesViewModel = hiltViewModel()) {
+internal fun DataSourcesScreen(showHeaderTitle: Boolean = true, viewModel: DataSourcesViewModel = hiltViewModel()) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val permissionLauncher = rememberLauncherForActivityResult(AndroidHealthDataSource.permissionContract()) { viewModel.refresh() }
@@ -685,10 +686,25 @@ internal fun DataSourcesContent(
                     }
                 }
             }
+            if (!state.hasLoaded) {
+                item(key = "source_loading") {
+                    if (state.isRefreshing) {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text(stringResource(R.string.scheduled_sources_loading))
+                        }
+                    } else {
+                        state.operationError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        TextButton(onRefresh) { Text(stringResource(R.string.common_retry)) }
+                    }
+                }
+                return@LazyColumn
+            }
             item {
                 DataReadinessHero(
-                    readyCount = readyCount + state.customSources.count { it.enabled && it.isUsable },
-                    attentionCount = attentionCount + state.customSources.count { it.enabled && !it.isUsable },
+                    readyCount = readyCount + state.customSources.count { it.connectionState == UnifiedDataSourceConnectionState.Ready },
+                    attentionCount = attentionCount + state.customSources.count { it.needsAttention },
                     lastReadAt = state.lastSuccessfulReadAt,
                 )
             }
@@ -878,12 +894,12 @@ private fun CustomDataSourceCard(
     source: CustomDataSourceConfig, validating: Boolean, indexing: Boolean = false, busy: Boolean,
     onOpen: () -> Unit, onEnabledChange: (Boolean) -> Unit, onIndex: () -> Unit = {},
 ) {
-    val state = when {
-        validating || indexing || busy -> SourceVisualState.Updating
-        !source.enabled -> SourceVisualState.Disabled
-        source.isUsable -> SourceVisualState.Ready
-        source.lastError != null -> SourceVisualState.Error
-        else -> SourceVisualState.Untested
+    val state = if (validating || indexing || busy) SourceVisualState.Updating else when (source.connectionState) {
+        UnifiedDataSourceConnectionState.Disabled -> SourceVisualState.Disabled
+        UnifiedDataSourceConnectionState.Ready -> SourceVisualState.Ready
+        UnifiedDataSourceConnectionState.NeedsPermission -> SourceVisualState.NeedsPermission
+        UnifiedDataSourceConnectionState.Error -> SourceVisualState.Error
+        UnifiedDataSourceConnectionState.Unavailable -> SourceVisualState.Untested
     }
     Surface(onClick = onOpen, modifier = Modifier.testTag("data.sources.source.${source.id}"), shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, border = BorderStroke(1.dp, NolaColors.glassBorder)) {

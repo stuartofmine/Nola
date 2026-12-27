@@ -15,15 +15,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -164,20 +165,32 @@ internal fun ActivityScreen(
                 }
             }
 
-            if (state.hasLoaded && !state.loading && !state.failed && !hasVisibleEntries) {
+            if (state.hasLoaded && !state.failed && !hasVisibleEntries) {
                 item(key = "activity_empty", contentType = "empty") {
-                    val filtered = selectedTab != "all"
+                    val title = when (selectedTab) {
+                        "attention" -> R.string.activity_guide_attention
+                        "running" -> R.string.activity_guide_running
+                        "automation" -> R.string.activity_guide_background
+                        else -> R.string.activity_empty
+                    }
                     NolaEmptyState(
-                        icon = if (filtered) Icons.Filled.Search else Icons.Filled.History,
-                        title = stringResource(if (filtered) R.string.activity_empty_filter else R.string.activity_empty),
-                        action = if (filtered) {
-                            {
-                                TextButton(onClick = { selectedTab = "all" }) {
-                                    Text(stringResource(R.string.notifications_reset_filters))
-                                }
+                        icon = if (selectedTab == "attention") Icons.Filled.CheckCircle else Icons.Filled.History,
+                        title = stringResource(title),
+                        message = if (selectedTab == "all") stringResource(R.string.activity_guide_detail) else null,
+                    ) {
+                        if (onOpenPlans != null && (selectedTab == "all" || selectedTab == "automation")) {
+                            OutlinedButton(onClick = onOpenPlans) {
+                                Icon(painterResource(R.drawable.nola_calendar), null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.activity_view_automations))
                             }
-                        } else null,
-                    )
+                        }
+                        if (selectedTab != "all") {
+                            TextButton(onClick = { selectedTab = "all" }) {
+                                Text(stringResource(R.string.notifications_reset_filters))
+                            }
+                        }
+                    }
                 }
             }
 
@@ -228,13 +241,12 @@ internal fun ActivityScreen(
                 }
             }
 
-            // Priority 3: Routine Briefings (replaces Recent Outcomes) with right-side "Manage Rules ›"
             if (visibleBriefings.isNotEmpty()) {
                 item(key = "sec_briefings", contentType = "section_header") {
                     ActivitySectionHeader(
                         title = stringResource(R.string.activity_section_briefings),
                         dotColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        trailingLabel = if (onOpenPlans != null) stringResource(R.string.activity_manage_rules) else null,
+                        trailingLabel = if (onOpenPlans != null) stringResource(R.string.activity_view_automations) else null,
                         onTrailingClick = onOpenPlans,
                     )
                 }
@@ -271,7 +283,7 @@ internal fun ActivityScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.88f)
+                    .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.88f)
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp),
             ) {
@@ -297,7 +309,7 @@ internal fun ActivityScreen(
                 }
                 Column(
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -320,7 +332,7 @@ internal fun ActivityScreen(
                         val detailDateFormat = remember(java.util.Locale.getDefault()) {
                             DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
                         }
-                        Text(
+                        if (value.entry.created_at_ms > 0) Text(
                             detailDateFormat.format(Date(value.entry.created_at_ms)),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -371,7 +383,8 @@ internal fun ActivityScreen(
                     HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                     Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
                         NolaPrimaryButton(
-                            text = stringResource(R.string.activity_open_source),
+                            text = stringResource(if (selected.entry.source == "automation")
+                                R.string.activity_run_open else R.string.activity_open_source),
                             onClick = { viewModel.closeDetail(); onOpenConversation(sourceConvId) },
                         )
                     }
@@ -401,7 +414,7 @@ private fun activityStatusTint(status: String): Color = when (status) {
 
 private fun activitySource(source: String): Int = when (source) {
     "agent" -> R.string.activity_agent
-    "automation" -> R.string.activity_plan
+    "automation" -> R.string.activity_tab_automation
     else -> R.string.tab_chat
 }
 
@@ -762,7 +775,7 @@ private fun ActivityBriefingRow(
     val resolvedTitle = resolveActivityDisplayTitle(entry.title, entry.conversation_id, fallbackTitle)
     val summary = entry.displaySummary()
     val tagLabel = when {
-        entry.source == "automation" -> stringResource(R.string.activity_tag_automation)
+        entry.source == "automation" -> stringResource(R.string.activity_tab_automation)
         entry.tier == "highlight" || entry.tier == "important" -> stringResource(R.string.activity_tag_highlight)
         else -> stringResource(R.string.activity_tag_briefing)
     }

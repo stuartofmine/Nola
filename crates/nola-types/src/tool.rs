@@ -54,6 +54,15 @@ impl ToolModelPayload {
         }
     }
 
+    /// Only the typed error in a failed call is authoritative. A successful
+    /// tool may itself return data containing an unrelated "cancelled" field.
+    pub fn reports_cancellation(&self, is_error: bool) -> bool {
+        is_error && matches!(
+            self, Self::Structured { model_data, .. }
+                if matches!(model_data.get("error").and_then(Value::as_str), Some("cancelled" | "computer_cancelled"))
+        )
+    }
+
     /// Human-readable one-line summary for TUI/Web UI.
     pub fn ui_summary(&self) -> &str {
         match self {

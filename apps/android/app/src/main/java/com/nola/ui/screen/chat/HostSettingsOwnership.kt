@@ -17,8 +17,10 @@ internal class HostSettingsOwnership {
     fun begin(conversationId: String?, selectionGeneration: Long, configuration: WebAgentProvider.Config): Request =
         Request(++sequence, conversationId, selectionGeneration, configuration.copy())
 
+    fun isLatest(request: Request): Boolean = request.sequence == sequence
+
     fun accepts(request: Request, conversationId: String?, selectionGeneration: Long,
                 configuration: WebAgentProvider.Config?): Boolean =
-        request.sequence == sequence && request.conversationId == conversationId &&
+        isLatest(request) && request.conversationId == conversationId &&
             request.selectionGeneration == selectionGeneration && request.configuration == configuration
 }

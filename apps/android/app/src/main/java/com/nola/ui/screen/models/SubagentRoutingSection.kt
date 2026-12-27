@@ -68,7 +68,7 @@ internal fun buildSubagentRoutingModelOptions(state: ModelsUiState): List<Subage
         val label = if (cleanName.equals(cleanId, ignoreCase = true)) cleanId else "$cleanName · $cleanId"
         options.add(SubagentRoutingModelOption(value = cleanId, label = label))
     }
-    if (state.routesThroughHost) {
+    if (state.subagentRoutingUsesHost) {
         if (!state.activeHostOnline) return emptyList()
         state.hostModelProfiles.forEach { profile ->
             val id = profile.profileId.trim().ifEmpty { profile.modelName.trim() }
@@ -90,6 +90,7 @@ internal fun buildSubagentRoutingModelOptions(state: ModelsUiState): List<Subage
 internal fun SubagentRoutingSection(
     config: SubagentRoutingConfig,
     owner: String,
+    hostOffline: Boolean,
     loaded: Boolean,
     options: List<SubagentRoutingModelOption>,
     saving: Boolean,
@@ -103,7 +104,9 @@ internal fun SubagentRoutingSection(
     modifier: Modifier = Modifier,
 ) {
     val normalized = config.normalized()
-    val summary = if (!loaded) {
+    val summary = if (hostOffline) {
+        stringResource(R.string.host_status_offline)
+    } else if (!loaded) {
         if (error.isNullOrBlank()) stringResource(R.string.models_loading) else stringResource(R.string.common_retry)
     } else if (normalized.hasAnyConfigured) {
         stringResource(R.string.models_subagent_routing_configured_summary, normalized.configuredCount)
@@ -128,12 +131,6 @@ internal fun SubagentRoutingSection(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(NolaSpacing.md),
             ) {
-                Text(
-                    text = stringResource(R.string.models_subagent_routing_subtitle),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth(),
-                )
                 if (saving || (!loaded && error.isNullOrBlank())) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
@@ -155,7 +152,7 @@ internal fun SubagentRoutingSection(
                         ) {
                             Text(
                                 text = error,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.weight(1f),
                             )
@@ -175,6 +172,12 @@ internal fun SubagentRoutingSection(
                     }
                 }
                 if (!loaded) return@Column
+                Text(
+                    text = stringResource(R.string.models_subagent_routing_subtitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 SubagentRoutingSlotSelector(
                     label = stringResource(R.string.models_subagent_routing_default_label),
                     hint = stringResource(R.string.models_subagent_routing_default_hint),
@@ -251,8 +254,8 @@ private fun SubagentRoutingSlotSelector(
         )
         Text(
             text = hint,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
         )
         Box(modifier = Modifier.fillMaxWidth()) {
             NolaDropdownBar(

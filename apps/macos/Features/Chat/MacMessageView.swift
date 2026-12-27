@@ -108,14 +108,14 @@ struct MacMessageView: View {
         message.role == .assistant && !transcriptReadOnly && regenerateMessage.sourceAllowsRegenerating && regenerateMessage.latestAssistantMessageID == message.id
     }
     private var isActivelyResponding: Bool { message.role == .assistant && (isStreaming || message.deliveryState == .running) }
-    private var liveRespondingStatusLabel: String {
-        if let active = liveActivities.last(where: { !$0.state.isTerminal }), !active.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return active.title }
-        if let trace = (message.presentation?.traceItems ?? []).last(where: { !$0.state.isTerminal }) {
-            let trimmed = trace.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-            if trace.kind == .thinking { return String(localized: "Thinking…", table: "Chat") }
+    @Environment(\.macActivityWait) private var activityWait
+
+    private var showsInitialProgress: Bool {
+        guard isActivelyResponding, activityWait == nil, message.uiSurfaceParts.isEmpty else { return false }
+        if let reference = message.journalReference {
+            return journalPresentationOwner?.projection(matching: reference)?.parts.isEmpty == true
         }
-        return String(localized: hasAssistantResponse ? "Processing…" : "Thinking…", table: "Chat")
+        return !hasAssistantResponse && (message.presentation?.traceItems.isEmpty ?? true)
     }
     private var showsMessageMetadata: Bool {
         guard message.role == .assistant else { return true }
@@ -191,7 +191,7 @@ struct MacMessageView: View {
                 }
                 MacCanonicalPartFlowView(conversationID: conversationID, canonical: canonical.message,
                     historicalDetails: message.historicalDetails ?? [],
-                    isStreaming: isStreaming,
+                    delivery: isStreaming ? .running : message.deliveryState,
                     guidance: message.presentation?.renderedTaskGuidance ?? [:],
                     canControlTasks: canControlTasks,
                     onSendGuidance: onSendTaskGuidance, onRequestCancellation: onRequestTaskCancellation,
@@ -347,8 +347,7 @@ struct MacMessageView: View {
                         if message.journalReference == nil && message.canonicalPresentation == nil && !traces.isEmpty {
                             MacAssistantTraceView(
                                 traces: traces,
-                                isStreaming: isStreaming,
-                                hasStartedText: hasAssistantResponse
+                                delivery: isStreaming ? .running : message.deliveryState
                             )
                             .frame(maxWidth: .infinity, alignment: .leading)
                         } else if message.journalReference == nil, message.canonicalPresentation == nil,
@@ -544,23 +543,16 @@ struct MacMessageView: View {
                         }
                         .accessibilityElement(children: .contain)
                         .opacity(showsMessageMetadata ? 1 : 0)
-                        .animation(.easeOut(duration: 0.18), value: showsMessageMetadata)
+                        .animation(.easeOut(duration: 0.16), value: showsMessageMetadata)
                         .allowsHitTesting(showsMessageMetadata)
                         .accessibilityHidden(!showsMessageMetadata)
 
-                        if isActivelyResponding {
-                            let statusLabel = liveRespondingStatusLabel
+                        // Once an activity or the answer is visible it owns progress.
+                        // Keep the footer slot, never a second copy of the command.
+                        if showsInitialProgress {
                             HStack(spacing: 6) {
-                                Text(statusLabel)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .id(statusLabel)
-                                    .transition(.opacity.combined(with: .offset(y: 3)))
-                                    .animation(.easeOut(duration: 0.2), value: statusLabel)
-                                AppleReplyWaitingDots(label: Text(statusLabel))
-                                    .accessibilityHidden(true)
+                                Text("Thinking").font(.callout).foregroundStyle(.secondary)
+                                AppleReplyWaitingDots(label: Text("Thinking")).accessibilityHidden(true)
                             }
                             .frame(minHeight: 32, alignment: .leading)
                             .transition(.opacity)
@@ -569,7 +561,7 @@ struct MacMessageView: View {
                         }
                     }
                     .frame(minHeight: 32, alignment: message.role == .assistant ? .leading : .trailing)
-                    .animation(.easeOut(duration: 0.18), value: isActivelyResponding)
+                    .animation(.easeOut(duration: 0.16), value: isActivelyResponding)
                 }
             }
         }
@@ -886,6 +878,7 @@ private struct MacAssistantTaskCard: View {
     let onSendGuidance: (String) -> Void; let onRequestCancellation: () -> Void
     @Environment(\.macTranscriptReadOnly) private var readOnly; @Environment(\.colorScheme) private var colorScheme
     @State private var isExpanded = false; @State private var guidanceDraft = ""; @State private var showsCancelConfirmation = false
+    @Environment(\.locale) private var taskLocale
     private var model: MacCoreTaskUIModel { .init(task: task) }
     private var hasStallWarning: Bool {
         let s = (task.currentStep ?? "").lowercased(), d = model.detail.lowercased()
@@ -984,6 +977,7 @@ private struct MacAssistantTaskCard: View {
     }
     private var stateLabel: String {
         if let outcome = model.outcomeLabel { return outcome }
+        if task.waitingForCoordinator { return AppleWorkerText(taskLocale)("job.waitingForCoordinator") }
         switch task.state {
         case .queued: return String(localized: "Queued"); case .running: return String(localized: "Running")
         case .waiting: return String(localized: "Waiting"); case .suspended: return String(localized: "Suspended")
@@ -1104,8 +1098,7 @@ private struct MacAssistantSourcesView: View {
 
 private struct MacAssistantTraceView: View {
     let traces: [MacAssistantTrace]
-    let isStreaming: Bool
-    var hasStartedText: Bool = false
+    let delivery: MacChatMessage.DeliveryState?
 
     private var hasVisibleContent: Bool {
         !visibleTraces.isEmpty
@@ -1118,12 +1111,7 @@ private struct MacAssistantTraceView: View {
     var body: some View {
         Group {
             if hasVisibleContent {
-                MacThinkingProcessRow(
-                    traces: visibleTraces,
-                    isStreaming: isStreaming,
-                    hasStartedText: hasStartedText,
-                    initiallyExpanded: false
-                )
+                MacThinkingProcessRow(traces: visibleTraces, delivery: delivery)
                 .transaction { transaction in
                     // Trace replacements must never inherit transcript
                     // animation. Disclosure and the breathing light own
@@ -1145,7 +1133,8 @@ private struct MacCanonicalPartFlowView: View {
     let conversationID: String
     let canonical: MacCanonicalConversationProjectionV1.Message
     let historicalDetails: [MacHistoricalPartSelection]
-    let isStreaming: Bool
+    let delivery: MacChatMessage.DeliveryState?
+    private var isStreaming: Bool { delivery == .running }
     let guidance: [String: AgentCoreTaskGuidanceQueue]
     var canControlTasks = true
     let onSendGuidance: (String, String) -> Void
@@ -1156,6 +1145,9 @@ private struct MacCanonicalPartFlowView: View {
 
     var body: some View {
         let renderableParts = canonical.parts.filter { part in
+            if case .tool(let value) = part {
+                return !MacToolTraceDisplayPolicy.isProtocolPlumbingTool(value.capabilityID)
+            }
             if case .text(let value) = part {
                 return MacCanonicalPartFlow.rendersTextPart(value, isStreaming: isStreaming)
             }
@@ -1163,34 +1155,12 @@ private struct MacCanonicalPartFlowView: View {
         }
         let flow = MacCanonicalPartFlow.segments(renderableParts)
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(flow.enumerated()), id: \.element.id) { index, segment in
+            ForEach(flow) { segment in
                 if segment.kind == .process {
-                    let states = MacCanonicalPartFlow.states(segment.parts)
-                    let isTrailingLive = isStreaming && flow.last?.id == segment.id
-                    let delivery = isTrailingLive ? MacCanonicalPartFlow.delivery(states) : nil
-                    let hasFollowingText = flow.dropFirst(index + 1).contains { later in
-                        later.parts.contains { part in
-                            if case .text(let value) = part {
-                                return value.isDisclosed && !value.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            }
-                            return false
-                        }
-                    }
                     MacJournalProcessView(partIDs: segment.parts.map(\.partID),
-                        delivery: delivery,
-                        requiresAttention: delivery == .running && (states.contains(.waitingForPermission) || states.contains(.waitingForInput)),
-                        toolCount: segment.parts.filter { if case .tool = $0 { true } else { false } }.count,
-                        attentionState: states.contains(.waitingForPermission) ? "waiting_for_permission"
-                            : states.contains(.waitingForInput) ? "waiting_for_input" : nil,
-                        reasoningOnly: !segment.parts.contains { if case .tool = $0 { true } else { false } },
-                        hasLiveReasoning: delivery == .running && !hasFollowingText && segment.parts.contains {
-                            if case .reasoning(let reasoning) = $0 { return reasoning.state == .running }
-                            return false
-                        },
-                        hasStartedText: hasFollowingText,
-                        currentActivityTitle: delivery == .running ? MacCanonicalPartFlow.currentActivityTitle(segment.parts) : nil) {
-                            ForEach(segment.parts, id: \.partID) { part in partView(part) }
-                        }
+                                          summary: .init(canonical: segment.parts), delivery: delivery) {
+                        ForEach(segment.parts, id: \.partID) { part in partView(part) }
+                    }
                 } else {
                     ForEach(segment.parts, id: \.partID) { part in partView(part) }
                 }
@@ -1278,6 +1248,8 @@ private struct MacCanonicalPartFlowView: View {
         ForEach(projected.presentation?.traceItems ?? []) { trace in
             if trace.kind == .thinking {
                 Text(verbatim: trace.detail).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            } else if trace.kind == .tool {
+                MacTraceRow(trace: trace)
             } else {
                 MacThinkingPhaseRow(trace: trace, summary: trace.title)
             }
@@ -1287,32 +1259,9 @@ private struct MacCanonicalPartFlowView: View {
 
 nonisolated enum MacCanonicalPartFlow {
     static func segments(_ parts: [MacCanonicalConversationProjectionV1.Part]) -> [AppleMessagePartFlowSegment<MacCanonicalConversationProjectionV1.Part>] {
-        AppleMessagePartFlow.segments(parts, id: \.partID) { part in
+        AppleMessagePartFlow.segments(parts, id: \.partID, singleActivityRow: true) { part in
             switch part { case .reasoning: .reasoning; case .tool: .tool; default: .content }
         }
-    }
-    static func states(_ parts: [MacCanonicalConversationProjectionV1.Part]) -> [MacCanonicalConversationProjectionV1.ActivityState] {
-        parts.compactMap { part in switch part { case .reasoning(let value): value.state; case .tool(let value): value.state; default: nil } }
-    }
-    static func currentActivityTitle(_ parts: [MacCanonicalConversationProjectionV1.Part]) -> String? {
-        let current = parts.last { part in
-            switch part {
-            case .tool(let tool): [.running, .pending].contains(tool.state)
-            case .reasoning(let reasoning): reasoning.state == .running
-            default: false
-            }
-        }
-        switch current {
-        case .tool(let tool) where [.running, .pending].contains(tool.state):
-            return AppleToolDisplayName.localized(tool.capabilityID, title: tool.title) ?? (tool.title.isEmpty ? String(localized: "Activity") : tool.title)
-        case .reasoning(let reasoning) where reasoning.state == .running:
-            return String(localized: "Thinking")
-        default: return nil
-        }
-    }
-    static func delivery(_ states: [MacCanonicalConversationProjectionV1.ActivityState]) -> MacChatMessage.DeliveryState? {
-        if states.contains(where: { ![.completed,.sealed,.failed,.cancelled].contains($0) }) { return .running }
-        return nil
     }
     static func rendersTextPart(
         _ value: MacCanonicalConversationProjectionV1.TextPart,

@@ -37,7 +37,7 @@ data class ConversationControlState(
     val draftText: String = "",
     val draftAttachments: List<JsonElement> = emptyList(),
     val draftExperts: List<JsonElement> = emptyList(),
-    val permissionProfile: String = "workspace_auto",
+    val permissionProfile: String? = null,
     val planMode: Boolean = false,
     val projectionCursor: Long = 0L,
     val modelOverride: String? = null,
@@ -100,13 +100,14 @@ data class RuntimeToolCallRecord(
     val callId: String,
     val name: String,
     val arguments: JsonElement? = null,
-    val status: String = "running",
+    val status: String = "unknown",
     val isError: Boolean = false,
     val summary: String = "",
     val startedAtMs: Long = 0L,
     val finishedAtMs: Long? = null,
     val stage: String? = null,
     val title: String? = null,
+    val cancelled: Boolean = false,
 )
 
 data class RuntimeTokenUsage(
@@ -162,6 +163,8 @@ data class BackgroundTaskSummary(
     val executionBackend: String? = null,
     val resolvedModel: String? = null,
     val reasoningEffort: String? = null,
+    val waitingForCoordinator: Boolean = false,
+    val verifyCheckNumber: Int? = null,
 )
 
 data class QueuedMessageItem(
@@ -192,6 +195,7 @@ data class ConversationRuntimeSnapshot(
     val lastError: String?,
     val lastErrorDetail: CanonicalError? = null,
     val updatedAtMs: Long,
+    val handoff: com.nola.data.remote.api.HandoffStatus? = null,
 ) {
     /** FIFO-ordered pending permission approvals owned by this conversation. */
     fun pendingApprovals(): List<RuntimePendingInteraction> =
@@ -211,7 +215,7 @@ internal object ConversationRuntimeSnapshotDecoder {
             draftAttachments = (controlObj["draft_attachments"] as? JsonArray).orEmpty().toList(),
             draftExperts = (controlObj["draft_experts"] as? JsonArray).orEmpty().toList(),
             activeToolsetIds = (controlObj["active_toolset_ids"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content },
-            permissionProfile = controlObj.str("permission_profile") ?: "workspace_auto",
+            permissionProfile = controlObj.str("permission_profile"),
             planMode = controlObj.bool("plan_mode") ?: false,
             projectionCursor = controlObj.long("projection_cursor") ?: 0L,
             modelOverride = controlObj.str("model_override"),
@@ -229,8 +233,9 @@ internal object ConversationRuntimeSnapshotDecoder {
                         callId = callId,
                         name = tc.str("name").orEmpty(),
                         arguments = tc["arguments"]?.takeUnless { arg -> arg is JsonNull },
-                        status = tc.str("status") ?: "running",
+                        status = tc.str("status") ?: "unknown",
                         isError = tc.bool("is_error") ?: false,
+                        cancelled = tc["cancelled"] == JsonPrimitive(true),
                         summary = tc.str("summary").orEmpty(),
                         startedAtMs = tc.long("started_at_ms") ?: 0L,
                         finishedAtMs = tc.long("finished_at_ms"),
@@ -335,6 +340,8 @@ internal object ConversationRuntimeSnapshotDecoder {
                     executionBackend = (t.str("execution_backend") ?: t.str("executionBackend"))?.trim()?.takeIf { it.isNotEmpty() },
                     resolvedModel = (t.str("resolved_model") ?: t.str("resolvedModel") ?: t.str("model"))?.trim()?.takeIf { it.isNotEmpty() },
                     reasoningEffort = (t.str("reasoning_effort") ?: t.str("reasoningEffort"))?.trim()?.takeIf { it.isNotEmpty() },
+                    waitingForCoordinator = t.bool("waiting_for_coordinator") == true,
+                    verifyCheckNumber = t.int("verify_check_number"),
                 )
             }
         val queuedMessages = decodeQueuedMessages(obj["queued_messages"])
@@ -354,6 +361,9 @@ internal object ConversationRuntimeSnapshotDecoder {
             lastError = obj.str("last_error"),
             lastErrorDetail = lastErrorDetail,
             updatedAtMs = obj.long("updated_at_ms") ?: 0L,
+            handoff = (obj["handoff"] as? JsonObject)?.let {
+                com.nola.data.remote.api.HandoffStatus.decode(it, fallbackConversationId)
+            },
         )
     }
 

@@ -103,7 +103,6 @@ use projection::{
     dispatch_read_conversation_tool_source_range, dispatch_receive_remote_expert_parent_admission,
     dispatch_release_agent_command_lease, dispatch_request_task_cancellation,
     dispatch_validate_cancellation_process_observations, latest_projection_sequence,
-    projection_event_scope_key,
 };
 use rooms::{dispatch_expert_template_command, dispatch_reconcile_room_routing};
 use run_journal::{
@@ -661,8 +660,25 @@ fn extract_sub_command(args: &Value) -> (&str, &Value) {
 // are immutable. The returned runtime projection is always the current one.
 fn materialize_receipt(store: &Store, record: &Value) -> Value {
     let mut receipt = record.get("receipt").unwrap_or(record).clone();
-    if let Some(id) = record.get("control_conversation_id").and_then(Value::as_str) { let runtime = crate::shared_conversation_runtime();
-    receipt["result"] = json!(crate::runtime_state::hydrated_conversation_snapshot(store, &runtime, id)); } receipt
+    if let Some(id) = record.get("control_conversation_id").and_then(Value::as_str) {
+        let runtime = crate::shared_conversation_runtime();
+        receipt["result"] = json!(crate::runtime_state::hydrated_conversation_snapshot(store, &runtime, id));
+    }
+    if let Some(id) = record.get("relay_client_tunnel").and_then(Value::as_str) {
+        if let Some(info) = crate::relay::client_tunnel_info(store, id) {
+            receipt["result"] = info;
+        } else {
+            // A prior process's loopback address and token are no longer usable.
+            // Keep the request ID reserved, but never reopen a tunnel on replay.
+            if let Some(obj) = receipt.as_object_mut() {
+                obj.remove("result");
+                obj.remove("committed_revision");
+            }
+            receipt["status"] = json!("rejected");
+            receipt["error"] = daemon_error_payload("relay_connect_failed", "Relay tunnel has closed. Reconnect.");
+        }
+    }
+    receipt
 }
 
 fn control_receipt(
@@ -711,7 +727,12 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
         if let Some(obj) = cmd_args.as_object_mut() { obj.insert("__envelope_expected_revision".into(), env_exp_rev.clone()); }
     }
 
-    let is_mutation = is_mutating_command(cmd_type, &cmd_args);
+    let _handoff_scope = crate::continuity::request_scope(req.get("handoff_key").and_then(Value::as_str));
+    // An answer is temporary and must never be stored in the command journal
+    // or serialize a live host turn behind an outbound model request.
+    let ephemeral = cmd_type == "conversation_side_question"
+        || (cmd_type == "slash_command_execute" && crate::slash_commands::is_side_question(&cmd_args));
+    let is_mutation = !ephemeral && is_mutating_command(cmd_type, &cmd_args);
     let _write_guard = if is_mutation {
         Some(WRITE_MUTEX.lock().unwrap_or_else(|e| e.into_inner()))
     } else { None };
@@ -840,6 +861,14 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
     if let Some(digest) = payload_digest {
         if !is_transient_storage_error {
             let mut wrapped = json!({"payload_digest": digest, "receipt": resp});
+            // The loopback access token is only valid for this live tunnel.
+            // Keep it out of SQLite and resolve retries from the active tunnel.
+            if cmd_type == "relay_client_start" && resp["result"]["tunnel_id"].is_string() {
+                wrapped["relay_client_tunnel"] = resp["result"]["tunnel_id"].clone();
+                if let Some(receipt) = wrapped["receipt"].as_object_mut() {
+                    receipt.remove("result");
+                }
+            }
             // Replaying a command receipt must never re-authorize the physical call.
             if cmd_type == "auxiliary_invocation" && resp["result"]["dispatch_permitted"] == true {
                 wrapped["receipt"]["result"]["dispatch_permitted"] = json!(false);
@@ -968,6 +997,14 @@ fn req_conv_param(args: &Value) -> Result<&str, (&'static str, String)> {
     args.req_str_non_empty(&["conversation_id", "session_id", "id"], "invalid_params", "missing conversation_id")
 }
 
+fn queue_target(args: &Value) -> Result<Option<&str>, (&'static str, String)> {
+    match args.get("expected_run_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(run_id)) => Ok(Some(run_id)),
+        _ => Err(("invalid_params", "invalid expected_run_id".to_owned())),
+    }
+}
+
 fn parse_json_or_val(v: &Value) -> Option<Value> {
     if let Some(s) = v.as_str() { serde_json::from_str::<Value>(s).ok() } else { Some(v.clone()) }
 }
@@ -1000,6 +1037,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         fn drop(&mut self) { if let Some(id) = self.0 { crate::web_api::invalidate_read_caches(id); } }
     }
     let _read_cache_guard = ReadCacheInvalidator(is_mutating_command(cmd_type, args).then(|| store.instance_id()));
+    if _read_cache_guard.0.is_some() {
+        crate::continuity::guard_command(store, cmd_type, args)?;
+    }
     crate::execution_backends::ensure_external_expert_runner_registered();
     match cmd_type {
         "health" => Ok(json!({"ok": true, "version": "2.0.0", "protocol_version": PROTOCOL_VERSION})),
@@ -1008,10 +1048,15 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             Ok(store.get_kv(&format!("cmd_receipt:{rid}")).storage_err()?.map(|v| materialize_receipt(store, &v)).unwrap_or(Value::Null))
         }
         "projection_snapshot" => dispatch_projection_snapshot(store, suite, args),
+        "conversation_handoff_status" | "conversation_handoff"
+        | "conversation_transcript" | "conversation_side_question" => {
+            crate::continuity::dispatch(store, cmd_type, args)
+        }
         "conversation_runtime_snapshot" => {
             let rt = crate::shared_conversation_runtime();
-            let conv_id = resolve_canonical_session_id(store, req_conv_param(args)?);
-            to_json_val(&crate::runtime_state::hydrated_conversation_snapshot(store, &rt, &conv_id))
+            let snapshot = crate::runtime_state::try_hydrated_conversation_snapshot(store, &rt, req_conv_param(args)?)
+                .storage_err()?;
+            to_json_val(&snapshot)
         }
         "conversation_control_get" => {
             let conv_id = resolve_canonical_session_id(store, req_conv_param(args)?);
@@ -1104,8 +1149,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "relay_configure" => crate::relay::cmd_relay_configure(store, args),
         "relay_pair_create" => crate::relay::cmd_relay_pair_create(store, args),
         "relay_pair_revoke" => crate::relay::cmd_relay_pair_revoke(store, args),
-        "relay_client_start" => crate::relay::cmd_relay_client_start(args),
-        "relay_client_stop" => crate::relay::cmd_relay_client_stop(args),
+        "relay_client_start" => crate::relay::start_client(Some(store), args),
+        "relay_client_stop" => crate::relay::stop_client(Some(store), args),
         "bot_context_get" => {
             let raw = args.req_str(&["conversation_id"], "invalid_argument", "missing conversation_id")?;
             crate::bot_conversation::latest(store, raw, args.bool_any(&["mobile_client", "mobileClient"]).unwrap_or(false))
@@ -1482,12 +1527,23 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let conv_id = resolve_canonical_session_id(store, req_conv_param(args)?);
             to_json_val(&crate::runtime_state::patch_conversation_control_state(store, &rt, &conv_id, args.get("patch").unwrap_or(args))?)
         }
+        "conversation_queue_admission" => {
+            let rt = crate::shared_conversation_runtime();
+            let id = resolve_canonical_session_id(store, req_conv_param(args)?);
+            let item = args.req_str_non_empty(&["queued_message_id"], "invalid_params", "missing queued_message_id")?;
+            let submission = args.req_str_non_empty(&["submission_id"], "invalid_params", "missing submission_id")?;
+            let action = args.req_str_non_empty(&["action"], "invalid_params", "missing action")?;
+            if submission.len() > 128 { return Err(("invalid_params", "invalid submission_id".to_string())); }
+            let list = crate::runtime_state::queue::Queue::new(store, &rt, &id).runner(item, submission, action, args.str_or(&["content"], ""))
+                .map_err(|code| (code, code.to_owned()))?;
+            Ok(json!({"ok": true, "removed": action == "commit", "queued_messages": list}))
+        }
         "conversation_queue_enqueue" => {
             let rt = crate::shared_conversation_runtime();
             let conv_id = resolve_canonical_session_id(store, req_conv_param(args)?);
             let content = args.req_str_non_empty(&["content", "text", "message"], "invalid_params", "missing content")?;
             let mode = args.str_or(&["mode"], "queue");
-            match rt.enqueue_message(&conv_id, content.to_string(), mode) {
+            match crate::runtime_state::queue::Queue::new(store, &rt, &conv_id).enqueue(content, mode, queue_target(args)?) {
                 Ok((item, queued_messages, cancelled_active)) => Ok(json!({
                     "ok": true, "item": item, "queued_messages": queued_messages, "cancelled_active": cancelled_active
                 })),
@@ -1498,24 +1554,27 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let rt = crate::shared_conversation_runtime();
             let conv_id = resolve_canonical_session_id(store, req_conv_param(args)?);
             let item_id = args.req_str_non_empty(&["item_id", "itemId", "id"], "invalid_params", "missing item_id")?;
-            match rt.steer_queued_message_now(&conv_id, item_id) {
-                Some((item, queued_messages, cancelled_active)) => Ok(json!({
+            match crate::runtime_state::queue::Queue::new(store, &rt, &conv_id).steer(item_id, queue_target(args)?) {
+                Ok((item, queued_messages, cancelled_active)) => Ok(json!({
                     "ok": true, "item": item, "queued_messages": queued_messages, "cancelled_active": cancelled_active
                 })),
-                None => Err(("not_found", format!("queued message '{item_id}' not found"))),
+                Err("not_found") => Err(("not_found", format!("queued message '{item_id}' not found"))),
+                Err(code) => Err((code, code.to_owned())),
             }
         }
         "conversation_queue_remove" => {
             let rt = crate::shared_conversation_runtime();
             let conv_id = resolve_canonical_session_id(store, req_conv_param(args)?);
             let item_id = args.req_str_non_empty(&["item_id", "itemId", "id"], "invalid_params", "missing item_id")?;
-            let (removed, queued_messages) = rt.remove_queued_message(&conv_id, item_id);
+            let (removed, queued_messages) = crate::runtime_state::queue::Queue::new(store, &rt, &conv_id).remove(item_id)
+                .map_err(|code| (code, code.to_owned()))?;
             Ok(json!({ "ok": true, "removed": removed, "queued_messages": queued_messages }))
         }
         "conversation_queue_pop" => {
             let rt = crate::shared_conversation_runtime();
             let conv_id = resolve_canonical_session_id(store, req_conv_param(args)?);
-            let (item, queued_messages) = rt.pop_next_queued_message(&conv_id);
+            let (item, queued_messages) = crate::runtime_state::queue::Queue::new(store, &rt, &conv_id).pop()
+                .map_err(|code| (code, code.to_owned()))?;
             Ok(json!({ "ok": true, "item": item, "queued_messages": queued_messages }))
         }
         "custom_tools_list" => Ok(json!({"ok": true, "tools": nola_modules::custom_tools::list_custom_tools(store).storage_err()?})),
@@ -1548,6 +1607,54 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 "provider_id": provider_id.trim().to_ascii_lowercase(),
                 "binding": binding,
                 "external_provider_policies": crate::execution_backends::list_external_provider_env_policies(store),
+            }))
+        }
+        "execution_backend_profile_get" => {
+            let backend_id = args.req_str_non_empty(&["backend_id", "provider_id", "id"], "invalid_params", "missing backend_id")?;
+            let profile = crate::execution_backends::get_external_agent_profile_json(store, backend_id)
+                .map_err(|e| ("invalid_params", e))?;
+            Ok(json!({ "ok": true, "profile": profile }))
+        }
+        "execution_backend_profile_set" => {
+            let backend_id = args.req_str_non_empty(&["backend_id", "provider_id", "id"], "invalid_params", "missing backend_id")?;
+            let profile = crate::execution_backends::set_external_agent_profile(store, backend_id, args)
+                .map_err(|e| ("invalid_params", e))?;
+            Ok(json!({ "ok": true, "profile": profile }))
+        }
+        "model_provider_presets" => {
+            Ok(json!({ "ok": true, "presets": crate::web_api::canonical_model_provider_presets() }))
+        }
+        "model_endpoints_discover" => {
+            let base_url = args.req_str_non_empty(&["base_url", "baseURL", "endpoint"], "invalid_params", "missing base_url")?;
+            let wire_protocol = args.str_non_empty(&["wire_protocol", "wireProtocol", "protocol"]).unwrap_or("chat_completions");
+            let mut api_key = args.str_non_empty(&["api_key", "apiKey"]).unwrap_or("").to_string();
+            let mut headers = std::collections::BTreeMap::new();
+            if let Some(ep_id) = args.str_non_empty(&["endpoint_id", "endpointId", "connection_id"]) {
+                let cfg = crate::config::load_active_config(store);
+                if let Some(conn) = cfg.llm.connections.iter().find(|c| c.id == ep_id) {
+                    if api_key.is_empty()
+                        && url::Url::parse(&conn.endpoint).ok().map(|u| u.origin())
+                            == url::Url::parse(base_url).ok().map(|u| u.origin())
+                    {
+                        api_key = crate::config::resolve_connection_api_key(conn).unwrap_or_default();
+                    }
+                    headers = conn.headers.clone();
+                }
+            }
+            if let Some(hobj) = args.get("headers").and_then(Value::as_object) {
+                for (k, v) in hobj {
+                    if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        let key = k.trim();
+                        if !key.is_empty() { headers.insert(key.to_string(), s.to_string()); }
+                    }
+                }
+            }
+            let rows = crate::model_catalog::discover_provider_models_catalog_with_headers(base_url, wire_protocol, &api_key, &headers)
+                .map_err(|e| ("model_discovery_failed", e))?;
+            Ok(json!({
+                "ok": true,
+                "models": rows.iter().map(|r| &r["model_id"]).collect::<Vec<_>>(),
+                "catalog": rows,
             }))
         }
         "runtime_plugin_env_ensure" => {
@@ -1723,7 +1830,29 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 for row in directory {
                     let settings_json = bots.settings(store, &row.meta, row.settings.and_then(context::settings_json_string))
                         .unwrap_or_else(|| "{}".to_owned());
-                    let session = row.session;
+                    let mut session = row.session;
+                    let is_manual_title = matches!(row.meta.str_any(&["titleSource"]), Some("user" | "manual"));
+                    if !is_manual_title
+                        && row.last_user_message_at_ms.is_some()
+                        && row.meta.str_non_empty(&["botId", "bot_id"]).is_some()
+                        && row.meta.str_non_empty(&["botName", "bot_name"]).is_some_and(|bn| {
+                            let t = session.title.trim();
+                            let b = bn.trim();
+                            !b.is_empty() && (t.eq_ignore_ascii_case(b) || t == b)
+                        })
+                    {
+                        if let Some(topic) = store
+                            .first_user_value(&session.id, |_, p| {
+                                Some(nola_engine::conversation_title::message_title(p))
+                            })
+                            .ok()
+                            .flatten()
+                            .flatten()
+                            .filter(|t| !t.trim().is_empty())
+                        {
+                            session.title = topic;
+                        }
+                    }
                     conversations.push(json!({
                         "id": session.id, "title": session.title, "workspace_root": session.workspace_root,
                         "last_user_message_at_ms": row.last_user_message_at_ms,
@@ -1796,8 +1925,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let effective_before = args.i64_any(&["before_ordinal"]).or_else(|| limit.map(|_| i64::MAX));
             let resp = build_conversation_projection_response(store, &sess, 0, limit, effective_before, true);
             let event_seq = resp.i64_any(&["event_sequence"]).unwrap_or(0);
-            let proj_seq = latest_projection_sequence(store, &projection_event_scope_key("conversation", Some(&sess.id))) as i64;
-            Ok(if event_seq.max(proj_seq) <= after_seq { Value::Null } else { resp })
+            Ok(if event_seq <= after_seq { Value::Null } else { resp })
         }
         "load_conversation_settings" => {
             let id = req_conv(args)?;

@@ -47,7 +47,7 @@ nonisolated struct AppleDirectoryPreference<Value: Codable & Sendable>: Sendable
 
 nonisolated enum AppleDirectoryPreferences {
     static let days = AppleDirectoryPreference(key: "conversations.auto_archive_days", fallback: CorePresentationPolicy.autoArchiveDefault)
-    static let grouped = AppleDirectoryPreference(key: "conversations.group_by_workspace", fallback: true)
+    static let grouped = AppleDirectoryPreference(key: "conversations.group_by_workspace", fallback: false)
     static let order = AppleDirectoryPreference(key: "conversations.workspace_order", fallback: [String]())
     static let compaction = AppleDirectoryPreference(key: "assistant.auto_compact_trigger_percent", fallback: CorePresentationPolicy.autoCompactDefault)
 }

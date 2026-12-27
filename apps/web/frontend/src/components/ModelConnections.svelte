@@ -84,32 +84,53 @@
 <section class="connections">
     {#if busy}<p role="status">{t($locale, 'rooms.saving')}</p>{/if}
     {#if failed}<p role="alert" class="error">{t($locale, failed)}</p>{/if}
-    <section class="integrations" aria-label={t($locale, 'connections.manage')}><h3>{t($locale, 'connections.manage')}</h3>
-    <details><summary>{t($locale, 'connections.gateway')}</summary>
-        <p>{t($locale, 'connections.gatewayHint')}</p><code>{typeof location === 'undefined' ? '' : location.origin}/gateway/v1</code>
-        <p><button type="button" aria-label={t($locale, 'connections.issueToken')} disabled={busy} onclick={() => configureGateway(false)}>{t($locale, 'connections.issueToken')}</button>
-        {#if gateway.enabled}<button type="button" class="danger" aria-label={t($locale, 'connections.revokeToken')} disabled={busy} onclick={() => configureGateway(true)}>{t($locale, 'connections.revokeToken')}</button>{/if}</p>
-        {#if gatewayToken}<div class="gateway-token"><label>{t($locale, 'connections.tokenOnce')}<input readonly type="text" class="token-value" value={gatewayToken} onclick={event => event.currentTarget.select()} /></label><button type="button" aria-label={t($locale, tokenCopied ? 'shell.login.copied' : 'shell.markdown.copy')} onclick={copyGatewayToken}>{t($locale, tokenCopied ? 'shell.login.copied' : 'shell.markdown.copy')}</button></div>{/if}
-    </details>
-    <SourceAccounts onChanged={() => { void onChanged?.(); window.dispatchEvent(new CustomEvent('nola:models-updated')); }} />
-    <details><summary>{t($locale, 'connections.gatewayUsage')}</summary>
-        <button type="button" aria-label={t($locale, 'rooms.refresh')} disabled={busy} onclick={readAttempts}>{t($locale, 'rooms.refresh')}</button>
-        {#each attempts as attempt (attempt.record.id)}<p>{attemptLabel(attempt.record.profile_id)} · {attempt.record.outcome} · {attempt.record.usage?.input_tokens ?? '—'} / {attempt.record.usage?.output_tokens ?? '—'}</p>{/each}
-    </details>
+    <section class="integrations" aria-label={t($locale, 'connections.manage')}>
+        <h3>{t($locale, 'connections.manage')}</h3>
+        <div class="integration-list">
+            <details><summary>{t($locale, 'connections.gateway')}</summary>
+                <p>{t($locale, 'connections.gatewayHint')}</p><code>{typeof location === 'undefined' ? '' : location.origin}/gateway/v1</code>
+                <p><button type="button" aria-label={t($locale, 'connections.issueToken')} disabled={busy} onclick={() => configureGateway(false)}>{t($locale, 'connections.issueToken')}</button>
+                {#if gateway.enabled}<button type="button" class="danger" aria-label={t($locale, 'connections.revokeToken')} disabled={busy} onclick={() => configureGateway(true)}>{t($locale, 'connections.revokeToken')}</button>{/if}</p>
+                {#if gatewayToken}<div class="gateway-token"><label>{t($locale, 'connections.tokenOnce')}<input readonly type="text" class="token-value" value={gatewayToken} onclick={event => event.currentTarget.select()} /></label><button type="button" aria-label={t($locale, tokenCopied ? 'shell.login.copied' : 'shell.markdown.copy')} onclick={copyGatewayToken}>{t($locale, tokenCopied ? 'shell.login.copied' : 'shell.markdown.copy')}</button></div>{/if}
+            </details>
+            <SourceAccounts onChanged={() => { void onChanged?.(); window.dispatchEvent(new CustomEvent('nola:models-updated')); }} />
+            <details><summary>{t($locale, 'connections.gatewayUsage')}</summary>
+                <button type="button" aria-label={t($locale, 'rooms.refresh')} disabled={busy} onclick={readAttempts}>{t($locale, 'rooms.refresh')}</button>
+                {#each attempts as attempt (attempt.record.id)}<p>{attemptLabel(attempt.record.profile_id)} · {attempt.record.outcome} · {attempt.record.usage?.input_tokens ?? '—'} / {attempt.record.usage?.output_tokens ?? '—'}</p>{/each}
+            </details>
+        </div>
     </section>
 </section>
 
 <style>
     .connections { display: grid; gap: 20px; min-width: 0; }
-    .integrations { border-top: 1px solid var(--border); padding-top: 16px; display: grid; gap: 10px; }
-    .integrations :global(details) { border: 1px solid var(--glass-rim); border-radius: 14px; background: var(--surface); padding: 2px 14px; }
-    .integrations :global(details > summary) { list-style: none; display: flex; align-items: center; justify-content: space-between; font-weight: 500; font-size: .875rem; padding: 12px 2px; }
-    .integrations :global(details > summary::-webkit-details-marker) { display: none; }
-    .integrations :global(details > summary::after) { content: '›'; font-size: 1rem; color: var(--muted); transition: transform .15s ease; }
-    .integrations :global(details[open] > summary::after) { transform: rotate(90deg); }
-
-    .integrations > h3 { font-size: .9375rem; font-weight: 600; margin: 0 0 8px; }
-    summary { cursor: pointer; min-height: 44px; padding: 10px 12px; }
+    .integrations { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    .integrations > h3 { font-size: var(--text-section); font-weight: 600; margin: 0; padding-inline: 4px; }
+    .integration-list {
+        display: grid; grid-template-columns: minmax(0, 1fr); align-items: start;
+        background: var(--group-bg); border-radius: var(--panel-radius); overflow-wrap: anywhere;
+    }
+    .integration-list > :global(details) { padding: 0 16px; min-width: 0; }
+    .integration-list > :global(details[open]) { padding-bottom: 14px; }
+    .integration-list > :global(details + details) { border-top: 1px solid var(--row-divider); }
+    .integration-list > :global(details > summary) {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px;
+        min-height: 48px; width: calc(100% + 32px); margin-inline: -16px; padding: 10px 16px;
+        border-radius: var(--field-radius); list-style: none; cursor: pointer; outline-offset: -2px;
+        font-size: var(--text-panel); font-weight: 550; color: var(--content);
+        transition: background-color var(--motion-fast) ease;
+    }
+    .integration-list > :global(details > summary:hover) { background: var(--row-hover); }
+    .integration-list > :global(details > summary::-webkit-details-marker) { display: none; }
+    .integration-list > :global(details > summary::after) {
+        content: ''; width: 7px; height: 7px; margin-inline-end: 4px; flex: none;
+        color: var(--muted); border: solid currentColor; border-width: 1.5px 1.5px 0 0;
+        transform: rotate(45deg); transition: transform var(--motion-fast) ease;
+    }
+    .integration-list > :global(details[open] > summary::after) { transform: rotate(135deg); }
+    .integration-list > :global(p) { margin: 0; padding: 10px 16px; font-size: var(--text-panel); }
+    .integration-list > :global(button) { justify-self: start; margin: 0 16px 10px; }
+    .integration-list code { user-select: text; font-size: var(--text-panel); }
     .gateway-token { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
     .gateway-token label { flex: 1 1 240px; min-width: 0; }
     .token-value { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }

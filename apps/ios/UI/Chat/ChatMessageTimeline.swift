@@ -6,7 +6,9 @@ import Observation
 private extension View {
     @ViewBuilder
     func initialChatOffset(enabled: Bool = true) -> some View {
-        if enabled, #available(iOS 18.0, *) { defaultScrollAnchor(.bottom, for: .initialOffset) } else { self }
+        if #available(iOS 18.0, *) {
+            defaultScrollAnchor(enabled ? .bottom : .top, for: .initialOffset)
+        } else { self }
     }
 }
 
@@ -45,6 +47,18 @@ private struct ChatUserScrollObserver: ViewModifier {
 private nonisolated struct ChatTimelineMessageIdentity: Hashable, Sendable {
     let conversationID: UUID?
     let messageID: UUID
+}
+
+private struct ChatTimelineIndex: Equatable {
+    let conversationID: UUID?
+    let ids: [UUID]
+}
+
+// A lazy stack must be able to resolve offscreen targets from ForEach itself,
+// before SwiftUI instantiates the bubble that will render the message.
+private struct ChatTimelineRow: Identifiable {
+    let id: ChatTimelineMessageIdentity
+    let index: Int
 }
 
 enum ChatTimelineFollowPolicy {
@@ -179,6 +193,7 @@ private struct ChatLatestMessageFloatingButton: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .padding(.trailing, 14)
                 .padding(.bottom, 8)
                 .accessibilityLabel(NSLocalizedString("chat.scroll.latest", value: "Jump to latest message", comment: "Jump to latest chat message"))
                 .accessibilityIdentifier("chat.scroll.latest")
@@ -207,6 +222,7 @@ private struct ChatContentGeometryObserver: ViewModifier {
 private struct ChatScrollViewportObserver: ViewModifier {
     let onLegacyHeightChange: (CGFloat) -> Void
     let onIsAtBottomChange: (Bool) -> Void
+    let onViewportHeightChange: (CGFloat) -> Void
     let onContentMetricsChange: () -> Void
 
     @ViewBuilder func body(content: Content) -> some View {
@@ -215,9 +231,15 @@ private struct ChatScrollViewportObserver: ViewModifier {
                 .onScrollGeometryChange(for: Bool.self) { max(0, $0.contentSize.height - $0.visibleRect.maxY) <= 36 } action: { _, isAtBottom in
                     onIsAtBottomChange(isAtBottom)
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in onContentMetricsChange() }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    onViewportHeightChange(height)
+                    onContentMetricsChange()
+                }
         } else {
-            content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onLegacyHeightChange($0) }
+            content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                onViewportHeightChange(height)
+                onLegacyHeightChange(height)
+            }
         }
     }
 }
@@ -238,6 +260,9 @@ struct ChatMessageTimeline: View {
     @State private var followGeneration: UInt64 = 0
     @State private var userScrolling = false
     @State private var reengageFollowAtLatestOnDeceleration = false
+    @State private var explicitLiveFollow = false
+    @State private var viewportHeight: CGFloat = 0
+    @State private var activeAssistantHeight: CGFloat = 0
     @State private var sourceLookupMessage: String?
     @State private var sourceLookupInProgress = false
     @State private var sourceLookupTask: Task<Void, Never>?
@@ -250,8 +275,13 @@ struct ChatMessageTimeline: View {
     private var isPresentationReady: Bool {
         if isHydrating { return false }
         guard let conversationID else { return true }
-        if messages.isEmpty { return true }
-        return revealedConversationID == conversationID
+        if messages.isEmpty || revealedConversationID == conversationID { return true }
+        // The initial offset is part of layout on iOS 18. Waiting for onAppear
+        // here hides a fully loaded timeline behind the loading overlay on cold launch.
+        if #available(iOS 18.0, *), revealedConversationID == nil, initialRestoredBookmarkID == nil {
+            return true
+        }
+        return false
     }
 
     let conversationID: UUID?
@@ -265,15 +295,20 @@ struct ChatMessageTimeline: View {
     let hybridDeviceToolsEnabled: Bool
     let hostConnectionPhase: ChatHostConnectionPhase
     let pendingHostPermissionRequest: HostAgentPermissionRequest?
+    var hasPendingUserQuestion = false
     let onLoadCompactionSource: (IOSCompactionSourceRequest) async -> ChatCompactionSourceLookupResult
     let onSuggestion: (String) -> Void
     let onPrimaryAction: () -> Void
+    var onOpenHost: (() -> Void)? = nil
+    var loadingModels = false
+    var modelCatalogFailed = false
     let onHostPermissionDecision: (String, HostAgentPermissionDecision) -> Void
     var readingPositions: ChatReadingPositions? = nil
     var ownerIsRunning: Bool = false
     var hasEarlierHistory = false
     var onLoadEarlier: () async throws -> Bool = { false }
     @State private var prependAnchor: ChatTimelineMessageIdentity?
+    @State private var earlierControlVisible = false
     @State private var earlierTask: Task<Void, Never>?
     @State private var messageEditorSource: IOSMessageEditorSource?
     var onEditAndResend: ((AppleMessageEditSubmission) async throws -> Void)? = nil
@@ -283,10 +318,11 @@ struct ChatMessageTimeline: View {
     var botIdentity: AppleBotReplyIdentity? = nil
 
     var body: some View {
+        let timeline = ChatTimelineIndex(conversationID: conversationID, ids: messages.map(\.id))
         ZStack {
         ScrollViewReader { proxy in
             ScrollView {
-                timelineContent
+                timelineContent(for: timeline)
                     .containerRelativeFrame(.horizontal, alignment: .leading)
                     .modifier(ChatContentGeometryObserver(
                         onLegacyBottomChange: { bottom in
@@ -313,33 +349,42 @@ struct ChatMessageTimeline: View {
             .accessibilityIdentifier("chat.timeline.viewport")
             .scrollDismissesKeyboard(.interactively)
             .coordinateSpace(name: "chat-timeline-viewport")
-            .onChange(of: messages.map(\.id), initial: true) { _, ids in
-                handleMessageIDsChange(ids, with: proxy)
+            .onChange(of: timeline, initial: true) { old, new in
+                if old.conversationID != new.conversationID { switchConversation(from: old.conversationID) }
+                handleMessageIDsChange(new.ids, with: proxy)
             }
             .modifier(ChatScrollViewportObserver(
                 onLegacyHeightChange: { height in geometryUpdates.submit(height: height) { updateFollowState(with: proxy) } },
                 onIsAtBottomChange: { isAtBottom in
                     if followState.isAtLatest != isAtBottom { followState.isAtLatest = isAtBottom }
                     geometryUpdates.distance = isAtBottom ? 0 : 100
-                    if isAtBottom && !userScrolling && reengageFollowAtLatestOnDeceleration {
+                    if isAtBottom && !userScrolling && reengageFollowAtLatestOnDeceleration && !shouldDisengageAutoFollowForReadingCeiling() {
                         reengageFollowAtLatestOnDeceleration = false
                         followState.followsLatest = true
+                    }
+                },
+                onViewportHeightChange: { height in
+                    if height.isFinite && height > 0 && abs(viewportHeight - height) > 0.5 {
+                        viewportHeight = height
                     }
                 },
                 onContentMetricsChange: { scheduleMeasuredFollow(with: proxy) }
             ))
             .modifier(ChatUserScrollObserver(began: {
                 reengageFollowAtLatestOnDeceleration = false
+                explicitLiveFollow = false
                 userScrolling = true
                 followState.followsLatest = false
                 cancelFollow()
             }, ended: {
                 if userScrolling {
                     userScrolling = false
-                    followState.followsLatest = followState.isAtLatest
+                    followState.followsLatest = followState.isAtLatest && !shouldDisengageAutoFollowForReadingCeiling()
                     if followState.followsLatest {
                         reengageFollowAtLatestOnDeceleration = false
                         followMeasuredContent(with: proxy)
+                    } else if earlierControlVisible && hasEarlierHistory {
+                        triggerLoadEarlier(cancelFollowFirst: false)
                     } else if #unavailable(iOS 18.0) {
                         reengageFollowAtLatestOnDeceleration = true
                     }
@@ -353,33 +398,24 @@ struct ChatMessageTimeline: View {
             .onReceive(NotificationCenter.default.publisher(for: .chatCompactionSourceRequested)) { notification in
                 handleCompactionSourceNotification(notification, with: proxy)
             }
-            .onChange(of: conversationID) { oldID, _ in
-                if let oldID, restoredReadingPosition {
-                    readingPositions?.conversations[oldID] = .init(visibleID: geometryUpdates.visibleMessageID, followsLatest: followState.followsLatest)
-                }
-                knownMessageIDs = nil
-                knownMessageConversationID = conversationID
-                resetTransientTasks()
-                sourceLookupMessage = nil
-                userScrolling = false
-                reengageFollowAtLatestOnDeceleration = false
-                geometryUpdates.visibleMessageID = nil
-                restoredReadingPosition = false
-                followState.followsLatest = conversationID.flatMap { readingPositions?.conversations[$0]?.followsLatest } ?? true
-                if followState.followsLatest { followMeasuredContent(with: proxy) }
-                scheduleRevealIfNeeded()
-            }
             .onChange(of: isHydrating) { _, _ in
                 scheduleRevealIfNeeded()
             }
             .onAppear {
                 scheduleRevealIfNeeded()
             }
-            .overlay(alignment: .bottom) {
-                ChatLatestMessageFloatingButton(state: followState, hasMessages: !messages.isEmpty) {
+            .onChange(of: activeAssistantMessageID) { _, _ in
+                explicitLiveFollow = false
+                activeAssistantHeight = 0
+            }
+            .overlay(alignment: .bottomTrailing) {
+                ChatLatestMessageFloatingButton(state: followState, hasMessages: !messages.isEmpty && pendingHostPermissionRequest == nil) {
                     NolaHaptics.selection()
                     cancelFollow()
                     userScrolling = false
+                    if activeAssistantMessageID != nil || ownerIsRunning {
+                        explicitLiveFollow = true
+                    }
                     followState.followsLatest = true
                     followState.isAtLatest = true
                     followMeasuredContent(with: proxy)
@@ -394,7 +430,6 @@ struct ChatMessageTimeline: View {
         }
         .opacity(isPresentationReady ? 1 : 0)
         .allowsHitTesting(isPresentationReady)
-        .animation(.easeOut(duration: 0.16), value: isPresentationReady)
 
         if !isPresentationReady {
             ChatTimelineLoadingView()
@@ -424,6 +459,23 @@ struct ChatMessageTimeline: View {
         }
     }
 
+    private func switchConversation(from oldID: UUID?) {
+        if let oldID, restoredReadingPosition {
+            readingPositions?.conversations[oldID] = .init(visibleID: geometryUpdates.visibleMessageID, followsLatest: followState.followsLatest)
+        }
+        knownMessageIDs = nil
+        knownMessageConversationID = conversationID
+        resetTransientTasks()
+        sourceLookupMessage = nil
+        userScrolling = false
+        reengageFollowAtLatestOnDeceleration = false
+        explicitLiveFollow = false
+        activeAssistantHeight = 0
+        geometryUpdates.visibleMessageID = nil
+        restoredReadingPosition = false
+        followState.followsLatest = conversationID.flatMap { readingPositions?.conversations[$0]?.followsLatest } ?? true
+    }
+
     private func resetTransientTasks() {
         geometryUpdates.cancel()
         earlierTask?.cancel(); earlierTask = nil
@@ -443,12 +495,14 @@ struct ChatMessageTimeline: View {
             return
         }
         if revealedConversationID == targetID { return }
+        if #available(iOS 18.0, *), initialRestoredBookmarkID == nil {
+            // The initial bottom anchor lays out the latest rows in the first frame.
+            // Do not defer exposing them to a second pass over a long transcript.
+            revealedConversationID = targetID
+            return
+        }
         revealTask = Task { @MainActor in
-            if initialRestoredBookmarkID == nil, #available(iOS 18.0, *) {
-                await Task.yield()
-            } else {
-                try? await Task.sleep(for: .milliseconds(110))
-            }
+            try? await Task.sleep(for: .milliseconds(110))
             guard !Task.isCancelled, conversationID == targetID, !isHydrating else { return }
             revealedConversationID = targetID
             Logger.shared.log(.debug, "ChatTimeline", "Timeline revealed", metadata: [
@@ -467,6 +521,8 @@ struct ChatMessageTimeline: View {
         if !ids.isEmpty { scheduleRevealIfNeeded() }
         if appendedUserMessage {
             reengageFollowAtLatestOnDeceleration = false
+            explicitLiveFollow = false
+            activeAssistantHeight = 0
             userScrolling = false
             followState.followsLatest = true
             cancelFollow()
@@ -549,7 +605,8 @@ struct ChatMessageTimeline: View {
     }
 
     private func triggerLoadEarlier(cancelFollowFirst: Bool) {
-        guard earlierTask == nil, let anchor = messages.first?.id else { return }
+        guard hasEarlierHistory, earlierTask == nil, !ownerIsRunning, !sourceLookupInProgress,
+              let anchor = messages.first?.id else { return }
         if cancelFollowFirst {
             cancelFollow()
             followState.followsLatest = false
@@ -567,11 +624,10 @@ struct ChatMessageTimeline: View {
     }
 
     @ViewBuilder
-    private var timelineContent: some View {
-        let appendedMessageIDs = ChatTimelineMessageMotionPolicy.appendedIDs(
-            previousConversationID: knownMessageConversationID, conversationID: conversationID, previous: knownMessageIDs, current: messages.map(\.id)
+    private func timelineContent(for timeline: ChatTimelineIndex) -> some View {
+        let enteringIDs = activeAssistantMessageID == nil ? Set<UUID>() : ChatTimelineMessageMotionPolicy.appendedIDs(
+            previousConversationID: knownMessageConversationID, conversationID: conversationID, previous: knownMessageIDs, current: timeline.ids
         )
-        let enteringIDs = activeAssistantMessageID == nil ? Set<UUID>() : appendedMessageIDs
         if messages.isEmpty {
             if isHydrating {
                 Group {
@@ -586,7 +642,8 @@ struct ChatMessageTimeline: View {
                         hasModels: hasModels, selectedModel: selectedModel,
                         hybridDeviceToolsEnabled: hybridDeviceToolsEnabled,
                         hostConnectionPhase: hostConnectionPhase,
-                        onSuggestion: onSuggestion, onPrimaryAction: onPrimaryAction
+                        onSuggestion: onSuggestion, onPrimaryAction: onPrimaryAction,
+                        onOpenHost: onOpenHost, loadingModels: loadingModels, modelCatalogFailed: modelCatalogFailed
                     )
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.98)))
@@ -597,29 +654,50 @@ struct ChatMessageTimeline: View {
             VStack(alignment: .leading, spacing: 20) {
                 if hasEarlierHistory {
                     Button { triggerLoadEarlier(cancelFollowFirst: true) } label: {
-                        Text("chat.history.loadEarlier").font(.footnote).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                        HStack(spacing: 8) {
+                            if earlierTask != nil { ProgressView().controlSize(.small) }
+                            Text("chat.history.loadEarlier").font(.subheadline)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .disabled(earlierTask != nil || ownerIsRunning || sourceLookupInProgress)
                     .accessibilityIdentifier("chat.history.loadEarlier")
-                    .onAppear {
-                        guard !followState.followsLatest, !ownerIsRunning, !sourceLookupInProgress else { return }
-                        triggerLoadEarlier(cancelFollowFirst: false)
+                    // The header lives outside the lazy stack. Its appearance alone says
+                    // nothing about whether the reader actually scrolled to earlier history.
+                    .onGeometryChange(for: Bool.self) { geometry in
+                        let frame = geometry.frame(in: .named("chat-timeline-viewport"))
+                        return frame.maxY >= 0 && frame.minY <= 80
+                    } action: { visible in
+                        earlierControlVisible = visible
+                        if #unavailable(iOS 18.0), visible, !userScrolling, reengageFollowAtLatestOnDeceleration {
+                            triggerLoadEarlier(cancelFollowFirst: false)
+                        }
                     }
+                    .onDisappear { earlierControlVisible = false }
                 }
                 let firstNonEmptyUserIndex = messages.firstIndex {
                     $0.role == .user && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 }
+                let interactionOwner = activeAssistantMessageID ?? messages.last?.id
+                let rows = timeline.ids.indices.lazy.map { index in
+                    ChatTimelineRow(id: .init(conversationID: timeline.conversationID, messageID: timeline.ids[index]), index: index)
+                }
                 ChatTranscriptStack(compact: messages.count <= 12 && !hasEarlierHistory) {
-                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                    ForEach(rows) { row in
+                        let index = row.index
+                        let message = messages[index]
                         let isLatestAssistant = (messages.last?.id == message.id) && message.role == .assistant
                         let isActiveAssistant = message.role == .assistant && (activeAssistantMessageID == message.id || message.isCanonicalLive)
+                        let ownsInteraction = message.role == .assistant && message.id == interactionOwner
                         let canRetryAssistant = message.role == .assistant && onRetryAssistantMessage != nil && (firstNonEmptyUserIndex.map { index > $0 } ?? false)
                         VStack(alignment: .leading, spacing: 2) {
                             ChatBubble(
                                 conversationID: conversationID, message: message,
                                 isLatestAssistant: isLatestAssistant, isStreaming: isActiveAssistant,
                                 isRetrieving: isActiveAssistant && retrievalInProgress,
-                                pendingHostPermissionRequest: isActiveAssistant ? pendingHostPermissionRequest : nil,
+                                pendingHostPermissionRequest: ownsInteraction ? pendingHostPermissionRequest : nil,
+                                hasPendingUserQuestion: ownsInteraction && hasPendingUserQuestion,
                                 onHostPermissionDecision: onHostPermissionDecision,
                                 ownerIsRunning: ownerIsRunning, hostPinnedSHA256: resolvedHostPinnedSHA256,
                                 presentMessageEditor: { messageEditorSource = $0 },
@@ -632,7 +710,16 @@ struct ChatMessageTimeline: View {
                             }
                         }
                         .accessibilityElement(children: .contain)
-                        .id(ChatTimelineMessageIdentity(conversationID: conversationID, messageID: message.id))
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            if isActiveAssistant && height.isFinite {
+                                activeAssistantHeight = height
+                                if shouldDisengageAutoFollowForReadingCeiling() && followState.followsLatest {
+                                    followState.followsLatest = false
+                                    reengageFollowAtLatestOnDeceleration = false
+                                    cancelFollow()
+                                }
+                            }
+                        }
                         .transition(enteringIDs.contains(message.id) ? .opacity.combined(with: .offset(y: 8)) : .identity)
                         .transaction { if enteringIDs.contains(message.id) { $0.animation = .easeOut(duration: 0.19) } }
                     }
@@ -669,10 +756,15 @@ struct ChatMessageTimeline: View {
         return ChatLearningFeedbackDraft.didPersist(response)
     }
 
+    private func shouldDisengageAutoFollowForReadingCeiling() -> Bool {
+        guard (activeAssistantMessageID != nil || ownerIsRunning), !explicitLiveFollow, viewportHeight > 0 else { return false }
+        return activeAssistantHeight >= max(180, viewportHeight * 0.72)
+    }
+
     private func updateFollowState(with proxy: ScrollViewProxy) {
         let latest = geometryUpdates.distance <= 36
         if followState.isAtLatest != latest { followState.isAtLatest = latest }
-        if latest && !userScrolling && reengageFollowAtLatestOnDeceleration {
+        if latest && !userScrolling && reengageFollowAtLatestOnDeceleration && !shouldDisengageAutoFollowForReadingCeiling() {
             reengageFollowAtLatestOnDeceleration = false
             followState.followsLatest = true
         }
@@ -680,6 +772,14 @@ struct ChatMessageTimeline: View {
     }
 
     private func scheduleMeasuredFollow(with proxy: ScrollViewProxy) {
+        if shouldDisengageAutoFollowForReadingCeiling() {
+            if followState.followsLatest {
+                followState.followsLatest = false
+                reengageFollowAtLatestOnDeceleration = false
+                cancelFollow()
+            }
+            return
+        }
         guard followState.followsLatest, !userScrolling else { return }
         let generation = followGeneration
         geometryUpdates.schedule {
@@ -689,6 +789,14 @@ struct ChatMessageTimeline: View {
     }
 
     private func followMeasuredContent(with proxy: ScrollViewProxy) {
+        if shouldDisengageAutoFollowForReadingCeiling() {
+            if followState.followsLatest {
+                followState.followsLatest = false
+                reengageFollowAtLatestOnDeceleration = false
+                cancelFollow()
+            }
+            return
+        }
         guard followState.followsLatest, !userScrolling, !messages.isEmpty else { return }
         if #unavailable(iOS 18.0) { guard geometryUpdates.distance > 1 else { return } }
         var transaction = Transaction(animation: nil)
@@ -852,7 +960,6 @@ private struct ChatLearningFeedbackSheet: View {
 
 private struct ChatTimelineLoadingView: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse = false
 
     var body: some View {
@@ -861,10 +968,10 @@ private struct ChatTimelineLoadingView: View {
                 Circle()
                     .fill(colorScheme == .dark ? Color.white.opacity(0.65) : Color.black.opacity(0.45))
                     .frame(width: 6, height: 6)
-                    .scaleEffect(reduceMotion ? 1 : (pulse ? 1.15 : 0.72))
-                    .opacity(reduceMotion ? 0.75 : (pulse ? 1 : 0.35))
+                    .scaleEffect(pulse ? 1.15 : 0.72)
+                    .opacity(pulse ? 1 : 0.35)
                     .animation(
-                        reduceMotion ? nil : .easeInOut(duration: 0.55).repeatForever(autoreverses: true).delay(Double(idx) * 0.14),
+                        .easeInOut(duration: 0.55).repeatForever(autoreverses: true).delay(Double(idx) * 0.14),
                         value: pulse
                     )
             }

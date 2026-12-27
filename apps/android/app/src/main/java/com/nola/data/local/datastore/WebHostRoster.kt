@@ -27,10 +27,14 @@ data class SavedWebHostProfile(
 fun inferWebHostTransportTag(
     address: String,
     verifiedTransport: VerifiedHostTransport? = null,
-): String = when {
-    verifiedTransport == VerifiedHostTransport.Tailcat -> "Tailcat"
-    isLocalOrPrivateWebHost(address) -> "LAN"
-    else -> "Direct"
+): String {
+    val host = runCatching { URI(normalizeWebHostBaseUrl(address)).host?.lowercase().orEmpty() }.getOrDefault("")
+    return when {
+        host.startsWith("relay-") && host.endsWith(".localhost") -> "Relay E2EE"
+        verifiedTransport == VerifiedHostTransport.Tailcat -> "Tailcat"
+        isLocalOrPrivateWebHost(address) -> "LAN"
+        else -> "Direct"
+    }
 }
 
 data class WebHostRosterState(
@@ -48,6 +52,8 @@ internal fun defaultWebHostDisplayName(address: String): String {
     val host = parsed?.host?.takeIf { it.isNotBlank() }
     val port = parsed?.port?.takeIf { it > 0 }
     return when {
+        host != null && host.startsWith("relay-") && host.endsWith(".localhost") ->
+            "Nola · ${host.removePrefix("relay-").take(8).uppercase()}"
         host != null && port != null -> "$host:$port"
         host != null -> host
         address.isNotBlank() -> address.removePrefix("https://").removePrefix("http://").trimEnd('/')

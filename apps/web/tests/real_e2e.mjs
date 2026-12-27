@@ -791,12 +791,7 @@ async function run() {
         await capPanel.waitFor({ state: 'visible' });
 
         // Create a custom Skill and verify reload persistence.
-        const addCapBtn = page.locator('header.page-header .actions button.primary');
-        await addCapBtn.waitFor({ state: 'visible' });
-        await page.waitForFunction(() => {
-            const btn = document.querySelector('header.page-header .actions button.primary');
-            return btn && !btn.hasAttribute('disabled');
-        });
+        const addCapBtn = page.getByTestId('capability-add');
         await addCapBtn.click();
         const skillDialog = page.locator('dialog[open]').last();
         await skillDialog.waitFor({ state: 'visible' });
@@ -841,8 +836,7 @@ async function run() {
         await page.locator('dialog[open] .confirmation button.danger').click();
         await customSkill.waitFor({ state: 'hidden' });
         await page.reload({ waitUntil: 'networkidle' });
-        await addCapBtn.waitFor({ state: 'visible' });
-        await page.waitForFunction(() => !document.querySelector('header.page-header .actions button.primary')?.disabled);
+        await page.locator('[data-testid="capability-add"]:enabled').waitFor({ state: 'visible' });
         assert.equal(await customSkill.count(), 0);
         await recordShot(page, 'web-08b-removed-skill.png');
 

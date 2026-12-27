@@ -241,7 +241,7 @@ fun encodeHostToolEventsForMeta(events: List<HostAgentToolEvent>): Map<String, S
     if (events.isEmpty()) return null
     val snapshots = events.map { e ->
         val sensitive = e.sensitive || hostToolContainsSensitiveData(
-            e.args.toString(), e.resultSummary, e.detailPreview, e.fullOutputRef, e.nextAction,
+            e.args.toString(), e.argsPreview, e.resultSummary, e.detailPreview, e.fullOutputRef, e.nextAction,
             e.screenshotUrl, e.finalUrl, e.pageTitle, e.downloadUrl, e.downloadFilename, e.screenshotWarning,
         )
         fun String?.redact() = this?.let(::redactHostToolText).takeUnless { sensitive }

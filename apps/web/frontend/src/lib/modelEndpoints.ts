@@ -12,6 +12,32 @@ export function validEndpointURL(value: string): boolean {
     } catch { return false; }
 }
 
+export interface ModelProviderPreset {
+    id: string;
+    title: string;
+    endpoint: string;
+    wire: string;
+    requires_api_key: boolean;
+    default_model: string;
+    suggested_models: string[];
+}
+
+export function providerPresetsFromCore(response: { presets?: ModelProviderPreset[] }): ModelProviderPreset[] {
+    const presets = response.presets;
+    const ids = new Set<string>();
+    if (!Array.isArray(presets) || !presets.every(p => {
+        if (!p || typeof p.id !== 'string' || !p.id || ids.has(p.id)) return false;
+        ids.add(p.id);
+        return typeof p.title === 'string' && p.title.length > 0 && typeof p.endpoint === 'string'
+            && (p.id === 'custom' ? p.endpoint === '' : validEndpointURL(p.endpoint))
+            && ['chat_completions', 'responses', 'anthropic', 'gemini'].includes(p.wire)
+            && typeof p.requires_api_key === 'boolean' && typeof p.default_model === 'string'
+            && Array.isArray(p.suggested_models) && p.suggested_models.every((m: unknown) => typeof m === 'string' && m.length)
+            && new Set(p.suggested_models).size === p.suggested_models.length;
+    }) || !ids.has('custom')) throw new Error('Invalid model preset catalog');
+    return presets;
+}
+
 export function endpointSnapshot(profiles: RemoteProfile[], id: string): EndpointSnapshot {
     const members = profiles.filter(profile => profile.endpoint.id === id);
     if (!id || !members.length) throw new ModelValidationError({ code: 'modelValidation.endpointMissing' });

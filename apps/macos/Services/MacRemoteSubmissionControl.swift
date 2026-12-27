@@ -14,6 +14,7 @@ nonisolated struct MacRemoteSubmissionTarget: Sendable {
 
 nonisolated struct MacRemoteSubmissionControl: Sendable {
     var queuedUserCommandID: String? = nil
+    var queuedMessageID: String? = nil
     let target: MacRemoteSubmissionTarget
     let ticket: MacRunSubmissionTicket
     let beforeDispatch: @MainActor @Sendable () async throws -> Void

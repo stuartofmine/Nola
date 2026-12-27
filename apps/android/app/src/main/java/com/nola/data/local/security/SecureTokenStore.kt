@@ -23,8 +23,6 @@ class SecureTokenStore @Inject constructor(
 
     fun readWebHostToken(): String? = readSecret(WEB_HOST_TOKEN)
 
-    fun deleteWebHostToken() = deleteSecret(WEB_HOST_TOKEN)
-
     fun saveWebHostTokenForHost(hostProfileId: String, token: String): Boolean {
         val key = webHostTokenKey(hostProfileId)
         return saveSecret(key, token)
@@ -33,9 +31,54 @@ class SecureTokenStore @Inject constructor(
     fun readWebHostTokenForHost(hostProfileId: String): String? =
         readSecret(webHostTokenKey(hostProfileId))
 
-    fun deleteWebHostTokenForHost(hostProfileId: String) {
-        deleteSecret(webHostTokenKey(hostProfileId))
+    internal fun saveHostCredentials(
+        hostId: String, token: String, logicalOrigin: String, invitation: String?, retiredOrigins: Set<String>,
+    ): () -> Unit {
+        val sealedToken = encryptSecret(token)
+        return updateHostCredentials(buildMap {
+            put(WEB_HOST_TOKEN, sealedToken)
+            put(webHostTokenKey(hostId), sealedToken)
+            retiredOrigins.forEach { put(relayKey(it), null) }
+            if (invitation != null) put(relayKey(logicalOrigin), encryptSecret(invitation.trim()))
+        })
     }
+
+    internal fun removeHostCredentials(hostId: String, retiredOrigins: Set<String>, active: Boolean): () -> Unit =
+        updateHostCredentials(buildMap {
+            put(webHostTokenKey(hostId), null)
+            retiredOrigins.forEach { put(relayKey(it), null) }
+            if (active) put(WEB_HOST_TOKEN, null)
+        })
+
+    // Older builds could leave an encrypted invitation behind after switching to LAN.
+    // Inspect only keys in the known relay namespace, never the invitation values.
+    internal fun savedRelayOrigins(): Set<String> = preferences.all.keys.asSequence()
+        .filter { it.startsWith(RELAY_PAIRING_URL_PREFIX) }
+        .map { it.removePrefix(RELAY_PAIRING_URL_PREFIX) }
+        .filter { RELAY_ORIGIN.matches(it) }
+        .toSet()
+
+    /** Caller holds the profile lock. Keep only ciphertext for rollback if the roster write fails. */
+    private fun updateHostCredentials(updates: Map<String, String?>): () -> Unit {
+        val previous = updates.keys.associateWith { preferences.getString(it, null) }
+        fun write(values: Map<String, String?>) {
+            val editor = preferences.edit()
+            values.forEach { (name, value) -> editor.putString(name, value) }
+            check(editor.commit()) { "Unable to store Web Host credentials" }
+        }
+        try {
+            write(updates)
+        } catch (error: Exception) {
+            // SharedPreferences can update its in-memory view even if commit() returns false.
+            write(previous)
+            throw error
+        }
+        return { write(previous) }
+    }
+
+    private fun relayKey(logicalOrigin: String) = "$RELAY_PAIRING_URL_PREFIX${logicalOrigin.trim().lowercase()}"
+
+    fun readRelayPairingUrl(logicalOrigin: String): String? = readSecret(relayKey(logicalOrigin))
 
     private fun webHostTokenKey(hostProfileId: String): String {
         val normalized = hostProfileId.trim()
@@ -85,12 +128,15 @@ class SecureTokenStore @Inject constructor(
             deleteSecret(name)
             return true
         }
+        preferences.edit().putString(name, encryptSecret(value)).commit()
+    }.getOrDefault(false)
+
+    private fun encryptSecret(value: String): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val ciphertext = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        val encoded = Base64.getEncoder().encodeToString(cipher.iv + ciphertext)
-        preferences.edit().putString(name, encoded).commit()
-    }.getOrDefault(false)
+        return Base64.getEncoder().encodeToString(cipher.iv + ciphertext)
+    }
 
     private fun readSecret(name: String): String? = runCatching {
         val encoded = preferences.getString(name, null) ?: return null
@@ -128,6 +174,8 @@ class SecureTokenStore @Inject constructor(
         const val KEY_ALIAS = "nola.web_host.token.v1"
         const val WEB_HOST_TOKEN = "web_host_token"
         const val WEB_HOST_TOKEN_PREFIX = "web_host_token:"
+        const val RELAY_PAIRING_URL_PREFIX = "relay_pairing_url:"
+        val RELAY_ORIGIN = Regex("http://relay-[a-z2-7]{52}[.]localhost")
         const val BACKEND_ACCESS_TOKEN = "backend_access_token"
         const val LOCAL_MODEL_API_KEY = "local_model_api_key"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

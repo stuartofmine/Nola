@@ -98,8 +98,15 @@ data class FrozenRemoteSubmission(val identity: RemoteSubmissionIdentity, val re
 }
 
 /** Bind the exact payload that will be encrypted and sent. The Host issues its digest. */
-internal suspend fun preparePairedSubmission(request: JsonObject, transport: suspend (JsonObject) -> JsonObject): FrozenRemoteSubmission {
-    val payload = prepareBoundAgentStreamPayload(request)
+internal suspend fun preparePairedSubmission(
+    request: JsonObject,
+    handoff: Boolean = false,
+    transport: suspend (JsonObject) -> JsonObject,
+): FrozenRemoteSubmission {
+    // A handoff inherits the computer's execution backend. Strip local overrides
+    // before asking the Host to bind the payload, never after it issues the digest.
+    val source = if (handoff) JsonObject(request - "execution_backend" - "external_session_id") else request
+    val payload = prepareBoundAgentStreamPayload(source)
     val identity = RemoteSubmissionIdentity(
         payload.submissionText("expected_host_id"), payload.submissionText("client_id"),
         payload.submissionText("conversationId"), payload.submissionText("submission_id"),

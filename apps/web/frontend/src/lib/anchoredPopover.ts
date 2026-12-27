@@ -1,9 +1,35 @@
+/** Coalesce viewport movement and avoid layout work when scrolling inside the popup. */
+export function trackPopoverPosition(place: () => void, contents?: HTMLElement) {
+    let rafId = 0;
+    function schedulePlace(event: Event) {
+        if (contents && event.target instanceof Node && contents.contains(event.target)) return;
+        if (rafId) return;
+        rafId = requestAnimationFrame(() => {
+            rafId = 0;
+            place();
+        });
+    }
+
+    const viewport = window.visualViewport;
+    window.addEventListener('resize', schedulePlace, { passive: true });
+    viewport?.addEventListener('resize', schedulePlace, { passive: true });
+    viewport?.addEventListener('scroll', schedulePlace, { passive: true });
+    document.addEventListener('scroll', schedulePlace, { capture: true, passive: true });
+    return () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        window.removeEventListener('resize', schedulePlace);
+        viewport?.removeEventListener('resize', schedulePlace);
+        viewport?.removeEventListener('scroll', schedulePlace);
+        document.removeEventListener('scroll', schedulePlace, true);
+    };
+}
+
 /** Keep a details-owned action popup in the viewport and above content paint layers without 1-frame position jumps. */
 export function anchoredPopover(node: HTMLElement, preferredWidth = 320) {
     const owner = node.closest('details');
     const anchor = owner?.querySelector('summary');
     if (!owner || !anchor) return {};
-    let rafId = 0;
+    let stopTracking: (() => void) | undefined;
 
     function place() {
         if (!node.matches(':popover-open')) return;
@@ -33,36 +59,9 @@ export function anchoredPopover(node: HTMLElement, preferredWidth = 320) {
         node.style.top = `${Math.max(top + 12, Math.min(y, bottom - node.offsetHeight - 12))}px`;
     }
 
-    function schedulePlace() {
-        if (rafId) return;
-        rafId = requestAnimationFrame(() => {
-            rafId = 0;
-            place();
-        });
-    }
-
-    let listenersAttached = false;
-    function attachListeners() {
-        if (listenersAttached) return;
-        listenersAttached = true;
-        window.addEventListener('resize', schedulePlace, { passive: true });
-        window.visualViewport?.addEventListener('resize', schedulePlace, { passive: true });
-        window.visualViewport?.addEventListener('scroll', schedulePlace, { passive: true });
-        document.addEventListener('scroll', schedulePlace, { capture: true, passive: true });
-    }
-    function detachListeners() {
-        if (!listenersAttached) return;
-        listenersAttached = false;
-        if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
-        window.removeEventListener('resize', schedulePlace);
-        window.visualViewport?.removeEventListener('resize', schedulePlace);
-        window.visualViewport?.removeEventListener('scroll', schedulePlace);
-        document.removeEventListener('scroll', schedulePlace, true);
-    }
-
     function sync() {
         if (owner!.open) {
-            attachListeners();
+            stopTracking ??= trackPopoverPosition(place, node);
             if (!node.matches(':popover-open')) {
                 node.style.visibility = 'hidden';
                 node.showPopover();
@@ -72,7 +71,8 @@ export function anchoredPopover(node: HTMLElement, preferredWidth = 320) {
                 place();
             }
         } else {
-            detachListeners();
+            stopTracking?.();
+            stopTracking = undefined;
             if (node.matches(':popover-open')) {
                 node.hidePopover();
             }
@@ -82,13 +82,8 @@ export function anchoredPopover(node: HTMLElement, preferredWidth = 320) {
     owner.addEventListener('toggle', sync);
     sync();
     return { destroy() {
-        detachListeners();
-        if (rafId) cancelAnimationFrame(rafId);
+        stopTracking?.();
         owner.removeEventListener('toggle', sync);
-        window.removeEventListener('resize', schedulePlace);
-        window.visualViewport?.removeEventListener('resize', schedulePlace);
-        window.visualViewport?.removeEventListener('scroll', schedulePlace);
-        document.removeEventListener('scroll', schedulePlace, true);
         if (node.matches(':popover-open')) node.hidePopover();
     } };
 }

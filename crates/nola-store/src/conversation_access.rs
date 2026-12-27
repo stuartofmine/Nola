@@ -6,6 +6,41 @@ use nola_types::conversation_access::BotCapabilities;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+pub const HANDOFF_PREFIX: &str = "conversation_handoff:";
+pub const HANDOFF_TTL_MS: i64 = 60_000;
+
+pub fn handoff_deadline(record: &Value, now: i64) -> i64 {
+    record["expires_at_ms"]
+        .as_i64()
+        .filter(|end| *end > now && *end <= now.saturating_add(HANDOFF_TTL_MS + 5_000))
+        .unwrap_or(0)
+}
+
+/// The paged transcript and the older recall tool must agree. A child,
+/// private task, restricted conversation or active handoff is not a source.
+pub fn can_read_history(store: &Store, from: &str, target: &str) -> Result<bool, StoreError> {
+    if from == target
+        || from.is_empty()
+        || target.is_empty()
+        || target.len() > 256
+        || target.chars().any(char::is_control)
+    {
+        return Ok(false);
+    }
+    store.with_read_snapshot(|view| {
+        Ok(view.is_root_conversation(from)?
+            && view.is_root_conversation(target)?
+            && !view.conversation_scope(from)?.groups.contains("memory")
+            && !view.conversation_scope(target)?.groups.contains("memory")
+            && handoff_deadline(
+                &view
+                    .get_kv(&format!("{HANDOFF_PREFIX}{target}"))?
+                    .unwrap_or(Value::Null),
+                nola_types::now_ms(),
+            ) == 0)
+    })
+}
+
 pub fn bind_child(store: &Store, child: &str, parent: &str) -> Result<(), StoreError> {
     if child == parent || parent.is_empty() || child.is_empty() {
         return Err(StoreError::Other(
@@ -61,7 +96,9 @@ pub fn owner_chain(
             ));
         }
         if crate::db::conversation_deleted_in(get, &owner)? {
-            return Err(StoreError::Other("Conversation access owner was deleted".into()));
+            return Err(StoreError::Other(
+                "Conversation access owner was deleted".into(),
+            ));
         }
         result.push(owner.clone());
         match get(&format!("conversation_access_parent:{owner}"))? {
@@ -102,11 +139,17 @@ impl crate::db::StoreTx<'_> {
                 bot.intersect(limits);
             }
         }
-        Ok(Scope { owners, groups, bot })
+        Ok(Scope {
+            owners,
+            groups,
+            bot,
+        })
     }
 }
 
 pub fn bot_capabilities(store: &Store, id: &str) -> Result<BotCapabilities, StoreError> {
-    if id.is_empty() { return Ok(BotCapabilities::default()); }
+    if id.is_empty() {
+        return Ok(BotCapabilities::default());
+    }
     Ok(scope(store, id)?.bot)
 }

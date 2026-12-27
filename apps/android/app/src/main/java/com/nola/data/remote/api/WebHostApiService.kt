@@ -25,6 +25,7 @@ import com.nola.core.AndroidAgentPermissionMode
 import com.nola.core.CanonicalError
 import com.nola.core.CanonicalErrorParser
 import com.nola.core.NolaJson
+import com.nola.llm.provider.WebAgentProvider
 import com.nola.data.local.ConversationControlPatch
 import com.nola.data.local.ConversationRuntimeSnapshot
 import com.nola.data.local.ConversationRuntimeSnapshotDecoder
@@ -53,6 +54,7 @@ import io.ktor.utils.io.core.readBytes
 import io.ktor.utils.io.readRemaining
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.onStart
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -96,6 +98,16 @@ class WebHostApiService @Inject constructor(
     private val httpClientFactory: WebHostHttpClientFactory
 ) {
     private val json = NolaJson.Wire
+    @Volatile private var handoff: HandoffLease? = null
+
+    private fun handoffFor(address: String, token: String, pin: String, path: String): HandoffLease? {
+        val lease = handoff?.takeIf { it.matches(address, token, pin, path) } ?: return null
+        if (!lease.valid()) {
+            lease.invalidated.value = true
+            throw WebHostStatusException(409, "handoff_expired")
+        }
+        return lease
+    }
 
     private fun decryptEnvelope(text: String, token: String): JsonObject? =
         if (token.isBlank()) null else runCatching {
@@ -124,15 +136,27 @@ class WebHostApiService @Inject constructor(
         onRoute: ((VerifiedHostTransport) -> Unit)? = null,
         allowNotFound: Boolean = false,
         readDeleteResult: Boolean = false,
+        explicitLease: HandoffLease? = null,
     ): JsonObject {
         val url = webHostV2ApiUrl(hostBaseUrl, path)
         val useMobileCrypto = token.isNotBlank()
         val bodyText = body?.let { encodeWireBody(it, token) }
+        // Shared endpoints have no owner in the URL. Never grant access to an
+        // unscoped slash command or another conversation mentioned in the prompt.
+        val scopedPath = if (path == "chat/slash-commands/execute" || path == "verify/runs" ||
+            path.startsWith("verify/runs/") && path.endsWith("/cancel")) {
+            body?.nonBlankString("conversation_id")?.let { "chat/conversations/" + encodeUrlSegment(it) } ?: path
+        } else path
+        val lease = explicitLease?.also { require(it.matches(hostBaseUrl, token, pinnedCertificateSha256, path)) }
+            ?: handoffFor(hostBaseUrl, token, pinnedCertificateSha256, scopedPath)
         val response = client.request(url) {
             this.method = method
             if (method == HttpMethod.Post && path == "verify/runs") {
                 timeout { requestTimeoutMillis = 90_000; socketTimeoutMillis = 90_000 }
             }
+            if (path.endsWith("/side-question")) timeout { requestTimeoutMillis = 65_000; socketTimeoutMillis = 65_000 }
+            if (path.substringBefore('?').endsWith("/handoff")) timeout { requestTimeoutMillis = 5_000; socketTimeoutMillis = 5_000 }
+            lease?.let { header("X-Nola-Handoff-Key", it.key) }
             header("X-Nola-Client", "android")
             header("Accept", "application/json")
             if (useMobileCrypto) {
@@ -151,9 +175,21 @@ class WebHostApiService @Inject constructor(
         if (allowNotFound && status == 404) return JsonObject(emptyMap())
         val text = if (!readDeleteResult && method == HttpMethod.Delete && status in 200..299) "" else response.body<String>()
         if (status !in 200..299) {
+            if (status == 409) {
+                val code = boundedWebHostErrorCode(decryptOrParseJsonObject(text, token))
+                if (code == "conversation_locked" || code == "handoff_expired") {
+                    lease?.invalidated?.value = true
+                    throw WebHostStatusException(status, code)
+                }
+            }
+            if (path.substringBefore('?').endsWith("/handoff") || path.endsWith("/side-question") || path.contains("/transcript?")) {
+                throw WebHostStatusException(status, boundedWebHostErrorCode(decryptOrParseJsonObject(text, token)))
+            }
             if (method == HttpMethod.Delete) error("WebHost v2 DELETE $path failed ($status)")
             val decryptedBody = decryptErrorText(text, token)
-            if (path.startsWith("verify/")) {
+            val queueConflict = status == 409 && path.startsWith("chat/conversations/") &&
+                (path.endsWith("/queue") || path.endsWith("/steer"))
+            if (path.startsWith("verify/") || queueConflict) {
                 val payload = runCatching { json.parseToJsonElement(decryptedBody) as? JsonObject }.getOrNull()
                 throw WebHostStatusException(status, payload?.let(::boundedWebHostErrorCode))
             }
@@ -180,23 +216,83 @@ class WebHostApiService @Inject constructor(
         onRoute: ((VerifiedHostTransport) -> Unit)? = null,
     ): JsonObject = requestV2Json(HttpMethod.Get, hostBaseUrl, token, path, null, pinnedCertificateSha256, client, onRoute)
 
-    suspend fun v2CreateConversation(hostBaseUrl: String, token: String, title: String = "", pinnedCertificateSha256: String = ""): String =
-        postV2Json(hostBaseUrl, token, "chat/conversations", buildJsonObject { put("title", title) }, pinnedCertificateSha256)
-            .nonBlankString("conversationId") ?: error("WebHost v2 returned no conversationId")
+    suspend fun v2CreateConversation(
+        hostBaseUrl: String, token: String, title: String = "", pinnedCertificateSha256: String = "",
+        permission: AndroidAgentPermissionMode? = null,
+    ): String = postV2Json(hostBaseUrl, token, "chat/conversations", buildJsonObject {
+        put("title", title)
+        permission?.let { put("permissionProfile", it.wireValue) }
+    }, pinnedCertificateSha256).nonBlankString("conversationId") ?: error("WebHost v2 returned no conversationId")
+
+    internal suspend fun computerConversations(host: WebAgentProvider.Config): List<ComputerConversation> =
+        decodeComputerConversations(postV2Json(host.hostBaseUrl, host.token, "chat/conversations", buildJsonObject {
+            put("operation", "list"); put("expected_host_id", host.expectedHostId); put("limit", 500)
+        }, host.pinnedCertificateSha256), host.expectedHostId)
+
+    private fun JsonObject.requireHost(host: WebAgentProvider.Config): JsonObject = also {
+        require(host.expectedHostId.isNotBlank() && it["source_host_id"] == JsonPrimitive(host.expectedHostId))
+    }
+
+    internal suspend fun handoffStatus(host: WebAgentProvider.Config, id: String): HandoffStatus {
+        val path = "chat/conversations/${encodeUrlSegment(id)}/handoff?expected_host_id=${encodeUrlSegment(host.expectedHostId)}"
+        val response = getV2Json(host.hostBaseUrl, host.token, path, host.pinnedCertificateSha256).requireHost(host)
+        return HandoffStatus.decode(response, id)
+    }
+
+    @Synchronized
+    internal fun forgetHandoff(lease: HandoffLease) {
+        if (handoff === lease) handoff = null
+        lease.invalidated.value = true
+    }
+
+    internal suspend fun changeHandoff(lease: HandoffLease, action: String): HandoffStatus {
+        val host = lease.host
+        require(action in setOf("acquire", "renew", "release"))
+        val started = lease.elapsedNanos()
+        if (action == "release") forgetHandoff(lease)
+        if (action == "renew") require(handoff === lease && lease.valid())
+        val result = requestV2Json(HttpMethod.Post, host.hostBaseUrl, host.token,
+            "chat/conversations/${encodeUrlSegment(lease.conversation)}/handoff",
+            buildJsonObject { put("action", action); put("expected_host_id", host.expectedHostId) },
+            host.pinnedCertificateSha256, explicitLease = lease)
+        val status = HandoffStatus.decode(result.requireHost(host), lease.conversation)
+        if (action == "release") require(!status.owned)
+        else synchronized(this) {
+            require(handoff == null || handoff === lease)
+            lease.accepted(status, started)
+            handoff = lease
+        }
+        return status
+    }
+
+    internal suspend fun sideAnswer(host: WebAgentProvider.Config, id: String, question: String, locale: String): String =
+        decodeSideAnswer(postV2Json(host.hostBaseUrl, host.token, "chat/conversations/${encodeUrlSegment(id)}/side-question",
+            buildJsonObject { put("question", question); put("locale", locale); put("expected_host_id", host.expectedHostId) },
+            host.pinnedCertificateSha256).requireHost(host), id)
+
+    internal suspend fun transcriptPage(host: WebAgentProvider.Config, id: String, offset: Long, revision: Long?, locale: String): TranscriptPage {
+        val path = "chat/conversations/${encodeUrlSegment(id)}/transcript?offset=$offset&limit=65536&locale=${encodeUrlSegment(locale)}" +
+            "&expected_host_id=${encodeUrlSegment(host.expectedHostId)}" + (revision?.let { "&revision=$it" } ?: "")
+        return TranscriptPage.decode(getV2Json(host.hostBaseUrl, host.token, path, host.pinnedCertificateSha256)
+            .requireHost(host), id, offset, revision)
+    }
 
     suspend fun v2ChatHistory(
         hostBaseUrl: String, token: String, localId: String, remoteId: String, expectedHostId: String,
         pinnedCertificateSha256: String, checkExists: Boolean,
     ): WebHostChatHistory? {
         val path = "chat/conversations/" + encodeUrlSegment(remoteId)
-        if (checkExists) {
+        val configuration = if (checkExists) {
             try { getV2Json(hostBaseUrl, token, "$path/configuration", pinnedCertificateSha256, onRoute = {}) }
             catch (failure: WebHostStatusException) { if (failure.statusCode == 404) return null; throw failure }
-        }
+        } else null
         val progress = getV2Json(hostBaseUrl, token, "$path/progress", pinnedCertificateSha256)
         val history = postV2Json(hostBaseUrl, token, "$path/messages",
             buildJsonObject { put("operation", "history"); put("expected_host_id", expectedHostId) }, pinnedCertificateSha256)
-        return decodeWebHostChatHistory(localId, remoteId, expectedHostId, progress, history)
+        val backend = configuration?.nonBlankString("executionBackend", "execution_backend")
+        return decodeWebHostChatHistory(localId, remoteId, expectedHostId, progress, history).copy(
+            executionBackend = if (backend == "nola-v2") "nola" else backend,
+        )
     }
 
     suspend fun v2DeleteConversation(hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = "") {
@@ -366,8 +462,10 @@ class WebHostApiService @Inject constructor(
         val useMobileCrypto = token.isNotBlank()
         val wireBodyJson = payload?.let { encodeWireBody(it, token) }
         val method = if (wireBodyJson != null) "POST" else "GET"
+        val lease = handoffFor(hostBaseUrl, token, pinnedCertificateSha256, path)
         val headers = buildMap {
             put("X-Nola-Client", "android")
+            lease?.let { put("X-Nola-Handoff-Key", it.key) }
             if (wireBodyJson != null) put("Content-Type", "application/json")
             put("Accept", accept)
             putAll(extraHeaders)
@@ -378,8 +476,11 @@ class WebHostApiService @Inject constructor(
         }
         val client = httpClientFactory.clientFor(hostBaseUrl, pinnedCertificateSha256)
         val cryptoToken = token.takeIf { useMobileCrypto }
-        return if (wireBodyJson != null) sseClient.stream(url, wireBodyJson, headers, cryptoToken, client)
+        val stream = if (wireBodyJson != null) sseClient.stream(url, wireBodyJson, headers, cryptoToken, client)
         else sseClient.streamGet(url, headers, cryptoToken, client)
+        return if (lease == null) stream else stream.onStart {
+            if (handoff !== lease || !lease.valid()) throw WebHostStatusException(409, "handoff_expired")
+        }
     }
 
     private fun streamV2Payload(hostBaseUrl: String, token: String, conversationId: String, payload: JsonObject, pinnedCertificateSha256: String): Flow<SseEvent> =
@@ -401,8 +502,19 @@ class WebHostApiService @Inject constructor(
         if (deviceBridge != null) put("device_bridge", deviceBridge)
     }, pinnedCertificateSha256)
 
-    suspend fun v2CancelConversation(hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = "") {
-        postV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(conversationId)}/cancel", JsonObject(emptyMap()), pinnedCertificateSha256)
+    suspend fun v2CancelConversation(hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = ""): Boolean =
+        postV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(conversationId)}/cancel",
+            JsonObject(emptyMap()), pinnedCertificateSha256)["cancelled"] == JsonPrimitive(true)
+
+    internal suspend fun cancelHandoffRun(host: WebAgentProvider.Config, id: String, runId: String): Boolean {
+        val path = "chat/conversations/${encodeUrlSegment(id)}/cancel"
+        val lease = requireNotNull(handoffFor(host.hostBaseUrl, host.token, host.pinnedCertificateSha256, path))
+        require(host.expectedHostId == lease.host.expectedHostId && runId.isNotBlank())
+        val result = requestV2Json(HttpMethod.Post, host.hostBaseUrl, host.token, path, buildJsonObject {
+            put("expected_host_id", host.expectedHostId)
+            put("expected_run_id", runId)
+        }, host.pinnedCertificateSha256, explicitLease = lease)
+        return result["cancelled"] == JsonPrimitive(true)
     }
 
     suspend fun parseDocumentAttachment(
@@ -469,7 +581,7 @@ class WebHostApiService @Inject constructor(
 
     suspend fun mutateQueue(
         hostBaseUrl: String, token: String, conversationId: String, action: QueueAction,
-        value: String, pinnedCertificateSha256: String,
+        value: String, pinnedCertificateSha256: String, expectedRunId: String? = null,
     ): com.nola.data.local.ConversationQueueResponse {
         val path = "chat/conversations/${encodeUrlSegment(conversationId)}/queue"
         val result = when (action) {
@@ -477,14 +589,20 @@ class WebHostApiService @Inject constructor(
                 buildJsonObject {
                     put("content", value)
                     put("mode", if (action == QueueAction.EnqueueNow) "steer" else "queue")
+                    if (action == QueueAction.EnqueueNow) expectedRunId?.let { put("expected_run_id", it) }
                 }, pinnedCertificateSha256)
             QueueAction.Steer -> postV2Json(hostBaseUrl, token, "$path/${encodeUrlSegment(value)}/steer",
-                buildJsonObject {}, pinnedCertificateSha256)
+                buildJsonObject { expectedRunId?.let { put("expected_run_id", it) } }, pinnedCertificateSha256)
             QueueAction.Remove -> requestV2Json(HttpMethod.Delete, hostBaseUrl, token,
                 "$path/${encodeUrlSegment(value)}", pinnedCertificateSha256 = pinnedCertificateSha256, readDeleteResult = true)
         }
         require(result["queued_messages"] is JsonArray)
         return ConversationRuntimeSnapshotDecoder.decodeQueueResponse(result)
+    }
+
+    suspend fun conversationPermissionMode(hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String): AndroidAgentPermissionMode {
+        val control = getV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(conversationId)}/runtime-state", pinnedCertificateSha256)
+        return AndroidAgentPermissionMode.fromWireValue(checkNotNull(control.nonBlankString("permission_profile")))
     }
 
     suspend fun getConversationRuntimeSnapshot(hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = ""): ConversationRuntimeSnapshot =
@@ -634,13 +752,23 @@ class WebHostApiService @Inject constructor(
         return json.decodeFromJsonElement<AgentSettingsResponse>(body).copy(verifiedTransport = verifiedTransport)
     }
 
-    suspend fun getSubagentRoutingConfig(hostBaseUrl: String, token: String, pinnedCertificateSha256: String = ""): SubagentRoutingConfig =
-        SubagentRoutingConfig.fromJsonObject(
-            getV2Json(hostBaseUrl, token, "models", pinnedCertificateSha256, client = httpClientFactory.clientFor(hostBaseUrl, pinnedCertificateSha256))["llm"] as? JsonObject
-        )
+    private fun routingFromResponse(response: JsonObject): SubagentRoutingConfig =
+        SubagentRoutingConfig.fromJsonObject(checkNotNull(response["llm"] as? JsonObject))
 
-    suspend fun saveSubagentRoutingConfig(hostBaseUrl: String, token: String, config: SubagentRoutingConfig, pinnedCertificateSha256: String = ""): SubagentRoutingConfig =
-        SubagentRoutingConfig.fromJsonObject(postV2Json(hostBaseUrl, token, "models/config", config.toJsonObject(), pinnedCertificateSha256)["llm"] as? JsonObject)
+    suspend fun getSubagentRoutingConfig(hostBaseUrl: String, token: String, pinnedCertificateSha256: String = ""): SubagentRoutingConfig =
+        routingFromResponse(getV2Json(
+            hostBaseUrl, token, "models", pinnedCertificateSha256,
+            client = httpClientFactory.clientFor(hostBaseUrl, pinnedCertificateSha256),
+        ))
+
+    suspend fun patchSubagentRoutingConfig(
+        hostBaseUrl: String, token: String, previous: SubagentRoutingConfig, config: SubagentRoutingConfig,
+        pinnedCertificateSha256: String = "",
+    ): SubagentRoutingConfig {
+        val changes = config.changesFrom(previous)
+        if (changes.isEmpty()) return getSubagentRoutingConfig(hostBaseUrl, token, pinnedCertificateSha256)
+        return routingFromResponse(postV2Json(hostBaseUrl, token, "models/config", changes, pinnedCertificateSha256))
+    }
 
     suspend fun submitAgentPermissionDecision(hostBaseUrl: String, token: String, payload: Map<String, Any>, pinnedCertificateSha256: String = "") {
         val convId = payload["session_id"]?.toString() ?: payload["conversation_id"]?.toString() ?: "default"
@@ -658,10 +786,10 @@ class WebHostApiService @Inject constructor(
         v2RespondPermission(hostBaseUrl, token, convId, reqId, allow, scope, pinnedCertificateSha256)
     }
 
-    suspend fun cancelAdmittedRemoteSubmission(hostBaseUrl: String, token: String, identity: RemoteSubmissionIdentity, pinnedCertificateSha256: String = "") {
+    suspend fun cancelAdmittedRemoteSubmission(hostBaseUrl: String, token: String, identity: RemoteSubmissionIdentity, pinnedCertificateSha256: String = ""): Boolean {
         identity.validate()
-        postV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(identity.conversationId)}/cancel",
-            buildJsonObject { put("identity", identity.wire()) }, pinnedCertificateSha256)
+        return postV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(identity.conversationId)}/cancel",
+            buildJsonObject { put("identity", identity.wire()) }, pinnedCertificateSha256)["cancelled"] == JsonPrimitive(true)
     }
 
     suspend fun submitAgentDeviceToolResult(hostBaseUrl: String, token: String, payload: Map<String, Any>, pinnedCertificateSha256: String = "") {
@@ -944,7 +1072,7 @@ internal fun isLocalOrPrivateWebHost(raw: String): Boolean {
     if (uri.userInfo != null) return false
     val host = uri.host?.trim()?.trim('[', ']')?.lowercase().orEmpty()
     if (host.isEmpty()) return false
-    if (host == "localhost" || host == "localhost.localdomain" || host.endsWith(".localhost") || host.endsWith(".local")) return true
+    if (host == "localhost" || host == "localhost.localdomain" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".ts.net")) return true
     if (host == "::1" || host == "0:0:0:0:0:0:0:1") return true
     if (host.contains(':')) {
         val firstGroup = host.substringBefore(':').toIntOrNull(16) ?: return false
@@ -952,7 +1080,8 @@ internal fun isLocalOrPrivateWebHost(raw: String): Boolean {
     }
     val parts = host.split('.').mapNotNull(String::toIntOrNull)
     if (parts.size != 4 || parts.any { it !in 0..255 }) return false
-    return parts[0] == 10 || parts[0] == 127 || (parts[0] == 172 && parts[1] in 16..31) ||
+    return parts[0] == 10 || parts[0] == 127 || (parts[0] == 100 && parts[1] in 64..127) ||
+        (parts[0] == 172 && parts[1] in 16..31) ||
         (parts[0] == 192 && parts[1] == 168) || (parts[0] == 169 && parts[1] == 254)
 }
 
@@ -982,7 +1111,7 @@ internal fun webHostControlPlaneUrl(hostBaseUrl: String, path: String): String? 
 private fun JsonObject.nonBlankString(vararg keys: String): String? =
     keys.firstNotNullOfOrNull { (this[it] as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.takeIf { s -> s.isNotBlank() } }
 
-private fun encodeUrlSegment(value: String): String {
+internal fun encodeUrlSegment(value: String): String {
     require(value.isNotBlank() && value != "." && value != ".." && value.none(Char::isISOControl))
     return URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20").replace("*", "%2A").replace("%7E", "~")
 }
@@ -995,7 +1124,6 @@ internal fun buildWebHostAgentRequestBody(
     timezone: String,
     language: String,
     agentMode: Boolean,
-    permissionProfile: AndroidAgentPermissionMode = AndroidAgentPermissionMode.WorkspaceAuto,
     responseStyle: String,
     customSystemPrompt: String,
     nativeAppHostId: String,
@@ -1006,10 +1134,15 @@ internal fun buildWebHostAgentRequestBody(
     externalSessionId: String = "",
     submissionId: String? = null,
     queuedUserCommandId: String? = null,
+    queuedMessageId: String? = null,
 ): Map<String, Any?> = buildMap {
     submissionId?.let {
         require(it.isNotBlank() && !conversationId.isNullOrBlank())
         put("submission_id", it); put("user_message_id", it); put("assistant_message_id", "$it:assistant")
+    }
+    queuedMessageId?.let {
+        require(it.isNotBlank() && !submissionId.isNullOrBlank() && queuedUserCommandId == null)
+        put("queued_message_id", it)
     }
     queuedUserCommandId?.let {
         require(it == submissionId && it.isNotEmpty() && it.toByteArray(Charsets.UTF_8).size <= 128 &&
@@ -1025,7 +1158,6 @@ internal fun buildWebHostAgentRequestBody(
     put("timezone", timezone)
     putIfNotBlank("language", language)
     put("agent_mode", agentMode)
-    put("permission_profile", permissionProfile.wireValue)
     putIfNotBlank("response_style", responseStyle)
     putIfNotBlank("custom_system_prompt", customSystemPrompt)
     putIfNotBlank("native_app_host_id", nativeAppHostId)

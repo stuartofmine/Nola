@@ -274,6 +274,11 @@ dependencies {
 
     // Activity
     implementation(libs.activity.compose)
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.view)
+    implementation(libs.guava.android)
+    implementation(libs.zxing.core)
 
     // Core
     implementation(libs.core.ktx)

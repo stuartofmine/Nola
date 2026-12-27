@@ -32,7 +32,7 @@
     aria-live="polite"
     aria-label={t($locale, 'shell.notifications')}
 >
-    {#each $toasts as item (item.id)}
+    {#each $toasts as item (item.replaceKey ?? item.id)}
         <div class="toast" data-tone={item.tone} role={item.tone === 'error' ? 'alert' : 'status'}
             in:fly={{ y: -8, duration: 180 }} out:fade={{ duration: 100 }}>
             <span>{item.message}</span>

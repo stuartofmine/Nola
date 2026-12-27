@@ -11,6 +11,7 @@ nonisolated struct IOSRemoteConversationTurnDescriptor: Sendable {
     let identity: IOSCanonicalAgentTurnIdentity
     let userText: String
     let userContentJSON: String?
+    var queuedMessageID: String? = nil
     let contextCheckpointID: String?
     let createdAtMs: Int64
 }
@@ -38,6 +39,7 @@ nonisolated enum IOSCanonicalRemoteConversationCommands {
                 "user_part_id": .string("\(descriptor.identity.userMessageID):text"),
                 "user_text": .string(descriptor.userText),
                 "user_content_json": descriptor.userContentJSON.map(AgentCoreJSONValue.string) ?? .null,
+                "queued_message_id": descriptor.queuedMessageID.map(AgentCoreJSONValue.string) ?? .null,
                 "assistant_message_id": .string(descriptor.identity.assistantMessageID),
                 "assistant_part_id": .string("\(descriptor.identity.assistantMessageID):text"),
                 "context_checkpoint_id": descriptor.contextCheckpointID.map(AgentCoreJSONValue.string) ?? .null,

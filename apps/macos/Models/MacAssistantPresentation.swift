@@ -905,7 +905,8 @@ nonisolated struct MacAgentTraceReducer {
         let result = event.payload.result?.displayString
         let detail = event.payload.summary ?? event.payload.detail ?? (event.kind == "tool.completed" ? result : arguments) ?? ""
         let recoverable = event.isError && [event.payload.summary, event.payload.detail, result].compactMap { $0 }.contains { $0.contains("tool_execution_skipped") }
-        let state: MacAssistantTrace.State = if event.kind == "tool.permission.requested" { .waiting }
+        let state: MacAssistantTrace.State = if event.status == "cancelled" { .cancelled }
+            else if event.kind == "tool.permission.requested" { .waiting }
             else if event.kind == "tool.completed" { event.isError && !recoverable ? .failed : .completed }
             else if event.kind == "tool.permission.resolved", event.isError || event.payload.permissionDecision == "deny" { .failed }
             else { .running }
@@ -1089,6 +1090,10 @@ nonisolated enum MacToolTraceDisplayPolicy {
             return normalized(raw)
         }
 
+        if object.count == 1, AppleToolDisplayName.isCommand(trace.capabilityID),
+           let command = (object["command"] ?? object["cmd"]) as? String, !command.isEmpty {
+            return command
+        }
         let keys = object.keys
             .filter { !$0.hasPrefix("_") }
             .sorted { lhs, rhs in

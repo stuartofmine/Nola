@@ -27,6 +27,24 @@ use crate::security_policy::{
     load_explicit_domain_policies, load_security_policy, SecurityPolicySnapshot, ToolDomainDecision,
 };
 
+/// Read the exact user text used by both queue binding and host admission.
+pub(crate) fn chat_request_text(body: &Value) -> String {
+    use crate::json_args::JsonValueExt;
+    let mut raw_prompt = body.str_or(&["content", "prompt"], "").to_string();
+    if raw_prompt.trim().is_empty() {
+        if let Some(last_user) = body.arr_any(&["messages"])
+            .and_then(|msgs| msgs.iter().rev().find(|m| m.str_any(&["role"]) == Some("user")))
+        {
+            if let Some(s) = last_user.str_any(&["content"]) {
+                raw_prompt = s.to_string();
+            } else if let Some(parts) = last_user.arr_any(&["content"]) {
+                raw_prompt = parts.iter().filter_map(|p| p.str_any(&["text", "content"])).collect::<Vec<_>>().join("\n");
+            }
+        }
+    }
+    raw_prompt
+}
+
 /// Every interactive conversation uses the same delivery checks and Bot
 /// resolver. Automation and orchestrator workers have their own scopes.
 pub(crate) fn conversation_engine(
@@ -72,6 +90,45 @@ pub fn resolve_turn_policy(
     explicit_auto_recall: Option<bool>,
     explicit_permission_override: Option<PermissionProfile>,
 ) -> ResolvedTurnPolicy {
+    let mut policy = configured_turn_policy(store, cfg, conv_id, explicit_auto_recall);
+    policy.effective_permission_profile = match conv_id {
+        Some(id) => session_permission(store, id, policy.effective_permission_profile, explicit_permission_override)
+            .unwrap_or(PermissionProfile::Cautious),
+        None => explicit_permission_override.unwrap_or(policy.effective_permission_profile),
+    };
+    policy
+}
+
+/// Entry points that can report a storage failure must stop before admitting
+/// a turn. An initial choice only seeds an unset session. An explicit change
+/// is applied once, never replayed after a second client has updated it.
+pub(crate) fn resolve_session_turn_policy(
+    store: &Store,
+    cfg: &AppliedConfig,
+    id: &str,
+    explicit_auto_recall: Option<bool>,
+    initial: Option<PermissionProfile>,
+    explicit: Option<PermissionProfile>,
+) -> Result<ResolvedTurnPolicy, nola_store::StoreError> {
+    let mut policy = configured_turn_policy(store, cfg, Some(id), explicit_auto_recall);
+    policy.effective_permission_profile = session_permission(
+        store, id, initial.unwrap_or(policy.effective_permission_profile), explicit,
+    )?;
+    Ok(policy)
+}
+
+fn session_permission(
+    store: &Store, id: &str, initial: PermissionProfile, explicit: Option<PermissionProfile>,
+) -> Result<PermissionProfile, nola_store::StoreError> {
+    match explicit {
+        Some(value) => crate::runtime_state::override_permission_profile_for_turn(store, id, value),
+        None => crate::runtime_state::permission_profile_for_turn(store, id, initial),
+    }
+}
+
+fn configured_turn_policy(
+    store: &Store, cfg: &AppliedConfig, conv_id: Option<&str>, explicit_auto_recall: Option<bool>,
+) -> ResolvedTurnPolicy {
     let security_policy = load_security_policy(store, cfg);
     let explicit_domains = load_explicit_domain_policies(store);
 
@@ -96,19 +153,6 @@ pub fn resolve_turn_policy(
     )
     .unwrap_or(PermissionProfile::WorkspaceAuto);
 
-    let effective_permission_profile = match (explicit_permission_override, conv_id) {
-        (Some(explicit), Some(id)) => {
-            crate::runtime_state::override_permission_profile_for_turn(store, id, explicit)
-                .unwrap_or(explicit)
-        }
-        (Some(explicit), None) => explicit,
-        (None, Some(id)) => {
-            crate::runtime_state::permission_profile_for_turn(store, id, default_profile)
-                .unwrap_or(default_profile)
-        }
-        (None, None) => default_profile,
-    };
-
     ResolvedTurnPolicy {
         security_policy,
         explicit_domains,
@@ -116,7 +160,7 @@ pub fn resolve_turn_policy(
         external_agents_allowed,
         enable_local_dev_tools,
         auto_recall_memory,
-        effective_permission_profile,
+        effective_permission_profile: default_profile,
     }
 }
 
@@ -425,18 +469,31 @@ where
         {
             return Ok(false);
         }
-        let mut sess = tx.get_session(conv_id)?.unwrap_or_else(|| {
-            let title_src = prompt.trim();
-            nola_types::Session {
-                id: conv_id.to_owned(),
-                title: if title_src.is_empty() { "New Chat".to_owned() } else { title_src.chars().take(60).collect() },
-                workspace_root: workspace.to_string_lossy().to_string(),
-                model_connection: None,
-                model_id: Some(initial_model.clone()),
-                created_at_ms: now,
-                updated_at_ms: now,
+        let mut sess = match tx.get_session(conv_id)? {
+            Some(existing) => existing,
+            None => {
+                let title_src = prompt.trim();
+                nola_types::Session {
+                    id: conv_id.to_owned(),
+                    title: if title_src.is_empty() { "New Chat".to_owned() } else { title_src.chars().take(60).collect() },
+                    workspace_root: workspace.to_string_lossy().to_string(),
+                    model_connection: None,
+                    model_id: Some(initial_model.clone()),
+                    created_at_ms: now,
+                    updated_at_ms: now,
+                }
             }
-        });
+        };
+        if let Some(new_title) = nola_engine::conversation_title::auto_title_if_placeholder(
+            tx,
+            conv_id,
+            Some(&sess.title),
+            prompt,
+        )? {
+            if !new_title.is_empty() && new_title != sess.title {
+                sess.title = new_title;
+            }
+        }
         sess.updated_at_ms = now;
         tx.upsert_session(&sess)?;
         Ok(true)
@@ -479,12 +536,15 @@ where
         effective_prompt = format!("{}\n\n{effective_prompt}", bot_block.text);
     }
 
+    const NOLA_MCP_HOST_GUIDANCE: &str = "[Nola Host Context]\nYou are running inside Nola with the local `nola` MCP server connected. Because this CLI process exits after the turn, you MUST use the tools exposed by the `nola` MCP server (prefixed by your CLI's MCP namespace) for Nola-managed capabilities: `automation_manage` for recurring or one-shot scheduled tasks/reminders, `memory_save`/`memory_search` for long-term memory, `data_source_manage`/`document_search` for data sources, `goal_manage`/`sop_manage` for goals/SOPs, `messaging_manage` for messaging channels, `bot_memory_write` for Bot memory, `browser` for Nola's Chrome Native Browser Bridge (`target=\"attached\"`) or managed browser, `dispatch_external_work`/`verify_work`/`list_execution_targets` for multi-agent/node orchestration, `generate_image` for image generation, macOS Calendar/Reminders/Notes (`search_calendar_events`/`create_calendar_event`, `search_reminders`/`create_reminder`/`update_reminder`, `search_notes`/`create_note`/`append_note`), and any user-configured third-party/plugin MCP tools forwarded through `nola` — instead of any CLI-local ephemeral automation or memory tools.\n[/Nola Host Context]\n\n";
     let mut reported_model = model.map(ToString::to_string);
     let enable_mcp_bridge = crate::execution_backends::conversation_mcp_bridge_enabled(store, conv_id);
-    if enable_mcp_bridge {
-        const NOLA_MCP_HOST_GUIDANCE: &str = "[Nola Host Context]\nYou are running inside Nola with the local `nola` MCP server connected. Because this CLI process exits after the turn, you MUST use the `nola` MCP tools (e.g. `nola.automation_manage` for recurring or one-shot scheduled tasks/reminders, `nola.memory_save`/`nola.memory_search` for long-term memory, `nola.data_source_manage`/`nola.document_search` for data sources, `nola.goal_manage`/`nola.sop_manage` for goals/SOPs, `nola.messaging_manage` for messaging channels) instead of any CLI-local ephemeral automation or memory tools.\n[/Nola Host Context]\n\n";
+    let attach_mcp_guidance =
+        enable_mcp_bridge && crate::execution_backends::backend_supports_mcp_bridge(backend);
+    if attach_mcp_guidance {
         effective_prompt = format!("{NOLA_MCP_HOST_GUIDANCE}{effective_prompt}");
     }
+    crate::execution_backends::hydrate_external_provider_env_policies(store);
     let db_path = store.database_path().ok().flatten();
     use crate::external_pty::Channel;
     let recorder = crate::external_pty::record_external_turn_start(
@@ -495,56 +555,164 @@ where
         &format!("{backend} ({})", model.unwrap_or("default")),
         effective_sid.as_deref(),
     );
-    let res = crate::execution_backends::run_external_agent_turn(
-        backend,
-        &effective_prompt,
-        workspace,
-        db_path.as_deref(),
-        model,
-        reasoning_effort,
-        effective_sid.as_deref(),
-        enable_mcp_bridge,
-        cancel,
-        |ev| match ev {
-            crate::execution_backends::ExternalAgentStreamEvent::TextDelta(delta) => {
-                if !delta.is_empty() {
-                    recorder.delta(Channel::Output, &delta);
-                    on_event(AgentEvent::TextDelta { delta });
+    let emitted_turn_activity = std::sync::atomic::AtomicBool::new(false);
+    let mut active_sid_for_run = effective_sid.clone();
+    let mut run_prompt = effective_prompt.clone();
+    let mut attempt_turn = |sid_opt: Option<&str>, prompt_text: &str| {
+        let mut open_tools: Vec<(String, String)> = Vec::new();
+        let run_res = crate::execution_backends::run_external_agent_turn(
+            backend,
+            prompt_text,
+            workspace,
+            db_path.as_deref(),
+            model,
+            reasoning_effort,
+            sid_opt,
+            enable_mcp_bridge,
+            cancel,
+            |ev| match ev {
+                crate::execution_backends::ExternalAgentStreamEvent::TextDelta(delta) => {
+                    if !delta.is_empty() {
+                        emitted_turn_activity.store(true, std::sync::atomic::Ordering::Release);
+                        recorder.delta(Channel::Output, &delta);
+                        on_event(AgentEvent::TextDelta { delta });
+                    }
                 }
-            }
-            crate::execution_backends::ExternalAgentStreamEvent::ReasoningDelta(delta) => {
-                if !delta.is_empty() {
-                    recorder.delta(Channel::Reasoning, &delta);
-                    on_event(AgentEvent::ReasoningDelta { delta });
+                crate::execution_backends::ExternalAgentStreamEvent::ReasoningDelta(delta) => {
+                    if !delta.is_empty() {
+                        recorder.delta(Channel::Reasoning, &delta);
+                        on_event(AgentEvent::ReasoningDelta { delta });
+                    }
                 }
-            }
-            crate::execution_backends::ExternalAgentStreamEvent::SessionStarted(sid) => {
-                recorder.session(&sid);
-                crate::execution_backends::save_persisted_external_session_state(
-                    store,
-                    conv_id,
-                    backend,
-                    &sid,
-                    last_synced_seq,
-                );
-                on_session_started(&sid);
-            }
-            crate::execution_backends::ExternalAgentStreamEvent::ModelReported(m) => {
-                if reported_model.is_none() {
-                    reported_model = Some(m);
+                crate::execution_backends::ExternalAgentStreamEvent::ToolStarted {
+                    call_id,
+                    name,
+                    arguments,
+                } => {
+                    // Tools can run before any prose is streamed. A lost
+                    // session after this point is unsafe to replay.
+                    emitted_turn_activity.store(true, std::sync::atomic::Ordering::Release);
+                    if !open_tools.iter().any(|(id, _)| id == &call_id) {
+                        open_tools.push((call_id.clone(), name.clone()));
+                    }
+                    recorder.delta(Channel::Output, &format!("\n[tool start] {name}\n"));
+                    on_event(AgentEvent::ToolStarted {
+                        call_id,
+                        name,
+                        arguments,
+                    });
                 }
+                crate::execution_backends::ExternalAgentStreamEvent::ToolFinished {
+                    call_id,
+                    name,
+                    output,
+                    is_error,
+                    cancelled,
+                } => {
+                    emitted_turn_activity.store(true, std::sync::atomic::Ordering::Release);
+                    open_tools.retain(|(id, _)| id != &call_id);
+                    recorder.delta(
+                        if is_error || cancelled { Channel::Error } else { Channel::Output },
+                        &format!("\n[tool done] {name}\n"),
+                    );
+                    on_event(AgentEvent::ToolFinished {
+                        call_id,
+                        name,
+                        is_error: is_error || cancelled,
+                        cancelled,
+                        summary: output,
+                        effects: Vec::new(),
+                        full_output_ref: None,
+                    });
+                }
+                crate::execution_backends::ExternalAgentStreamEvent::Diagnostic(msg) => {
+                    if !msg.is_empty() {
+                        recorder.delta(Channel::Output, &msg);
+                    }
+                }
+                crate::execution_backends::ExternalAgentStreamEvent::SessionStarted(sid) => {
+                    recorder.session(&sid);
+                    crate::execution_backends::save_persisted_external_session_state(
+                        store,
+                        conv_id,
+                        backend,
+                        &sid,
+                        last_synced_seq,
+                    );
+                    on_session_started(&sid);
+                }
+                crate::execution_backends::ExternalAgentStreamEvent::ModelReported(m) => {
+                    if reported_model.is_none() {
+                        reported_model = Some(m);
+                    }
+                }
+                crate::execution_backends::ExternalAgentStreamEvent::Error(err) => {
+                    recorder.delta(Channel::Error, &err);
+                }
+                crate::execution_backends::ExternalAgentStreamEvent::Usage(_)
+                | crate::execution_backends::ExternalAgentStreamEvent::FinalFallback(_) => {}
+            },
+        );
+        let cancelled = cancel.load(std::sync::atomic::Ordering::Acquire)
+            || run_res.as_ref().is_ok_and(|res| res.cancelled);
+        // Close the live row on every exit. A clean process exit cannot
+        // attest to an individual call. Explicit results (including empty
+        // ones) already removed their IDs and must never be overwritten.
+        for (call_id, name) in open_tools {
+            on_event(AgentEvent::ToolFinished {
+                call_id,
+                name,
+                is_error: true,
+                cancelled,
+                summary: String::new(),
+                effects: Vec::new(),
+                full_output_ref: None,
+            });
+        }
+        run_res
+    };
+    let res = match attempt_turn(active_sid_for_run.as_deref(), &run_prompt) {
+        Ok(r) => r,
+        Err(msg)
+            if active_sid_for_run.is_some()
+                && !emitted_turn_activity.load(std::sync::atomic::Ordering::Acquire)
+                && !cancel.load(std::sync::atomic::Ordering::Acquire)
+                && {
+                    let lower = msg.to_ascii_lowercase();
+                    lower.contains("session")
+                        && (lower.contains("not found")
+                            || lower.contains("invalid")
+                            || lower.contains("expired")
+                            || lower.contains("unknown")
+                            || lower.contains("no conversation"))
+                } =>
+        {
+            // Stale external CLI session: evict persisted session ID and retry fresh once.
+            let _ = store.delete_kv(&format!("conv_ext_session:{conv_id}:{backend}"));
+            active_sid_for_run = None;
+            run_prompt = build_external_agent_history_prompt(store, conv_id, prompt, false, 0);
+            if let Some(knowledge_block) = crate::web_api::conversation_knowledge_block(store, conv_id) {
+                run_prompt = format!("{}\n\n{run_prompt}", knowledge_block.text);
             }
-            crate::execution_backends::ExternalAgentStreamEvent::Error(err) => {
-                recorder.delta(Channel::Error, &err);
+            if let Some(bot_block) =
+                crate::bot_conversation::external_bot_context(store, conv_id, recall_query, &run_prompt)
+            {
+                run_prompt = format!("{}\n\n{run_prompt}", bot_block.text);
             }
-            crate::execution_backends::ExternalAgentStreamEvent::Usage(_)
-            | crate::execution_backends::ExternalAgentStreamEvent::FinalFallback(_) => {}
-        },
-    )
-    .map_err(|msg| {
-        recorder.finish(1, &msg);
-        AgentError::Llm(nola_llm::LlmError::Wire(msg))
-    })?;
+            if attach_mcp_guidance {
+                run_prompt = format!("{NOLA_MCP_HOST_GUIDANCE}{run_prompt}");
+            }
+            attempt_turn(None, &run_prompt).map_err(|retry_msg| {
+                recorder.finish(1, &retry_msg);
+                AgentError::Llm(nola_llm::LlmError::Wire(retry_msg))
+            })?
+        }
+        Err(msg) => {
+            recorder.finish(1, &msg);
+            return Err(AgentError::Llm(nola_llm::LlmError::Wire(msg)));
+        }
+    };
+    let effective_sid = active_sid_for_run;
     recorder.finish(
         if res.cancelled { 130 } else { 0 },
         if res.cancelled { "cancelled" } else { "completed" },

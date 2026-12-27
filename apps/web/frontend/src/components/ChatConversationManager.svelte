@@ -5,9 +5,11 @@
 
 <script lang="ts">
     import { flip } from 'svelte/animate';
-    import { prefersReducedMotion } from 'svelte/motion';
     import { onMount, tick, untrack } from 'svelte';
     import { api } from '../lib/api';
+    import { copyTextToClipboard } from '../lib/clipboard';
+    import { textTranscript } from '../lib/conversationTranscript';
+    import { pushToast } from '../lib/toast';
     import { parseChatConversation, conversationUrl, conversationTitleRequest, conversationBranchRequest, conversationTruncateRequest, parseConversationExport, sameConversationOperation, displayConversationTitle, workspaceDisplayName, isConversationAutoArchived, conversationPinRequest, conversationPinConfirmed, type ConversationOperationOwner } from '../lib/chatConversations';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { committedConversationConfiguration } from '../lib/conversationConfigurationCommit';
@@ -24,12 +26,12 @@
     import PrototypeIcon from './PrototypeIcon.svelte';
 
     interface Change { type: 'created' | 'renamed' | 'deleted' | 'branched' | 'truncated' | 'refreshed'; conversationId: string; conversation?: ChatConversation }
-    interface Props { activePreview?: string; layout?: 'page' | 'sidebar'; highlightSelection?: boolean; navigationDisabled?: boolean; activeId: string | null; generation: number; busy?: boolean; hasMessages?: boolean; canBranchDuringMaintenance?: boolean; showHistoryActions?: boolean; selectedMessageId?: string | null; messageIds?: string[]; writing?: boolean; confirm?: ConfirmationHandle['ask']; onselect: (conversation: ChatConversation) => void; onchange?: (event: Change) => void }
+    interface Props { activeLocked?: boolean; creationPermissionProfile?: ChatConversation['permissionProfile']; activePreview?: string; layout?: 'page' | 'sidebar'; highlightSelection?: boolean; navigationDisabled?: boolean; activeId: string | null; generation: number; busy?: boolean; hasMessages?: boolean; canBranchDuringMaintenance?: boolean; showHistoryActions?: boolean; selectedMessageId?: string | null; messageIds?: string[]; writing?: boolean; confirm?: ConfirmationHandle['ask']; onselect: (conversation: ChatConversation, created?: boolean) => void; onchange?: (event: Change) => void }
 
     const acceptsWorkspaceUnload = workspaceUnloadScope(), COLLAPSED_WS_KEY = 'nola.web.collapsedWorkspaces.v1';
-    let { activePreview = '', layout = 'sidebar', highlightSelection = true, navigationDisabled = false, activeId, generation, busy = false, hasMessages = false, canBranchDuringMaintenance = false, showHistoryActions = true, selectedMessageId = null, messageIds = [], writing = $bindable(false), confirm, onselect, onchange }: Props = $props();
+    let { activeLocked, creationPermissionProfile, activePreview = '', layout = 'sidebar', highlightSelection = true, navigationDisabled = false, activeId, generation, busy = false, hasMessages = false, canBranchDuringMaintenance = false, showHistoryActions = true, selectedMessageId = null, messageIds = [], writing = $bindable(false), confirm, onselect, onchange }: Props = $props();
 
-    let createButton: HTMLButtonElement, listElement: HTMLDivElement;
+    let createButton: HTMLButtonElement, listElement: HTMLDivElement, searchInput: HTMLInputElement;
     export function focusCreateEntry() { createButton?.focus(); }
     let confirmation = $state<ConfirmationHandle>(), conversations = $state<ChatConversation[]>(cachedConversations), loaded = $state(cachedConversationsLoaded), loading = $state(false);
     let query = $state(''), error = $state(''), renameError = $state(''), loadError = $state(''), title = $state('');
@@ -57,18 +59,51 @@
     const metadataLocked = $derived(navigationDisabled || writing);
     const branchLocked = $derived(navigationDisabled || writing || (busy && !canBranchDuringMaintenance));
     const rowLocked = (target?: ChatConversation) => navigationDisabled || writing || (busy && (!target || target.conversationId === activeId));
-    const menuLocked = (_target: ChatConversation) => metadataLocked;
+    const handoffLocked = (c: ChatConversation) =>
+        c.conversationId === activeId && activeLocked !== undefined ? activeLocked : c.handoff?.active === true;
+    const menuLocked = (target: ChatConversation) => metadataLocked || handoffLocked(target);
+    let exporting = $state<string | null>(null);
+    let exportController: AbortController | undefined;
+    $effect(() => {
+        if (!activeLocked || !activeId) return;
+        if (editing === activeId) editingTarget = null;
+        if (exporting === activeId) exportController?.abort();
+    });
     const renameDirty = $derived(editingTarget !== null && title !== editingTarget.baseline);
     const active = $derived(conversations.find(i => i.conversationId === activeId));
     const labelFor = (c: ChatConversation) => displayConversationTitle(c.title, t($locale, 'shell.conversations.new'));
     const owner = (): ConversationOperationOwner => ({ conversationId: activeId, generation });
     const current = (captured: ConversationOperationOwner) => !disposed && sameConversationOperation(captured, owner());
 
+    function matchesSearch(item: ChatConversation, q: string) {
+        return labelFor(item).toLocaleLowerCase($locale).includes(q) || item.title.toLocaleLowerCase($locale).includes(q)
+            || item.workspaceRoot?.toLocaleLowerCase($locale).includes(q) || item.botName?.toLocaleLowerCase($locale).includes(q);
+    }
     const visible = $derived.by(() => {
         const q = query.trim().toLocaleLowerCase($locale);
-        const list = q ? conversations.filter(i => labelFor(i).toLocaleLowerCase($locale).includes(q) || i.title.toLocaleLowerCase($locale).includes(q) || (i.workspaceRoot ?? '').toLocaleLowerCase($locale).includes(q)) : [...conversations];
+        const list = q ? conversations.filter(i => matchesSearch(i, q)) : [...conversations];
         return list.sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
     });
+    function normalizeWorkspaceGroupKey(rawPath: string | undefined, botId?: string | null): string {
+        let trimmed = (rawPath ?? '').trim();
+        if (!trimmed) return '';
+        if (trimmed.length > 1 && !/^[A-Za-z]:[\\/]$/.test(trimmed)) {
+            trimmed = trimmed.replace(/[\\/]+$/, '');
+        }
+        const normalized = trimmed.replace(/\\/g, '/');
+        if (
+            normalized.includes('/.nola/bots/')
+            || normalized.includes('/.nola/scratch')
+            || normalized.includes('/.nola/worktrees/')
+            || normalized.includes('/Nola/Runtime/')
+            || normalized.endsWith('/Nola/Workspace')
+            || (botId && /\/bots\/[^/]+\/workspace$/i.test(normalized))
+        ) {
+            return '';
+        }
+        return trimmed;
+    }
+
     const partitioned = $derived.by(() => {
         const pinned: ChatConversation[] = [], activeList: ChatConversation[] = [], archived: ChatConversation[] = [], nowMs = Date.now();
         for (const conv of visible) {
@@ -80,7 +115,7 @@
         if (groupByWorkspace) {
             const byKey = new Map<string, { key: string; label: string; fullPath: string; items: ChatConversation[] }>(), defaultLabel = t($locale, 'chatConversations.defaultWorkspace');
             for (const conv of activeList) {
-                const key = (conv.workspaceRoot ?? '').trim(), existing = byKey.get(key);
+                const key = normalizeWorkspaceGroupKey(conv.workspaceRoot, conv.botId), existing = byKey.get(key);
                 if (existing) existing.items.push(conv);
                 else byKey.set(key, { key, label: workspaceDisplayName(key, defaultLabel), fullPath: key || defaultLabel, items: [conv] });
             }
@@ -198,7 +233,34 @@
             return accepted;
         } finally { if (!disposed) writing = false; await tick(); if (current(captured) && editing) renameInput?.focus(); }
     }
-    async function selectConversation(conversation: ChatConversation) { const captured = owner(); if (!navigationDisabled && !writing && current(captured)) onselect(conversation); }
+    function renameBlur(event: FocusEvent, conversation: ChatConversation) {
+        if (metadataLocked || editing !== conversation.conversationId) return;
+        const next = event.relatedTarget;
+        if (next instanceof Node && renameInput?.closest('.rename-form')?.contains(next)) return;
+        // A blur fires on pointer-down. Saving here disables the destination before
+        // pointer-up can deliver its click. Let that action save and then navigate.
+        if (next instanceof Element && next.hasAttribute('data-conversation-nav')) return;
+        if (renameDirty && title.trim()) void mutate('rename', undefined, conversation);
+        else void closeRename();
+    }
+    async function finishRenameForNavigation() {
+        const captured = owner();
+        const row = conversations.find(item => item.conversationId === editing);
+        if (metadataLocked || !row) return false;
+        if (renameDirty) await mutate('rename', undefined, row);
+        else await closeRename();
+        if (!current(captured) || metadataLocked) return false;
+        if (editing) {
+            await tick();
+            if (current(captured)) renameInput?.focus();
+            return false;
+        }
+        return true;
+    }
+    async function selectConversation(conversation: ChatConversation) {
+        if (metadataLocked || (editing && !await finishRenameForNavigation())) return;
+        onselect(conversation);
+    }
     async function pin(target: ChatConversation, opener: HTMLButtonElement) {
         if (metadataLocked || !conversations.some(i => i.conversationId === target.conversationId)) return;
         const menu = opener.closest('details'); if (menu) menu.open = false;
@@ -246,10 +308,13 @@
         void refreshCorePreferences('conversations').catch(() => {
             if (!disposed && !error) error = 'settings.readFailed';
         });
-        return () => { disposed = true; loadController?.abort(); window.removeEventListener('nola:preferences-changed', onPrefsChanged); };
+        return () => { disposed = true; exportController?.abort(); loadController?.abort(); window.removeEventListener('nola:preferences-changed', onPrefsChanged); };
     });
     export async function mutateMessage(operation: 'branch' | 'truncate', messageId: string, captured: ConversationOperationOwner) { if (current(captured) && messageIds.includes(messageId)) return await mutate(operation, messageId); }
-    export async function createConversation() { return await mutate('create'); }
+    export async function createConversation() {
+        if (editing && !await finishRenameForNavigation()) return;
+        return await mutate('create');
+    }
     export async function duplicateConversation() { return await mutate('branch', null); }
     export async function renameConversationById(id: string, nextTitle: string, expectedRevision?: number): Promise<string | undefined> {
         const target = conversations.find(i => i.conversationId === id) ?? (active?.conversationId === id ? active : undefined);
@@ -257,17 +322,19 @@
     }
     async function mutate(operation: 'create' | 'rename' | 'delete' | 'branch' | 'truncate', explicitMessageId?: string | null, rowTarget?: ChatConversation, explicitTitle?: string, explicitRevision?: number) {
         const target = rowTarget ?? active;
+        if (operation !== 'create' && target && handoffLocked(target)) return 'chatConversations.locked';
         const blockedByRun = () => busy && operation !== 'create' && operation !== 'rename' && (!target || target.conversationId === activeId) && !(operation === 'branch' && canBranchDuringMaintenance);
         if (navigationDisabled || writing || blockedByRun()) return;
+        const initialQuery = query;
         const captured = owner();
-        if (operation !== 'rename' && (!await discardRename() || !current(captured))) return;
+        if (operation !== 'rename' && (!await discardRename() || !current(captured) || metadataLocked)) return;
         if (rowTarget && (!['rename', 'delete'].includes(operation) || !conversations.some(i => i.conversationId === rowTarget.conversationId))) return;
         const messageId = explicitMessageId === undefined ? selectedMessageId : explicitMessageId;
         if (operation !== 'create' && !target) return;
         if ((operation === 'branch' && !hasMessages) || (operation === 'truncate' && !messageId)) return;
         const renameExpectedRevision = explicitRevision ?? (editingTarget?.id === target?.conversationId ? editingTarget?.expectedRevision : undefined) ?? target?.revision ?? 0;
         let body: unknown;
-        try { body = operation === 'create' ? {} : operation === 'rename' ? conversationTitleRequest(explicitTitle ?? title, renameExpectedRevision) : operation === 'branch' ? conversationBranchRequest(messageId) : operation === 'truncate' ? conversationTruncateRequest(messageId!) : undefined; }
+        try { body = operation === 'create' ? { permissionProfile: creationPermissionProfile } : operation === 'rename' ? conversationTitleRequest(explicitTitle ?? title, renameExpectedRevision) : operation === 'branch' ? conversationBranchRequest(messageId) : operation === 'truncate' ? conversationTruncateRequest(messageId!) : undefined; }
         catch { if (operation === 'rename') renameError = 'chatConversations.invalidTitle'; else error = 'chatConversations.invalidTitle'; return 'chatConversations.invalidTitle'; }
         writing = true; if (operation === 'rename') renameError = ''; else error = '';
         try {
@@ -288,49 +355,90 @@
             onchange?.({ type, conversationId: operation === 'create' ? conversation!.conversationId : target!.conversationId, ...(conversation ? { conversation } : {}) });
             if (current(captured)) {
                 if (operation === 'rename') await closeRename(); else editingTarget = null;
-                if ((operation === 'create' || operation === 'branch') && conversation) onselect(conversation);
+                if ((operation === 'create' || operation === 'branch') && conversation) {
+                    // Publish the exact created row before selection so the active-id effect
+                    // doesn't start a second list fetch with the previous conversation owner.
+                    const id = conversation.conversationId;
+                    conversations = cachedConversations = [conversation, ...conversations.filter(item => item.conversationId !== id)];
+                    if (initialQuery && query === initialQuery && !matchesSearch(conversation, query.trim().toLocaleLowerCase($locale))) query = '';
+                    onselect(conversation, operation === 'create');
+                    await tick();
+                    if (!disposed) void refresh();
+                    return;
+                }
             }
             await refresh();
         } catch (cause) { if (current(captured)) { const key = conversationErrorKey(cause, operation === 'create' ? 'create' : 'write'); if (operation === 'rename') renameError = key; else error = key; return key; } }
         finally { if (!disposed) writing = false; }
     }
-    async function download(format: 'markdown' | 'json', target = active) {
-        if (metadataLocked || !target || !conversations.some(i => i.conversationId === target.conversationId)) return;
-        const captured = owner(); writing = true; error = '';
+    function dismissActions(button: HTMLButtonElement) {
+        const menu = button.closest('details');
+        if (menu) { menu.open = false; menu.querySelector('summary')?.focus({ preventScroll: true }); }
+    }
+
+    async function copyId(target: ChatConversation, button: HTMLButtonElement) {
+        dismissActions(button);
+        const copied = await copyTextToClipboard(target.conversationId);
+        if (copied) pushToast(t($locale, 'chatConversations.idCopied'), 'success', 2300, 'conversation-action');
+        else pushToast(t($locale, 'chatConversations.idCopyFailed'), 'error');
+    }
+
+    async function download(format: 'text' | 'markdown' | 'json', target: ChatConversation, button: HTMLButtonElement) {
+        if (exporting || menuLocked(target) || !conversations.some(i => i.conversationId === target.conversationId)) return;
+        dismissActions(button);
+        const captured = owner(), controller = new AbortController();
+        exportController = controller;
+        exporting = target.conversationId;
+        error = '';
         try {
-            const result = parseConversationExport(await api(`${conversationUrl(target.conversationId)}/export?format=${format}`));
-            if (!current(captured)) return;
-            const href = URL.createObjectURL(new Blob([result.content], { type: format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8' }));
-            const link = document.createElement('a'); link.href = href; link.download = result.filename;
+            let filename: string, blob: Blob;
+            if (format === 'text') {
+                ({ filename, blob } = await textTranscript(target.conversationId, $locale, controller.signal));
+            } else {
+                const result = parseConversationExport(await api(conversationUrl(target.conversationId) + '/export?format=' + format, { signal: controller.signal }));
+                filename = result.filename;
+                blob = new Blob([result.content], { type: format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8' });
+            }
+            if (controller.signal.aborted || !current(captured) || handoffLocked(target)) return;
+            const href = URL.createObjectURL(blob);
+            const link = document.createElement('a'); link.href = href; link.download = filename;
             document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(href), 1000);
-        } catch { if (current(captured)) error = 'chatConversations.exportFailed'; }
-        finally { if (!disposed) writing = false; }
+        } catch { if (!controller.signal.aborted && current(captured)) error = 'chatConversations.exportFailed'; }
+        finally { if (!disposed) exporting = null; }
     }
 </script>
 
 <svelte:window onbeforeunload={e => { if (acceptsWorkspaceUnload(e) && renameDirty) { e.preventDefault(); e.returnValue = ''; } }} />
 {#if !confirm}<ConfirmationDialog bind:this={confirmation} />{/if}
 {#snippet createEntry()}
-    <button type="button" bind:this={createButton} class="new-conversation" class:icon-only={layout === 'sidebar'} aria-label={t($locale, 'shell.conversations.new')} title={t($locale, 'shell.conversations.new')} disabled={navigationDisabled || writing} onclick={() => mutate('create')}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>{#if layout !== 'sidebar'}<span>{t($locale, 'shell.conversations.new')}</span>{/if}</button>
+    <button type="button" bind:this={createButton} class="new-conversation" data-conversation-nav class:icon-only={layout === 'sidebar'} aria-label={t($locale, 'shell.conversations.new')} title={t($locale, 'shell.conversations.new')} disabled={navigationDisabled || writing} onclick={() => createConversation()}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>{#if layout !== 'sidebar'}<span>{t($locale, 'shell.conversations.new')}</span>{/if}</button>
 {/snippet}
 <section class="conversation-manager" class:page-list={layout === 'page'} class:sidebar-list={layout === 'sidebar'} aria-label={t($locale, 'chatInspector.list.conversations')}>
     {#if layout === 'page'}<header class="list-heading"><h1>{t($locale, 'chatInspector.list.conversations')}</h1>{@render createEntry()}</header>{/if}
-    <div class="search-row"><label class="conversation-search"><span class="sr-only">{t($locale, 'chatConversations.search')}</span><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg><input type="search" bind:value={query} placeholder={t($locale, 'chatConversations.search')} title={t($locale, 'chatConversations.localSearch')} /></label></div>
-    {#if error || loadError}<p class="error" role="alert">{t($locale, error || loadError)}</p>{/if}
+    <div class="search-row"><label class="conversation-search"><span class="sr-only">{t($locale, 'chatConversations.search')}</span><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg><input type="search" bind:this={searchInput} bind:value={query} placeholder={t($locale, 'chatConversations.search')} title={t($locale, 'chatConversations.localSearch')} /></label></div>
+    {#if error}<p class="error" role="alert">{t($locale, error)}</p>{/if}
+    {#if loadError}
+        <div class="empty-state" role="alert">
+            <p class="error">{t($locale, loadError)}</p>
+            <button type="button" class="clear-search-btn" disabled={loading} onclick={() => refresh()}>{t($locale, 'chatConversations.refresh')}</button>
+        </div>
+    {/if}
     {#if loading}<p role="status" class:sr-only={loaded || conversations.length > 0}>{t($locale, 'chatConversations.loading')}</p>{/if}
     {#snippet conversationRow(conversation: ChatConversation)}
+        {@const protectedRow = handoffLocked(conversation)}
         <div class="conversation-row" class:is-editing={editing === conversation.conversationId} role="group" data-conversation-id={conversation.conversationId} oncontextmenu={e => openRowContextMenu(e, conversation)}>
-            {#if editing === conversation.conversationId}
+            {#if editing === conversation.conversationId && !protectedRow}
                 <form class="rename-form" onsubmit={e => { e.preventDefault(); void mutate('rename', undefined, conversation); }}>
-                    <input bind:this={renameInput} bind:value={title} aria-label={t($locale, 'chatConversations.titleField')} disabled={metadataLocked} required oninput={() => { if (renameError) renameError = ''; }} oncompositionend={() => (renameCompositionEndMs = Date.now())} onblur={e => { if (e.relatedTarget instanceof Node && e.currentTarget.closest('.rename-form')?.contains(e.relatedTarget)) return; if (metadataLocked || editing !== conversation.conversationId) return; if (renameDirty && title.trim()) void mutate('rename', undefined, conversation); else void closeRename(); }} onkeydown={e => { if (isImeComposingKeyEvent(e, renameCompositionEndMs)) { if (e.key === 'Enter') e.preventDefault(); return; } if (e.key === 'Escape' && !metadataLocked) { e.preventDefault(); void closeRename(); } }} />
+                    <input bind:this={renameInput} bind:value={title} aria-label={t($locale, 'chatConversations.titleField')} disabled={metadataLocked} required oninput={() => { if (renameError) renameError = ''; }} oncompositionend={() => (renameCompositionEndMs = Date.now())} onblur={e => renameBlur(e, conversation)} onkeydown={e => { if (isImeComposingKeyEvent(e, renameCompositionEndMs)) { if (e.key === 'Enter') e.preventDefault(); return; } if (e.key === 'Escape' && !metadataLocked) { e.preventDefault(); void closeRename(); } }} />
                     <button type="submit" class="rename-icon-btn primary" aria-label={t($locale, writing ? 'models.saving' : 'chatConversations.save')} title={t($locale, writing ? 'models.saving' : 'chatConversations.save')} disabled={metadataLocked}><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3.2 8.4 6.5 11.6 12.8 4.6" /></svg></button>
                     <button type="button" class="rename-icon-btn cancel" aria-label={t($locale, 'chatConversations.cancel')} title={t($locale, 'chatConversations.cancel')} disabled={metadataLocked} onclick={closeRename}><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8" /></svg></button>
                 </form>
                 {#if renameError}<p class="error rename-error" role="alert">{t($locale, renameError)}</p>{/if}
             {:else}
-                <button type="button" class="conversation" aria-current={highlightSelection && activeId === conversation.conversationId ? 'true' : undefined} disabled={navigationDisabled || writing} onclick={() => selectConversation(conversation)}>
+                <button type="button" class="conversation" data-conversation-nav aria-current={highlightSelection && activeId === conversation.conversationId ? 'true' : undefined} disabled={navigationDisabled || writing} onclick={() => selectConversation(conversation)}>
                     <span class="sr-only">{t($locale, 'chatConversations.open')} </span>
                     <span class="conversation-heading">
+                        {#if protectedRow}<span class="lock-mark" role="img" aria-label={t($locale, 'chatConversations.locked')}>🔒</span>{/if}
                         {#if conversation.isPinned}<svg class="pin-indicator" aria-label={t($locale, 'chatConversations.pinned')} viewBox="0 0 16 16"><path d="M9.8 2.2 13.8 6.2 11.5 8.5l.8 2.2-1.1 1.1-3-3-3.4 3.4-.8-.8 3.4-3.4-3-3 1.1-1.1 2.2.8z" /></svg>{/if}
                         {#if conversation.botId}
                             {@const botDisplayName = conversation.botName || 'Bot'}
@@ -343,23 +451,28 @@
                             </span>
                             {#if rowTitle.toLowerCase() !== botDisplayName.toLowerCase()}
                                 <span title={rowTitle}>{rowTitle}</span>
+                            {:else}
+                                {@const botTopic = protectedRow ? t($locale, 'chatConversations.locked') : conversation.preview || (activeId === conversation.conversationId ? activePreview : '') || t($locale, 'shell.conversations.new')}
+                                <span class="muted" title={botTopic}>{botTopic}</span>
                             {/if}
                         {:else}
                             <span title={labelFor(conversation)}>{labelFor(conversation)}</span>
                         {/if}
                         <small title={conversationFullTime(conversation.updatedAt)}>{conversationTime(conversation.updatedAt)}</small>
                     </span>
-                    {#if layout === 'sidebar'}{@const rowPreview = conversation.preview || (activeId === conversation.conversationId ? activePreview : '')}{#if rowPreview}<span class="sidebar-preview">{rowPreview}</span>{/if}{/if}
-                    {#if layout === 'page'}<ConversationRowDetails conversationId={conversation.conversationId} version={JSON.stringify([generation, loadVersion, conversation.updatedAt, conversation.revision])} />{/if}
+                    {#if layout === 'sidebar' && !protectedRow}{@const rowPreview = conversation.preview || (activeId === conversation.conversationId ? activePreview : '')}{#if rowPreview}<span class="sidebar-preview">{rowPreview}</span>{/if}{/if}
+                    {#if layout === 'page' && !protectedRow}<ConversationRowDetails conversationId={conversation.conversationId} version={JSON.stringify([generation, loadVersion, conversation.updatedAt, conversation.revision])} />{/if}
                 </button>
             {/if}
-            <details class="row-actions" hidden={editing === conversation.conversationId} use:dismissibleDisclosure ontoggle={e => { if (e.currentTarget.open) e.currentTarget.closest('.conversation-row')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }}>
+            <details class="row-actions" hidden={protectedRow || editing === conversation.conversationId} use:dismissibleDisclosure ontoggle={e => { if (e.currentTarget.open) e.currentTarget.closest('.conversation-row')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }}>
                 <summary aria-label={t($locale, 'chatConversations.actionsFor', { name: labelFor(conversation) })} title={t($locale, 'chatConversations.actionsFor', { name: labelFor(conversation) })} aria-disabled={menuLocked(conversation)} onclick={e => { if (menuLocked(conversation)) e.preventDefault(); }}><PrototypeIcon name="more" size={16} /></summary>
                 <div class="row-action-buttons">
                     <button type="button" disabled={metadataLocked} onclick={e => pin(conversation, e.currentTarget)}>{t($locale, conversation.isPinned ? 'chatConversations.unpin' : 'chatConversations.pin')}</button>
                     <button type="button" disabled={metadataLocked} onclick={e => rename(conversation, e.currentTarget)}>{t($locale, 'chatConversations.rename')}</button>
-                    <button type="button" disabled={metadataLocked} onclick={e => { const m = e.currentTarget.closest('details'); if (m) m.open = false; void download('markdown', conversation); }}>{t($locale, 'chatConversations.exportMarkdown')}</button>
-                    <button type="button" disabled={metadataLocked} onclick={e => { const m = e.currentTarget.closest('details'); if (m) m.open = false; void download('json', conversation); }}>{t($locale, 'chatConversations.exportJson')}</button>
+                    <button type="button" data-testid="copy-conversation-id" disabled={metadataLocked} onclick={e => void copyId(conversation, e.currentTarget)}>{t($locale, 'chatConversations.copyId')}</button>
+                    <button type="button" data-testid="export-conversation-text" disabled={metadataLocked || !!exporting} onclick={e => void download('text', conversation, e.currentTarget)}>{t($locale, 'chatConversations.exportText')}</button>
+                    <button type="button" disabled={metadataLocked || !!exporting} onclick={e => void download('markdown', conversation, e.currentTarget)}>{t($locale, 'chatConversations.exportMarkdown')}</button>
+                    <button type="button" disabled={metadataLocked || !!exporting} onclick={e => void download('json', conversation, e.currentTarget)}>{t($locale, 'chatConversations.exportJson')}</button>
                     {#if activeId === conversation.conversationId && showHistoryActions}
                         <div class="history-actions">
                             <button type="button" disabled={branchLocked || !hasMessages} onclick={() => mutate('branch')}>{t($locale, selectedMessageId ? 'chatConversations.branch' : 'chatConversations.branchWhole')}</button>
@@ -447,7 +560,7 @@
             {#if partitioned.pinned.length > 0}<h3 class="group-title">{t($locale, 'chatConversations.pinned')}</h3>{#each partitioned.pinned as conversation (conversation.conversationId)}{@render conversationRow(conversation)}{/each}{/if}
             {#if groupByWorkspace}
                 {#each partitioned.workspaceGroups as group, position (group.key)}
-                    <div class="workspace-group-flip" animate:flip={{ duration: prefersReducedMotion.current ? 0 : 220 }}>
+                    <div class="workspace-group-flip" animate:flip={{ duration: 220 }}>
                         {@render collapsibleSection('folder', group.label, group.items.length, !collapsedWorkspaces.has(group.key), '', group.fullPath, () => toggleWorkspaceSection(group.key), group.items, group.key, position)}
                     </div>
                 {/each}
@@ -465,8 +578,10 @@
     </div>
     {#if !loading && !loadError && !visible.length}
         <div class="empty-state">
-            <p class="muted">{t($locale, query.trim() ? 'chatConversations.empty' : 'chatConversations.noConversations')}</p>
-            {#if query.trim()}<button type="button" class="clear-search-btn" onclick={() => { query = ''; }}>{t($locale, 'memoryCenter.clearSearch')}</button>{/if}
+            <p role="status">{t($locale, query.trim() ? 'chatConversations.empty' : 'chatConversations.noConversations')}</p>
+            {#if query.trim()}
+                <button type="button" class="clear-search-btn" onclick={() => { query = ''; searchInput.focus(); }}>{t($locale, 'memoryCenter.clearSearch')}</button>
+            {/if}
         </div>
     {/if}
 </section>
@@ -478,9 +593,9 @@
     .new-conversation span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; }
     .search-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-    .sidebar-list .search-row { position: sticky; top: 0; z-index: 4; background: var(--sidebar-bg); padding: 8px 0 10px; margin-top: -2px; }
-    .conversation-search { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; height: 34px; box-sizing: border-box; padding: 0 9px 0 11px; background: var(--composer-pill-bg); border: 1px solid transparent; border-radius: 10px; color: var(--muted); transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease; }
-    .conversation-search svg { width: 15px; height: 15px; opacity: 0.72; } .conversation-search:hover { background: var(--composer-pill-hover-bg); }
+    .sidebar-list .search-row { position: sticky; top: 0; z-index: 4; background: var(--sidebar-bg); padding: 2px 0 6px; }
+    .conversation-search { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; height: 34px; box-sizing: border-box; padding: 0 9px 0 11px; background: var(--surface); border: 1px solid var(--glass-rim); border-radius: 999px; color: var(--muted); transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease; }
+    .conversation-search svg { width: 15px; height: 15px; opacity: 0.72; } .conversation-search:hover { border-color: var(--control-hover-border); }
     .conversation-search:focus-within, .conversation-search:focus { border-color: var(--input-focus-border); background: var(--surface); box-shadow: 0 0 0 2px color-mix(in srgb, var(--content) 6%, transparent); }
     .conversation-search input { min-height: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font-size: 13.5px; }
     .conversation-search input:hover, .conversation-search input:focus { border-color: transparent; outline: none; box-shadow: none; }
@@ -511,9 +626,6 @@
     @media (hover: hover) and (pointer: fine) {
         .workspace-moves { opacity: 0; pointer-events: none; transition: opacity 120ms ease; }
         .workspace-heading:hover .workspace-moves, .workspace-heading:focus-within .workspace-moves { opacity: 1; pointer-events: auto; }
-    }
-    @media (prefers-reduced-motion: reduce) {
-        .workspace-moves, .workspace-group-container, .workspace-group-header, .workspace-group-header .group-chevron { transition: none; }
     }
     .workspace-group-header:first-child { margin-top: 2px; } .workspace-group-header:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
     .workspace-group-header .group-chevron { display: inline-flex; align-items: center; transition: transform 160ms ease; transform: rotate(90deg); opacity: 0.72; }
@@ -546,16 +658,20 @@
     .page-list .conversation-heading > span { font-size: 15px; line-height: 22px; font-weight: 550; }
     .page-list .conversation :global(.row-details) { padding-right: 44px; }
     .sidebar-list .conversation { min-height: 44px; padding: 8px 12px; gap: 3px; border-radius: 10px; }
-    .sidebar-list .conversation-heading > span { font-size: 13.5px; line-height: 19px; } .sidebar-list .conversation-heading small { font-size: 11px; font-variant-numeric: tabular-nums; }
+    .sidebar-list .conversation-heading > span { font-size: 14px; line-height: 19px; } .sidebar-list .conversation-heading small { font-size: 12px; font-variant-numeric: tabular-nums; }
     .sidebar-preview { font-size: 12px; line-height: 16px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .sidebar-list .list-heading { min-height: 28px; padding-inline: 10px 0; flex-wrap: nowrap; gap: 6px; }
-    .sidebar-list .conversation-search { height: 36px; padding-left: 10px; gap: 6px; } .sidebar-list .conversation-search > svg { width: 15px; height: 15px; } .sidebar-list .conversation-search input { min-height: 0; height: 100%; font-size: 12.5px; }
+    .sidebar-list .conversation-search { height: 36px; padding-left: 11px; gap: 7px; } .sidebar-list .conversation-search > svg { width: 15px; height: 15px; } .sidebar-list .conversation-search input { min-height: 0; height: 100%; font-size: 13px; }
     .sidebar-list .group-title { margin-left: 12px; margin-top: 4px; }
     .sidebar-list .new-conversation.icon-only { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; min-width: 30px; min-height: 30px; padding: 0; border-radius: 999px; color: var(--muted); }
     .sidebar-list .new-conversation.icon-only:hover:not(:disabled) { background: var(--composer-pill-hover-bg); color: var(--content); }
     .sidebar-list .new-conversation svg { width: 15px; height: 15px; }
     .sidebar-list .row-actions { top: 6px; right: 4px; } .sidebar-list .row-actions > summary { width: 32px; height: 32px; min-width: 32px; min-height: 32px; padding: 0; }
     .empty-state { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 16px 10px; text-align: center; }
+    .empty-state p { margin: 0; font-size: 14px; line-height: 1.5; text-wrap: balance; }
+    @media (pointer: coarse), (max-width: 760px) {
+        .empty-state .clear-search-btn, .conversation-search { min-height: 44px; }
+    }
     .clear-search-btn { min-width: 0; min-height: 28px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); box-shadow: none; color: var(--content); font-size: 12px; font-weight: 500; cursor: pointer; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
     .clear-search-btn:hover { background: var(--surface-elevated); border-color: color-mix(in srgb, var(--content) 24%, var(--border)); }
     .muted { font-size: 12px; margin: 0; }
@@ -564,11 +680,13 @@
     .row-actions > summary:hover:not([aria-disabled='true']) { background: var(--composer-pill-hover-bg); color: var(--content); }
     .row-actions > summary::-webkit-details-marker { display: none; } .row-actions > summary[aria-disabled='true'] { color: var(--muted); background: var(--panel); cursor: not-allowed; }
     .page-list .row-actions { top: 24px; right: 8px; } .page-list .row-actions > summary { width: 40px; height: 40px; min-width: 40px; min-height: 40px; color: var(--muted); }
-    .row-action-buttons { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; min-width: 148px; max-height: min(360px, 50dvh); overflow-y: auto; scroll-padding-block: 6px; display: flex; flex-direction: column; gap: 2px; padding: 5px; border-radius: 12px; background: var(--dialog-bg, var(--surface)); border: 1px solid var(--dialog-border, var(--border)); box-shadow: var(--shadow-float); backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter); }
+    .conversation-heading .lock-mark { flex: none; font-size: 14px; }
+    .row-action-buttons { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; width: max-content; max-width: min(245px, calc(100vw - 32px)); min-width: 148px; max-height: min(400px, 55dvh); overflow-y: auto; scroll-padding-block: 6px; display: flex; flex-direction: column; gap: 2px; padding: 5px; border-radius: 12px; background: var(--dialog-bg, var(--surface)); border: 1px solid var(--dialog-border, var(--border)); box-shadow: var(--shadow-float); backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter); }
     .history-actions { display: flex; flex-direction: column; gap: 2px; width: 100%; border-top: 1px solid var(--hairline); padding-top: 4px; margin-top: 2px; }
     .history-actions p { width: 100%; padding: 4px 10px; font-size: 11.5px; } .menu-divider { height: 1px; background: var(--hairline); margin: 2px 4px; }
-    .row-action-buttons button { display: flex; align-items: center; justify-content: flex-start; width: 100%; min-width: 0; min-height: 30px; text-align: left; padding: 6px 10px; border-radius: 8px; border: none; box-shadow: none; background: transparent; color: var(--content); font-size: 12.5px; font-weight: 450; white-space: nowrap; transition: background-color 120ms ease, color 120ms ease; }
+    .row-action-buttons button { display: flex; align-items: center; justify-content: flex-start; width: 100%; min-width: 0; min-height: 30px; text-align: left; padding: 6px 10px; border-radius: 8px; border: none; box-shadow: none; background: transparent; color: var(--content); font-size: 12.5px; font-weight: 450; white-space: normal; overflow-wrap: anywhere; transition: background-color 120ms ease, color 120ms ease; }
     .row-action-buttons button:hover:not(:disabled) { background: var(--composer-pill-hover-bg); } .row-action-buttons button:focus-visible { outline-offset: -2px; }
+    @media (max-width: 760px), (pointer: coarse) { .row-action-buttons button { min-height: 44px; font-size: 14px; } }
     .row-action-buttons > .danger { color: var(--danger-button-text, var(--danger)); background: transparent; border: none; font-weight: 500; }
     .row-action-buttons > .danger:hover:not(:disabled) { background: var(--danger-bg); }
     .rename-form { min-height: 38px; border-radius: 8px; background: color-mix(in srgb, var(--accent, var(--info)) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--accent, var(--info)) 35%, transparent); padding: 4px 6px 4px 10px; display: flex; align-items: center; gap: 4px; min-width: 0; box-sizing: border-box; }

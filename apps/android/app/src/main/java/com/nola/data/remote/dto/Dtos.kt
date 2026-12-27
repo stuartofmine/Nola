@@ -187,7 +187,9 @@ data class BotConversationReceipt(
 @Serializable
 data class HostIdentityDto(
     val id: String,
-    @SerialName("permission_protocol_version") val permissionProtocolVersion: Int
+    @SerialName("permission_protocol_version") val permissionProtocolVersion: Int,
+    val name: String? = null,
+    @SerialName("display_name") val displayName: String? = null,
 )
 
 @Serializable
@@ -270,6 +272,9 @@ data class HostModelProfileDto(
     val revision: Long = 0L,
     @SerialName("display_name") val displayName: String = "",
     @SerialName("model_name") val modelName: String = "",
+    val provider: String? = null,
+    val source: String? = null,
+    val enabled: Boolean = true,
     val reasoning: HostModelReasoningDto? = null,
 )
 

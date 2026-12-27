@@ -5,6 +5,32 @@
 import SwiftUI
 import UIKit
 
+extension AgentCoreTaskHandle {
+    func verificationTitle(locale: Locale) -> String? {
+        guard let index = verifyCheckNumber, (1...16).contains(index) else { return nil }
+        return AppleWorkerText(locale)("numberedCheck", ["number": String(index)])
+    }
+}
+
+struct IOSCoordinatorWaitStatus: View {
+    @Environment(\.locale) private var locale
+    var showsHint = true
+
+    var body: some View {
+        let text = AppleWorkerText(locale)
+        VStack(alignment: .leading, spacing: 4) {
+            Label(text("job.waitingForCoordinator"), systemImage: "bubble.left.and.bubble.right")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(DesignTokens.actionColor)
+            if showsHint {
+                Text(text("coordinatorHint")).font(.subheadline).foregroundStyle(DesignTokens.contentColor)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct ChatCoreTaskProjectionView: View {
     let projection: AgentCoreTaskProjection
     let parentConversationID: String?
@@ -13,19 +39,23 @@ struct ChatCoreTaskProjectionView: View {
     let onOpenResult: (AppleTaskChildDestination) -> Void
     let onCancel: (String) -> Void
     let onSendGuidance: (String, String) -> Void
+    @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var colorScheme
     @State private var guidanceDrafts: [String: String] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(projection.orderedTasks) { task in
+                let waiting = task.waitingForCoordinator && !task.state.isTerminal
                 VStack(alignment: .leading, spacing: 7) {
                     if showsSummary {
                         HStack(spacing: 8) {
                             Image(systemName: icon(for: task)).foregroundStyle(color(for: task))
                             Text(title(for: task)).font(.subheadline.weight(.semibold))
                             Spacer(minLength: 8)
-                            Text(status(for: task.state)).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            if !waiting {
+                                Text(status(for: task.state)).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            }
                         }
                         if let routingPill = task.routingPillText {
                             Text(routingPill)
@@ -36,13 +66,15 @@ struct ChatCoreTaskProjectionView: View {
                                 .overlay(Capsule().strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.5))
                                 .accessibilityIdentifier("ios-task-card-routing-" + task.id)
                         }
-                        if let stallKind = ChatTaskStallPresentation.kind(for: task), !task.state.isTerminal {
+                        if waiting {
+                            IOSCoordinatorWaitStatus()
+                        } else if let stallKind = ChatTaskStallPresentation.kind(for: task), !task.state.isTerminal {
                             Label(stallKind.displayMessage(statusMessage: task.trimmedStatusMessage), systemImage: stallKind.iconName)
                                 .font(.caption.weight(.medium)).foregroundStyle(stallKind.tint).fixedSize(horizontal: false, vertical: true)
                         } else if let line = (task.currentStep ?? task.trimmedStatusMessage), !task.state.isTerminal {
                             Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
-                        if let progress = task.progress, !task.state.isTerminal {
+                        if let progress = task.progress, !task.state.isTerminal, !waiting {
                             ProgressView(value: progress).tint(color(for: task))
                         }
                     }
@@ -99,6 +131,7 @@ struct ChatCoreTaskProjectionView: View {
     }
 
     private func title(for task: AgentCoreTaskHandle) -> String {
+        if let check = task.verificationTitle(locale: locale) { return check }
         if let custom = task.lineage?.title?.nonEmpty { return custom }
         switch task.kind {
         case .agent: return NSLocalizedString("chat.task.agent", value: "Background agent", comment: "Core task kind")
@@ -177,14 +210,17 @@ nonisolated struct IOSMessagePartReadingKey: Hashable {
     let source, conversation, message, part: String
 }
 
-/// Semantic execution stage classified strictly from concrete tool capability IDs / names.
+/// Use the journal's stage when available. Older entries only supply the capability ID.
 nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, Sendable {
     case reading, searching, toolLookup, skill, desktop, editing, git, command
+    case building, testing, inspectingDevice = "inspecting_device"
     case web, memory, savingMemory, delegating, compacting, analyzing, working
 
-    static func classify(toolName: String) -> IOSExecutionStage {
-        let stage = CorePresentationPolicy.toolStage(toolName)
-        return ["building", "testing", "inspectingDevice"].contains(stage) ? .command : (Self(rawValue: stage) ?? .working)
+    static func classify(toolName: String, executionStage: String? = nil) -> IOSExecutionStage {
+        func knownStage(_ stage: String) -> Self? {
+            stage == "inspectingDevice" ? .inspectingDevice : Self(rawValue: stage)
+        }
+        return executionStage.flatMap(knownStage) ?? knownStage(CorePresentationPolicy.toolStage(toolName)) ?? .working
     }
 
     private var meta: (icon: String, active: String, group: String) {
@@ -197,6 +233,9 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
         case .editing: ("pencil.line", "Editing files…", "Editing")
         case .git: ("arrow.triangle.branch", "Checking Git state…", "Git")
         case .command: ("terminal", "Running commands…", "Commands")
+        case .building: ("hammer", "Building project…", "Build")
+        case .testing: ("checkmark.seal", "Running tests…", "Tests")
+        case .inspectingDevice: ("iphone", "Inspecting device…", "Device inspection")
         case .web: ("globe", "Searching the web…", "Web lookup")
         case .memory: ("brain", "Checking memory…", "Memory")
         case .savingMemory: ("bookmark", "Saving memories…", "Save memories")
@@ -221,18 +260,6 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
 }
 
 enum ChatExecutionProcessPolicy {
-    static func heading(live: Bool, currentTitle: String?, containsTools: Bool, hasReasoning: Bool = false) -> String {
-        if live {
-            if let active = currentTitle?.nonEmpty { return active }
-            return (hasReasoning || !containsTools)
-                ? L10n.chatThinkingActive
-                : NSLocalizedString("chat.processing", value: "Processing", comment: "Run remains active between steps")
-        }
-        return (hasReasoning || !containsTools)
-            ? L10n.chatThinkingProcess
-            : NSLocalizedString("chat.execution_process", value: "Execution process", comment: "Ordered reasoning and tools")
-    }
-
     static func isTerminal(_ state: IOSConversationProjectionV1.ActivityState) -> Bool {
         switch state { case .completed, .sealed, .cancelled, .failed: true; default: false }
     }
@@ -242,7 +269,7 @@ enum ChatExecutionProcessPolicy {
         case .pending: "chat.host_tool.status.pending"
         case .running: "chat.host_tool.status.running"
         case .waitingForPermission: "chat.host_tool.status.permission_required"
-        case .waitingForInput: "chat.host_tool.status.waiting_input"
+        case .waitingForInput: "activity.status.waiting_input"
         case .completed: "chat.host_tool.status.succeeded"
         case .sealed: "chat.task.state.sealed"
         case .cancelled: "chat.host_tool.status.cancelled"
@@ -269,92 +296,59 @@ enum ChatExecutionProcessPolicy {
         !parts.contains { if case .task(_, _, let existingID, _, _, _, _, _, _) = $0 { return existingID == taskID }; return false }
     }
 
-    static func segments(_ parts: [IOSConversationProjectionV1.Part]) -> [AppleMessagePartFlowSegment<IOSConversationProjectionV1.Part>] {
-        AppleMessagePartFlow.segments(parts, id: { $0.partID }, kind: {
+    static func segments(_ parts: [IOSConversationProjectionV1.Part], hasToolEvents: Bool) -> [AppleMessagePartFlowSegment<IOSConversationProjectionV1.Part>] {
+        var segments = AppleMessagePartFlow.segments(parts, id: \.partID, singleActivityRow: true, kind: {
             switch $0 { case .reasoning: .reasoning; case .tool: .tool; default: .content }
         })
-    }
-
-    static func segmentExpanded(choices: [Bool], liveReasoning: Bool) -> Bool {
-        AppleMessagePartFlow.isExpanded(choices: choices, defaultExpanded: false)
-    }
-
-    static func isSegmentLive(
-        _ segment: AppleMessagePartFlowSegment<IOSConversationProjectionV1.Part>,
-        in segments: [AppleMessagePartFlowSegment<IOSConversationProjectionV1.Part>],
-        runActive: Bool
-    ) -> Bool {
-        guard runActive, segment.kind == .process, segments.last?.id == segment.id else { return false }
-        return segment.parts.contains {
-            switch $0 {
-            case .reasoning(let reasoning): return !isTerminal(reasoning.state)
-            case .tool: return true
-            default: return false
-            }
+        // The transient call and the journal's first activity can arrive in
+        // either order. Keep one stable, message-local row across that change.
+        if let index = segments.firstIndex(where: { $0.kind == .process }) {
+            segments[index] = .init(id: "activity", kind: .process, parts: segments[index].parts)
+        } else if hasToolEvents {
+            segments.insert(.init(id: "activity", kind: .process, parts: []), at: 0)
         }
+        return segments
     }
 
-    static func liveReasoning(_ parts: [IOSConversationProjectionV1.Part], live: Bool) -> [IOSConversationProjectionV1.Part] {
-        guard live else { return [] }
-        return parts.filter {
-            guard case .reasoning(let reasoning) = $0 else { return false }
-            return reasoning.state == .running && !(reasoning.summary ?? "").isEmpty
-        }
-    }
 }
 
 struct ChatCanonicalExecutionProcess: View {
     private enum ExpandedProcessEntry: Identifiable {
         case reasoning(IOSConversationProjectionV1.Part, IOSConversationProjectionV1.ReasoningPart)
-        case toolGroup(id: String, stage: IOSExecutionStage, items: [(IOSConversationProjectionV1.Part, IOSConversationProjectionV1.ToolPart)])
+        case tool(HostAgentToolEvent, IOSConversationProjectionV1.ToolPart?, IOSExecutionStage, groupCount: Int)
         var id: String {
             switch self {
             case .reasoning(let part, _): "r:\(part.partID)"
-            case .toolGroup(let id, _, _): "g:\(id)"
+            case .tool(let event, _, _, _): "t:\(event.id)"
             }
         }
     }
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let parts: [IOSConversationProjectionV1.Part]
     let events: [HostAgentToolEvent]
     let activities: [AgentTraceActivity]
     let isLive: Bool
     var hasStartedText: Bool = false
+    var currentToolCallID: String? = nil
+    var additionalReasoning = ""
+    var hasPendingUserQuestion = false
+    var hasPendingPermission = false
     @Binding var expanded: Bool
     let toolExpanded: (String) -> Binding<Bool>
     let technicalExpanded: (String) -> Binding<Bool>
     let reader: (String) -> Binding<HostToolTextSnapshot?>
     @State private var thinkingStartedAt: Date?
     @State private var thinkingDurationSeconds: Int?
-    @State private var shimmerPhase: CGFloat = -0.8
-
-    private var activeTool: IOSConversationProjectionV1.ToolPart? {
-        guard isLive else { return nil }
-        for part in parts.reversed() {
-            if case .tool(let tool) = part, [.running, .pending].contains(tool.state) { return tool }
-        }
-        return nil
-    }
-
-    private var activeStage: IOSExecutionStage? { activeTool.map { IOSExecutionStage.classify(toolName: $0.capabilityID) } }
-    private var containsTools: Bool { parts.contains { if case .tool = $0 { true } else { false } } }
-    private var hasReasoning: Bool { parts.contains { if case .reasoning = $0 { true } else { false } } }
-
     private var latestLiveThinkingSummary: String? {
-        guard isLive && !hasStartedText else { return nil }
-        for part in parts.reversed() {
-            if case .reasoning(let reasoning) = part, let summary = reasoning.summary?.nonEmpty { return summary }
+        // Keep the collapsed row at one stable height through tool updates.
+        guard isLive, !hasStartedText, events.isEmpty else { return nil }
+        for case .reasoning(let reasoning) in parts.reversed() where reasoning.state == .running {
+            if let summary = reasoning.summary, !summary.isEmpty { return summary }
         }
         return nil
     }
 
-    private var activeThinkingSummary: String? {
-        guard activeStage == nil else { return nil }
-        return latestLiveThinkingSummary
-    }
-    private var isActivelyThinking: Bool { activeThinkingSummary != nil }
+    private var isActivelyThinking: Bool { latestLiveThinkingSummary != nil }
 
     private static let headingPrefixRegex = try? NSRegularExpression(pattern: #"(?m)^\s*#{1,6}\s+"#)
     private static let boldRegex = try? NSRegularExpression(pattern: #"\*\*(.+?)\*\*"#)
@@ -378,80 +372,39 @@ struct ChatCanonicalExecutionProcess: View {
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var activeThinkingHeading: String? {
-        guard let detail = activeThinkingSummary else { return nil }
-        // Bound scan to the tail so 5+ minute reasoning streams stay O(1) on the main thread.
-        let tail = detail.count > 2048 ? String(detail.suffix(2048)) : detail
-        for rawLine in tail.split(separator: "\n", omittingEmptySubsequences: true).reversed() {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty else { continue }
-            if line.hasPrefix("**") {
-                var stripped = String(line.dropFirst(2))
-                if stripped.hasSuffix(":") || stripped.hasSuffix("：") { stripped = String(stripped.dropLast()) }
-                if stripped.hasSuffix("**") {
-                    let heading = String(stripped.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if (3...60).contains(heading.count) { return heading }
-                }
-            }
-            if line.hasPrefix("#") {
-                let heading = line.drop(while: { $0 == "#" || $0 == " " }).replacingOccurrences(of: "*", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if (3...60).contains(heading.count) { return heading }
-            }
-        }
-        return nil
-    }
-
-    private var activeToolIntentTitle: String? {
-        guard let tool = activeTool else { return nil }
-        if case .object(let dict) = tool.input, case .string(let desc) = dict["description"], let trimmed = desc.nonEmpty { return trimmed }
-        let title = tool.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (!title.isEmpty && title.caseInsensitiveCompare(tool.capabilityID) != .orderedSame) ? title : nil
-    }
-
-    private var processHeading: String {
-        if !isLive && !hasReasoning && parts.count == 1, case .tool(let tool) = parts[0] {
-            return localizedHostToolDisplayName(tool.capabilityID)
-        }
-        return ChatExecutionProcessPolicy.heading(
-            live: isLive && !hasStartedText,
-            currentTitle: activeToolIntentTitle ?? activeStage?.activeNarrative(),
-            containsTools: containsTools, hasReasoning: hasReasoning)
-    }
-
-    private func headingText(at now: Date) -> String {
-        if isActivelyThinking {
-            let elapsed = max(0, Int(now.timeIntervalSince(thinkingStartedAt ?? now)))
-            if elapsed >= 1 {
-                return String(format: NSLocalizedString("chat.thinking.live_seconds", value: "Thinking · %ds", comment: "Live thinking duration"), elapsed)
-            }
-            return processHeading
-        }
-        if let secs = thinkingDurationSeconds, secs >= 1, !containsTools {
-            return String(format: NSLocalizedString("chat.thinking.thought_for_seconds", value: "Thought for %ds", comment: "Completed thinking duration"), secs)
-        }
-        return processHeading
-    }
-
+    // One keyed list for both streaming calls and their journal parts. A
+    // stage refinement or another call must not reset the open payload tab.
     private var expandedEntries: [ExpandedProcessEntry] {
+        var remaining = Dictionary(events.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
         var result: [ExpandedProcessEntry] = []
         var pendingStage: IOSExecutionStage?
-        var pendingItems: [(IOSConversationProjectionV1.Part, IOSConversationProjectionV1.ToolPart)] = []
+        var pending: [(HostAgentToolEvent, IOSConversationProjectionV1.ToolPart?)] = []
         func flushTools() {
-            guard let stage = pendingStage, !pendingItems.isEmpty else { return }
-            result.append(.toolGroup(id: "\(stage.rawValue):\(pendingItems[0].0.partID)", stage: stage, items: pendingItems))
-            pendingStage = nil; pendingItems = []
+            guard let stage = pendingStage else { return }
+            for (index, item) in pending.enumerated() {
+                result.append(.tool(item.0, item.1, stage, groupCount: index == 0 ? pending.count : 0))
+            }
+            pending.removeAll(keepingCapacity: true)
+            pendingStage = nil
+        }
+        func append(_ event: HostAgentToolEvent, tool: IOSConversationProjectionV1.ToolPart? = nil) {
+            let stage = IOSExecutionStage.classify(toolName: event.name, executionStage: tool?.executionStage)
+            if pendingStage != stage { flushTools(); pendingStage = stage }
+            pending.append((event, tool))
         }
         for part in parts {
             switch part {
             case .reasoning(let reasoning):
+                guard let summary = reasoning.summary, !summary.isEmpty else { continue }
                 flushTools()
-                if let summary = reasoning.summary, !summary.isEmpty { result.append(.reasoning(part, reasoning)) }
+                result.append(.reasoning(part, reasoning))
             case .tool(let tool):
-                let stage = IOSExecutionStage.classify(toolName: tool.capabilityID)
-                if pendingStage == stage { pendingItems.append((part, tool)) }
-                else { flushTools(); pendingStage = stage; pendingItems = [(part, tool)] }
+                append(remaining.removeValue(forKey: tool.toolCallID) ?? IOSConversationProjectionPresenter.toolEvent(from: tool), tool: tool)
             default: break
             }
+        }
+        for event in events where !remaining.isEmpty {
+            if let latest = remaining.removeValue(forKey: event.id) { append(latest) }
         }
         flushTools()
         return result
@@ -466,169 +419,130 @@ struct ChatCanonicalExecutionProcess: View {
     }
 
     static func liveReasoningTail(_ raw: String, maxChars: Int = 1800, maxLines: Int = 14) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        let suffixStr = trimmed.count > maxChars ? String(trimmed.suffix(maxChars)) : trimmed
+        let tail = raw.suffix(maxChars)
+        let suffixStr = tail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !suffixStr.isEmpty else { return "" }
         let lines = suffixStr.split(separator: "\n", omittingEmptySubsequences: false)
         if lines.count > maxLines { return "…\n" + lines.suffix(maxLines).joined(separator: "\n") }
-        return trimmed.count > maxChars ? ("…" + suffixStr) : suffixStr
+        return tail.startIndex != raw.startIndex ? ("…" + suffixStr) : suffixStr
     }
 
-    private func startShimmerIfNeeded() {
-        if thinkingStartedAt == nil { thinkingStartedAt = Date() }
-        guard !reduceMotion else { return }
-        shimmerPhase = -0.8
-        withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) { shimmerPhase = 1.6 }
+    @ViewBuilder private var expandedActivity: some View {
+        let currentReasoningID = activeReasoningID
+        let byID = Dictionary(activities.map { ($0.spanId, $0) }, uniquingKeysWith: { _, newer in newer })
+        VStack(alignment: .leading, spacing: 10) {
+            if !additionalReasoning.isEmpty {
+                ChatBoundedReasoningScrollView(text: additionalReasoning, maxHeight: 200)
+            }
+            ForEach(expandedEntries) { entry in
+                switch entry {
+                case .reasoning(let part, let reasoning):
+                    if let summary = reasoning.summary, !summary.isEmpty {
+                        if part.partID == currentReasoningID {
+                            ChatActiveReasoningScrollView(summary: summary, isStreamingActive: isLive && reasoning.state == .running)
+                        } else {
+                            DisclosureGroup {
+                                ChatBoundedReasoningScrollView(text: summary, maxHeight: 200)
+                            } label: {
+                                Text(L10n.chatThinkingProcess).font(.subheadline).foregroundStyle(.primary)
+                            }
+                            .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true))
+                        }
+                    }
+                case .tool(let event, let tool, let stage, let count):
+                    toolRow(event, tool: tool, activity: byID[event.id], stage: stage, groupCount: count)
+                }
+            }
+        }
+        .padding(.top, 6)
     }
 
     var body: some View {
-        let currentReasoningID = activeReasoningID
-        let entries = expandedEntries
         VStack(alignment: .leading, spacing: 0) {
             DisclosureGroup(isExpanded: $expanded) {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(entries) { entry in
-                        switch entry {
-                        case .reasoning(let part, let reasoning):
-                            if let summary = reasoning.summary, !summary.isEmpty {
-                                if part.partID == currentReasoningID {
-                                    ChatActiveReasoningScrollView(summary: summary, isStreamingActive: isLive && reasoning.state == .running)
-                                } else {
-                                    DisclosureGroup {
-                                        ChatBoundedReasoningScrollView(text: summary, maxHeight: 200)
-                                    } label: {
-                                        Text(L10n.chatThinkingProcess).font(.subheadline).foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                        case .toolGroup(_, let stage, let items):
-                            toolGroupView(stage: stage, items: items)
-                        }
-                    }
-                }.padding(.top, 8)
+                expandedActivity
             } label: {
-                processHeaderLabel
+                if events.isEmpty {
+                    thinkingHeader
+                } else {
+                    HostToolActivityHeader(events: events, parts: parts, currentToolCallID: currentToolCallID,
+                        hasPendingUserQuestion: hasPendingUserQuestion, hasPendingPermission: hasPendingPermission,
+                        isLive: isLive)
+                }
             }
-            .disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true))
+            .disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true, toggleIdentifier: "chat.execution.process.toggle", showsChevron: events.isEmpty))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat.execution.process")
 
             if let summary = latestLiveThinkingSummary, !expanded {
-                liveThinkingPreview(summary, dimmed: !isActivelyThinking)
-                    .transition(.opacity)
+                liveThinkingPreview(summary)
             }
         }
-        .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: latestLiveThinkingSummary != nil && !expanded)
-        .onAppear { if isActivelyThinking { startShimmerIfNeeded() } }
-        .onChange(of: hasStartedText) { _, started in
-            if started && expanded { withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) { expanded = false } }
+        .onChange(of: expanded && events.count == 1 ? events.first?.id : nil, initial: true) { _, singleID in
+            // The only call opens with the activity. If another call arrives,
+            // the first is still the one the reader deliberately opened.
+            if let singleID, !toolExpanded(singleID).wrappedValue {
+                toolExpanded(singleID).wrappedValue = true
+            }
         }
-        .onChange(of: isActivelyThinking) { wasActive, isActive in
-            if isActive { startShimmerIfNeeded() }
-            else if wasActive, let started = thinkingStartedAt {
+        .onChange(of: isActivelyThinking, initial: true) { _, active in
+            if active { thinkingStartedAt = Date() }
+            else if let started = thinkingStartedAt {
                 thinkingDurationSeconds = max(1, Int(round(Date().timeIntervalSince(started))))
-                thinkingStartedAt = nil; shimmerPhase = -0.8
+                thinkingStartedAt = nil
             }
         }
     }
 
     @ViewBuilder
-    private func toolGroupView(stage: IOSExecutionStage, items: [(IOSConversationProjectionV1.Part, IOSConversationProjectionV1.ToolPart)]) -> some View {
-        if stage == .compacting {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(items, id: \.0.partID) { part, tool in
-                    let event = events.first(where: { $0.id == tool.toolCallID }) ?? IOSConversationProjectionPresenter.toolEvent(part)
-                    let detail = event?.display.nonEmpty ?? event?.text.nonEmpty
-                    HStack(spacing: 8) {
-                        Image(systemName: stage.iconName).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(stage.groupHeader()).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
-                            if let detail { Text(detail).font(.caption2).foregroundStyle(.tertiary).lineLimit(2) }
-                        }
-                        Spacer(minLength: 4)
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .accessibilityIdentifier("chat.execution.compaction.row")
-                }
-            }.accessibilityIdentifier("chat.execution.stage.group.\(stage.rawValue)")
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
+    private func toolRow(
+        _ event: HostAgentToolEvent, tool: IOSConversationProjectionV1.ToolPart?, activity: AgentTraceActivity?,
+        stage: IOSExecutionStage, groupCount: Int
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if groupCount > 1 {
                 HStack(spacing: 6) {
-                    Image(systemName: stage.iconName).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                    Text(stage.groupHeader()).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    if items.count > 1 { Text("· \(items.count)").font(.caption2.monospacedDigit()).foregroundStyle(.tertiary) }
+                    Image(systemName: stage.iconName)
+                    Text(stage.groupHeader())
+                    Text(groupCount, format: .number).monospacedDigit()
                     Spacer(minLength: 0)
                 }
+                .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
                 .padding(.top, 2).accessibilityIdentifier("chat.execution.stage.group.\(stage.rawValue)")
-                ForEach(items, id: \.0.partID) { part, tool in
-                    if let event = events.first(where: { $0.id == tool.toolCallID }) ?? IOSConversationProjectionPresenter.toolEvent(part) {
-                        HostToolEventCard(event: event, activity: activities.first { $0.spanId == tool.toolCallID },
-                            canonicalTool: tool, readingExpansion: toolExpanded(part.partID),
-                            technicalReadingExpansion: technicalExpanded(part.partID), readingSelection: reader(part.partID))
-                    }
-                }
             }
+            HostToolEventCard(event: event, activity: activity, canonicalTool: tool,
+                hasPendingUserQuestion: hasPendingUserQuestion, isLive: isLive, showsOwnHeader: events.count != 1,
+                readingExpansion: toolExpanded(event.id), technicalReadingExpansion: technicalExpanded(event.id),
+                readingSelection: tool.map { reader($0.partID) })
         }
     }
 
-    private var stageHeadingText: String {
-        if isActivelyThinking { return L10n.chatThinkingActive }
-        if let secs = thinkingDurationSeconds, secs >= 1, !containsTools, !isLive {
-            return String(format: NSLocalizedString("chat.thinking.thought_for_seconds", value: "Thought for %ds", comment: "Completed thinking duration"), secs)
-        }
-        return processHeading
-    }
-
-    private var processHeaderLabel: some View {
+    private var thinkingHeader: some View {
         HStack(spacing: 8) {
-            if isLive {
-                ProgressView().scaleEffect(0.72).tint(DesignTokens.infoColor).frame(width: 16, height: 16).accessibilityHidden(true)
-            } else if containsTools {
-                Image(systemName: "list.bullet").font(.footnote.weight(.medium)).foregroundStyle(.secondary).frame(width: 16, height: 16).accessibilityHidden(true)
-            } else {
-                Image(systemName: "sparkles").font(.footnote.weight(.medium)).foregroundStyle(.secondary).frame(width: 16, height: 16).accessibilityHidden(true)
-            }
-            TimelineView(.periodic(from: .now, by: isActivelyThinking ? 1.0 : 60.0)) { context in
-                let stageTitle = stageHeadingText
-                let liveElapsed: Int? = isActivelyThinking
-                    ? max(0, Int(context.date.timeIntervalSince(thinkingStartedAt ?? context.date)))
-                    : nil
-                HStack(spacing: 6) {
-                    Text(stageTitle).lineLimit(1).truncationMode(.tail)
-                        .font(.footnote.weight(.medium).monospacedDigit())
-                        .foregroundStyle(isLive ? DesignTokens.contentColor : .secondary)
-                        .contentTransition(.opacity)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: stageTitle)
-                        .overlay {
-                            if isActivelyThinking && !reduceMotion {
-                                GeometryReader { geo in
-                                    LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: Color.primary.opacity(0.65), location: 0.5), .init(color: .clear, location: 1)],
-                                                   startPoint: .leading, endPoint: .trailing)
-                                        .frame(width: geo.size.width * 0.7).offset(x: shimmerPhase * geo.size.width)
-                                }.mask(Text(stageTitle).font(.footnote.weight(.medium).monospacedDigit()))
-                            }
-                        }
-                    if let secs = liveElapsed, secs >= 1 {
-                        Text(verbatim: "· \(secs)s").font(.footnote.monospacedDigit()).foregroundStyle(.tertiary).lineLimit(1)
-                    }
-                    if isActivelyThinking, let heading = activeThinkingHeading {
-                        Text(verbatim: "· \(heading)").font(.footnote).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.tail)
-                    }
+            Image(systemName: "sparkles").font(.footnote.weight(.medium)).accessibilityHidden(true)
+            if isActivelyThinking, let started = thinkingStartedAt {
+                TimelineView(.periodic(from: started, by: 1)) { context in
+                    let seconds = max(0, Int(context.date.timeIntervalSince(started)))
+                    Text(seconds > 0 ? String(format: String(localized: "chat.thinking.live_seconds"), seconds) : L10n.chatThinkingActive)
                 }
+            } else if let seconds = thinkingDurationSeconds, !isLive || hasStartedText {
+                Text(String(format: String(localized: "chat.thinking.thought_for_seconds"), seconds))
+            } else {
+                Text(isActivelyThinking ? L10n.chatThinkingActive : L10n.chatThinkingProcess)
             }
-            Spacer(minLength: 4)
+            Spacer(minLength: 0)
         }
-        .frame(minHeight: 28, maxHeight: 28, alignment: .leading)
-        .accessibilityIdentifier("chat.execution.process.toggle")
+        .font(.subheadline.weight(.medium).monospacedDigit())
+        .foregroundStyle(isActivelyThinking ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
+        .transaction { $0.animation = nil }
     }
 
-    private func liveThinkingPreview(_ summary: String, dimmed: Bool) -> some View {
+    private func liveThinkingPreview(_ summary: String) -> some View {
         // Slice to a bounded tail BEFORE running regexes and CoreText layout so long
         // reasoning streams never starve the main thread or trigger Jetsam OOM / watchdog.
         let tail = Self.liveReasoningTail(summary, maxChars: 1200, maxLines: 10)
         let previewText = Self.cleanLivePreview(tail)
-        let needsTopMask = summary.count > 110 || previewText.split(separator: "\n", omittingEmptySubsequences: false).count > 3
+        let needsTopMask = summary.utf8.count > 110 || previewText.split(separator: "\n", omittingEmptySubsequences: false).count > 3
         let summaryByteCount = summary.utf8.count
         return ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
@@ -641,12 +555,10 @@ struct ChatCanonicalExecutionProcess: View {
             .frame(height: 74)
             .mask(LinearGradient(stops: [.init(color: Color.black.opacity(needsTopMask ? 0 : 1), location: 0), .init(color: .black, location: 0.30), .init(color: .black, location: 1)],
                                  startPoint: .top, endPoint: .bottom)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: needsTopMask))
+                .animation(.easeOut(duration: 0.2), value: needsTopMask))
             .padding(.leading, 12)
             .overlay(alignment: .leading) { Rectangle().fill(DesignTokens.borderColor).frame(width: 2).padding(.leading, 7) }
             .padding(.top, 2).padding(.bottom, 6)
-            .opacity(dimmed ? 0.55 : 1.0)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: dimmed)
             .onChange(of: summaryByteCount) { _, _ in proxy.scrollTo("ios-thinking-live-bottom", anchor: .bottom) }
             .onAppear { proxy.scrollTo("ios-thinking-live-bottom", anchor: .bottom) }
         }
@@ -663,9 +575,13 @@ enum ChatResponseStatusPolicy {
     }
 
     static func hasProcessSteps(_ message: ChatMessage) -> Bool {
-        message.canonicalParts.contains { if case .reasoning = $0 { true } else if case .tool = $0 { true } else { false } }
-            || !message.hostToolEvents.isEmpty || !message.liveHostToolEvents.isEmpty
-            || !message.thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !message.hostToolEvents.isEmpty || !message.thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        return message.canonicalParts.contains {
+            if case .reasoning(let reasoning) = $0 { return !(reasoning.summary ?? "").isEmpty }
+            return false
+        }
     }
 
     static func failedSummary(for message: ChatMessage) -> String {
@@ -815,7 +731,6 @@ enum ChatThinkingDisclosurePolicy {
 
 struct ChatThinkingProcessView: View {
     let text: String; let isFinished: Bool; let isRetrieving: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isExpanded: Bool
     @State private var userChangedExpansion = false
 
@@ -850,11 +765,11 @@ struct ChatThinkingProcessView: View {
             .strokeBorder(DesignTokens.borderColor.opacity(isExpanded ? 0.8 : 0.45), lineWidth: 0.5))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.assistant.thinking")
-        .animation(reduceMotion ? nil : ReasoningMotion.surface, value: isExpanded)
+        .animation(ReasoningMotion.surface, value: isExpanded)
         .onChange(of: isFinished) { _, finished in
             let next = ChatThinkingDisclosurePolicy.expandedAfterStatusChange(
                 current: isExpanded, isFinished: finished, userChangedExpansion: userChangedExpansion)
-            withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) { isExpanded = next }
+            withAnimation(ReasoningMotion.reveal) { isExpanded = next }
         }
     }
 }

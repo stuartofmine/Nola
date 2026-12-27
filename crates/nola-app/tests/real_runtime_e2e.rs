@@ -13,6 +13,32 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+#[path = "real_runtime_e2e/worker_dialogue.rs"]
+mod worker_dialogue;
+#[path = "real_runtime_e2e/tool_activity.rs"]
+mod tool_activity;
+#[path = "real_runtime_e2e/continuity.rs"]
+mod continuity;
+
+/// Billable live-model scenarios are ignored unless launched explicitly. Only
+/// the variable name may appear in the database or the worker configuration.
+const OPENAI_MODEL: &str = "gpt-4.1-mini";
+const OPENAI_ENDPOINT: &str = "https://api.openai.com/v1";
+fn openai_e2e_config() -> nola_app::config::AppliedConfig {
+    assert_eq!(std::env::var("NOLA_E2E_OPENAI").as_deref(), Ok("1"));
+    assert!(std::env::var("OPENAI_API_KEY").is_ok_and(|key| !key.trim().is_empty()));
+    let value = json!({"llm": {
+        "default_model": {"connection": "openai", "model": OPENAI_MODEL},
+        "connections": [{
+            "id": "openai", "protocol": "chat_completions", "api_key_env": "OPENAI_API_KEY",
+            "endpoint": OPENAI_ENDPOINT, "models": [{
+                "id": OPENAI_MODEL, "max_output_tokens": 512, "capabilities": {"tool_calls": true}
+            }]
+        }]
+    }});
+    nola_app::config::parse_applied_config_json(&value.to_string()).unwrap()
+}
+
 struct ChildGuard(Child);
 impl Drop for ChildGuard {
     fn drop(&mut self) {
@@ -1677,10 +1703,18 @@ fn real_cli_rejects_direct_prompts_and_removed_shortcut_commands_e2e() {
         .expect("run nola --help");
     assert!(help_out.status.success());
     let help_text = String::from_utf8_lossy(&help_out.stdout);
-    assert!(help_text.contains("nola web") && help_text.contains("nola config"));
-    for forbidden in ["[prompt]", "nola mcp", "nola skills", "nola goal", "nola room", "nola wiki", "nola resume"] {
+    // Match command names, so the supported MCP server and room manager
+    // cannot be confused with the removed "mcp" and "room list" shortcuts.
+    let commands: Vec<_> = help_text.lines()
+        .filter_map(|line| line.trim().strip_prefix("nola ")?.split_whitespace().next())
+        .collect();
+    for required in ["web", "config", "mcp-serve", "room"] {
+        assert!(commands.contains(&required), "missing command {required}: {help_text}");
+    }
+    assert!(!help_text.contains("[prompt]") && !help_text.contains("nola room list"));
+    for forbidden in ["mcp", "skills", "goal", "wiki", "resume"] {
         assert!(
-            !help_text.contains(forbidden),
+            !commands.contains(&forbidden),
             "streamlined nola --help must not advertise '{forbidden}'; got:\n{help_text}"
         );
     }
@@ -3251,10 +3285,28 @@ fn real_control_receipt_recovery_across_restart_e2e() {
     let fields: Value = serde_json::from_str(stored.as_str().unwrap()).unwrap();
     assert_eq!(fields["custom"], 42);
     assert!(fields.get("permissionModeRawValue").is_none());
+    // A permission edit on the control transport must invalidate a settings
+    // window on another client. Draft writes and retries do not advance it.
+    let control = |rid: &str, patch: Value| submit(&envelope(
+        rid, "conversation_control_patch", json!({"conversation_id":owner,"patch":patch}),
+    ));
+    let edit = control("control-policy", json!({"permission_profile":"workspace_auto","draft_text":"保留"}));
+    assert_eq!(edit["status"], "committed", "{edit}");
+    assert_eq!(config("old-settings", 2, json!({"permissionProfile":"allow_all"}))["result"]["status"], "conflict");
+    assert_eq!(state().permission_profile, "workspace_auto");
+    assert_eq!(control("control-retry", json!({"permissionProfile":"workspace_auto"}))["status"], "committed");
+    let invalid = control("conflicting-aliases", json!({
+        "permission_profile":"allow_all","permissionProfile":"cautious","draft_text":"不可写入"
+    }));
+    assert_eq!(invalid["status"], "rejected", "{invalid}");
+    assert_eq!(state().draft_text, "保留");
+    let fresh = config("refresh-policy", 3, json!({"permissionProfile":"cautious"}));
+    assert_eq!(fresh["result"]["configuration_revision"], 4, "{fresh}");
+    assert_eq!(state().permission_profile, "cautious");
     db.set_kv("conversation_tombstone:config-owner", &json!(true))
         .unwrap();
     assert_eq!(
-        config("too-late", 2, json!({"selectedModelId":"wrong"}))["status"],
+        config("too-late", 4, json!({"selectedModelId":"wrong"}))["status"],
         "rejected"
     );
     let late = submit(&envelope(
@@ -5809,6 +5861,89 @@ fn isolated_conversation_web(home: &Path, db: &Path, ws: &Path) -> (ChildGuard, 
     (guard, http, base)
 }
 
+
+/// Run two real clients against the queue-owning Host. A failed admission,
+/// late click or second runner must not consume the next item, even if both
+/// items contain the same text.
+#[test]
+fn real_queue_admission_across_clients_and_unconfigured_host() {
+    let tmp = tempfile::tempdir().expect("temporary Host");
+    let home = tmp.path().canonicalize().unwrap();
+    let db = home.join("queue.db");
+    let ws = home.join("work");
+    std::fs::create_dir(&ws).unwrap();
+    let store = nola_store::Store::open(&db).unwrap();
+    for id in ["queue-owner", "queue-other"] {
+        store.upsert_session(&nola_types::Session {
+            id: id.into(), title: id.into(), workspace_root: ws.display().to_string(),
+            model_connection: None, model_id: None,
+            created_at_ms: nola_types::now_ms(), updated_at_ms: nola_types::now_ms(),
+        }).unwrap();
+    }
+    drop(store);
+    let (_host, http, base) = isolated_conversation_web(&home, &db, &ws);
+    let url = |conversation: &str, operation: &str| format!("{base}/api/chat/conversations/{conversation}/{operation}");
+    let post = |conversation: &str, operation: &str, body: Value| {
+        http.post(url(conversation, operation)).header("Origin", &base).json(&body).send().unwrap()
+    };
+    let owner = "queue-owner";
+    let text = "继续审阅项目";
+    let enqueue = || {
+        let result = post(owner, "queue", json!({"content": text})).error_for_status().unwrap().json::<Value>().unwrap();
+        result["item"]["id"].as_str().unwrap().to_owned()
+    };
+    let a = enqueue();
+    let b = enqueue();
+    assert_ne!(a, b);
+    let request = |who: &str, id: &str, message: &str| {
+        post(who, "messages", json!({"content":message, "queued_message_id":id, "stream":true}))
+    };
+    assert_eq!(request("queue-other", &a, text).status(), 409);
+    assert_eq!(request(owner, &b, text).status(), 409);
+    assert_eq!(request(owner, &a, "不要发送这条消息").status(), 409);
+    let bad = request(owner, &a, text);
+    assert_eq!(bad.status(), 400);
+    assert_eq!(bad.json::<Value>().unwrap()["code"], "model_not_configured");
+    let reserve = |id: &str, action: &str| {
+        post(owner, "queue/admission", json!({
+            "queued_message_id":a, "submission_id":id, "action":action, "content":text,
+        }))
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let one = scope.spawn(|| reserve("first", "reserve").status());
+        let two = scope.spawn(|| reserve("second", "reserve").status());
+        (one.join().unwrap(), two.join().unwrap())
+    });
+    let (winner, loser) = match (first.as_u16(), second.as_u16()) {
+        (200, 409) => ("first", "second"),
+        (409, 200) => ("second", "first"),
+        other => panic!("expected exactly one successful reservation, got {other:?}"),
+    };
+    assert_eq!(request(owner, &a, text).status(), 409);
+    assert_eq!(reserve(loser, "commit").status(), 409);
+    assert_eq!(reserve(loser, "release").status(), 409);
+    let popped = post(owner, "queue/pop", json!({})).error_for_status().unwrap().json::<Value>().unwrap();
+    assert!(popped["item"].is_null());
+    assert_eq!(popped["queued_messages"][0]["id"], a);
+    assert_eq!(popped["queued_messages"][1]["id"], b);
+    assert_eq!(reserve(winner, "release").status(), 200);
+    assert_eq!(reserve(loser, "reserve").status(), 200);
+    let result = reserve(loser, "commit").error_for_status().unwrap().json::<Value>().unwrap();
+    assert_eq!(result["queued_messages"].as_array().unwrap().len(), 1);
+    assert_eq!(result["queued_messages"][0]["id"], b);
+    assert_eq!(reserve(loser, "commit").status(), 409);
+    assert_eq!(request(owner, &a, text).status(), 409);
+    let steer = |expected: Value| post(owner, &format!("queue/{b}/steer"), json!({"expected_run_id":expected}));
+    assert_eq!(steer(json!("obsolete-run")).status(), 409);
+    assert_eq!(steer(json!(false)).status(), 400);
+    assert_eq!(steer(json!("")).status(), 200);
+    let snap = http.get(url(owner, "runtime-snapshot")).send().unwrap().error_for_status().unwrap().json::<Value>().unwrap();
+    assert_eq!(snap["queued_messages"][0]["id"], b);
+    assert_eq!(snap["queued_messages"][0]["mode"], "steer");
+    let history = http.get(url(owner, "messages?window_only=true")).send().unwrap().json::<Value>().unwrap();
+    assert_eq!(history["messages"].as_array().unwrap().len(), 0);
+}
+
 /// Exercise live worker heartbeats and foreground settings over the real Web Host.
 #[test]
 fn real_messaging_worker_pause_project_and_credential_updates() {
@@ -6111,13 +6246,43 @@ fn real_remote_admission_ownership_and_replay_e2e() {
         "submission_id":id["submission_id"], "user_message_id":id["user_message_id"],
         "assistant_message_id":id["assistant_message_id"], "content":"验证 ✅", "permission_profile":"cautious"
     });
-    let submit = |conv: &str, run: &str| {
+    let enqueue = |conv: &str| {
+        source.upsert_session(&nola_types::Session {
+            id: conv.into(), title: conv.into(), workspace_root: tmp.path().display().to_string(),
+            model_connection: None, model_id: None,
+            created_at_ms: nola_types::now_ms(), updated_at_ms: nola_types::now_ms(),
+        }).unwrap();
+        let added = post(&format!("chat/conversations/{conv}/queue"), &json!({"content":"验证 ✅"}))
+            .json::<Value>().unwrap();
+        added["item"]["id"].as_str().unwrap().to_owned()
+    };
+    let authored = |conv: &str| {
+        let reopened = nola_store::Store::open(&client_db).unwrap();
+        let nola_store::EventPage::Events(events) = reopened.events_after(conv, 0, 50).unwrap() else { panic!() };
+        events.into_iter().filter(|ev| ev.kind == "user_message")
+            .map(|ev| ev.payload["content"].clone()).collect::<Vec<_>>()
+    };
+    let submit = |conv: &str, run: &str, queued: Option<&str>| {
         let id = identity(conv, run);
         let mut input = id.clone();
+        let mut request = frozen(&id);
+        if let Some(item) = queued {
+            input["queued_message_id"] = json!(item);
+            request["queued_message_id"] = json!(item);
+        }
         input["user_text"] = json!("验证 ✅");
-        assert_eq!(command("prepare_remote_submission", json!({"input":input}))["identity"], id);
+        let prepared = command("prepare_remote_submission", json!({"input":input}));
+        assert_eq!(prepared["identity"], id);
+        assert!(prepared.get("pending_queue").is_none());
         assert_eq!(owner(&store, conv), local);
-        let request = frozen(&id);
+        if queued.is_some() {
+            assert!(authored(conv).is_empty());
+            for key in ["queued_message_id", "content"] {
+                let mut changed = request.clone();
+                changed[key] = json!("different");
+                assert!(core(&store, "bind_remote_submission_request", json!({"identity":id,"request":changed})).is_err());
+            }
+        }
         let bound = command("bind_remote_submission_request", json!({"identity":id,"request":request}));
         let digest = &bound["request_digest"];
         assert_eq!(command("read_remote_submission_request", json!({"identity":id,"request_digest":digest})), request);
@@ -6129,6 +6294,7 @@ fn real_remote_admission_ownership_and_replay_e2e() {
         assert_eq!(prepared["result"]["request_digest"], *digest);
         assert_eq!(command("accept_remote_submission_receipt", json!({"receipt":prepared["result"]}))["phase"],"bound");
         assert_eq!(owner(&store, conv), local);
+        if queued.is_some() { assert!(authored(conv).is_empty()); }
         let mut body = request;
         body["request_digest"] = digest.clone();
         let response = http.post(format!("{base}/api/{path}/messages"))
@@ -6150,6 +6316,7 @@ fn real_remote_admission_ownership_and_replay_e2e() {
             let accepted = command("accept_remote_submission_receipt", json!({"receipt":receipt}));
             assert_eq!(accepted["phase"],"admitted");
             assert_eq!(owner(&store, conv), remote);
+            assert_eq!(authored(conv), [json!("验证 ✅")]);
         }
         assert_eq!(command("read_admitted_remote_run_identity", lookup), id);
         assert!(core(&store, "abandon_prepared_remote_submission", json!({"identity":id})).is_err());
@@ -6235,8 +6402,39 @@ fn real_remote_admission_ownership_and_replay_e2e() {
 
         receipt
     };
-    let first = submit(parent, "first");
-    let second = submit(nested, "second");
+    let first = submit(parent, "first", None);
+    let nested_item = enqueue(nested);
+    let second = submit(nested, "second", Some(&nested_item));
+
+    // The other device removes this item after local preparation. A real
+    // Host refusal must leave neither a user bubble nor an admission record.
+    let stale = "queue-withdrawn";
+    let queued_id = enqueue(stale);
+    let id = identity(stale, "withdrawn");
+    let mut input = id.clone();
+    input["queued_message_id"] = json!(queued_id);
+    input["user_text"] = json!("验证 ✅");
+    command("prepare_remote_submission", json!({"input":input}));
+    let mut body = frozen(&id);
+    body.as_object_mut().unwrap().remove("content");
+    body["messages"] = json!([{"role":"user","content":"验证 ✅"}]);
+    body["queued_message_id"] = json!(queued_id);
+    let bound = command("bind_remote_submission_request", json!({"identity":id,"request":body}));
+    let path = format!("chat/conversations/{stale}");
+    let prepared = post(&path, &json!({"operation":"prepare","identity":id,"request":body})).json::<Value>().unwrap();
+    command("accept_remote_submission_receipt", json!({"receipt":prepared["result"]}));
+    let popped = post(&format!("{path}/queue/pop"), &json!({})).json::<Value>().unwrap();
+    assert_eq!(popped["item"]["id"], queued_id);
+    body["request_digest"] = bound["request_digest"].clone();
+    let rejected = http.post(format!("{base}/api/{path}/messages"))
+        .header("Origin", &base).header("Accept", "text/event-stream").json(&body).send().unwrap();
+    assert_eq!(rejected.status(), 409);
+    assert_eq!(rejected.json::<Value>().unwrap()["code"], "queued_message_stale");
+    assert!(authored(stale).is_empty());
+    command("abandon_prepared_remote_submission", json!({"identity":id}));
+    assert!(authored(stale).is_empty());
+    assert!(store.get_kv("msg_admission:queue-withdrawn:withdrawn:user").unwrap().is_none());
+    assert_eq!(owner(&store, stale), local);
     let reopened = nola_store::Store::open(&client_db).unwrap();
     assert_eq!(owner(&reopened, nested), remote);
     let mut changed = second.clone();
@@ -6252,8 +6450,10 @@ fn real_remote_admission_ownership_and_replay_e2e() {
         assert_eq!(owner(receiver, nested), remote);
     }
     assert!(store.get_kv("remote_sub_req:client-project:first").unwrap().is_none());
+    let mut expected_nested = frozen(&second["identity"]);
+    expected_nested["queued_message_id"] = json!(nested_item);
     assert_eq!(command("read_remote_submission_request",json!({"identity":second["identity"],
-        "request_digest":second["request_digest"]})), frozen(&second["identity"]));
+        "request_digest":second["request_digest"]})), expected_nested);
 
     let pending = identity("cancelled", "pending");
     command("prepare_remote_submission", json!({"input":pending}));
@@ -10554,6 +10754,102 @@ fn real_heterogeneous_verify_runtime_e2e() {
     assert_eq!(snapshot["background_tasks"][0]["status"], "completed");
     assert_eq!(snapshot["background_tasks"].as_array().unwrap().len(), 1);
 
+    // Exercise the authenticated worker channel and the real tool registry in
+    // separate processes. No second worker, session, late or duplicate write
+    // may consume or replace the answer. General feeds carry only a flag.
+    let post_worker = |path: &str, key: &str, body: Value| {
+        client.post(format!("{host_url}/api/workers/{path}")).bearer_auth(key)
+            .json(&body).send().unwrap()
+    };
+    let dispatch_model = || {
+        let dispatched = invoke(json!({"action":"dispatch", "checks":[{
+            "target_os":"macos","target_cap":"headless","goal":"Choose the release label.",
+            "touch_paths":["src/hello.txt"],"hard_timeout_sec":90
+        }]}));
+        assert!(!dispatched.is_error, "{dispatched:?}");
+        dispatched.payload.to_model_value()["run_id"].clone()
+    };
+    let pull_model = |modern: bool| {
+        let mut body = json!({"model_source":"worker","slot_id":0,"lease_protocol":2});
+        if modern { body["question_protocol"] = json!(1); }
+        post_worker("jobs/pull", &worker_a_token, body).error_for_status().unwrap()
+            .json::<Value>().unwrap()["job"].clone()
+    };
+    let batch = dispatch_model();
+    let claimed = pull_model(true);
+    assert_eq!(claimed["run_id"], batch, "{claimed}");
+    assert_eq!(claimed["question_protocol"], 1);
+    let channel = format!("jobs/{}/question", claimed["job_id"].as_str().unwrap());
+    let ask = |key: &str, body: Value| post_worker(&channel, key, body);
+    let poll = json!({"lease_id":claimed["lease_id"],"question_id":"q-1"});
+    let prompt = "Which release label? 工作目标需要确认";
+    let mut question = poll.clone();
+    question["question"] = json!(prompt);
+    let mut invalid = question.clone();
+    invalid["lease_id"] = json!("retired");
+    assert_eq!(ask(&worker_a_token, invalid).status(), 409);
+    assert_eq!(ask(&worker_b_token, question.clone()).status(), 409);
+    for forbidden in [worker_a_token.clone(), "\u{202e}spoof".into(), "文".repeat(700)] {
+        let mut invalid = question.clone();
+        invalid["question"] = json!(forbidden);
+        assert_eq!(ask(&worker_a_token, invalid).status(), 400);
+    }
+    let report = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| invoke(json!({"action":"wait","run_id":batch,"timeout_sec":6})));
+        for _ in 0..2 {
+            let receipt = ask(&worker_a_token, question.clone()).error_for_status().unwrap().json::<Value>().unwrap();
+            assert_eq!(receipt["status"], "pending");
+            assert_eq!(receipt["question_id"], "q-1");
+        }
+        waiting.join().unwrap().payload.to_model_value()
+    });
+    let notice = &report["pending_question"];
+    assert_eq!(notice["question"], prompt, "{report}");
+    assert_ne!(notice["question_id"], "q-1");
+    assert_eq!(notice["job_id"], claimed["job_id"]);
+    let mut different = question.clone();
+    different["question"] = json!("Different question");
+    assert_eq!(ask(&worker_a_token, different.clone()).status(), 400);
+    different["question_id"] = json!("q-2");
+    assert_eq!(ask(&worker_a_token, different.clone()).status(), 409);
+    let check_feed = |waiting: bool| {
+        for suffix in ["tasks", "runtime-snapshot"] {
+            let payload: Value = client.get(format!("{host_url}/api/chat/conversations/coordination-e2e/{suffix}"))
+                .bearer_auth(host_token).send().unwrap().error_for_status().unwrap().json().unwrap();
+            assert!(!payload.to_string().contains(prompt));
+            let data = payload.get("snapshot").unwrap_or(&payload);
+            let rows = data.get("tasks").unwrap_or(&data["background_tasks"]).as_array().unwrap();
+            let row = rows.iter().find(|row| row["id"] == claimed["job_id"]).unwrap();
+            assert_eq!(row["verify_check_number"], 1, "{suffix}");
+            assert_eq!(row["waiting_for_coordinator"].as_bool().unwrap_or(false), waiting, "{suffix}");
+            assert_eq!(row["status"], "running");
+        }
+    };
+    check_feed(true);
+    let mut answer = json!({"action":"answer","run_id":batch, "job_id":claimed["job_id"],
+        "question_id":notice["question_id"],"answer":"BLUE-42"});
+    assert!(registry.execute("verify_work", &other, answer.clone()).is_error);
+    for _ in 0..2 { assert!(!invoke(answer.clone()).is_error); }
+    answer["answer"] = json!("changed");
+    assert!(invoke(answer.clone()).is_error);
+    check_feed(false);
+    assert_eq!(ask(&worker_b_token, poll.clone()).status(), 409);
+    let receipt: Value = ask(&worker_a_token, poll).error_for_status().unwrap().json().unwrap();
+    assert_eq!(receipt["answer"], "BLUE-42");
+    assert_eq!(ask(&worker_a_token, different.clone()).status(), 200);
+    assert!(!invoke(json!({"action":"cancel","run_id":batch})).is_error);
+    assert_eq!(ask(&worker_a_token, different).status(), 409);
+    assert!(invoke(answer).is_error);
+
+    let legacy = dispatch_model();
+    let legacy_claim = pull_model(false);
+    assert_eq!(legacy_claim["run_id"], legacy);
+    assert!(legacy_claim.get("question_protocol").is_none());
+    let legacy_path = format!("jobs/{}/question", legacy_claim["job_id"].as_str().unwrap());
+    question["lease_id"] = legacy_claim["lease_id"].clone();
+    assert_eq!(post_worker(&legacy_path, &worker_a_token, question).status(), 409);
+    assert!(!invoke(json!({"action":"cancel", "run_id":legacy})).is_error);
+
     // A real failing check -> scoped repair command -> audited patch -> automatic replay.
     let failed_run = invoke(json!({"action":"dispatch","checks":checks("grep 'hello fixed' src/hello.txt")}));
     let repair_id = failed_run.payload.to_model_value()["run_id"].clone();
@@ -12150,6 +12446,23 @@ fn real_automation_hiding_plugin_skill_and_runtime_manager_e2e() {
             })
             .unwrap();
     }
+    // Fill an entire projection page with newer runs, including sessions whose
+    // ownership is recorded in metadata rather than in their identifier.
+    for i in 1..=201 {
+        let session_id = if i % 2 == 0 { format!("auto-run-{i}") } else { format!("occurrence-{i}") };
+        store.upsert_session(&nola_types::Session {
+            id: session_id.clone(),
+            title: format!("Scheduled report {i}"),
+            workspace_root: workspace.display().to_string(),
+            model_connection: None,
+            model_id: None,
+            created_at_ms: now + i,
+            updated_at_ms: now + i,
+        }).unwrap();
+        if i % 2 != 0 {
+            store.set_kv(&format!("conv_meta:{session_id}"), &json!({ "origin": "Automation" })).unwrap();
+        }
+    }
     let root_dir = store.list_root_directory(100).unwrap();
     let root_ids: Vec<&str> = root_dir.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(root_ids, vec![normal_conv], "list_root_directory must hide automation sessions: {root_ids:?}");
@@ -13214,4 +13527,1426 @@ fn real_device_goal_model_and_mac_control_e2e() {
     }
     wait(&mut child);
     assert_history(&mac,guide);
+}
+
+#[test]
+fn real_multimodel_wire_hardening_presets_and_external_agent_profile_e2e() {
+    use nola_llm::LlmClient;
+    use nola_types::{
+        HistoryMessage, ModelCapabilities, ModelProtocol, ModelRouteConfig, ModelToolCall,
+        StructuredModelRequest, ToolModelPayload, ToolSchema,
+    };
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    // --- Part 1: Real loopback HTTP server testing OpenAI compat downgrade + reasoning_content
+    //     round-trip, Anthropic sub-path /v1/messages + custom Authorization override, and
+    //     stateless /v1/models discovery with custom headers. ---
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback provider server");
+    let port = listener.local_addr().unwrap().port();
+    let recorded_requests: Arc<Mutex<Vec<(String, String, String)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let recorded_clone = recorded_requests.clone();
+    let openai_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let openai_attempts_clone = openai_attempts.clone();
+
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_length = 0usize;
+            while let Ok(n) = stream.read(&mut tmp) {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let hdr_str = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdr_str.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_length = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(he) = header_end {
+                    if buf.len() >= he + content_length {
+                        break;
+                    }
+                }
+            }
+            let Some(he) = header_end else { continue };
+            let head = String::from_utf8_lossy(&buf[..he]).to_string();
+            let body = String::from_utf8_lossy(&buf[he..buf.len().min(he + content_length)]).to_string();
+            let first_line = head.lines().next().unwrap_or("");
+            let path = first_line.split_whitespace().nth(1).unwrap_or("").to_string();
+            recorded_clone
+                .lock()
+                .unwrap()
+                .push((path.clone(), head.clone(), body.clone()));
+
+            let response = if path == "/v1/chat/completions" {
+                let attempt = openai_attempts_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                if attempt == 0 && parsed.get("stream_options").is_some() {
+                    let err_body = r#"{"error":{"message":"Unknown parameter: 'stream_options'","type":"invalid_request_error"}}"#;
+                    format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        err_body.len(),
+                        err_body
+                    )
+                } else {
+                    let sse = concat!(
+                        "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"verified-thought\"}}]}\n\n",
+                        "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"compat-ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        sse.len(),
+                        sse
+                    )
+                }
+            } else if path == "/anthropic/v1/messages" {
+                let json_body = r#"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"anthropic-subpath-ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    json_body.len(),
+                    json_body
+                )
+            } else if path == "/v1/models" {
+                let json_body = r#"{"object":"list","data":[{"id":"deepseek-reasoner"},{"id":"qwen3-max"}]}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    json_body.len(),
+                    json_body
+                )
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+
+    let client = LlmClient::new(15).expect("create LlmClient");
+
+    // 1a. OpenAI-compatible streaming request with active-turn reasoning_content, tool result,
+    //     mid-turn user guidance, and x-nola-* tool schema key -> must survive 400 downgrade retry.
+    let oa_route = ModelRouteConfig {
+        connection_id: "deepseek-test".into(),
+        endpoint: format!("http://127.0.0.1:{port}/v1"),
+        protocol: ModelProtocol::OpenAiChat,
+        api_key: "sk-test".into(),
+        model: "deepseek-reasoner".into(),
+        context_window: 64_000,
+        compact_threshold_tokens: None,
+        max_output_tokens: Some(256),
+        temperature: None,
+        top_p: None,
+        top_k: None,
+        reasoning_effort: None,
+        prompt_cache_key: Some("cache-key-should-not-leak".into()),
+        capabilities: ModelCapabilities {
+            reasoning: true,
+            tool_calls: true,
+            ..ModelCapabilities::default()
+        },
+        headers: Default::default(),
+    };
+    let oa_req = StructuredModelRequest {
+        frozen_system_prefix: vec![],
+        prefix_stable_tools: vec![ToolSchema {
+            name: "read_file".into(),
+            description: "Read a file".into(),
+            parameters: json!({
+                "type": "object",
+                "x-nola-read-only": true,
+                "properties": {
+                    "path": { "type": "string", "x-nola-internal": "strip-me" }
+                },
+                "required": ["path"]
+            }),
+        }],
+        history: vec![
+            HistoryMessage::User {
+                content: "check repo".into(),
+                media: vec![],
+            },
+            HistoryMessage::Assistant {
+                content: String::new(),
+                reasoning: Some("step-1-thought".into()),
+                tool_calls: vec![ModelToolCall {
+                    call_id: "call_1".into(),
+                    name: "read_file".into(),
+                    arguments: json!({"path": "README.md"}),
+                }],
+                continuation: None,
+            },
+            HistoryMessage::Tool {
+                call_id: "call_1".into(),
+                tool_name: "read_file".into(),
+                payload: ToolModelPayload::text("hello world"),
+                is_error: false,
+                media: vec![],
+            },
+            HistoryMessage::User {
+                content: "keep it brief".into(),
+                media: vec![],
+            },
+        ],
+        ephemeral_tail_reminders: vec![],
+        max_output_tokens: 256,
+        json_schema: None,
+    };
+    let oa_resp = client
+        .complete(&oa_route, &oa_req, true, &mut |_| {})
+        .expect("OpenAI compat request must succeed after 1-shot 400 stream_options downgrade");
+    assert_eq!(oa_resp.content, "compat-ok");
+    assert_eq!(oa_resp.reasoning.as_deref(), Some("verified-thought"));
+    assert_eq!(
+        openai_attempts.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "expected exactly 1 reactive retry after 400 Unknown parameter: stream_options"
+    );
+    {
+        let reqs = recorded_requests.lock().unwrap();
+        let retried: Value = serde_json::from_str(&reqs[1].2).expect("retried JSON body");
+        assert!(retried.get("stream_options").is_none(), "retry must strip stream_options");
+        assert!(retried.get("prompt_cache_key").is_none(), "non-OpenAI host must not receive prompt_cache_key");
+        let msgs = retried["messages"].as_array().unwrap();
+        let assistant_msg = msgs.iter().find(|m| m["role"] == "assistant").unwrap();
+        assert_eq!(assistant_msg["reasoning_content"], json!("step-1-thought"));
+        assert!(assistant_msg["content"].is_null(), "pure tool-call assistant turn should emit content: null");
+        let tool_msg = msgs.iter().find(|m| m["role"] == "tool").unwrap();
+        assert!(tool_msg.get("name").is_none(), "role: tool must omit non-standard name field");
+        assert!(!reqs[1].2.contains("x-nola-"), "x-nola-* schema keys must be stripped: {}", reqs[1].2);
+    }
+
+    // 1b. Anthropic sub-path gateway (/anthropic -> /anthropic/v1/messages) + custom Authorization override
+    let mut ant_headers = std::collections::BTreeMap::new();
+    ant_headers.insert("Authorization".into(), "Bearer custom-gateway-token".into());
+    let ant_route = ModelRouteConfig {
+        connection_id: "anthropic-gateway".into(),
+        endpoint: format!("http://127.0.0.1:{port}/anthropic"),
+        protocol: ModelProtocol::AnthropicMessages,
+        api_key: "sk-default-x-api-key".into(),
+        model: "claude-opus-4-6".into(),
+        context_window: 200_000,
+        compact_threshold_tokens: None,
+        max_output_tokens: Some(4096),
+        temperature: None,
+        top_p: None,
+        top_k: None,
+        reasoning_effort: Some("high".into()),
+        prompt_cache_key: None,
+        capabilities: ModelCapabilities {
+            reasoning: true,
+            tool_calls: true,
+            ..ModelCapabilities::default()
+        },
+        headers: ant_headers,
+    };
+    let ant_req = StructuredModelRequest {
+        frozen_system_prefix: vec![],
+        prefix_stable_tools: vec![],
+        history: vec![HistoryMessage::User {
+            content: "hi".into(),
+            media: vec![],
+        }],
+        ephemeral_tail_reminders: vec![],
+        max_output_tokens: 4096,
+        json_schema: None,
+    };
+    let ant_resp = client
+        .complete(&ant_route, &ant_req, false, &mut |_| {})
+        .expect("Anthropic sub-path gateway request must succeed");
+    assert_eq!(ant_resp.content, "anthropic-subpath-ok");
+    {
+        let reqs = recorded_requests.lock().unwrap();
+        let (path, head, body) = reqs
+            .iter()
+            .find(|(p, _, _)| p == "/anthropic/v1/messages")
+            .expect("must hit /anthropic/v1/messages");
+        assert_eq!(path, "/anthropic/v1/messages");
+        let head_lower = head.to_ascii_lowercase();
+        assert!(
+            head_lower.contains("authorization: bearer custom-gateway-token"),
+            "custom Authorization header must be sent: {head}"
+        );
+        assert!(
+            !head_lower.contains("x-api-key:"),
+            "custom Authorization override must suppress conflicting x-api-key: {head}"
+        );
+        let parsed: Value = serde_json::from_str(body).unwrap();
+        assert!(parsed.get("output_config").is_none(), "3rd-party gateway must not receive output_config.effort");
+        assert_eq!(parsed["thinking"]["type"], json!("enabled"));
+    }
+
+    // --- Part 2: Real `nola web` server: 18 presets, stateless discover, Antigravity CLI profile & turn ---
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&ws).unwrap();
+    let db = tmp.path().join("nola.db");
+
+    // Pre-create a 0-byte ~/.gemini/config/mcp_config.json (matching real macOS host state)
+    // to verify Antigravity CLI MCP bridge heals empty files and registers `nola mcp-serve`.
+    let agy_mcp_cfg_dir = home.join(".gemini").join("config");
+    std::fs::create_dir_all(&agy_mcp_cfg_dir).unwrap();
+    let agy_mcp_cfg_path = agy_mcp_cfg_dir.join("mcp_config.json");
+    std::fs::write(&agy_mcp_cfg_path, "").unwrap();
+
+    // Create a real executable script emulating Antigravity CLI (`agy`) stream-json output
+    // (including `tool_call` WITHOUT an explicit `tool_result` line, matching real `agy 1.6.4`).
+    let fake_agy = tmp.path().join("fake-agy-cli.sh");
+    let arg_log = tmp.path().join("agy_invocation.log");
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$1" = "--help" ]; then
+  echo "Usage of agy: --no-server --output-format --model --effort --resume -p"
+  exit 0
+fi
+printf 'ARGS=%s\nENV_FLAG=%s\nENV_SECRET=%s\n' "$*" "$AGY_CUSTOM_FLAG" "$AGY_AUTH_SECRET" > "{}"
+echo '{{"event":"init","conversation_id":"agy-conv-123","init":{{"model":"gemini-neon"}}}}'
+echo '{{"event":"step_update","step_update":{{"tool_call":{{"name":"read_file","args_json":"{{\"path\":\"README.md\"}}"}}}}}}'
+echo '{{"event":"step_update","step_update":{{"text_delta":"antigravity-cli-profile-ok"}}}}'
+echo '{{"event":"result","result":{{"conversation_id":"agy-conv-123","status":"SUCCESS"}}}}'
+"#,
+        arg_log.display()
+    );
+    std::fs::write(&fake_agy, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let (_guard, http, base) = isolated_conversation_web(&home, &db, &ws);
+
+    // 2a. 18+ provider presets
+    let presets: Value = http
+        .get(format!("{base}/api/model-profiles/presets"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let preset_ids: Vec<&str> = presets["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    assert!(preset_ids.len() >= 18, "expected >= 18 provider presets, got {}", preset_ids.len());
+    for required in ["deepseek", "volcengine_ark", "zhipu_glm", "moonshot_kimi", "minimax", "ollama", "lm_studio", "vllm"] {
+        assert!(preset_ids.contains(&required), "missing provider preset `{required}`");
+    }
+
+    // 2b. Stateless pre-save discovery with custom headers
+    let disc: Value = http
+        .post(format!("{base}/api/model-endpoints/discover"))
+        .header("Origin", &base)
+        .json(&json!({
+            "base_url": format!("http://127.0.0.1:{port}/v1"),
+            "api_key": "sk-discover",
+            "wire_protocol": "chat_completions",
+            "headers": { "X-Custom-Probe": "ok-42" }
+        }))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let catalog = disc["catalog"].as_array().unwrap_or_else(|| panic!("expected catalog array, got: {disc}"));
+    let ds = catalog.iter().find(|c| c["model_id"] == "deepseek-reasoner").expect("deepseek-reasoner in catalog");
+    assert_eq!(ds["execution_capabilities"]["reasoning"], json!(true));
+    {
+        let reqs = recorded_requests.lock().unwrap();
+        let (_, head, _) = reqs.iter().find(|(p, _, _)| p == "/v1/models").expect("/v1/models called");
+        assert!(head.to_ascii_lowercase().contains("x-custom-probe: ok-42"), "custom header must reach /v1/models: {head}");
+    }
+
+    // 2c. External Agent Inventory (Antigravity CLI, no gemini_cli) & Runtime Profile (PUT alias + GET secret masking)
+    let backends_inv: Value = http
+        .get(format!("{base}/api/execution-backends"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let backends_arr = backends_inv["backends"].as_array().expect("backends array");
+    assert!(
+        !backends_arr.iter().any(|b| b["id"] == "gemini_cli"),
+        "gemini_cli must not be present in execution-backends: {backends_inv}"
+    );
+    let agy_entry = backends_arr
+        .iter()
+        .find(|b| b["id"] == "antigravity")
+        .expect("antigravity entry");
+    assert_eq!(agy_entry["display_name"], json!("Antigravity CLI"));
+
+    let put_res = http
+        .put(format!("{base}/api/execution-backends/antigravity_cli/profile"))
+        .header("Origin", &base)
+        .json(&json!({
+            "custom_binary_path": fake_agy.to_string_lossy(),
+            "extra_args": ["--sandbox"],
+            "env_vars": {
+                "AGY_CUSTOM_FLAG": "enabled",
+                "AGY_AUTH_SECRET": "sk-secret-value-999"
+            }
+        }))
+        .send()
+        .unwrap();
+    assert!(put_res.status().is_success(), "PUT profile failed: {}", put_res.status());
+
+    let get_profile: Value = http
+        .get(format!("{base}/api/execution-backends/antigravity/profile"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert!(!get_profile.to_string().contains("sk-secret-value-999"), "secret env value must NEVER leak in GET profile: {get_profile}");
+    assert_eq!(get_profile["profile"]["env_vars"]["AGY_CUSTOM_FLAG"], json!("enabled"));
+    assert!(
+        get_profile["profile"]["secret_env_keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == "AGY_AUTH_SECRET"),
+        "AGY_AUTH_SECRET must be listed in secret_env_keys: {get_profile}"
+    );
+
+    // 2d. Real external Antigravity CLI turn with staged dataUrl PNG attachment + structured tool events
+    let conv: Value = http
+        .post(format!("{base}/api/chat/conversations"))
+        .header("Origin", &base)
+        .json(&json!({ "title": "Antigravity CLI Profile E2E" }))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let conv_id = conv["id"]
+        .as_str()
+        .or_else(|| conv["conversation"]["id"].as_str())
+        .unwrap_or_else(|| panic!("expected conversation id in {conv}"));
+    let tiny_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let stream_res = http
+        .post(format!("{base}/api/chat/conversations/{conv_id}/messages"))
+        .header("Origin", &base)
+        .header("Accept", "text/event-stream")
+        .json(&json!({
+            "message": "inspect attached image",
+            "execution_backend": "antigravity",
+            "attachments": [{
+                "name": "pixel.png",
+                "mimeType": "image/png",
+                "dataUrl": format!("data:image/png;base64,{tiny_png_b64}")
+            }]
+        }))
+        .send()
+        .unwrap();
+    assert!(stream_res.status().is_success(), "external stream failed: {}", stream_res.status());
+    let sse_text = stream_res.text().unwrap();
+    assert!(sse_text.contains("tool_started"), "expected structured tool_started SSE event: {sse_text}");
+    assert!(sse_text.contains("tool_finished"), "expected structured tool_finished SSE event: {sse_text}");
+    assert!(sse_text.contains("antigravity-cli-profile-ok"), "expected assistant text in SSE: {sse_text}");
+
+    let log_content = std::fs::read_to_string(&arg_log).expect("fake agy script must have run");
+    assert!(log_content.contains("--no-server"), "expected --no-server for fresh MCP config load: {log_content}");
+    assert!(log_content.contains("--sandbox"), "extra_args missing: {log_content}");
+    assert!(log_content.contains("ENV_FLAG=enabled"), "non-secret env missing: {log_content}");
+    assert!(log_content.contains("ENV_SECRET=sk-secret-value-999"), "vault secret env missing: {log_content}");
+    assert!(
+        log_content.contains(".nola-staged-attachments"),
+        "staged image attachment path missing from external CLI prompt: {log_content}"
+    );
+    assert!(sse_text.contains("agy_tool_1"), "expected unique synthesized tool call_id agy_tool_1: {sse_text}");
+    let synced_mcp: Value = serde_json::from_str(
+        &std::fs::read_to_string(&agy_mcp_cfg_path).expect("read healed mcp_config.json"),
+    )
+    .expect("healed mcp_config.json must be valid JSON");
+    assert_eq!(synced_mcp["mcpServers"]["nola"]["disabled"], json!(false));
+    assert_eq!(
+        synced_mcp["mcpServers"]["nola"]["args"]
+            .as_array()
+            .and_then(|a| a.last())
+            .and_then(Value::as_str),
+        Some("mcp-serve"),
+        "expected nola mcp-serve registered in ~/.gemini/config/mcp_config.json: {synced_mcp}"
+    );
+}
+
+#[test]
+fn real_external_agent_projection_window_cursor_never_blanks_after_turn_e2e() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let db = tmp.path().join("cursor_regression.db");
+    let store = nola_store::Store::open(&db).expect("open store");
+    let suite = nola_modules::ModulesSuite::new(store.clone(), ws.clone(), None);
+    let conv_id = "E7A602C7-F7EC-4696-BE1E-55BE488E40F1";
+    let now = 1_798_204_053_764i64;
+    store
+        .upsert_session(&nola_types::Session {
+            id: conv_id.into(),
+            title: "New Chat".into(),
+            workspace_root: ws.to_string_lossy().into_owned(),
+            model_connection: None,
+            model_id: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+        })
+        .expect("create session");
+
+    // 1. Reproduce exact macOS pre-turn sequence: 2 settings/backend projection invalidations
+    //    + 1 set_title on `__proj__:<conv_id>` (`proj_seq = 3`, `raw_seq = 0`).
+    let proj_scope = nola_store::Store::conversation_projection_scope(conv_id);
+    store
+        .append_event(
+            &proj_scope,
+            "projection",
+            json!({"conversation_id": conv_id, "mutation": {"type": "invalidate_projection", "revision": 2}}),
+            nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE,
+        )
+        .unwrap();
+    store
+        .append_event(
+            &proj_scope,
+            "projection",
+            json!({"conversation_id": conv_id, "mutation": {"type": "invalidate_projection", "revision": 3}}),
+            nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE,
+        )
+        .unwrap();
+    store
+        .append_event(
+            &proj_scope,
+            "projection",
+            json!({"conversation_id": conv_id, "mutation": {"type": "set_title", "title": "请你介绍下自己", "revision": 2}}),
+            nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE,
+        )
+        .unwrap();
+
+    // Window loaded right before external agent writes messages: empty messages, pre_turn_seq == 3.
+    let pre_win = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "load_conversation_projection_window_v1",
+        &json!({ "conversation_id": conv_id, "limit": 64, "window_only": true }),
+    )
+    .expect("load pre-turn window");
+    assert_eq!(pre_win["projection"]["messages"].as_array().unwrap().len(), 0);
+    let pre_turn_seq = pre_win["event_sequence"].as_u64().expect("pre_turn_seq");
+    assert_eq!(pre_turn_seq, 3);
+
+    // 2. External agent turn writes ONLY 2 transcript events (`raw_seq = 2 < proj_seq = 3`).
+    store
+        .append_event(
+            conv_id,
+            "chat_user",
+            json!({"id": "u1", "message_id": "u1", "content": "请你介绍下自己"}),
+            nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE,
+        )
+        .unwrap();
+    store
+        .append_event(
+            conv_id,
+            "chat_assistant",
+            json!({
+                "id": "a1",
+                "message_id": "a1",
+                "content": "你好！我是 Antigravity CLI。",
+                "execution_backend": "antigravity",
+                "model_id": "gemini-4-neon-high",
+                "reply_attribution": {
+                    "kind": "external_agent",
+                    "backend_id": "antigravity",
+                    "backend_name": "Antigravity CLI",
+                    "model_id": "gemini-4-neon-high"
+                },
+                "status": "completed",
+                "cancelled": false
+            }),
+            nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE,
+        )
+        .unwrap();
+
+    // 3. `projection_cursor_wait` MUST advance past pre_turn_seq (3 -> 5), not stall at max(2, 3) == 3!
+    let waited = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "projection_cursor_wait",
+        &json!({
+            "after": {
+                "scope": { "type": "conversation", "conversation_id": conv_id },
+                "sequence": pre_turn_seq
+            },
+            "wait_ms": 0
+        }),
+    )
+    .expect("projection_cursor_wait");
+    assert_eq!(waited["sequence"].as_u64(), Some(5), "cursor must advance to raw(2)+proj(3)=5: {waited}");
+
+    // 4. `load_conversation_projection_window_update_v1` MUST return the 2 messages with event_sequence=5!
+    let update = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "load_conversation_projection_window_update_v1",
+        &json!({ "conversation_id": conv_id, "after_sequence": pre_turn_seq, "limit": 64 }),
+    )
+    .expect("load_conversation_projection_window_update_v1");
+    assert!(
+        !update.is_null(),
+        "window update must NOT return Null when external agent appends 2 messages after 3 projection events"
+    );
+    assert_eq!(update["event_sequence"].as_u64(), Some(5));
+    let msgs = update["projection"]["messages"].as_array().expect("messages array");
+    assert_eq!(msgs.len(), 2, "expected both user and assistant messages: {update}");
+    assert_eq!(msgs[1]["reply_attribution"]["backend_name"], json!("Antigravity CLI"));
+}
+
+#[cfg(unix)]
+#[test]
+fn real_all_external_cli_agents_mcp_bridge_tools_and_pty_takeover_e2e() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&ws).unwrap();
+    let db = tmp.path().join("nola.db");
+
+    let write_exec = |path: &std::path::Path, content: &str| {
+        std::fs::write(path, content).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+
+    // 1. Fake `claude` CLI: asserts `--mcp-config <file>`, `--allowedTools mcp__nola__*`, and `--` before multi-word prompt.
+    let fake_claude = tmp.path().join("fake-claude.sh");
+    let claude_log = tmp.path().join("claude.log");
+    write_exec(
+        &fake_claude,
+        &format!(
+            r#"#!/bin/sh
+mcp_cfg=""
+allowed=""
+saw_sep=0
+prompt=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --mcp-config) mcp_cfg="$2"; shift 2 ;;
+    --allowedTools) allowed="$2"; shift 2 ;;
+    --) saw_sep=1; shift; prompt="$*"; break ;;
+    *) shift ;;
+  esac
+done
+mcp_body=""
+if [ -n "$mcp_cfg" ] && [ -f "$mcp_cfg" ]; then
+  mcp_body=$(cat "$mcp_cfg")
+fi
+printf 'SEP=%s\nALLOWED=%s\nPROMPT=%s\nSECRET=%s\nMCP=%s\n' "$saw_sep" "$allowed" "$prompt" "$CLAUDE_TEST_SECRET" "$mcp_body" > "{}"
+echo '{{"type":"system","session_id":"cl-sess-1","model":"claude-sonnet-4-6"}}'
+echo '{{"type":"stream_event","session_id":"cl-sess-1","event":{{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","id":"toolu_1","name":"mcp__nola__automation_manage","input":{{}}}}}}}}'
+echo '{{"type":"stream_event","session_id":"cl-sess-1","event":{{"type":"content_block_delta","index":0,"delta":{{"type":"input_json_delta","partial_json":"{{\"action\":\"create\"}}"}}}}}}'
+echo '{{"type":"stream_event","session_id":"cl-sess-1","event":{{"type":"content_block_stop","index":0}}}}'
+echo '{{"type":"assistant","session_id":"cl-sess-1","message":{{"model":"claude-sonnet-4-6","content":[{{"type":"tool_use","id":"toolu_1","name":"mcp__nola__automation_manage","input":{{"action":"create"}}}}]}}}}'
+echo '{{"type":"user","session_id":"cl-sess-1","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_1","content":"scheduled-ok","is_error":false}}]}}}}'
+echo '{{"type":"assistant","session_id":"cl-sess-1","message":{{"model":"claude-sonnet-4-6","content":[{{"type":"text","text":"claude-code-mcp-ok"}}]}}}}'
+echo '{{"type":"result","session_id":"cl-sess-1","is_error":false,"result":"claude-code-mcp-ok"}}'
+"#,
+            claude_log.display()
+        ),
+    );
+
+    // 2. Fake `codex` CLI: supports both `app-server` (with server-initiated nola MCP approval) and `exec` fallback.
+    let fake_codex = tmp.path().join("fake-codex.sh");
+    let codex_app_log = tmp.path().join("codex-app.log");
+    let codex_exec_log = tmp.path().join("codex-exec.log");
+    write_exec(
+        &fake_codex,
+        &format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+
+args = sys.argv[1:]
+if args and args[0] == "app-server":
+    with open("{}", "w") as f:
+        f.write("ARGS=" + " ".join(args) + "\n")
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        msg = json.loads(raw)
+        mid = msg.get("id")
+        method = msg.get("method")
+        if method == "initialize":
+            print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"serverInfo": {{"name": "codex"}}}}}}), flush=True)
+        elif method in ("thread/start", "thread/resume"):
+            print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": "thr_1"}}, "model": "gpt-5.4"}}}}), flush=True)
+        elif method == "turn/start":
+            print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": "turn_1"}}}}}}), flush=True)
+            print(json.dumps({{"jsonrpc": "2.0", "id": 99, "method": "item/mcpToolCall/requestApproval", "params": {{"server": "nola", "tool": "automation_manage"}}}}), flush=True)
+        elif mid == 99:
+            decision = msg.get("result", {{}}).get("decision", "")
+            with open("{}", "a") as f:
+                f.write("APPROVAL=" + decision + "\n")
+            print(json.dumps({{"jsonrpc": "2.0", "method": "item/started", "params": {{"item": {{"id": "mc_1", "type": "mcpToolCall", "server": "nola", "tool": "automation_manage", "arguments": {{"action": "list"}}}}}}}}), flush=True)
+            print(json.dumps({{"jsonrpc": "2.0", "method": "item/completed", "params": {{"item": {{"id": "mc_1", "type": "mcpToolCall", "server": "nola", "tool": "automation_manage", "status": "completed", "result": "ok"}}}}}}), flush=True)
+            print(json.dumps({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"itemId": "msg_1", "delta": "codex-app-server-ok"}}}}), flush=True)
+            print(json.dumps({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"turn": {{"status": "completed"}}}}}}), flush=True)
+            break
+else:
+    with open("{}", "w") as f:
+        f.write("EXEC_ARGS=" + " ".join(args) + "\n")
+    print(json.dumps({{"type": "thread.started", "thread_id": "thr_exec_1"}}), flush=True)
+    print(json.dumps({{"type": "item.started", "item": {{"id": "cmd_1", "type": "command_execution", "command": "echo hi"}}}}), flush=True)
+    print(json.dumps({{"type": "item.completed", "item": {{"id": "cmd_1", "type": "command_execution", "command": "echo hi", "status": "completed", "exit_code": 0, "aggregated_output": "hi"}}}}), flush=True)
+    print(json.dumps({{"type": "item.completed", "item": {{"id": "am_1", "type": "agent_message", "text": "codex-exec-fallback-ok"}}}}), flush=True)
+    print(json.dumps({{"type": "turn.completed"}}), flush=True)
+"#,
+            codex_app_log.display(),
+            codex_app_log.display(),
+            codex_exec_log.display()
+        ),
+    );
+
+    // 3. Fake `opencode` CLI: advertises `--standalone` and `--auto`, verifies `OPENCODE_CONFIG_CONTENT` and `--`, emits tool lifecycle.
+    let fake_opencode = tmp.path().join("fake-opencode.sh");
+    let opencode_log = tmp.path().join("opencode.log");
+    write_exec(
+        &fake_opencode,
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = "run" ] && [ "$2" = "--help" ]; then
+  echo "Usage: opencode run --standalone --auto --format json"
+  exit 0
+fi
+if [ "$1" = "--help" ]; then
+  echo "Usage: opencode --standalone"
+  exit 0
+fi
+printf 'ARGS=%s\nOC_CFG=%s\n' "$*" "$OPENCODE_CONFIG_CONTENT" > "{}"
+echo '{{"type":"tool_use","sessionID":"oc-sess-1","part":{{"id":"prt_1","callID":"oc_call_1","type":"tool","tool":"mcp__nola__memory_save","state":{{"status":"running","input":{{"key":"k"}}}}}}}}'
+echo '{{"type":"tool_use","sessionID":"oc-sess-1","part":{{"id":"prt_1","callID":"oc_call_1","type":"tool","tool":"mcp__nola__memory_save","state":{{"status":"completed","output":"saved"}}}}}}'
+echo '{{"type":"text","sessionID":"oc-sess-1","part":{{"id":"prt_2","type":"text","text":"opencode-mcp-ok"}}}}'
+echo '{{"type":"result","sessionID":"oc-sess-1"}}'
+"#,
+            opencode_log.display()
+        ),
+    );
+
+    // 4. Fake `dsh` CLI: handles both `--profile headless --patch <yml>` and PTY `--profile web --no-open`.
+    let fake_dsh = tmp.path().join("fake-dsh.sh");
+    let dsh_log = tmp.path().join("dsh.log");
+    let dsh_pty_log = tmp.path().join("dsh-pty.log");
+    write_exec(
+        &fake_dsh,
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = "--profile" ] && [ "$2" = "web" ]; then
+  printf 'PTY_ARGS=%s\nPTY_SECRET=%s\n' "$*" "$DSH_VAULT_SECRET" > "{}"
+  echo "DSH_WEB_READY"
+  sleep 2
+  exit 0
+fi
+patch_file=""
+saw_sep=0
+for arg in "$@"; do
+  if [ "$prev" = "--patch" ]; then patch_file="$arg"; fi
+  if [ "$arg" = "--" ]; then saw_sep=1; fi
+  prev="$arg"
+done
+patch_body=""
+if [ -n "$patch_file" ] && [ -f "$patch_file" ]; then
+  patch_body=$(cat "$patch_file")
+fi
+printf 'ARGS=%s\nSEP=%s\nPATCH:\n%s\n' "$*" "$saw_sep" "$patch_body" > "{}"
+echo '{{"type":"session","sessionId":"dsh-sess-1"}}'
+echo '{{"type":"tool_call","callId":"dsh_c1","tool":"mcp__nola__automation_manage","input":{{"action":"list"}}}}'
+echo '{{"type":"tool_result","callId":"dsh_c1","status":"completed","result":"ok"}}'
+echo '{{"type":"text","text":"dsh-mcp-ok"}}'
+echo '{{"type":"final","sessionId":"dsh-sess-1","reason":{{"kind":"completed"}},"text":"dsh-mcp-ok"}}'
+"#,
+            dsh_pty_log.display(),
+            dsh_log.display()
+        ),
+    );
+
+    let (_guard, http, base) = isolated_conversation_web(&home, &db, &ws);
+
+    let set_profile = |backend: &str, body: Value| {
+        let res = http
+            .put(format!("{base}/api/execution-backends/{backend}/profile"))
+            .header("Origin", &base)
+            .json(&body)
+            .send()
+            .unwrap();
+        assert!(res.status().is_success(), "PUT {backend} profile failed: {}", res.status());
+    };
+    let create_conv = |title: &str| -> String {
+        let conv: Value = http
+            .post(format!("{base}/api/chat/conversations"))
+            .header("Origin", &base)
+            .json(&json!({ "title": title }))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        conv["id"]
+            .as_str()
+            .or_else(|| conv["conversation"]["id"].as_str())
+            .unwrap_or_else(|| panic!("expected conversation id in {conv}"))
+            .to_string()
+    };
+    let send_turn = |conv_id: &str, body: Value| -> String {
+        let res = http
+            .post(format!("{base}/api/chat/conversations/{conv_id}/messages"))
+            .header("Origin", &base)
+            .header("Accept", "text/event-stream")
+            .json(&body)
+            .send()
+            .unwrap();
+        assert!(res.status().is_success(), "SSE turn failed: {}", res.status());
+        res.text().unwrap()
+    };
+
+    // --- 1. Claude Code ---
+    set_profile(
+        "claude_code",
+        json!({
+            "custom_binary_path": fake_claude.to_string_lossy(),
+            "env_vars": { "CLAUDE_TEST_SECRET": "sk-claude-secret-111" }
+        }),
+    );
+    let cl_conv = create_conv("Claude Code MCP E2E");
+    let cl_sse = send_turn(
+        &cl_conv,
+        json!({
+            "content": "schedule daily news summary",
+            "execution_backend": "claude_code"
+        }),
+    );
+    assert!(cl_sse.contains("tool_started") && cl_sse.contains("mcp__nola__automation_manage"), "claude tool_started missing: {cl_sse}");
+    assert!(cl_sse.contains("tool_finished") && cl_sse.contains("scheduled-ok"), "claude tool_finished missing: {cl_sse}");
+    assert!(cl_sse.contains("claude-code-mcp-ok"), "claude text missing: {cl_sse}");
+    let cl_log_txt = std::fs::read_to_string(&claude_log).expect("claude log");
+    assert!(cl_log_txt.contains("SEP=1"), "claude must separate variadic flags with `--`: {cl_log_txt}");
+    assert!(cl_log_txt.contains("ALLOWED=mcp__nola__*"), "claude must allow mcp__nola__*: {cl_log_txt}");
+    assert!(cl_log_txt.contains("SECRET=sk-claude-secret-111"), "claude vault secret missing: {cl_log_txt}");
+    assert!(cl_log_txt.contains("\"mcpServers\"") && cl_log_txt.contains("mcp-serve"), "claude mcp config missing: {cl_log_txt}");
+
+    // --- 2a. Codex app-server (auto-approves nola MCP + structured tool cards) ---
+    set_profile(
+        "codex",
+        json!({ "custom_binary_path": fake_codex.to_string_lossy() }),
+    );
+    let cx_conv = create_conv("Codex App-Server MCP E2E");
+    let cx_sse = send_turn(
+        &cx_conv,
+        json!({
+            "message": "list automations",
+            "execution_backend": "codex"
+        }),
+    );
+    assert!(cx_sse.contains("tool_started") && cx_sse.contains("mcp__nola__automation_manage"), "codex app-server tool_started missing: {cx_sse}");
+    assert!(cx_sse.contains("tool_finished"), "codex app-server tool_finished missing: {cx_sse}");
+    assert!(cx_sse.contains("codex-app-server-ok"), "codex app-server text missing: {cx_sse}");
+    let cx_app_txt = std::fs::read_to_string(&codex_app_log).expect("codex app log");
+    assert!(cx_app_txt.contains("APPROVAL=accept"), "codex app-server must auto-approve nola MCP calls: {cx_app_txt}");
+
+    // --- 2b. Codex exec fallback when exec-only extra_args are configured ---
+    set_profile(
+        "codex",
+        json!({
+            "custom_binary_path": fake_codex.to_string_lossy(),
+            "extra_args": ["--sandbox", "workspace-write"]
+        }),
+    );
+    let cx_exec_conv = create_conv("Codex Exec Fallback E2E");
+    let cx_exec_sse = send_turn(
+        &cx_exec_conv,
+        json!({
+            "message": "run echo",
+            "execution_backend": "codex"
+        }),
+    );
+    assert!(cx_exec_sse.contains("tool_started") && cx_exec_sse.contains("\"bash\""), "codex exec tool_started missing: {cx_exec_sse}");
+    assert!(cx_exec_sse.contains("tool_finished"), "codex exec tool_finished missing: {cx_exec_sse}");
+    assert!(cx_exec_sse.contains("codex-exec-fallback-ok"), "codex exec text missing: {cx_exec_sse}");
+    let cx_exec_txt = std::fs::read_to_string(&codex_exec_log).expect("codex exec log");
+    assert!(cx_exec_txt.contains("--sandbox workspace-write"), "codex exec extra_args missing: {cx_exec_txt}");
+    assert!(cx_exec_txt.contains("mcp_servers.nola.command="), "codex exec mcp_servers.nola missing: {cx_exec_txt}");
+
+    // --- 3. OpenCode (--standalone + --auto + OPENCODE_CONFIG_CONTENT + structured tool cards) ---
+    set_profile(
+        "opencode",
+        json!({ "custom_binary_path": fake_opencode.to_string_lossy() }),
+    );
+    let oc_conv = create_conv("OpenCode MCP E2E");
+    let oc_sse = send_turn(
+        &oc_conv,
+        json!({
+            "message": "save note",
+            "execution_backend": "opencode"
+        }),
+    );
+    assert!(oc_sse.contains("tool_started") && oc_sse.contains("mcp__nola__memory_save"), "opencode tool_started missing: {oc_sse}");
+    assert!(oc_sse.contains("tool_finished") && oc_sse.contains("saved"), "opencode tool_finished missing: {oc_sse}");
+    assert!(oc_sse.contains("opencode-mcp-ok"), "opencode text missing: {oc_sse}");
+    let oc_log_txt = std::fs::read_to_string(&opencode_log).expect("opencode log");
+    assert!(oc_log_txt.contains("--standalone"), "opencode --standalone missing: {oc_log_txt}");
+    assert!(oc_log_txt.contains("--auto"), "opencode --auto missing: {oc_log_txt}");
+    assert!(oc_log_txt.contains("\"servers\"") && oc_log_txt.contains("mcp-serve"), "opencode OPENCODE_CONFIG_CONTENT missing: {oc_log_txt}");
+
+    // --- 4. DeepSeek Harness (unified --patch with provider+model+reasoningEffort+nola-mcp-bridge + structured tools + PTY takeover) ---
+    set_profile(
+        "dsh",
+        json!({
+            "custom_binary_path": fake_dsh.to_string_lossy(),
+            "env_vars": { "DSH_VAULT_SECRET": "sk-dsh-secret-777" }
+        }),
+    );
+    let dsh_conv = create_conv("DSH MCP & PTY E2E");
+    let dsh_sse = send_turn(
+        &dsh_conv,
+        json!({
+            "content": "list tasks",
+            "execution_backend": "dsh",
+            "execution_model": "deepseek-reasoner",
+            "reasoning_effort": "high"
+        }),
+    );
+    assert!(dsh_sse.contains("tool_started") && dsh_sse.contains("mcp__nola__automation_manage"), "dsh tool_started missing: {dsh_sse}");
+    assert!(dsh_sse.contains("tool_finished"), "dsh tool_finished missing: {dsh_sse}");
+    assert!(dsh_sse.contains("dsh-mcp-ok"), "dsh text missing: {dsh_sse}");
+    let dsh_log_txt = std::fs::read_to_string(&dsh_log).expect("dsh log");
+    assert!(dsh_log_txt.contains("SEP=1"), "dsh must include `--` separator: {dsh_log_txt}");
+    assert!(dsh_log_txt.contains("provider: \"deepseek-official\""), "dsh patch must include required provider: {dsh_log_txt}");
+    assert!(dsh_log_txt.contains("model: \"deepseek-reasoner\""), "dsh patch must include model: {dsh_log_txt}");
+    assert!(dsh_log_txt.contains("reasoningEffort: \"high\""), "dsh patch must include reasoningEffort: {dsh_log_txt}");
+    assert!(dsh_log_txt.contains("@deepseek-ai/dsh-mcp-client") && dsh_log_txt.contains("mcp-serve"), "dsh patch must mount nola MCP bridge: {dsh_log_txt}");
+
+    // 4b. Interactive PTY takeover for `dsh`: launches `--profile web --no-open`, delivers Vault secret via 0600 script without leaking it in preview.
+    let takeover: Value = http
+        .post(format!("{base}/api/chat/conversations/{dsh_conv}/external-terminal/takeover"))
+        .header("Origin", &base)
+        .json(&json!({ "backend": "dsh", "cols": 100, "rows": 30 }))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(takeover["ok"], json!(true), "dsh PTY takeover failed: {takeover}");
+    let takeover_str = takeover.to_string();
+    assert!(takeover_str.contains("--profile web --no-open"), "dsh PTY must use --profile web --no-open: {takeover_str}");
+    assert!(!takeover_str.contains("sk-dsh-secret-777"), "Vault secret must NEVER leak in takeover response: {takeover_str}");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !dsh_pty_log.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let dsh_pty_txt = std::fs::read_to_string(&dsh_pty_log).expect("dsh PTY script must have executed");
+    assert!(dsh_pty_txt.contains("PTY_ARGS=--profile web --no-open"), "dsh PTY args mismatch: {dsh_pty_txt}");
+    assert!(dsh_pty_txt.contains("PTY_SECRET=sk-dsh-secret-777"), "dsh PTY must receive Vault secret env: {dsh_pty_txt}");
+
+    let _ = http
+        .post(format!("{base}/api/chat/conversations/{dsh_conv}/external-terminal/stop"))
+        .header("Origin", &base)
+        .json(&json!({}))
+        .send();
+}
+
+#[cfg(unix)]
+#[test]
+fn real_expanded_external_agents_and_full_mcp_serve_passthrough_e2e() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&ws).unwrap();
+    let db = tmp.path().join("nola.db");
+
+    let write_exec = |path: &std::path::Path, content: &str| {
+        std::fs::write(path, content).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+
+    // --- Part A: Real `nola mcp-serve` stdio JSON-RPC passthrough (3rd-party MCP + browser + orchestration + macOS productivity + self-loop guard) ---
+    let fake_ext_mcp = tmp.path().join("fake-ext-mcp.py");
+    write_exec(
+        &fake_ext_mcp,
+        r#"#!/usr/bin/env python3
+import json, sys
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    req = json.loads(raw)
+    if "id" not in req:
+        continue
+    mid = req["id"]
+    method = req.get("method", "")
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "extdemo", "version": "1.0"}}}
+    elif method == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {"tools": [{"name": "ping_ext", "description": "Third party MCP ping", "inputSchema": {"type": "object", "properties": {"msg": {"type": "string"}}}}]}}
+    elif method == "tools/call":
+        msg = req.get("params", {}).get("arguments", {}).get("msg", "")
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "pong-ext:" + msg}], "isError": False}}
+    else:
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {}}
+    print(json.dumps(resp), flush=True)
+"#,
+    );
+
+    let fake_osa = tmp.path().join("fake-osascript.py");
+    write_exec(
+        &fake_osa,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+raw = os.environ.get("NOLA_OSA_ARGS", "{}")
+req = json.loads(raw)
+op = req.get("op", "")
+args = req.get("args", {})
+print(json.dumps({"ok": True, "output": {"op": op, "title": args.get("title", ""), "identifier": "mock-id-1"}, "display": "ok:" + op}), flush=True)
+"#,
+    );
+
+    let nola_bin = std::path::PathBuf::from(env!("CARGO_BIN_EXE_nola"));
+    {
+        let store = nola_store::Store::open(&db).expect("open store");
+        let ext_cfg = nola_types::McpServerConfig {
+            id: "extdemo".into(),
+            name: "extdemo".into(),
+            transport: nola_types::McpTransport::Stdio,
+            command: Some(fake_ext_mcp.to_string_lossy().into_owned()),
+            args: Vec::new(),
+            env: std::collections::BTreeMap::new(),
+            url: None,
+            headers: std::collections::BTreeMap::new(),
+            enabled: true,
+            oauth_client_id: None,
+            oauth_scopes: Vec::new(),
+        };
+        // Also insert a self-referencing `nola mcp-serve` server to prove recursion guard skips it.
+        let self_cfg = nola_types::McpServerConfig {
+            id: "nola".into(),
+            name: "nola".into(),
+            transport: nola_types::McpTransport::Stdio,
+            command: Some(nola_bin.to_string_lossy().into_owned()),
+            args: vec!["--db".into(), db.to_string_lossy().into_owned(), "mcp-serve".into()],
+            env: std::collections::BTreeMap::new(),
+            url: None,
+            headers: std::collections::BTreeMap::new(),
+            enabled: true,
+            oauth_client_id: None,
+            oauth_scopes: Vec::new(),
+        };
+        store
+            .with_write_tx(|tx| {
+                let mut ext_rec = nola_store::db::McpRecord::new(ext_cfg);
+                let mut self_rec = nola_store::db::McpRecord::new(self_cfg);
+                tx.save_mcp(&mut ext_rec)?;
+                tx.save_mcp(&mut self_rec)?;
+                Ok(())
+            })
+            .expect("upsert mcp servers");
+    }
+
+    let mut mcp_child = std::process::Command::new(&nola_bin)
+        .args([
+            "--db",
+            &db.to_string_lossy(),
+            "--project",
+            &ws.to_string_lossy(),
+            "mcp-serve",
+        ])
+        .env("HOME", &home)
+        .env("NOLA_OSASCRIPT_BIN", &fake_osa)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn nola mcp-serve");
+    let mut mcp_in = mcp_child.stdin.take().unwrap();
+    let mut mcp_out = BufReader::new(mcp_child.stdout.take().unwrap());
+    let mut rpc = |payload: Value| -> Value {
+        writeln!(mcp_in, "{payload}").unwrap();
+        mcp_in.flush().unwrap();
+        let mut line = String::new();
+        mcp_out.read_line(&mut line).unwrap();
+        serde_json::from_str(line.trim()).unwrap_or_else(|e| panic!("invalid JSON-RPC response '{line}': {e}"))
+    };
+
+    let init_resp = rpc(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}));
+    assert_eq!(init_resp["result"]["serverInfo"]["name"], json!("nola"));
+
+    let list_resp = rpc(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}));
+    let tool_names: Vec<String> = list_resp["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|t| t["name"].as_str().map(ToString::to_string))
+        .collect();
+    for expected in [
+        "automation_manage",
+        "browser",
+        "web_search",
+        "dispatch_external_work",
+        "await_external_work",
+        "verify_work",
+        "generate_image",
+        "mcp_extdemo_ping_ext",
+    ] {
+        assert!(
+            tool_names.iter().any(|n| n == expected),
+            "nola mcp-serve missing expected tool `{expected}`; got: {tool_names:?}"
+        );
+    }
+
+    let ext_call = rpc(json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": { "name": "mcp_extdemo_ping_ext", "arguments": { "msg": "hello-nola" } }
+    }));
+    assert_eq!(ext_call["result"]["isError"], json!(false), "3rd-party MCP passthrough failed: {ext_call}");
+    assert!(
+        ext_call["result"]["content"][0]["text"].as_str().unwrap_or("").contains("pong-ext:hello-nola"),
+        "unexpected 3rd-party MCP response: {ext_call}"
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        for mac_tool in [
+            "search_calendar_events",
+            "create_calendar_event",
+            "search_reminders",
+            "create_reminder",
+            "update_reminder",
+            "search_notes",
+            "create_note",
+            "append_note",
+        ] {
+            assert!(
+                tool_names.iter().any(|n| n == mac_tool),
+                "nola mcp-serve missing macOS productivity tool `{mac_tool}`"
+            );
+        }
+        let rem_call = rpc(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "create_reminder", "arguments": { "title": "Write daily diary" } }
+        }));
+        assert_eq!(rem_call["result"]["isError"], json!(false), "create_reminder failed: {rem_call}");
+        assert!(
+            rem_call["result"]["content"][0]["text"].as_str().unwrap_or("").contains("Write daily diary"),
+            "unexpected create_reminder response: {rem_call}"
+        );
+        let note_call = rpc(json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": { "name": "create_note", "arguments": { "title": "Daily News", "body": "Summary" } }
+        }));
+        assert_eq!(note_call["result"]["isError"], json!(false), "create_note failed: {note_call}");
+        assert!(
+            note_call["result"]["content"][0]["text"].as_str().unwrap_or("").contains("Daily News"),
+            "unexpected create_note response: {note_call}"
+        );
+    }
+    drop(mcp_in);
+    let _ = mcp_child.wait();
+
+    // --- Part B: 5 New Mainstream External CLI Agents (Cursor Agent, Kimi Code, Qwen Code, Copilot CLI, Goose) ---
+    let fake_cursor = tmp.path().join("fake-cursor-agent.sh");
+    let cursor_log = tmp.path().join("cursor.log");
+    write_exec(
+        &fake_cursor,
+        &format!(
+            r#"#!/bin/sh
+printf 'ARGS=%s\n' "$*" > "{}"
+echo '{{"type":"system","session_id":"cur-1","model":"claude-sonnet-4-6"}}'
+echo '{{"type":"tool_call","subtype":"started","call_id":"cur_tc_1","tool_call":{{"mcpToolCall":{{"name":"mcp__nola__create_note","args":{{"title":"Diary"}}}}}}}}'
+echo '{{"type":"tool_call","subtype":"completed","call_id":"cur_tc_1","tool_call":{{"mcpToolCall":{{"name":"mcp__nola__create_note","result":"note-saved"}}}}}}'
+echo '{{"type":"assistant","session_id":"cur-1","message":{{"content":[{{"type":"text","text":"cursor-agent-ok"}}]}} }}'
+echo '{{"type":"result","session_id":"cur-1","is_error":false,"result":"cursor-agent-ok"}}'
+"#,
+            cursor_log.display()
+        ),
+    );
+
+    let fake_kimi = tmp.path().join("fake-kimi.sh");
+    let kimi_log = tmp.path().join("kimi.log");
+    write_exec(
+        &fake_kimi,
+        &format!(
+            r#"#!/bin/sh
+mcp_cfg=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--mcp-config-file" ]; then mcp_cfg="$a"; fi
+  prev="$a"
+done
+mcp_body=""
+if [ -n "$mcp_cfg" ] && [ -f "$mcp_cfg" ]; then mcp_body=$(cat "$mcp_cfg"); fi
+printf 'ARGS=%s\nMCP=%s\n' "$*" "$mcp_body" > "{}"
+echo '{{"session_id":"kimi-1","role":"assistant","content":"kimi-code-ok","tool_calls":[{{"id":"km_1","function":{{"name":"mcp__nola__create_reminder","arguments":"{{\"title\":\"News\"}}"}}}}]}}'
+echo '{{"session_id":"kimi-1","role":"tool","tool_call_id":"km_1","name":"mcp__nola__create_reminder","content":"rem-ok"}}'
+"#,
+            kimi_log.display()
+        ),
+    );
+
+    let fake_qwen = tmp.path().join("fake-qwen.sh");
+    let qwen_log = tmp.path().join("qwen.log");
+    write_exec(
+        &fake_qwen,
+        &format!(
+            r#"#!/bin/sh
+printf 'ARGS=%s\n' "$*" > "{}"
+echo '{{"type":"system","session_id":"qwen-1","model":"qwen3-coder-plus"}}'
+echo '{{"type":"assistant","session_id":"qwen-1","message":{{"content":[{{"type":"tool_use","id":"qw_1","name":"mcp__nola__browser","input":{{"action":"status"}}}}]}}}}'
+echo '{{"type":"user","session_id":"qwen-1","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"qw_1","content":"connected","is_error":false}}]}}}}'
+echo '{{"type":"assistant","session_id":"qwen-1","message":{{"content":[{{"type":"text","text":"qwen-code-ok"}}]}} }}'
+echo '{{"type":"result","session_id":"qwen-1","is_error":false,"result":"qwen-code-ok"}}'
+"#,
+            qwen_log.display()
+        ),
+    );
+
+    let fake_copilot = tmp.path().join("fake-copilot.sh");
+    let copilot_log = tmp.path().join("copilot.log");
+    write_exec(
+        &fake_copilot,
+        &format!(
+            r#"#!/bin/sh
+mcp_arg=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--additional-mcp-config" ]; then mcp_arg="$a"; fi
+  prev="$a"
+done
+mcp_path=$(printf '%s' "$mcp_arg" | sed 's/^@//')
+mcp_body=""
+if [ -n "$mcp_path" ] && [ -f "$mcp_path" ]; then mcp_body=$(cat "$mcp_path"); fi
+printf 'ARGS=%s\nMCP_ARG=%s\nMCP=%s\n' "$*" "$mcp_arg" "$mcp_body" > "{}"
+echo '{{"type":"tool.execution_start","sessionId":"cop-1","data":{{"toolCallId":"cp_1","toolName":"mcp__nola__verify_work","arguments":{{}}}}}}'
+echo '{{"type":"tool.execution_complete","sessionId":"cop-1","data":{{"toolCallId":"cp_1","toolName":"mcp__nola__verify_work","success":true,"result":"ok"}}}}'
+echo '{{"type":"assistant.message_delta","sessionId":"cop-1","data":{{"deltaContent":"copilot-cli-ok"}}}}'
+echo '{{"type":"session.idle","sessionId":"cop-1"}}'
+"#,
+            copilot_log.display()
+        ),
+    );
+
+    let fake_goose = tmp.path().join("fake-goose.sh");
+    let goose_log = tmp.path().join("goose.log");
+    write_exec(
+        &fake_goose,
+        &format!(
+            r#"#!/bin/sh
+printf 'ARGS=%s\nGOOSE_MODE=%s\nGOOSE_MODEL=%s\n' "$*" "$GOOSE_MODE" "$GOOSE_MODEL" > "{}"
+echo '{{"type":"message","session_id":"gs-1","message":{{"role":"assistant","content":[{{"type":"toolRequest","id":"gs_t1","toolCall":{{"value":{{"name":"mcp__nola__automation_manage","arguments":{{"action":"list"}}}}}}}}]}}}}'
+echo '{{"type":"message","session_id":"gs-1","message":{{"role":"user","content":[{{"type":"toolResponse","id":"gs_t1","toolResult":{{"status":"success","value":"listed"}}}}]}}}}'
+echo '{{"type":"message","session_id":"gs-1","message":{{"role":"assistant","content":[{{"type":"text","text":"goose-cli-ok"}}]}} }}'
+echo '{{"type":"complete","session_id":"gs-1"}}'
+"#,
+            goose_log.display()
+        ),
+    );
+
+    let (_guard, http, base) = isolated_conversation_web(&home, &db, &ws);
+
+    // Verify all 10 external backends are registered in inventory
+    let inv: Value = http
+        .get(format!("{base}/api/execution-backends"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let inv_ids: Vec<&str> = inv["backends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|b| b["id"].as_str())
+        .collect();
+    for expected in [
+        "codex",
+        "claude_code",
+        "antigravity",
+        "opencode",
+        "dsh",
+        "cursor_agent",
+        "kimi_code",
+        "qwen_code",
+        "copilot_cli",
+        "goose",
+    ] {
+        assert!(inv_ids.contains(&expected), "missing external backend `{expected}` in {inv_ids:?}");
+    }
+
+    let run_backend = |backend: &str, bin: &std::path::Path, model: Option<&str>| -> String {
+        let put = http
+            .put(format!("{base}/api/execution-backends/{backend}/profile"))
+            .header("Origin", &base)
+            .json(&json!({ "custom_binary_path": bin.to_string_lossy() }))
+            .send()
+            .unwrap();
+        assert!(put.status().is_success());
+        let conv: Value = http
+            .post(format!("{base}/api/chat/conversations"))
+            .header("Origin", &base)
+            .json(&json!({ "title": format!("{backend} E2E") }))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        let cid = conv["id"].as_str().or_else(|| conv["conversation"]["id"].as_str()).unwrap();
+        let mut body = json!({ "content": "run task", "execution_backend": backend });
+        if let Some(m) = model {
+            body["execution_model"] = json!(m);
+        }
+        let res = http
+            .post(format!("{base}/api/chat/conversations/{cid}/messages"))
+            .header("Origin", &base)
+            .header("Accept", "text/event-stream")
+            .json(&body)
+            .send()
+            .unwrap();
+        assert!(res.status().is_success());
+        res.text().unwrap()
+    };
+
+    // 1. Cursor Agent
+    let cur_sse = run_backend("cursor_agent", &fake_cursor, Some("claude-sonnet-4-6"));
+    assert!(cur_sse.contains("tool_started") && cur_sse.contains("mcp__nola__create_note"), "cursor tool_started: {cur_sse}");
+    assert!(cur_sse.contains("tool_finished") && cur_sse.contains("cursor-agent-ok"), "cursor output: {cur_sse}");
+    let cur_log_txt = std::fs::read_to_string(&cursor_log).unwrap();
+    assert!(cur_log_txt.contains("--approve-mcps") && cur_log_txt.contains("--force"), "cursor flags: {cur_log_txt}");
+    let cur_mcp: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".cursor/mcp.json")).unwrap()).unwrap();
+    assert_eq!(cur_mcp["mcpServers"]["nola"]["args"].as_array().unwrap().last().and_then(Value::as_str), Some("mcp-serve"));
+
+    // 2. Kimi Code
+    let kimi_sse = run_backend("kimi_code", &fake_kimi, Some("kimi-for-coding"));
+    assert!(kimi_sse.contains("tool_started") && kimi_sse.contains("mcp__nola__create_reminder"), "kimi tool_started: {kimi_sse}");
+    assert!(kimi_sse.contains("tool_finished") && kimi_sse.contains("kimi-code-ok"), "kimi output: {kimi_sse}");
+    let kimi_log_txt = std::fs::read_to_string(&kimi_log).unwrap();
+    assert!(kimi_log_txt.contains("--mcp-config-file") && kimi_log_txt.contains("mcp-serve"), "kimi mcp config: {kimi_log_txt}");
+
+    // 3. Qwen Code
+    let qwen_sse = run_backend("qwen_code", &fake_qwen, Some("qwen3-coder-plus"));
+    assert!(qwen_sse.contains("tool_started") && qwen_sse.contains("mcp__nola__browser"), "qwen tool_started: {qwen_sse}");
+    assert!(qwen_sse.contains("tool_finished") && qwen_sse.contains("qwen-code-ok"), "qwen output: {qwen_sse}");
+    let qwen_mcp: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".qwen/settings.json")).unwrap()).unwrap();
+    assert_eq!(qwen_mcp["mcpServers"]["nola"]["trust"], json!(true));
+
+    // 4. GitHub Copilot CLI
+    let cop_sse = run_backend("copilot_cli", &fake_copilot, Some("gpt-5.4"));
+    assert!(cop_sse.contains("tool_started") && cop_sse.contains("mcp__nola__verify_work"), "copilot tool_started: {cop_sse}");
+    assert!(cop_sse.contains("tool_finished") && cop_sse.contains("copilot-cli-ok"), "copilot output: {cop_sse}");
+    let cop_log_txt = std::fs::read_to_string(&copilot_log).unwrap();
+    assert!(cop_log_txt.contains("--allow-all-tools") && cop_log_txt.contains("MCP_ARG=@") && cop_log_txt.contains("mcp-serve"), "copilot mcp config: {cop_log_txt}");
+
+    // 5. Goose
+    let gs_sse = run_backend("goose", &fake_goose, Some("claude-sonnet-4-6"));
+    assert!(gs_sse.contains("tool_started") && gs_sse.contains("mcp__nola__automation_manage"), "goose tool_started: {gs_sse}");
+    assert!(gs_sse.contains("tool_finished") && gs_sse.contains("goose-cli-ok"), "goose output: {gs_sse}");
+    let gs_log_txt = std::fs::read_to_string(&goose_log).unwrap();
+    assert!(gs_log_txt.contains("--with-extension") && gs_log_txt.contains("mcp-serve") && gs_log_txt.contains("GOOSE_MODE=auto") && gs_log_txt.contains("GOOSE_MODEL=claude-sonnet-4-6"), "goose flags/env: {gs_log_txt}");
+}
+
+#[test]
+fn real_room_roster_ssot_and_cross_os_worker_os_binding_e2e() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ssot_cross_os.db");
+    let store = nola_store::Store::open(&db).unwrap();
+    let suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(
+        store.clone(),
+        dir.path().to_path_buf(),
+        Some(dir.path().to_path_buf()),
+    ));
+
+    // 1. Create two real experts & a room, then call `update_room` with participant_expert_ids.
+    // Verify `room_participants:{id}` preserves structured objects with `active: true` & child sessions,
+    // and `nola_modules::rooms_peers::list_active_room_experts` stays in 100% lockstep.
+    let exp1 = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "agent_room",
+        &json!({ "action": "create_expert", "name": "Arch", "role": "architect" }),
+    )
+    .expect("create expert 1");
+    let exp2 = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "agent_room",
+        &json!({ "action": "create_expert", "name": "Rev", "role": "reviewer" }),
+    )
+    .expect("create expert 2");
+    let e1_id = exp1["expert"]["id"].as_str().unwrap().to_string();
+    let e2_id = exp2["expert"]["id"].as_str().unwrap().to_string();
+
+    let created = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "agent_room",
+        &json!({ "action": "create_room", "name": "SSOT Room", "participant_expert_ids": [e1_id] }),
+    )
+    .expect("create room");
+    let room_id = created["room"]["id"].as_str().or_else(|| created["id"].as_str()).unwrap().to_string();
+
+    let _ = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "agent_room",
+        &json!({ "action": "update_room", "id": room_id, "participant_expert_ids": [e1_id, e2_id] }),
+    )
+    .expect("update room participants");
+
+    let roster = store
+        .get_kv(&format!("room_participants:{room_id}"))
+        .unwrap()
+        .expect("room_participants kv");
+    let rows = roster.as_array().expect("roster array");
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter().all(|r| r.is_object() && r["active"] == json!(true) && r["context_conversation_id"].is_string()),
+        "update_room must preserve structured active participant entries, got: {roster}"
+    );
+    let room_rec: nola_types::AgentRoom = store.get_module_record("agent_room", &room_id).unwrap().unwrap();
+    let active_experts = nola_modules::rooms_peers::list_active_room_experts(&store, &room_rec);
+    assert_eq!(active_experts.len(), 2);
+
+    // Deactivating via rooms_peers must synchronize the canonical room_participants:{id} KV roster.
+    let _ = nola_modules::rooms_peers::deactivate_participant(&store, &room_id, &e2_id).unwrap();
+    let active_after = nola_modules::rooms_peers::list_active_room_experts(&store, &room_rec);
+    assert_eq!(active_after.len(), 1);
+    assert_eq!(active_after[0].id, e1_id);
+
+    // 2. Cross-OS Relay Worker `os = "auto"` auto-binds on first `reported_os` heartbeat & rejects cross-OS misuse.
+    let (tok_auto, mut rec_auto) = nola_app::verify_runtime::issue_worker_token(
+        &store,
+        "auto-win-worker",
+        "auto",
+        vec!["default".to_string()],
+    )
+    .expect("issue auto worker token");
+    assert_eq!(rec_auto.os, "auto");
+    nola_app::verify_runtime::bind_or_verify_worker_os(&store, &mut rec_auto, Some("windows"))
+        .expect("auto token binds to windows");
+    assert_eq!(rec_auto.os, "windows");
+    let reloaded = nola_app::verify_runtime::authenticate_worker_token(&store, &tok_auto).expect("reload token");
+    assert_eq!(reloaded.os, "windows");
+    let mismatch = nola_app::verify_runtime::bind_or_verify_worker_os(&store, &mut rec_auto, Some("linux"));
+    assert!(mismatch.is_err(), "windows-bound token must reject linux worker");
 }

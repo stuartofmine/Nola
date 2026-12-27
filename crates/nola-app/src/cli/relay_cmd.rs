@@ -80,9 +80,11 @@ pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) 
             Ok(0)
         }
         "pair" => {
-            let mut payload = json!({ "role": "mobile" });
+            let mut payload = json!({ "role": "mobile", "auto_enable": true });
             let mut i = 0;
             let mut out_json = json_mode;
+            let mut force_qr = false;
+            let mut caps: Vec<String> = Vec::new();
             while i < rest.len() {
                 match rest[i].as_str() {
                     "--role" => {
@@ -103,6 +105,16 @@ pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) 
                         i += 1;
                         payload["os"] = json!(rest.get(i).ok_or("missing value for --os")?);
                     }
+                    "--cap" | "--capability" => {
+                        i += 1;
+                        caps.push(rest.get(i).ok_or("missing value for --cap")?.clone());
+                    }
+                    "--model-source" => {
+                        i += 1;
+                        payload["model_source"] =
+                            json!(rest.get(i).ok_or("missing value for --model-source")?);
+                    }
+                    "--qr" => force_qr = true,
                     "--ttl" => {
                         i += 1;
                         let secs: u64 = rest
@@ -117,19 +129,35 @@ pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) 
                 }
                 i += 1;
             }
+            if !caps.is_empty() {
+                payload["allowed_caps"] = json!(caps);
+            }
             let val = cmd_relay_pair_create(store, &payload).map_err(|(_, m)| m)?;
             if out_json {
                 println!("{val}");
             } else {
-                if let Some(qr_txt) = val["qr_terminal"].as_str() {
-                    println!("{qr_txt}");
+                let is_worker = val["role"] == "worker";
+                if (!is_worker || force_qr) && val["qr_terminal"].is_string() {
+                    if let Some(qr_txt) = val["qr_terminal"].as_str() {
+                        println!("{qr_txt}");
+                    }
                 }
                 println!("Role      : {}", val["role"].as_str().unwrap_or(""));
                 println!("Device ID : {}", val["device_id"].as_str().unwrap_or(""));
                 println!("Room ID   : {}", val["room_id"].as_str().unwrap_or(""));
-                println!("Pairing   : {}", val["pairing_url"].as_str().unwrap_or(""));
-                if val["role"] == "worker" {
-                    println!("Run on worker: echo '<pairing_url>' | nola worker --relay-stdin");
+                if is_worker {
+                    println!("Node ID   : {}", val["worker_node_id"].as_str().unwrap_or(""));
+                    println!("Target OS : {}", val["worker_os"].as_str().unwrap_or("auto"));
+                    println!(
+                        "\nmacOS / Linux:\n  {}",
+                        val["worker_posix_command"].as_str().unwrap_or("")
+                    );
+                    println!(
+                        "\nWindows (PowerShell):\n  {}",
+                        val["worker_powershell_command"].as_str().unwrap_or("")
+                    );
+                } else {
+                    println!("Pairing   : {}", val["pairing_url"].as_str().unwrap_or(""));
                 }
             }
             Ok(0)
@@ -181,7 +209,8 @@ pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) 
                 .read_line(&mut raw)
                 .map_err(|e| format!("read stdin: {e}"))?;
             let parsed = parse_relay_pairing_url(raw.trim())?;
-            let tunnel = RelayClientTunnel::start(parsed, port)?;
+            let vault = crate::config::open_vault_for_store(store)?;
+            let tunnel = RelayClientTunnel::start_in(parsed, port, &vault)?;
             let info = tunnel.info_json("cli");
             if out_json {
                 println!("{info}");

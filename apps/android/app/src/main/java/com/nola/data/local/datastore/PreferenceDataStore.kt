@@ -73,16 +73,18 @@ class PreferenceDataStore @Inject constructor(
     suspend fun setFontScale(value: FontScalePreference) = setPref(KEY_FONT_SCALE, value.raw)
 
     suspend fun saveDefaultModelSelection(model: ModelInfo) {
-        store.edit { prefs ->
-            prefs[KEY_DEFAULT_MODEL_SELECTION] = buildJsonObject {
-                put("source", model.source.name); put("selection_id", model.selectionId)
-                if (model.source == ModelInfo.ModelSource.WebHost) {
-                    put("host_id", requireNotNull(prefs[KEY_WEB_HOST_ID]?.takeIf { it.isNotBlank() }))
-                    put("url", requireNotNull(prefs[KEY_WEB_HOST_BASE_URL]?.takeIf { it.isNotBlank() }))
-                    put("pin", prefs[KEY_WEB_HOST_CERTIFICATE_SHA256].orEmpty())
-                }
-            }.toString()
-        }
+        store.edit { prefs -> setDefaultModelSelection(prefs, model) }
+    }
+
+    private fun setDefaultModelSelection(prefs: MutablePreferences, model: ModelInfo) {
+        prefs[KEY_DEFAULT_MODEL_SELECTION] = buildJsonObject {
+            put("source", model.source.name); put("selection_id", model.selectionId)
+            if (model.source == ModelInfo.ModelSource.WebHost) {
+                put("host_id", requireNotNull(prefs[KEY_WEB_HOST_ID]?.takeIf { it.isNotBlank() }))
+                put("url", requireNotNull(prefs[KEY_WEB_HOST_BASE_URL]?.takeIf { it.isNotBlank() }))
+                put("pin", prefs[KEY_WEB_HOST_CERTIFICATE_SHA256].orEmpty())
+            }
+        }.toString()
     }
 
     suspend fun clearDefaultModelSelection() { store.edit { it.remove(KEY_DEFAULT_MODEL_SELECTION) } }
@@ -107,7 +109,10 @@ class PreferenceDataStore @Inject constructor(
     val webHostCertificateSha256: Flow<String> = prefFlow(KEY_WEB_HOST_CERTIFICATE_SHA256, "")
     val clientUuid: Flow<String> = prefFlow(KEY_CLIENT_UUID, "")
     val isAgentModeEnabled: Flow<Boolean> = prefFlow(KEY_AGENT_MODE_ENABLED, false)
-    val agentPermissionMode: Flow<AndroidAgentPermissionMode> = store.data.map { AndroidAgentPermissionMode.fromWireValue(it[KEY_AGENT_PERMISSION_PROFILE]) }
+    val configuredAgentPermissionMode: Flow<AndroidAgentPermissionMode?> = store.data.map { preferences ->
+        preferences[KEY_AGENT_PERMISSION_PROFILE]?.let { AndroidAgentPermissionMode.fromWireValue(it) }
+    }
+    val agentPermissionMode: Flow<AndroidAgentPermissionMode> = configuredAgentPermissionMode.map { it ?: AndroidAgentPermissionMode.WorkspaceAuto }
 
     internal data class HostDeviceGrants(val identity: String, val enabled: Boolean, val capabilities: Set<String>)
     internal val hostDeviceGrants: Flow<HostDeviceGrants> = store.data.map { p ->
@@ -186,15 +191,35 @@ class PreferenceDataStore @Inject constructor(
         WebHostConfiguration(target.address, target.identity, target.pin, token)
     }
 
-    suspend fun removeWebHost(id: String) = hostConfigurationMutex.withLock {
-        val current = readAndMigrateRosterLocked(); val wasActive = current.activeHostId == id
-        val next = removeWebHostFromRoster(current, id)
-        secureTokenStore.deleteWebHostTokenForHost(id)
-        store.edit { prefs ->
-            prefs[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(next.hosts)
-            if (wasActive) { applyActiveHostToLegacyKeys(prefs, null); clearHostGrantsAndDefault(prefs) }
+    private fun retiredOrigins(current: WebHostRosterState, next: WebHostRosterState): Set<String> {
+        val previous = current.hosts.mapTo(mutableSetOf()) { it.address.trim().lowercase() }
+        previous += secureTokenStore.savedRelayOrigins()
+        return previous - next.hosts.map { it.address.trim().lowercase() }.toSet()
+    }
+
+    internal suspend fun removeWebHost(
+        confirmed: SavedWebHostProfile, requireActive: Boolean, onRemoved: suspend (String) -> Unit,
+    ): Boolean = hostConfigurationMutex.withLock {
+        val current = readAndMigrateRosterLocked()
+        val host = current.hosts.single { it.id == confirmed.id }
+        val wasActive = current.activeHostId == host.id
+        check(!requireActive || wasActive)
+        check(host.identity == confirmed.identity && host.address == confirmed.address && host.pin == confirmed.pin)
+        val next = removeWebHostFromRoster(current, host.id)
+        val retired = retiredOrigins(current, next)
+        var restoreCredentials: (() -> Unit)? = null
+        try {
+            store.edit { prefs ->
+                prefs[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(next.hosts)
+                if (wasActive) { applyActiveHostToLegacyKeys(prefs, null); clearHostGrantsAndDefault(prefs) }
+                restoreCredentials = secureTokenStore.removeHostCredentials(host.id, retired, wasActive)
+            }
+        } catch (error: Exception) {
+            restoreCredentials?.invoke()
+            throw error
         }
-        if (wasActive) secureTokenStore.deleteWebHostToken()
+        for (origin in retired) onRemoved(origin)
+        wasActive
     }
 
     suspend fun renameWebHost(id: String, name: String): SavedWebHostProfile? = hostConfigurationMutex.withLock {
@@ -226,7 +251,11 @@ class PreferenceDataStore @Inject constructor(
         if (changed) store.edit { it[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(updated) }
     }
 
-    suspend fun saveWebHostConfig(baseUrl: String, token: String, certificateSha256: String = "", verifiedHostId: String? = null) = hostConfigurationMutex.withLock {
+    suspend fun saveWebHostConfig(
+        baseUrl: String, token: String, certificateSha256: String = "", verifiedHostId: String? = null,
+        relayInvitation: String? = null, selectAsDefault: Boolean = false,
+        onCommitted: suspend (Set<String>) -> Unit = {},
+    ) = hostConfigurationMutex.withLock {
         val normalized = normalizeWebHostBaseUrl(baseUrl); val normalizedToken = token.trim()
         val normalizedCert = normalizeCertificateSha256(certificateSha256) ?: throw IllegalArgumentException("Invalid SHA-256 certificate fingerprint")
         require(normalizedToken.isNotEmpty()) { "Web Host token is required" }
@@ -234,16 +263,14 @@ class PreferenceDataStore @Inject constructor(
         require(normalizedCert.isEmpty() || normalized.startsWith("https://", ignoreCase = true)) { "Certificate pinning requires HTTPS" }
         require(verifiedHostId == null || isValidHostIdentity(verifiedHostId)) { "Invalid verified Web Host identity" }
         val currentRoster = readAndMigrateRosterLocked()
-        var previousToken: String? = null; var tokenWritten = false; var savedHostId: String? = null
+        var retired: Set<String> = emptySet()
+        var restoreCredentials: (() -> Unit)? = null
         try {
             store.edit { prefs ->
                 if (verifiedHostId != null && prefs[KEY_WEB_HOST_BASE_URL] == normalized) {
                     val existing = prefs[KEY_WEB_HOST_ID].orEmpty()
                     check(existing.isEmpty() || existing == verifiedHostId) { "Web Host identity changed before saving" }
                 }
-                previousToken = secureTokenStore.readWebHostToken()
-                check(secureTokenStore.saveWebHostToken(normalizedToken)) { "Unable to store Web Host token in Android Keystore" }
-                tokenWritten = true
                 if (prefs[KEY_WEB_HOST_BASE_URL] != normalized || prefs[KEY_WEB_HOST_CERTIFICATE_SHA256].orEmpty() != normalizedCert) clearHostGrantsAndDefault(prefs)
                 if (prefs[KEY_WEB_HOST_BASE_URL] != normalized) prefs.remove(KEY_WEB_HOST_ID)
                 prefs[KEY_WEB_HOST_BASE_URL] = normalized
@@ -256,18 +283,21 @@ class PreferenceDataStore @Inject constructor(
                     lastConnectedAtMs = System.currentTimeMillis(),
                 )
                 val (nextRoster, savedProfile) = upsertWebHostInRoster(currentRoster, profile, makeActive = true)
-                savedHostId = savedProfile.id
+                retired = retiredOrigins(currentRoster, nextRoster)
                 prefs[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(nextRoster.hosts); prefs[KEY_ACTIVE_WEB_HOST_ID] = savedProfile.id
+                if (selectAsDefault) {
+                    setDefaultModelSelection(prefs, ModelInfo("web-host", savedProfile.displayName, ModelInfo.ModelSource.WebHost))
+                }
+                restoreCredentials = secureTokenStore.saveHostCredentials(
+                    savedProfile.id, normalizedToken, normalized, relayInvitation, retired,
+                )
             }
-            savedHostId?.let { secureTokenStore.saveWebHostTokenForHost(it, normalizedToken) }
         } catch (error: Exception) {
-            if (tokenWritten) {
-                val prev = previousToken
-                if (prev == null) secureTokenStore.deleteWebHostToken()
-                else check(secureTokenStore.saveWebHostToken(prev)) { "Unable to restore the previous Web Host credential" }
-            }
+            restoreCredentials?.invoke()
             throw error
         }
+        // Serialize installation and retirement with the roster, only after durable commit.
+        onCommitted(retired)
     }
 
     suspend fun trustWebHostIdentity(baseUrl: String, hostId: String): Boolean {
@@ -294,14 +324,6 @@ class PreferenceDataStore @Inject constructor(
         prefs.remove(KEY_HYBRID_DEVICE_TOOLS_ENABLED); prefs.remove(KEY_HYBRID_DEVICE_CAPABILITIES)
         val selection = prefs[KEY_DEFAULT_MODEL_SELECTION]?.let { runCatching { NolaJson.Default.parseToJsonElement(it) }.getOrNull() as? JsonObject }
         if (selection?.str("source") == ModelInfo.ModelSource.WebHost.name) prefs.remove(KEY_DEFAULT_MODEL_SELECTION)
-    }
-
-    suspend fun clearWebHostConfig() = hostConfigurationMutex.withLock {
-        val current = readAndMigrateRosterLocked(); val activeId = current.activeHostId
-        val next = if (activeId != null) removeWebHostFromRoster(current, activeId) else current
-        activeId?.let { secureTokenStore.deleteWebHostTokenForHost(it) }
-        store.edit { it[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(next.hosts); applyActiveHostToLegacyKeys(it, null); clearHostGrantsAndDefault(it) }
-        secureTokenStore.deleteWebHostToken()
     }
 
     suspend fun setAgentModeEnabled(enabled: Boolean) = setPref(KEY_AGENT_MODE_ENABLED, enabled)

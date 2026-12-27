@@ -165,6 +165,7 @@ impl CanonicalError {
             ),
             "revision_conflict"
             | "memory_snapshot_conflict"
+            | "queued_message_stale"
             | "mcp_revision_conflict"
             | "mcp_identity_conflict"
             | "mcp_settings_conflict"

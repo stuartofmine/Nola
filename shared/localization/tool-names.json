@@ -1483,6 +1483,17 @@
       "ko": "컨텍스트 수집",
       "ru": "Собрать контекст"
     },
+    "conversation_history": {
+      "en": "Read another conversation",
+      "zh-Hans": "读取其他会话记录",
+      "zh-Hant": "讀取其他對話記錄",
+      "de": "Anderen Chat lesen",
+      "es": "Leer otra conversación",
+      "fr": "Lire une autre conversation",
+      "ja": "別の会話を読む",
+      "ko": "다른 대화 읽기",
+      "ru": "Прочитать другой диалог"
+    },
     "conversation_recall": {
       "en": "Recall conversation history",
       "zh-Hans": "查阅对话历史",
