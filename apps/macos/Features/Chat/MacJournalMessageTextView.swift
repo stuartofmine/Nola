@@ -3,6 +3,7 @@
 // and permission controls continue to use their separate canonical models.
 import SwiftUI
 import AppKit
+import ImageIO
 import Observation
 
 /// Tool diagnostics belong in a bounded transcript preview. The explicit
@@ -79,6 +80,14 @@ final class MacJournalPresentationResidency {
         order.removeAll { !keys.contains($0) }
     }
 
+    func hasHydratingEntries(for keys: [MacJournalOwnerKey]) -> Bool {
+        for key in keys {
+            guard let owner = entries[key] ?? mounted[key]?.value else { return true }
+            if owner.isHydratingInitialContent { return true }
+        }
+        return false
+    }
+
     func removeAll() {
         mounted.values.forEach { $0.value?.cancel() }
         entries.removeAll()
@@ -149,6 +158,11 @@ final class MacJournalPresentationOwner {
     }
     var parts: [MacAssistantJournalPart] { projection?.parts ?? [] }
     var loadedReference: MacJournalMessageReference? { projection?.reference }
+    var isHydratingInitialContent: Bool {
+        guard error == nil else { return false }
+        if projection == nil { return true }
+        return bodies.values.contains { $0.loadState == .loading && $0.error == nil }
+    }
     private(set) var error: String?
     var expansions: [String: MacJournalActivityExpansion] = [:]
     var toolTechnicalExpansions: [String: Bool] = [:]
@@ -385,7 +399,6 @@ final class MacJournalBodyState {
     var artifacts: [MacCorePartArtifact]? { snapshot.artifacts }
     var loadState: MacJournalPreviewLoadState { snapshot.loadState }
     var error: String?
-    var revealedNodeIDs: Set<UUID> = []
     @ObservationIgnored private var desired: Request?
     @ObservationIgnored private var loaded: Request?
     @ObservationIgnored private var worker: Task<Void, Never>?
@@ -401,7 +414,6 @@ final class MacJournalBodyState {
         if let existing = desired ?? loaded, existing.reference.ownerKey != request.reference.ownerKey {
             cancel()
             snapshot = Snapshot()
-            revealedNodeIDs = []
             loaded = nil
             error = nil
         }
@@ -1294,16 +1306,7 @@ struct MacJournalMessageTextView: View {
                         MacJournalProcessView(partIDs: segment.parts.map(\.part_id), summary: summary,
                                               delivery: effectiveDelivery, reference: loadedReference) { previewOnly in
                             if previewOnly {
-                                // Keep only the last reasoning body mounted during auto-collapse.
-                                // Never read older tools or open their editors in a live preview.
-                                if let part = segment.parts.last(where: { MacJournalPartFlow.activityKind($0) == .reasoning }),
-                                   let summary = part.bodies.first(where: { $0.field == "reasoning_summary" }) {
-                                    MacJournalTextPreview(reference: loadedReference, partID: part.part_id,
-                                        content: summary, isFinal: false, presentation: .plain,
-                                        usesMonospacedText: false, liveTailPreview: true)
-                                        .font(.callout).foregroundStyle(.secondary)
-                                        .accessibilityIdentifier("chat.journal.reasoning.preview")
-                                }
+                                journalCompactLivePreview(parts: segment.parts, reference: loadedReference)
                             } else {
                                 journalParts(segment.parts, allParts: ordered,
                                     reference: loadedReference, inlineReasoning: true)
@@ -1378,6 +1381,40 @@ struct MacJournalMessageTextView: View {
             }
         }
         .onDisappear { if presentationOwner == nil { localOwner.cancel() } }
+    }
+
+    @ViewBuilder
+    private func journalCompactLivePreview(parts: [MacAssistantJournalPart], reference: MacJournalMessageReference) -> some View {
+        let recentTools = Array(parts.filter { MacJournalPartFlow.activityKind($0) == .tool }.suffix(5))
+        ForEach(recentTools, id: \.part_id) { part in
+            if case .tool(let tool) = part.metadata {
+                journalCompactToolRow(tool)
+            }
+        }
+        if let part = parts.last(where: { MacJournalPartFlow.activityKind($0) == .reasoning }),
+           let summary = part.bodies.first(where: { $0.field == "reasoning_summary" }) {
+            MacJournalTextPreview(reference: reference, partID: part.part_id,
+                content: summary, isFinal: false, presentation: .plain,
+                usesMonospacedText: false, liveTailPreview: true)
+                .font(.callout).foregroundStyle(.secondary)
+                .accessibilityIdentifier("chat.journal.reasoning.preview")
+        }
+    }
+
+    private func journalCompactToolRow(_ tool: MacAssistantJournalMetadata.Tool) -> MacCompactLiveToolRow {
+        let rawTitle: String? = if case .inline(let value) = tool.title { value } else { nil }
+        let rawURI: String? = if case .inline(let resources) = tool.affected_resources { resources.first?.uri } else { nil }
+        let stage = MacExecutionStage.from(capabilityID: tool.capability_id, executionStage: tool.executionStage)
+        let specific = AppleToolDisplayName.isCommand(tool.capability_id, executionStage: tool.executionStage)
+            ? nil
+            : MacExecutionStage.concreteToolHeading(title: rawTitle, capabilityID: tool.capability_id)
+        let label = specific.map { AppleToolDisplayName.localizedActionTitle($0, capabilityID: tool.capability_id) }
+            ?? (tool.state == "running" ? stage.runningNarrative : MacToolPresentationPolicy.displayTitle(for: tool.capability_id))
+        return MacCompactLiveToolRow(
+            title: label,
+            target: MacExecutionStage.conciseTarget(from: rawURI),
+            state: tool.state
+        )
     }
 }
 
@@ -1836,7 +1873,9 @@ private struct MacJournalFailureView: View {
             if let summary = MacJournalFailurePresentation.message(for: failure.code) {
                 Text(verbatim: summary).textSelection(.enabled)
                 if MacJournalFailurePresentation.canOpenModelSettings(for: failure.code) {
-                    Button("mac.window.model_center") { openWindow(id: "model-center") }
+                    Button("mac.window.model_center") {
+                        MacMainChatNavigationHandoff.openSectionInMainWorkspace("models", openWindow: openWindow)
+                    }
                         .buttonStyle(MacPressFeedbackButtonStyle())
                         .accessibilityIdentifier("chat.journal.failure.open-model-settings")
                 }
@@ -2240,12 +2279,20 @@ struct MacJournalProcessView<Content: View>: View {
         let choices = owner?.processChoices ?? localChoices
         return AppleMessagePartFlow.expansionChoice(partIDs.lazy.compactMap { choices[$0] })
     }
+    private var isLivePreAnswerPhase: Bool {
+        delivery == .running && !summary.answerFollows && (summary.hasReasoning || summary.toolCount > 0)
+    }
     private var expanded: Bool {
-        CorePresentationPolicy.replyDetailsOpen(activity: activity, hasReasoning: summary.reasoningActive, choice: manualChoice)
+        if let manualChoice { return manualChoice }
+        // Keep the live process drawer calmly open across the entire pre-answer phase
+        // (Thinking -> Tool 1 -> brief inter-tool gap -> Parallel Tools -> Thinking 2)
+        // without yo-yo collapsing/expanding. Fold cleanly ONCE when answer prose starts.
+        if isLivePreAnswerPhase { return true }
+        return CorePresentationPolicy.replyDetailsOpen(activity: activity, hasReasoning: summary.reasoningActive, choice: nil)
     }
 
     private var activity: CorePresentationPolicy.ReplyActivity { summary.activity(delivery, input: wait != nil) }
-    private var active: Bool { activity == .executing || activity == .thinking }
+    private var active: Bool { activity == .executing || activity == .thinking || isLivePreAnswerPhase }
     private var requiresAttention: Bool { activity == .input }
     private var commandInput: MacTurnActivitySummary.JournalInput? {
         active && summary.runningCount == 1 ? summary.journalInput : nil
@@ -2269,17 +2316,19 @@ struct MacJournalProcessView<Content: View>: View {
         if requiresAttention {
             return status == "waiting_for_permission" ? String(localized: "Waiting for permission") : String(localized: "Waiting for your answer")
         }
-        if active { return summary.currentTitle ?? String(localized: "Thinking") }
+        if activity == .executing { return summary.currentTitle ?? String(localized: "Thinking") }
+        if active { return String(localized: "Thinking") }
         return summary.completedTitle
     }
 
-    private var symbol: String {
+    private var symbol: String? {
         if requiresAttention { return "hand.raised" }
-        if active { return summary.currentStage?.symbolName ?? "sparkles" }
+        if activity == .executing { return summary.currentStage?.symbolName }
+        if active { return nil }
         if status == "failed" { return "exclamationmark.triangle" }
         if status == "cancelled" { return "stop.circle" }
         if summary.failedCount > 0 { return "list.bullet" }
-        return summary.toolCount == 0 ? "sparkles" : "checkmark.circle"
+        return summary.toolCount == 0 ? nil : "checkmark.circle"
     }
 
     private var tint: Color {
@@ -2314,32 +2363,41 @@ struct MacJournalProcessView<Content: View>: View {
         let parallel = active && summary.runningCount > 1
         let detail = parallel ? parallelLabel : (active && displayedTitle == heading && !expanded ? target : nil)
         return HStack(spacing: 6) {
-            Image(systemName: symbol)
-                .font(.callout.weight(.medium))
-                .foregroundStyle(tint)
-                .contentTransition(.identity)
-                .animation(ReasoningMotion.handoff, value: symbol)
-                .accessibilityHidden(true)
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(tint)
+                    .contentTransition(.identity)
+                    .transition(.identity)
+                    .accessibilityHidden(true)
+            }
             AppleReplyActivityTitle(title, active: active && status == nil,
                 color: requiresAttention ? .primary : nil)
                 .font(.body.weight(.medium))
                 .layoutPriority(2)
+                .transition(.identity)
             if let detail {
                 Text(verbatim: detail)
                     .font(parallel ? .callout.monospacedDigit() : .callout.monospaced())
                     .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    .contentTransition(.opacity)
-                    .transition(.opacity)
+                    .contentTransition(.identity)
+                    .transition(.identity)
             }
-            if !requiresAttention, let status { MacJournalStatusText(state: status).layoutPriority(2) }
-            if !requiresAttention { elapsed }
-            if summary.toolCount == 0 {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(expanded ? 90 : 0))
-                    .animation(ReasoningMotion.reveal, value: expanded)
-                    .accessibilityHidden(true)
+            if !requiresAttention, let status {
+                MacJournalStatusText(state: status)
+                    .layoutPriority(2)
+                    .transition(.identity)
             }
+            if !requiresAttention {
+                elapsed
+                    .transition(.identity)
+                    .transaction { $0.animation = nil }
+            }
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                .rotationEffect(.degrees(expanded ? 90 : 0))
+                .animation(ReasoningMotion.reveal, value: expanded)
+                .accessibilityHidden(true)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2347,7 +2405,9 @@ struct MacJournalProcessView<Content: View>: View {
         .padding(.vertical, MacDesignTokens.Spacing.xs)
         .contentShape(Rectangle())
         .background(hovering ? MacDesignColor.hover : Color.clear, in: RoundedRectangle(cornerRadius: 9))
-        .animation(ReasoningMotion.handoff, value: detail)
+        .animation(nil, value: title)
+        .animation(nil, value: symbol)
+        .animation(nil, value: detail)
         .animation(.easeOut(duration: 0.14), value: hovering)
     }
 
@@ -2395,9 +2455,10 @@ struct MacJournalProcessView<Content: View>: View {
                 if !Task.isCancelled, displayedTitle != next { displayedTitle = next }
             }
             ReasoningReveal(expanded: expanded) {
-                let isLiveCompact = delivery == .running
+                let isLiveCompact = delivery == .running && manualChoice == nil
                 let contentHeight = measuredBody.height
-                let maxViewportHeight = viewportHeight.map { $0 * NolaReplyMotion.detailFraction } ?? .infinity
+                let baseMaxHeight = viewportHeight.map { $0 * NolaReplyMotion.detailFraction } ?? .infinity
+                let maxViewportHeight = isLiveCompact ? min(baseMaxHeight, 148) : baseMaxHeight
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: contentHeight > maxViewportHeight) {
                         VStack(alignment: .leading, spacing: 6) {
@@ -2450,10 +2511,11 @@ struct MacJournalProcessView<Content: View>: View {
         }
         .onAppear { if delivery == .running && liveStartedAt == nil { liveStartedAt = Date() } }
         .onChange(of: delivery) { _, next in if next == .running, liveStartedAt == nil { liveStartedAt = Date() } }
-        .background(
+        .background {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(expanded ? MacDesignColor.surfaceRaised.opacity(0.92) : Color.clear)
-        )
+                .animation(ReasoningMotion.surface, value: expanded)
+        }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -2468,9 +2530,9 @@ struct MacJournalProcessView<Content: View>: View {
                     lineWidth: requiresAttention || contrast == .increased ? 1 : 0.75
                 )
                 .opacity(expanded || requiresAttention || contrast == .increased ? 1 : 0)
+                .animation(ReasoningMotion.surface, value: expanded)
         }
         .shadow(color: Color.black.opacity(expanded ? 0.06 : 0), radius: expanded ? 8 : 0, x: 0, y: expanded ? 2 : 0)
-        .animation(ReasoningMotion.surface, value: expanded)
         .environment(\.journalProcessPartIDs, partIDs)
         .environment(\.journalSingleTool, summary.toolCount == 1)
         .accessibilityElement(children: .contain)
@@ -2616,20 +2678,17 @@ private struct MacJournalTextPreview: View {
         return VStack(alignment: .leading, spacing: 8) {
             if let artifacts = state.artifacts {
                 MacJournalArtifactList(reference: reference, artifacts: artifacts)
-            } else if presentation == .markdown, let projection = state.markdownProjection,
-                      !projection.presentation.isComplete {
-                MacAssistantPresentationView(nodes: projection.presentation.renderedTextNodes,
-                    animateNewNodes: projection.hasStreamed, contentIsFinal: projection.presentation.isComplete,
-                    // A batch arriving mid-gesture should not start a separate
-                    // 60 Hz reveal for every newly mounted paragraph.
-                    animatesInitialContent: !MacTranscriptScrollActivity.isScrolling(in: reference.cursor.identity.conversation_id),
-                    previouslyRevealedNodeIDs: state.revealedNodeIDs,
-                    mutableNodeID: projection.presentation.mutableTextNode?.id)
             } else if presentation == .markdown {
-                // The semantic assembler consumes separators between blocks.
-                // Parse the journal source at rest so a following paragraph
-                // cannot be joined to the last item of a nested list.
-                MacMarkdownView(markdown: state.text, isStreaming: !isFinal, animatesAppends: !isFinal)
+                // Keep one unified MacMarkdownView identity from first streaming delta
+                // through sealed completion so layout spacing never jumps on finish.
+                let source = state.markdownProjection?.renderedSource ?? state.text
+                let liveStreaming = !isFinal && (state.markdownProjection?.hasStreamed ?? liveReply)
+                MacMarkdownView(
+                    markdown: source,
+                    isStreaming: !isFinal,
+                    animatesAppends: liveStreaming,
+                    animatesInitialContent: !MacTranscriptScrollActivity.isScrolling(in: reference.cursor.identity.conversation_id)
+                )
             } else {
                 let previewText = (liveTailPreview && !isFinal) ? MacJournalPlainPreview.liveTail(state.text)
                     : MacJournalPlainPreview.text(state.text)
@@ -2681,9 +2740,6 @@ private struct MacJournalTextPreview: View {
                 attachedOwnerKey = reference.ownerKey
             }
             state.request(value)
-        }
-        .onChange(of: state.markdownProjection?.presentation.renderedTextNodes.map(\.id) ?? [], initial: true) { _, ids in
-            state.revealedNodeIDs.formUnion(ids)
         }
         .onDisappear { if owner == nil { localState.cancel() } }
     }
@@ -2877,6 +2933,17 @@ struct MacJournalArtifactImageThumbnail<Fallback: View>: View {
             let loaded: NSImage? = await Task.detached(priority: .utility) {
                 let accessed = targetURL.startAccessingSecurityScopedResource()
                 defer { if accessed { targetURL.stopAccessingSecurityScopedResource() } }
+                if let source = CGImageSourceCreateWithURL(targetURL as CFURL, nil) {
+                    let options: [CFString: Any] = [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceShouldCacheImmediately: true,
+                        kCGImageSourceThumbnailMaxPixelSize: 840,
+                    ]
+                    if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                    }
+                }
                 return NSImage(contentsOf: targetURL)
             }.value
             guard !Task.isCancelled else { return }

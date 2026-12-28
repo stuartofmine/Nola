@@ -303,6 +303,7 @@ nonisolated enum AppleCommandContract {
         "conversation_queue_remove": ["conversation_id", "session_id", "id"],
         "conversation_queue_steer_now": ["conversation_id", "session_id", "id"],
         "conversation_side_question": ["conversation_id", "session_id", "id"],
+        "conversation_side_question_promote": ["conversation_id", "session_id", "id"],
         "create_conversation": ["input.id"],
         "delete_conversation": ["conversation_id"],
         "delete_conversation_resource": ["input.conversation_id", "conversation_id"],

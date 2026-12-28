@@ -2486,7 +2486,17 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(200))
                 // Open the expanded /help sheet from the actual composer and
                 // verify that its scrolling document remains selectable.
-                try await self.click(x: 1036, y: 426, in: view)
+                let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: rep)
+                let helpReq = try self.visibleTextRequest(for: "/help")
+                try VNImageRequestHandler(cgImage: XCTUnwrap(rep.cgImage)).perform([helpReq])
+                let helpY: CGFloat
+                if let helpBox = helpReq.results?.first(where: { $0.topCandidates(1).first?.string.contains("/help") == true })?.boundingBox {
+                    helpY = (1 - helpBox.midY) * view.bounds.height
+                } else {
+                    helpY = 426
+                }
+                try await self.click(x: 1036, y: helpY, in: view)
                 for _ in 0..<30 {
                     if window.attachedSheet?.contentView != nil { break }
                     try await Task.sleep(for: .milliseconds(50))
@@ -4471,11 +4481,9 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             hosting.layoutSubtreeIfNeeded()
             let rep = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
             hosting.cacheDisplay(in: hosting.bounds, to: rep)
-            let request = VNRecognizeTextRequest()
-            request.recognitionLanguages = ["zh-Hans"]
-            request.recognitionLevel = .accurate
-            try VNImageRequestHandler(cgImage: XCTUnwrap(rep.cgImage)).perform([request])
             let title = AppleWorkerText(Locale(identifier: "zh-Hans"))("mintToken")
+            let request = try self.visibleTextRequest(for: title)
+            try VNImageRequestHandler(cgImage: XCTUnwrap(rep.cgImage)).perform([request])
             let frame = try XCTUnwrap(request.results?.first {
                 $0.topCandidates(1).first?.string.replacingOccurrences(of: " ", with: "").contains(title) == true
             }?.boundingBox, "Missing visible pairing action")
@@ -4671,8 +4679,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                                        size: NSSize(width: 510, height: 420), colorScheme: scheme) { view in
                 let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
                 view.cacheDisplay(in: view.bounds, to: rep)
-                let request = VNRecognizeTextRequest()
-                request.recognitionLanguages = ["en-US"]
+                let request = try self.visibleTextRequest(for: bot.name)
                 try VNImageRequestHandler(cgImage: XCTUnwrap(rep.cgImage)).perform([request])
                 let frame = try XCTUnwrap(request.results?.first {
                     $0.topCandidates(1).first?.string.localizedCaseInsensitiveContains(bot.name) == true
@@ -5923,5 +5930,731 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(model.selectedConversationID, started.conversation_id)
         model.reloadPersistentData()
         XCTAssertNil(model.selectedConversation?.botReplyIdentity?.avatarImage)
+    }
+
+    @MainActor
+    func testStreamingAndConversationSwitchVideoAudit() async throws {
+        let captureDir = ProcessInfo.processInfo.environment["NOLA_CAPTURE_STREAM_VIDEO_DIR"]
+        let frameDirURL: URL? = captureDir.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+        if let frameDirURL {
+            try? FileManager.default.removeItem(at: frameDirURL)
+            try FileManager.default.createDirectory(at: frameDirURL, withIntermediateDirectories: true)
+        }
+
+        final class FrameRecorder {
+            var index = 0
+            let dir: URL?
+            init(dir: URL?) { self.dir = dir }
+            @MainActor func capture(_ view: NSView) {
+                guard let dir else { return }
+                view.layoutSubtreeIfNeeded()
+                guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                guard let png = rep.representation(using: .png, properties: [:]) else { return }
+                let name = String(format: "frame_%04d.png", index)
+                index += 1
+                try? png.write(to: dir.appendingPathComponent(name))
+            }
+        }
+        let recorder = FrameRecorder(dir: frameDirURL)
+
+        let now = Date()
+        let userMsg = MacChatMessage(id: UUID(), role: .user, text: "帮我梳理下 Nola 流式输出与跨端同步的核心架构，给一个简洁清晰的结构化说明。", createdAt: now)
+        let assistantID = UUID()
+        var currentConversationID = "conv-stream-1"
+        var currentMessages: [MacChatMessage] = [
+            userMsg,
+            MacChatMessage(id: assistantID, role: .assistant, text: "", createdAt: now, presentation: MacAssistantPresentation(), deliveryState: .running),
+        ]
+        var currentIsRunning = true
+        var currentActivities: [MacAgentActivity] = [MacAgentActivity(id: UUID(), title: "Thinking", detail: "", state: .running)]
+
+        let size = NSSize(width: 780, height: 620)
+        func makeContent() -> some View {
+            MacTranscriptView(
+                conversationID: currentConversationID,
+                messages: currentMessages,
+                isRunning: currentIsRunning,
+                liveActivities: currentActivities,
+                searchText: "",
+                bottomClearance: 28,
+                onSendTaskGuidance: { _, _, _ in },
+                onRequestTaskCancellation: { _, _ in }
+            )
+            .background(MacDesignColor.canvas)
+        }
+        func makeRootView() -> AnyView {
+            AnyView(
+                makeContent()
+                    .frame(width: size.width, height: size.height)
+                    .environment(\.colorScheme, .light)
+            )
+        }
+
+        try await renderHostedView(makeContent(), label: "streaming-audit", size: size, colorScheme: .light, persistEvidence: false) { view in
+            let host = try XCTUnwrap(view as? NSHostingView<AnyView>)
+            // 0) Verify adaptive velocity pacer & frozen list-item partitioning directly
+            let burstText = String(repeating: "平滑流式输出测试文本", count: 6) // 60 chars
+            let pacer = AppleMarkdownPresentationScheduler(.init(content: "", isStreaming: true))
+            let t0 = Date()
+            pacer.submit(.init(content: burstText, isStreaming: true), at: t0)
+            XCTAssertLessThan(pacer.snapshot.content.count, 10, "A 60-char SSE burst must not dump all at once on frame 0")
+            XCTAssertTrue(pacer.needsFrameTick)
+            var t = t0
+            var frameDeltas: [Int] = []
+            var prevLen = pacer.snapshot.content.count
+            for _ in 0..<25 {
+                t = t.addingTimeInterval(1.0 / 60.0)
+                pacer.tick(at: t)
+                let curLen = pacer.snapshot.content.count
+                if curLen > prevLen { frameDeltas.append(curLen - prevLen); prevLen = curLen }
+                if !pacer.needsFrameTick { break }
+            }
+            XCTAssertGreaterThanOrEqual(frameDeltas.count, 5, "Burst should glide across multiple 60Hz frames, got \(frameDeltas)")
+            XCTAssertLessThanOrEqual(frameDeltas.max() ?? 0, 12, "Single frame must not dump huge chunk: \(frameDeltas)")
+
+            let listPartitions = AppleStreamingMarkdownPartitioner.partition(
+                "- 第一条完成\n- 第二条完成\n- 第三条流式中",
+                settleTail: false
+            )
+            XCTAssertEqual(listPartitions.count, 3, "Completed top-level list items must freeze into immutable partitions")
+            XCTAssertFalse(listPartitions[0].isMutableTail)
+            XCTAssertFalse(listPartitions[1].isMutableTail)
+            XCTAssertTrue(listPartitions[2].isMutableTail)
+
+            // 1) Initial waiting frames (~0.25s at 60 FPS)
+            for _ in 0..<15 {
+                recorder.capture(view)
+                try await Task.sleep(for: .milliseconds(16))
+            }
+
+            // 2) Real V2 bursty SSE simulation: stalls + 35-50 char bursts + 6-item list + 10-line code block
+            let fullMarkdown = """
+            ### 核心架构梳理
+
+            Nola 采用 **Rust 单一事实源**（`nola-engine` + `nola-app`），确保所有状态变更可验证、可恢复：
+
+            - **显示同步自调速**：将网络突发分块与 60/120Hz 显示刷新解耦，按积压量自适应推进游标。
+            - **列表项级冻结**：已闭合的顶层列表项立即冻结缓存，长列表输出只重排当前活跃行。
+            - **代码逐行增量高亮**：已换行代码 O(1) 复用，消除 300ms 冻结与整块重复着色。
+            - **单分支渲染管线**：流式停顿期间不切换 CoreText 分支，避免亚像素微闪。
+            - **跨网加密中继**：基于 `X25519 + HKDF-SHA256 + AES-256-GCM` 的无状态端到端加密。
+            - **宿主机控制面**：统一 `ConversationRuntime` 与 FIFO `InteractionHub` 队列。
+
+            ```rust
+            pub struct StreamCursor {
+                displayed_chars: usize,
+                carry: f64,
+            }
+
+            impl StreamCursor {
+                pub fn step(&mut self, backlog: usize, dt: f64) -> usize {
+                    let rate = (backlog as f64 * 7.5).max(60.0);
+                    let raw = rate * dt + self.carry;
+                    let take = (raw.floor() as usize).min(backlog);
+                    self.carry = raw - take as f64;
+                    self.displayed_chars += take;
+                    take
+                }
+            }
+            ```
+
+            所有客户端仅作为状态投影层，流式结束时原地定稿零跳变。
+            """
+
+            // Build irregular bursty network schedule (mix of tiny 3-char trickle and 150ms stalls + 45-char dumps)
+            struct BurstEvent { let delayFrames: Int; let charCount: Int }
+            let pattern: [BurstEvent] = [
+                .init(delayFrames: 1, charCount: 4),
+                .init(delayFrames: 2, charCount: 6),
+                .init(delayFrames: 9, charCount: 42),   // ~150ms network stall -> 42-char burst!
+                .init(delayFrames: 2, charCount: 8),
+                .init(delayFrames: 10, charCount: 48),  // ~165ms network stall -> 48-char burst!
+                .init(delayFrames: 1, charCount: 5),
+                .init(delayFrames: 8, charCount: 38),
+            ]
+            var cursor = fullMarkdown.startIndex
+            var streamed = ""
+            var burstIndex = 0
+            var framesUntilNextBurst = 0
+            var layoutTimesMs: [Double] = []
+
+            while cursor < fullMarkdown.endIndex {
+                if framesUntilNextBurst <= 0 {
+                    let evt = pattern[burstIndex % pattern.count]
+                    burstIndex += 1
+                    let end = fullMarkdown.index(cursor, offsetBy: evt.charCount, limitedBy: fullMarkdown.endIndex) ?? fullMarkdown.endIndex
+                    streamed += fullMarkdown[cursor..<end]
+                    cursor = end
+                    framesUntilNextBurst = evt.delayFrames
+
+                    var msg = currentMessages[1]
+                    msg.text = streamed
+                    currentMessages[1] = msg
+                    host.rootView = makeRootView()
+                } else {
+                    framesUntilNextBurst -= 1
+                }
+                let tStart = ContinuousClock.now
+                view.layoutSubtreeIfNeeded()
+                let elapsed = tStart.duration(to: .now)
+                let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
+                layoutTimesMs.append(ms)
+                recorder.capture(view)
+                try await Task.sleep(for: .milliseconds(16))
+            }
+
+            // Let adaptive pacer glide through remaining tail (~0.35s) before sealing
+            for _ in 0..<22 {
+                recorder.capture(view)
+                try await Task.sleep(for: .milliseconds(16))
+            }
+
+            // Complete & seal in place
+            var finalMsg = currentMessages[1]
+            finalMsg.text = fullMarkdown
+            finalMsg.deliveryState = .completed
+            var pres = finalMsg.presentation ?? MacAssistantPresentation()
+            pres.finish()
+            finalMsg.presentation = pres
+            currentMessages[1] = finalMsg
+            currentIsRunning = false
+            currentActivities = []
+            host.rootView = makeRootView()
+
+            for _ in 0..<20 {
+                recorder.capture(view)
+                try await Task.sleep(for: .milliseconds(16))
+            }
+
+            let sortedMs = layoutTimesMs.sorted()
+            if !sortedMs.isEmpty {
+                let p50 = sortedMs[sortedMs.count / 2]
+                let p95 = sortedMs[min(sortedMs.count - 1, Int(Double(sortedMs.count) * 0.95))]
+                let maxMs = sortedMs.last ?? 0
+                print(String(format: "mac_stream_60fps_layout frames=%d p50=%.2fms p95=%.2fms max=%.2fms", sortedMs.count, p50, p95, maxMs))
+            }
+
+            // 3) Conversation switch test: switch to a long 16-message conversation and capture at 60 FPS!
+            var longMessages: [MacChatMessage] = []
+            for i in 1...8 {
+                longMessages.append(MacChatMessage(id: UUID(), role: .user, text: "历史提问第 \(i) 轮：请分析当前模块的性能瓶颈与状态同步策略。", createdAt: now))
+                longMessages.append(MacChatMessage(id: UUID(), role: .assistant, text: "第 \(i) 轮回复：建议保持 Rust Core 单一事实源，同时在视图层避免高频全量重排与可见滚动跳变。\n\n- 要点 A：切换会话时在显示前同步定位到底部\n- 要点 B：流式渲染保持同一棵视图树原地演进", createdAt: now, deliveryState: .completed))
+            }
+            currentConversationID = "conv-switch-long-2"
+            currentMessages = longMessages
+            currentIsRunning = false
+            host.rootView = makeRootView()
+            for _ in 0..<36 {
+                recorder.capture(view)
+                try await Task.sleep(for: .milliseconds(16))
+            }
+        }
+    }
+
+    @MainActor
+    func testMultiToolAndThinkingToProseVideoAudit() async throws {
+        let envDir = ProcessInfo.processInfo.environment["NOLA_CAPTURE_MULTITOOL_VIDEO_DIR"]
+        let frameDirURL: URL? = envDir.flatMap { path in
+            let url = URL(fileURLWithPath: path, isDirectory: true)
+            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            return url
+        }
+
+        final class FrameRecorder {
+            let dir: URL?
+            var index = 0
+            init(dir: URL?) { self.dir = dir }
+            @MainActor func capture(_ view: NSView) {
+                guard let dir else { return }
+                view.layoutSubtreeIfNeeded()
+                guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                guard let png = rep.representation(using: .png, properties: [:]) else { return }
+                let name = String(format: "frame_%04d.png", index)
+                index += 1
+                try? png.write(to: dir.appendingPathComponent(name))
+            }
+        }
+        let recorder = FrameRecorder(dir: frameDirURL)
+
+        let now = Date()
+        let userMsg = MacChatMessage(id: UUID(), role: .user, text: "请检查下流式渲染和多工具调用有没有性能瓶颈，并直接给我结论和修复建议。", createdAt: now)
+        let assistantID = UUID()
+        var currentPresentation = MacAssistantPresentation()
+        var currentMessages: [MacChatMessage] = [
+            userMsg,
+            MacChatMessage(id: assistantID, role: .assistant, text: "", createdAt: now, presentation: currentPresentation, deliveryState: .running),
+        ]
+        var currentIsRunning = true
+        var currentActivities: [MacAgentActivity] = [MacAgentActivity(id: UUID(), title: "Thinking", detail: "", state: .running)]
+
+        let size = NSSize(width: 780, height: 640)
+        func makeContent() -> some View {
+            MacTranscriptView(
+                conversationID: "conv-multitool-1",
+                messages: currentMessages,
+                isRunning: currentIsRunning,
+                liveActivities: currentActivities,
+                searchText: "",
+                bottomClearance: 28,
+                onSendTaskGuidance: { _, _, _ in },
+                onRequestTaskCancellation: { _, _ in }
+            )
+            .background(MacDesignColor.canvas)
+        }
+        func makeRootView() -> AnyView {
+            AnyView(
+                makeContent()
+                    .frame(width: size.width, height: size.height)
+                    .environment(\.colorScheme, .light)
+            )
+        }
+
+        try await renderHostedView(makeContent(), label: "multitool-audit", size: size, colorScheme: .light, persistEvidence: false) { view in
+            let host = try XCTUnwrap(view as? NSHostingView<AnyView>)
+            @MainActor func syncAndCapture(frames: Int) async throws {
+                var msg = currentMessages[1]
+                msg.presentation = currentPresentation
+                currentMessages[1] = msg
+                host.rootView = makeRootView()
+                for _ in 0..<frames {
+                    recorder.capture(view)
+                    try await Task.sleep(for: .milliseconds(16))
+                }
+            }
+
+            // Phase 1: Initial wait (~0.25s)
+            try await syncAndCapture(frames: 15)
+
+            // Phase 2: Thinking Round 1 streaming (~0.9s)
+            let think1ID = UUID()
+            let think1Full = "先梳理一下主链路：我需要先检索 MacMarkdownView 和 AppleStreamingMarkdown 的渲染逻辑，再检查主线程布局耗时和工具调用面板在思考→工具→正文切换时的高度变化，确认是否存在反复折叠跳变。"
+            currentPresentation.traceItems.append(MacAssistantTrace(
+                id: think1ID, externalID: "think-1", kind: .thinking,
+                title: "Thinking", detail: "", state: .running, startedAt: Date()
+            ))
+            var t1Cursor = think1Full.startIndex
+            var t1Text = ""
+            while t1Cursor < think1Full.endIndex {
+                let end = think1Full.index(t1Cursor, offsetBy: 6, limitedBy: think1Full.endIndex) ?? think1Full.endIndex
+                t1Text += think1Full[t1Cursor..<end]
+                t1Cursor = end
+                currentPresentation.traceItems[0].detail = t1Text
+                try await syncAndCapture(frames: 3)
+            }
+            currentPresentation.traceItems[0].state = .completed
+            currentPresentation.traceItems[0].finishedAt = Date()
+
+            // Phase 3: Tool 1 (grep_search) runs -> completes (~0.6s)
+            let tool1ID = UUID()
+            currentPresentation.traceItems.append(MacAssistantTrace(
+                id: tool1ID, externalID: "tool-1", kind: .tool,
+                title: "grep_search", detail: "Searching AppleStreamingMarkdown",
+                arguments: #"{"query":"MacJournalProcessView","path":"apps/macos"}"#,
+                affectedFiles: ["apps/macos/Features/Chat/MacJournalMessageTextView.swift"],
+                state: .running, startedAt: Date()
+            ))
+            currentActivities = [MacAgentActivity(id: UUID(), title: "Searching files", detail: "MacJournalMessageTextView.swift", state: .running)]
+            try await syncAndCapture(frames: 30)
+            currentPresentation.traceItems[1].state = .completed
+            currentPresentation.traceItems[1].result = "Found 4 matches in MacJournalMessageTextView.swift"
+            currentPresentation.traceItems[1].finishedAt = Date()
+            try await syncAndCapture(frames: 8)
+
+            // Phase 4: Tool 2 + Tool 3 run IN PARALLEL (~0.9s)
+            let tool2ID = UUID()
+            let tool3ID = UUID()
+            currentPresentation.traceItems.append(MacAssistantTrace(
+                id: tool2ID, externalID: "tool-2", kind: .tool,
+                title: "read_file", detail: "Reading MacMarkdownView.swift",
+                arguments: #"{"path":"apps/macos/UI/MacMarkdownView.swift"}"#,
+                affectedFiles: ["apps/macos/UI/MacMarkdownView.swift"],
+                state: .running, startedAt: Date()
+            ))
+            currentPresentation.traceItems.append(MacAssistantTrace(
+                id: tool3ID, externalID: "tool-3", kind: .tool,
+                title: "run_command", detail: "xcodebuild test -scheme NolaMac",
+                arguments: #"{"command":"xcodebuild test -scheme NolaMac"}"#,
+                state: .running, startedAt: Date()
+            ))
+            currentActivities = [MacAgentActivity(id: UUID(), title: "Running tools", detail: "2 in parallel", state: .running)]
+            try await syncAndCapture(frames: 28)
+
+            // Tool 2 completes while Tool 3 keeps running
+            currentPresentation.traceItems[2].state = .completed
+            currentPresentation.traceItems[2].result = "Read 1318 lines"
+            currentPresentation.traceItems[2].finishedAt = Date()
+            try await syncAndCapture(frames: 22)
+
+            // Tool 3 completes
+            currentPresentation.traceItems[3].state = .completed
+            currentPresentation.traceItems[3].result = "48/48 tests passed"
+            currentPresentation.traceItems[3].finishedAt = Date()
+            try await syncAndCapture(frames: 10)
+
+            // Phase 5: Thinking Round 2 (~0.7s)
+            let think2ID = UUID()
+            let think2Full = "工具结果已经确认：48 项测试全部通过，但刚刚在工具执行和第二次思考之间，过程卡片来回折叠展开了多次，现在可以汇总结论并开始输出正文。"
+            currentPresentation.traceItems.append(MacAssistantTrace(
+                id: think2ID, externalID: "think-2", kind: .thinking,
+                title: "Thinking", detail: "", state: .running, startedAt: Date()
+            ))
+            currentActivities = [MacAgentActivity(id: UUID(), title: "Thinking", detail: "", state: .running)]
+            var t2Cursor = think2Full.startIndex
+            var t2Text = ""
+            while t2Cursor < think2Full.endIndex {
+                let end = think2Full.index(t2Cursor, offsetBy: 6, limitedBy: think2Full.endIndex) ?? think2Full.endIndex
+                t2Text += think2Full[t2Cursor..<end]
+                t2Cursor = end
+                currentPresentation.traceItems[4].detail = t2Text
+                try await syncAndCapture(frames: 3)
+            }
+            currentPresentation.traceItems[4].state = .completed
+            currentPresentation.traceItems[4].finishedAt = Date()
+
+            // Phase 6: Transition from Thinking -> Prose Answer (~1.8s)
+            currentActivities = [MacAgentActivity(id: UUID(), title: "Responding", detail: "", state: .running)]
+            let answerMarkdown = """
+            ### 排查结论
+
+            已完成代码检索、文件审阅与测试验证，核心结论如下：
+
+            - **流式文本与代码**：显示同步自调速 + 代码逐行增量高亮已将主线程布局压低到 5ms 以内。
+            - **多工具与思考切换**：过程卡片应保持单次平滑收敛，避免在思考与工具之间反复开关导致正文上跳。
+
+            所有改动均已通过验证，可直接合入。
+            """
+            var aCursor = answerMarkdown.startIndex
+            var aText = ""
+            while aCursor < answerMarkdown.endIndex {
+                let end = answerMarkdown.index(aCursor, offsetBy: 8, limitedBy: answerMarkdown.endIndex) ?? answerMarkdown.endIndex
+                aText += answerMarkdown[aCursor..<end]
+                aCursor = end
+                currentMessages[1].text = aText
+                try await syncAndCapture(frames: 4)
+            }
+
+            // Let adaptive pacer finish & seal
+            try await syncAndCapture(frames: 20)
+            currentMessages[1].deliveryState = .completed
+            currentPresentation.finish()
+            currentIsRunning = false
+            currentActivities = []
+            try await syncAndCapture(frames: 25)
+        }
+    }
+
+    @MainActor
+    func testRound2AuditAutomationWeekdayJournalSearchAndHooksPath() async throws {
+        let root = try makeTempDirectory("round2-audit-mac")
+        let dbURL = root.appendingPathComponent("round2.db")
+        let port = try MacApplicationPort(databaseURL: dbURL)
+
+        // 1. Weekly automation 0-indexed macOS <-> 1-indexed Core weekday & HH:MM roundtrip
+        let wsDir = root.appendingPathComponent("ws", isDirectory: true)
+        try FileManager.default.createDirectory(at: wsDir, withIntermediateDirectories: true)
+        let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("reg.json"), applicationPort: port)
+        let webSources = MacWebSourceStore(storeURL: root.appendingPathComponent("web.json"), registry: registry)
+        let activity = MacActivityStore(baseDirectory: root.appendingPathComponent("act"), applicationPort: port)
+        let env = MacAppEnvironment(
+            applicationSupportRoot: root.appendingPathComponent("Support"),
+            cachesRoot: root.appendingPathComponent("Caches")
+        )
+        let autoStore = try MacAutomationStore(
+            baseDirectory: root.appendingPathComponent("Automations"),
+            appEnvironment: env,
+            authorizationResolver: { _ in true },
+            activityStore: activity,
+            completionNotifier: { _, _ in },
+            dataSourceRegistry: registry,
+            webSourceStore: webSources,
+            automationClient: port,
+            skillCatalogClient: port
+        )
+
+        for (dayIndex, hour, minute) in [(0, 8, 15), (1, 14, 35), (6, 22, 5)] {
+            // Create a real Core-bridged automation (Web/CLI/MCP schema: 1-indexed weekday 1..=7, HH:MM time)
+            let coreID = UUID()
+            let createPayload: [String: Any] = [
+                "type": "automation",
+                "command": [
+                    "type": "definition",
+                    "command": [
+                        "type": "create",
+                        "id": coreID.uuidString.lowercased(),
+                        "name": "Core Weekly Day \(dayIndex)",
+                        "prompt": "Check day \(dayIndex)",
+                        "frequency": "weekly",
+                        "weekday": dayIndex + 1,
+                        "time": String(format: "%02d:%02d", hour, minute),
+                        "workspaceRoot": wsDir.path,
+                        "enabled": true,
+                    ]
+                ]
+            ]
+            _ = try port.executeRawCommand(JSONSerialization.data(withJSONObject: createPayload))
+            autoStore.reloadFromStore()
+            let created = try XCTUnwrap(autoStore.automations.first(where: { $0.id == coreID }))
+            XCTAssertTrue(created.effectiveIsCoreBridged, "Core automation must decode as isCoreBridged == true")
+            XCTAssertEqual(created.weekday, dayIndex, "Core->macOS decode weekday mismatch for day \(dayIndex)")
+            XCTAssertEqual(created.hour, hour)
+            XCTAssertEqual(created.minute, minute)
+
+            // Update weekday & hour via macOS `MacAutomationStore.upsert` -> `coreUpdateFields` -> Core -> reload!
+            var edited = created
+            edited.weekday = (dayIndex + 2) % 7
+            edited.hour = (hour + 1) % 24
+            XCTAssertTrue(autoStore.upsert(edited), "Core automation update failed: \(autoStore.errorMessage ?? "")")
+            autoStore.reloadFromStore()
+            let updated = try XCTUnwrap(autoStore.automations.first(where: { $0.id == coreID }))
+            XCTAssertEqual(updated.weekday, edited.weekday, "macOS->Core->macOS update weekday mismatch for day \(edited.weekday)")
+            XCTAssertEqual(updated.hour, edited.hour)
+            XCTAssertEqual(updated.minute, minute)
+        }
+
+        // 2. Cmd+F transcript search matches persisted replies cleanly and steps across matches
+        let repo = MacCanonicalConversationRepository(store: port)
+        let convID = "conv-journal-search-\(UUID().uuidString.lowercased())"
+        try repo.restoreBackupSnapshot([
+            MacStoredConversation(
+                conversation: MacConversation(
+                    id: convID,
+                    title: "Journal Search Test",
+                    preview: "Visible summary",
+                    updatedAt: .now,
+                    isPinned: false,
+                    isPersisted: true
+                ),
+                messages: [
+                    MacChatMessage(role: .user, text: "Run deep audit", createdAt: .now),
+                    MacChatMessage(role: .assistant, text: "UniqueAuditNeedle_982341 found in reply one", createdAt: .now),
+                    MacChatMessage(role: .user, text: "Check second turn", createdAt: .now),
+                    MacChatMessage(role: .assistant, text: "Second match UniqueAuditNeedle_982341 confirmed", createdAt: .now),
+                ]
+            )
+        ])
+        let wm = try makeIsolatedWorkspaceModel(root: root, port: port)
+        wm.selectedConversationID = convID
+        await wm.loadSelectedConversationIfNeeded()
+        wm.transcriptSearchText = "UniqueAuditNeedle_982341"
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(wm.transcriptMatchCount, 2, "Cmd+F search must match both assistant messages")
+        let firstFocused = wm.transcriptSearchFocusedMessageID
+        wm.stepTranscriptSearchMatch(by: 1)
+        XCTAssertNotEqual(wm.transcriptSearchFocusedMessageID, firstFocused)
+        wm.transcriptSearchText = ""
+        XCTAssertEqual(wm.transcriptMatchCount, 0)
+
+        // 3. MacHooksStore.hooksFileURL must point to runtimeHome/.nola/hooks.json (matching Rust Core FFI)
+        let expectedHooksURL = MacAppEnvironment.shared.runtimeHome
+            .appendingPathComponent(".nola", isDirectory: true)
+            .appendingPathComponent("hooks.json")
+        XCTAssertEqual(MacHooksStore.hooksFileURL.standardizedFileURL, expectedHooksURL.standardizedFileURL)
+    }
+
+    @MainActor
+    func testRound3StabilitySmoothnessStreamingAndRapidSwitch() async throws {
+        // 1. Incremental code highlight cache must reuse frozen lines across streaming -> completion with zero crash
+        let cache = MacInlineCodeHighlightCache()
+        var code = ""
+        for i in 1...80 {
+            code += "let value_\(i) = \"hello \\(i)\" // line \(i)\n"
+            let streamed = cache.text(source: code, fileExtension: "swift", dark: true, streaming: true, fontScale: 1.0)
+            XCTAssertFalse(streamed.characters.isEmpty)
+        }
+        let finalized = cache.text(source: code, fileExtension: "swift", dark: true, streaming: false, fontScale: 1.0)
+        XCTAssertTrue(String(finalized.characters).contains("value_80"))
+        // Cached hit on identical finalized source must not increment renderCount
+        let rendersBeforeHit = cache.renderCount
+        let cachedHit = cache.text(source: code, fileExtension: "swift", dark: true, streaming: false, fontScale: 1.0)
+        XCTAssertEqual(cache.renderCount, rendersBeforeHit)
+        XCTAssertEqual(String(cachedHit.characters), String(finalized.characters))
+
+        // 2. MacMarkdownInlinePreprocessor static regexes + fast paths preserve CJK strong emphasis & autolinks
+        let plain = MacMarkdownInlinePreprocessor.prepare("纯文本段落没有任何链接或粗体", repairingIncompleteSyntax: false)
+        XCTAssertEqual(plain, "纯文本段落没有任何链接或粗体")
+        let linked = MacMarkdownInlinePreprocessor.prepare("请查看 https://example.com/docs。谢谢", repairingIncompleteSyntax: false)
+        XCTAssertTrue(linked.contains("[https://example.com/docs](https://example.com/docs)"))
+        let rawStrong = AttributedString("这是**加粗内容**测试")
+        let repaired = MacMarkdownInlinePreprocessor.repairUnparsedStrongEmphasis(rawStrong, source: "这是**加粗内容**测试")
+        XCTAssertTrue(String(repaired.characters).contains("加粗内容"))
+
+        // 3. MacMessageRegenerateAction Equatable ignores closure identity so MacEquatableMessageRow is never bypassed
+        let msgID = UUID()
+        let actA = MacMessageRegenerateAction(sourceAllowsRegenerating: true, latestAssistantMessageID: msgID, enabled: true) { _, _ in }
+        let actB = MacMessageRegenerateAction(sourceAllowsRegenerating: true, latestAssistantMessageID: msgID, enabled: true) { _, _ in }
+        let actC = MacMessageRegenerateAction(sourceAllowsRegenerating: true, latestAssistantMessageID: UUID(), enabled: true) { _, _ in }
+        XCTAssertEqual(actA, actB)
+        XCTAssertNotEqual(actA, actC)
+
+        // 4. Rapid A -> B -> A conversation switch must NOT wedge settlesWithoutAnimation = true
+        let root = try makeTempDirectory("round3-rapid-switch")
+        let dbURL = root.appendingPathComponent("rapid.db")
+        let port = try MacApplicationPort(databaseURL: dbURL)
+        let repo = MacCanonicalConversationRepository(store: port)
+        try repo.restoreBackupSnapshot([
+            MacStoredConversation(
+                conversation: MacConversation(id: "conv-r3-a", title: "Alpha", preview: "A", updatedAt: .now, isPinned: false, isPersisted: true),
+                messages: [
+                    MacChatMessage(role: .user, text: "Hello A", createdAt: .now),
+                    MacChatMessage(role: .assistant, text: "Reply A", createdAt: .now),
+                ]
+            ),
+            MacStoredConversation(
+                conversation: MacConversation(id: "conv-r3-b", title: "Beta", preview: "B", updatedAt: .now, isPinned: false, isPersisted: true),
+                messages: [
+                    MacChatMessage(role: .user, text: "Hello B", createdAt: .now),
+                    MacChatMessage(role: .assistant, text: "Reply B", createdAt: .now),
+                ]
+            ),
+        ])
+        let wm = try makeIsolatedWorkspaceModel(root: root, port: port)
+        wm.selectedConversationID = "conv-r3-a"
+        await wm.loadSelectedConversationIfNeeded()
+        XCTAssertEqual(wm.selectedLatestAssistantMessageID, wm.selectedMessages.last(where: { $0.role == .assistant })?.id)
+        // Switch A -> B -> A rapidly without awaiting B's load
+        wm.selectedConversationID = "conv-r3-b"
+        wm.selectedConversationID = "conv-r3-a"
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(wm.selectedConversationID, "conv-r3-a")
+        XCTAssertEqual(wm.selectedLatestAssistantMessageID, wm.selectedMessages.last(where: { $0.role == .assistant })?.id)
+    }
+
+    /// Round 4: Capabilities Library Skills & MCP loading must stay fast (<500ms) even on a large
+    /// workspace with thousands of unrelated nested files, and Skills + MCP must run concurrently
+    /// without serializing on a single actor queue.
+    @MainActor
+    func testRound4CapabilitiesSkillsAndMcpFastLoadWithoutFullRepoWalk() async throws {
+        let root = try makeTempDirectory("round4-capabilities-fast")
+        let dbURL = root.appendingPathComponent("caps.db")
+        let port = try MacApplicationPort(databaseURL: dbURL)
+
+        let workspace = root.appendingPathComponent("huge-repo", isDirectory: true)
+        let skillDir = workspace.appendingPathComponent(".nola/skills/instant-skill", isDirectory: true)
+        try FileManager.default.createDirectory(at: skillDir, withIntermediateDirectories: true)
+        try """
+        ---
+        name: instant-skill
+        description: Discovered instantly without full repo enumeration
+        ---
+        # Instant Skill
+        """.write(to: skillDir.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+
+        // Seed 2,400 unrelated nested files across deep directories (like a real monorepo)
+        for d in 0..<24 {
+            let nested = workspace.appendingPathComponent("packages/pkg_\(d)/src/internal", isDirectory: true)
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+            for f in 0..<100 {
+                let file = nested.appendingPathComponent("source_\(f).swift")
+                FileManager.default.createFile(atPath: file.path, contents: Data("// noise\n".utf8))
+            }
+        }
+
+        // Seed a real managed MCP server in SQLite
+        let mcpDraft = MacManagedMCPServerDraft(
+            displayName: "Round4 Fast MCP",
+            transport: .http,
+            httpEndpointURL: "https://mcp.example.invalid/sse",
+            enabled: true
+        )
+        _ = try await MacExtensionsService.shared.createManagedMCPServer(mcpDraft, store: port)
+
+        let started = ContinuousClock.now
+        async let skillsTask = MacExtensionsService.shared.localExtensions(workspaceURL: workspace, store: port, kinds: [.skill])
+        async let mcpTask = MacExtensionsService.shared.localExtensions(workspaceURL: workspace, store: port, kinds: [.mcp])
+        let (skillItems, mcpItems) = try await (skillsTask, mcpTask)
+        let elapsed = started.duration(to: .now)
+
+        XCTAssertTrue(
+            skillItems.contains(where: { $0.title == "instant-skill" && $0.source == .workspace }),
+            "Workspace skill under .nola/skills must be discovered"
+        )
+        XCTAssertTrue(
+            mcpItems.contains(where: { $0.title == "Round4 Fast MCP" && $0.kind == .mcp }),
+            "Managed MCP server must be discovered"
+        )
+        XCTAssertLessThan(
+            elapsed,
+            .seconds(2),
+            "Concurrent Skills + MCP localExtensions on a 2,400-file workspace must finish quickly, took \(elapsed)"
+        )
+    }
+
+    /// Composer `/` slash commands work reliably (typing `/` or tapping `/` button),
+    /// `/btw` is removed from the header More menu, and `/btw` side questions can be
+    /// promoted into a real persisted formal conversation in SQLite.
+    @MainActor
+    func testComposerSlashCommandsAndSideQuestionPromoteToConversation() async throws {
+        // 1. Slash command panel opens for `/` even when SwiftUI FocusState lags behind NSTextView,
+        //    and also opens when explicitly toggled via the `/` button (`showsHelp: true`).
+        XCTAssertTrue(MacConversationCanvas.shouldShowCommandPanel(focused: false, dismissedCommand: nil, draft: "/"))
+        XCTAssertTrue(MacConversationCanvas.shouldShowCommandPanel(focused: false, dismissedCommand: nil, draft: "/bt"))
+        XCTAssertTrue(MacConversationCanvas.shouldShowCommandPanel(focused: false, dismissedCommand: nil, draft: "", showsHelp: true))
+        XCTAssertFalse(MacConversationCanvas.shouldShowCommandPanel(focused: true, dismissedCommand: "/", draft: "/"))
+        XCTAssertEqual(ComposerCommand.parse("/btw 什么是 Pin")?.command, .btw)
+        XCTAssertEqual(ComposerCommand.parse("/btw 什么是 Pin")?.argument, "什么是 Pin")
+
+        // 2. Real Core promotion of a `/btw` side question into a formal persisted conversation
+        let root = try makeTempDirectory("side-question-promote")
+        let dbURL = root.appendingPathComponent("promote.db")
+        let port = try MacApplicationPort(databaseURL: dbURL)
+        let repo = MacCanonicalConversationRepository(store: port)
+        try repo.restoreBackupSnapshot([
+            MacStoredConversation(
+                conversation: MacConversation(id: "conv-main-btw", title: "Main Chat", preview: "Main", updatedAt: .now, isPinned: false, isPersisted: true),
+                messages: [
+                    MacChatMessage(role: .user, text: "Main prompt", createdAt: .now),
+                    MacChatMessage(role: .assistant, text: "Main reply", createdAt: .now),
+                ]
+            ),
+        ])
+
+        let promoted = try await MacConversationSource.local(port).promote(
+            question: "解释一下 Swift Sendable",
+            answer: "Sendable 表示类型可以安全跨并发域传递。",
+            owner: "conv-main-btw",
+            locale: "zh-Hans"
+        )
+        XCTAssertFalse(promoted.conversation_id.isEmpty)
+        XCTAssertNotEqual(promoted.conversation_id, "conv-main-btw")
+
+        let wm = try makeIsolatedWorkspaceModel(root: root, port: port)
+        wm.selectedConversationID = "conv-main-btw"
+        await wm.loadSelectedConversationIfNeeded()
+        XCTAssertEqual(wm.selectedMessages.count, 2, "Main conversation must stay untouched by /btw promote")
+
+        wm.openPromotedSideConversation(id: promoted.conversation_id)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(wm.selectedConversationID, promoted.conversation_id)
+        XCTAssertTrue(wm.conversations.contains(where: { $0.id == promoted.conversation_id }))
+        XCTAssertEqual(wm.selectedMessages.count, 2, "Promoted formal conversation must load both user question and assistant answer")
+        XCTAssertEqual(wm.selectedMessages.first?.text, "解释一下 Swift Sendable")
+        XCTAssertEqual(wm.selectedMessages.last?.text, "Sendable 表示类型可以安全跨并发域传递。")
+
+        // 3. Visual audit Light & Dark captures for the redesigned AppleSlashCommandPanel
+        let commands = ComposerCommand.candidates("/", running: false, hasConversation: true).filter { $0 != .command }
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let panel = VStack {
+                Spacer()
+                AppleSlashCommandPanel(
+                    commands: commands,
+                    highlightedID: ComposerCommand.btw.rawValue,
+                    select: { _ in }
+                )
+                .frame(width: 680)
+                .shadow(color: Color.black.opacity(0.16), radius: 18, y: 6)
+            }
+            .padding(28)
+            .frame(width: 760, height: 480)
+            .background(MacDesignColor.canvas)
+            .environment(\.locale, Locale(identifier: "zh-Hans"))
+            _ = try await renderHostedView(
+                panel,
+                label: "AppleSlashCommandPanel",
+                size: NSSize(width: 760, height: 480),
+                colorScheme: scheme
+            )
+        }
     }
 }

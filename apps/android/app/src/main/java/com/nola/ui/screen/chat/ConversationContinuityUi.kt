@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,9 +36,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.nola.R
+import com.nola.ui.components.MarkdownRenderer
 import com.nola.ui.components.NolaActionButton
 import com.nola.ui.components.NolaModalBottomSheet
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -134,7 +137,13 @@ internal fun HandoffBanner(computerName: String?, onReturn: () -> Unit) {
 }
 
 @Composable
-internal fun rememberConversationTools(actions: ChatContinuity, owner: String?, locale: String, visible: Boolean): ConversationTools {
+internal fun rememberConversationTools(
+    actions: ChatContinuity,
+    owner: String?,
+    locale: String,
+    visible: Boolean,
+    onOpenConversation: (String) -> Unit = {},
+): ConversationTools {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var expanded by remember(owner) { mutableStateOf(false) }
@@ -160,7 +169,17 @@ internal fun rememberConversationTools(actions: ChatContinuity, owner: String?, 
         }
     }
     if (expanded && owner != null && visible) {
-        SideQuestionSheet(result?.takeIf { it.owner == owner }, { actions.ask(owner, it, locale) }) { expanded = false }
+        SideQuestionSheet(
+            result = result?.takeIf { it.owner == owner },
+            submit = { actions.ask(owner, it, locale) },
+            promote = { q, a ->
+                actions.promote(owner, q, a, locale) { promotedId ->
+                    expanded = false
+                    onOpenConversation(promotedId)
+                }
+            },
+            close = { expanded = false },
+        )
     }
     return ConversationTools(
         exporting = saving || exportOwner != null,
@@ -203,27 +222,83 @@ internal class ConversationTools(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SideQuestionSheet(result: SideQuestion?, submit: (String) -> Unit, close: () -> Unit) {
+private fun SideQuestionSheet(
+    result: SideQuestion?,
+    submit: (String) -> Unit,
+    promote: (String, String) -> Unit,
+    close: () -> Unit,
+) {
+    val context = LocalContext.current
     var editor by remember(result?.question, result?.failed) {
         mutableStateOf(TextFieldValue(result?.takeIf { it.failed }?.question.orEmpty()))
     }
+    var copied by remember(result?.answer) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
+    }
     val focus = LocalFocusManager.current
+    val busy = result?.pending == true || result?.promoting == true
     NolaModalBottomSheet(onDismissRequest = close, modifier = Modifier.testTag("chat.btw.sheet")) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState())
             .padding(start = 20.dp, end = 20.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(stringResource(R.string.chat_btw_title), style = MaterialTheme.typography.titleLarge)
             Text(stringResource(R.string.chat_btw_hint), style = MaterialTheme.typography.bodyMedium)
+            if (result?.answer == null && !busy) {
+                Text(
+                    stringResource(R.string.chat_btw_promote_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (result != null) {
                 if (!result.failed) Text(result.question, style = MaterialTheme.typography.titleMedium)
                 if (result.pending) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (result.failed) Text(stringResource(R.string.chat_btw_failed), color = MaterialTheme.colorScheme.error)
+                if (result.promoteFailed) Text(stringResource(R.string.chat_btw_promote_failed), color = MaterialTheme.colorScheme.error)
                 result.answer?.let { answer ->
                     SelectionContainer {
-                        Text(answer, Modifier.testTag("chat.btw.answer"), style = MaterialTheme.typography.bodyLarge)
+                        Box(Modifier.fillMaxWidth().testTag("chat.btw.answer")) {
+                            MarkdownRenderer(answer)
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val clip = ClipData.newPlainText(context.getString(R.string.chat_btw_title), answer)
+                                (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
+                                copied = true
+                            },
+                            enabled = !result.promoting,
+                            modifier = Modifier.heightIn(min = 44.dp).testTag("chat.btw.copy"),
+                        ) {
+                            Icon(if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(if (copied) R.string.chat_btw_copied else R.string.chat_btw_copy_answer))
+                        }
+                        NolaActionButton(
+                            onClick = { promote(result.question, answer) },
+                            enabled = !result.promoting,
+                            modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("chat.btw.promote"),
+                        ) {
+                            if (result.promoting) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                            } else {
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(if (result.promoting) R.string.chat_btw_promoting else R.string.chat_btw_promote))
+                        }
                     }
                 }
             }
-            if (result?.pending != true) {
+            if (!busy) {
                 OutlinedTextField(editor, { editor = it }, Modifier.fillMaxWidth().testTag("chat.btw.input"),
                     label = { Text(stringResource(R.string.chat_btw_input)) }, minLines = 2, maxLines = 5,
                     shape = RoundedCornerShape(14.dp))

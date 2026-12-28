@@ -143,6 +143,9 @@ internal fun Modifier.replyAttributionAccentBar(
 internal fun ReplyAttributionHeader(
     attribution: ReplyAttribution?,
     modifier: Modifier = Modifier,
+    botName: String? = null,
+    botAvatarColor: String? = null,
+    botAvatarImage: String? = null,
 ) {
     if (attribution == null || attribution.isNola) return
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -206,8 +209,17 @@ internal fun ReplyAttributionHeader(
             ReplyAttribution.KIND_EXTERNAL_AGENT -> {
                 val backendLabel = attribution.displayBackendName
                     ?: stringResource(R.string.reply_attribution_external_agent)
+                val resolvedBotName = botName?.trim()?.takeIf { it.isNotEmpty() }
+                if (resolvedBotName != null) {
+                    com.nola.ui.components.NolaBotAvatarBadge(
+                        name = resolvedBotName,
+                        avatarColor = botAvatarColor,
+                        avatarImage = botAvatarImage,
+                        size = 20.dp,
+                    )
+                }
                 Text(
-                    text = "Nola",
+                    text = resolvedBotName ?: "Nola",
                     modifier = Modifier.align(Alignment.CenterVertically),
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontSize = 13.sp,

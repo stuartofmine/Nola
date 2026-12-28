@@ -4,6 +4,7 @@
 //
 import SwiftUI
 import UIKit
+import ImageIO
 import CryptoKit
 import Combine
 
@@ -1145,7 +1146,24 @@ nonisolated struct ChatImageResource: Sendable, Hashable {
 
     private func decode(_ data: Data, key: String) async throws -> UIImage {
         try Task.checkCancellation()
-        guard let image = UIImage(data: data), let cg = image.cgImage,
+        // Downsample large screenshots/photos via ImageIO so a 48MP/6K image never allocates
+        // 100-256 MB of RGBA pixel backing store and triggers Jetsam OOM in inline chat cards.
+        let maxPixelSize = 1600
+        let decoded: UIImage? = {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+               cg.width > 0, cg.height > 0 {
+                return UIImage(cgImage: cg)
+            }
+            return nil
+        }()
+        guard let image = decoded ?? UIImage(data: data), let cg = image.cgImage,
               cg.width > 0, cg.height > 0, cg.width <= (64 * 1024 * 1024) / cg.height
         else { throw URLError(.cannotDecodeContentData) }
         let ready = cg.width * cg.height <= 4_194_304 ? (image.preparingForDisplay() ?? image) : image

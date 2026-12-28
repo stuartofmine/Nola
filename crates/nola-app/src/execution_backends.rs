@@ -883,6 +883,42 @@ pub fn set_external_provider_env_policy(
     Ok(binding)
 }
 
+/// Annotate external execution backends with the store's `external_agents` security domain policy
+/// so every client (Web, macOS, iOS, Android) gates denied external agents pre-flight before
+/// the user authors a prompt.
+pub(crate) fn apply_external_agents_policy(
+    store: &nola_store::Store,
+    mut items: Vec<Value>,
+) -> Vec<Value> {
+    let cfg = crate::config::load_active_config(store);
+    let denied = crate::security_policy::load_security_policy(store, &cfg)
+        .tool_policy
+        .domain_policies
+        .external_agents
+        == crate::security_policy::ToolDomainDecision::Deny;
+    for item in &mut items {
+        let Some(obj) = item.as_object_mut() else { continue };
+        let is_nola = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id == "nola");
+        if is_nola {
+            obj.insert("policy_denied".into(), json!(false));
+            continue;
+        }
+        obj.insert("policy_denied".into(), json!(denied));
+        if denied {
+            obj.insert("available".into(), json!(false));
+            obj.insert("availability".into(), json!("policy_denied"));
+            obj.insert(
+                "diagnostic".into(),
+                json!("External agent execution is disabled by security policy."),
+            );
+        }
+    }
+    items
+}
+
 /// Canonical execution-backend catalog owned by Rust Core (`nola_types::SUPPORTED_EXTERNAL_AGENTS`)
 /// so all 5 platforms render identical runtime choices without hardcoding backend lists.
 pub fn execution_backend_catalog() -> Vec<Value> {
@@ -4675,7 +4711,7 @@ pub(crate) fn build_external_agent_args(
                 args.push("resume".into());
             }
             args.extend(["--json", "--skip-git-repo-check"].map(String::from));
-            if turn_policy.plan_mode {
+            if turn_policy.plan_mode && clean_session.is_none() {
                 args.extend(["--sandbox".into(), "read-only".into()]);
             }
             push_flag_opt(&mut args, "--model", clean_model);
@@ -4704,6 +4740,9 @@ pub(crate) fn build_external_agent_args(
         }
         ExternalAgentId::Antigravity => {
             args.extend(["--output-format", "stream-json"].map(String::from));
+            if turn_policy.plan_mode {
+                args.extend(["--mode".into(), "plan".into()]);
+            }
             push_flag_opt(&mut args, "--model", clean_model);
             push_flag_opt(&mut args, "--effort", clean_effort);
             push_flag_opt(&mut args, "--resume", clean_session);
@@ -4786,7 +4825,50 @@ pub(crate) fn build_external_agent_args(
     args
 }
 
+const MAX_EXTERNAL_STDERR_BYTES: u64 = 256 * 1024;
+const MAX_EXTERNAL_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+fn read_bounded_line<R: std::io::BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<usize> {
+    buf.clear();
+    let mut total = 0usize;
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(slice) => slice,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if available.is_empty() {
+            return Ok(total);
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            let remaining = max_bytes.saturating_sub(buf.len());
+            let copy_len = take.min(remaining);
+            if copy_len > 0 {
+                buf.extend_from_slice(&available[..copy_len]);
+            }
+            reader.consume(take);
+            total += take;
+            return Ok(total);
+        }
+        let len = available.len();
+        let remaining = max_bytes.saturating_sub(buf.len());
+        let copy_len = len.min(remaining);
+        if copy_len > 0 {
+            buf.extend_from_slice(&available[..copy_len]);
+        }
+        reader.consume(len);
+        total += len;
+    }
+}
+
 struct ChildThreadsGuard {
+    child_pid: u32,
+    reaped: std::sync::Arc<Mutex<bool>>,
     finished: std::sync::Arc<std::sync::atomic::AtomicBool>,
     watcher: Option<std::thread::JoinHandle<()>>,
     stdout_handle: Option<std::thread::JoinHandle<()>>,
@@ -4797,6 +4879,10 @@ impl Drop for ChildThreadsGuard {
     fn drop(&mut self) {
         self.finished
             .store(true, std::sync::atomic::Ordering::Release);
+        // Ensure child process group is signalled (escalating to SIGKILL if needed) BEFORE
+        // joining stdout/stderr reader threads so an early `?` return or panic cannot deadlock forever.
+        let never_reaped = std::sync::atomic::AtomicBool::new(false);
+        signal_child_process_group_if_unreaped(self.child_pid, &self.reaped, Some(&never_reaped));
         if let Some(h) = self.watcher.take() {
             let _ = h.join();
         }
@@ -4890,10 +4976,14 @@ fn spawn_stderr_reader(
 ) -> Option<std::thread::JoinHandle<String>> {
     stderr.map(|err| {
         std::thread::spawn(move || {
-            let mut s = String::new();
-            let mut r = std::io::BufReader::new(err);
-            let _ = std::io::Read::read_to_string(&mut r, &mut s);
-            s
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            let mut bounded = std::io::BufReader::new(err).take(MAX_EXTERNAL_STDERR_BYTES);
+            let _ = bounded.read_to_end(&mut bytes);
+            // Drain any remaining stderr past the cap so the child process never blocks on SIGPIPE/full pipe.
+            let mut sink = std::io::sink();
+            let _ = std::io::copy(&mut bounded.into_inner(), &mut sink);
+            String::from_utf8_lossy(&bytes).into_owned()
         })
     })
 }
@@ -4920,7 +5010,7 @@ fn run_codex_app_server_turn<F>(
 where
     F: FnMut(ExternalAgentStreamEvent),
 {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufReader, Write};
     use std::process::Stdio;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -5017,13 +5107,13 @@ where
     let (line_tx, line_rx) = std::sync::mpsc::channel::<String>();
     let stdout_handle = std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
-        let mut buf = String::new();
+        let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
         loop {
-            buf.clear();
-            match reader.read_line(&mut buf) {
+            match read_bounded_line(&mut reader, &mut raw_buf, MAX_EXTERNAL_LINE_BYTES) {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
-                    if line_tx.send(std::mem::take(&mut buf)).is_err() {
+                    let line = String::from_utf8_lossy(&raw_buf).into_owned();
+                    if line_tx.send(line).is_err() {
                         break;
                     }
                 }
@@ -5032,6 +5122,8 @@ where
     });
 
     let mut cleanup = ChildThreadsGuard {
+        child_pid,
+        reaped: Arc::clone(&reaped),
         finished: Arc::clone(&finished),
         watcher: Some(watcher),
         stdout_handle: Some(stdout_handle),
@@ -6181,7 +6273,7 @@ fn run_external_agent_turn_once<F>(
 where
     F: FnMut(ExternalAgentStreamEvent),
 {
-    use std::io::{BufRead, BufReader};
+    use std::io::BufReader;
     use std::process::Stdio;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -6376,6 +6468,8 @@ where
     let watcher = spawn_cancel_watcher(child_pid, cancel, &finished, &reaped);
     let stderr_handle = spawn_stderr_reader(stderr);
     let mut threads_guard = ChildThreadsGuard {
+        child_pid,
+        reaped: Arc::clone(&reaped),
         finished: Arc::clone(&finished),
         watcher: Some(watcher),
         stdout_handle: None,
@@ -6400,8 +6494,7 @@ where
             signal_child_process_group_if_unreaped(child_pid, &reaped, Some(&finished));
             break;
         }
-        line_buf.clear();
-        let Ok(n) = reader.read_until(b'\n', &mut line_buf) else { break };
+        let Ok(n) = read_bounded_line(&mut reader, &mut line_buf, MAX_EXTERNAL_LINE_BYTES) else { break };
         if n == 0 {
             break;
         }

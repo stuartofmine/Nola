@@ -3414,3 +3414,28 @@
 "url_fetcher.error.http.access" = "Access denied (HTTP %ld). Check that the link opens without signing in.";
 "url_fetcher.error.http.retry" = "Source unavailable (HTTP %ld). Try again later.";
 "url_fetcher.error.http.other" = "Couldn’t read this source (HTTP %ld). Check its URL.";
+
+"chat.activity.thinking" = "Thinking";
+"chat.activity.responding" = "Responding";
+"a2ui.tabs" = "Tabs";
+"chat.host_sheet.readonly_preview" = "Viewing host overview. Open a chat to switch workspace or model for that conversation.";
+"model.chatgpt.models_count" = "Models (%lld)";
+"model.connections.api_cta" = "Add API Model";
+"model.connections.api_hide" = "Hide Setup";
+"model.connections.api_steps_hint" = "1. Pick a provider or paste Base URL  →  2. Enter API Key  →  3. Discover & save";
+
+/* Shared Apple & Handoff additions */
+"Tailcat remote tunnel is not enabled on this Nola Server. Enable Tailcat ingress and configure the helper on the host, then retry." = "Tailcat remote tunnel is not enabled on this Nola Server. Enable Tailcat ingress and configure the helper on the host, then retry.";
+"Tailcat tunnel timed out while starting on the host. Check the host's network connection and try again." = "Tailcat tunnel timed out while starting on the host. Check the host's network connection and try again.";
+"The Tailcat helper on the host failed to start or verify. Check the helper path and SHA-256 configuration on the host." = "The Tailcat helper on the host failed to start or verify. Check the helper path and SHA-256 configuration on the host.";
+"The host identity did not match during Tailcat verification. Remove the saved connection and pair again." = "The host identity did not match during Tailcat verification. Remove the saved connection and pair again.";
+"The host reached its maximum number of active Tailcat sessions. Close unused sessions and try again." = "The host reached its maximum number of active Tailcat sessions. Close unused sessions and try again.";
+"Tailcat could not resolve the host or relay address (DNS). Check your network DNS settings and try again." = "Tailcat could not resolve the host or relay address (DNS). Check your network DNS settings and try again.";
+"Tailcat failed TLS certificate verification. Check your system clock, network proxy, or firewall settings." = "Tailcat failed TLS certificate verification. Check your system clock, network proxy, or firewall settings.";
+"Tailcat tunnel connection timed out. The first connection can take up to 30 seconds; check network reachability and retry." = "Tailcat tunnel connection timed out. The first connection can take up to 30 seconds; check network reachability and retry.";
+"Network permission was denied for the Tailcat tunnel. Allow Local Network and VPN/network access in System Settings." = "Network permission was denied for the Tailcat tunnel. Allow Local Network and VPN/network access in System Settings.";
+"Text extraction is not available for %@." = "Text extraction is not available for %@.";
+"Nola could not update the clipboard." = "Nola could not update the clipboard.";
+"Close" = "Close";
+"Expand" = "Expand";
+"common.more" = "More";

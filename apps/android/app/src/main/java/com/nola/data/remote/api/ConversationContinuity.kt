@@ -126,3 +126,7 @@ internal fun decodeSideAnswer(raw: JsonObject, owner: String): String {
     require(raw["conversation_id"] == JsonPrimitive(owner))
     return raw.getValue("answer").jsonPrimitive.also { require(it.isString) }.content.also { require(it.isNotBlank()) }
 }
+
+internal fun decodePromotedSideConversation(raw: JsonObject): String {
+    return raw.getValue("conversation_id").jsonPrimitive.also { require(it.isString) }.content.also { require(it.isNotBlank()) }
+}

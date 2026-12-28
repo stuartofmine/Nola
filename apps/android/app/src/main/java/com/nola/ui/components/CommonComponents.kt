@@ -488,8 +488,9 @@ private fun HostToolScreenshotPreview(screenshotUri: String, onOpen: () -> Unit,
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)).clickable(role = Role.Button, onClick = onOpen),
         contentAlignment = Alignment.Center,
     ) {
+        val loadedBitmap = load.bitmap
         when {
-            load.bitmap != null -> Image(load.bitmap!!.asImageBitmap(), stringResource(R.string.chat_host_tool_open_screenshot),
+            loadedBitmap != null -> Image(loadedBitmap.asImageBitmap(), stringResource(R.string.chat_host_tool_open_screenshot),
                 Modifier.fillMaxWidth().heightIn(max = 220.dp), contentScale = ContentScale.Fit)
             load.loading -> Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
@@ -520,7 +521,8 @@ private suspend fun loadHostToolScreenshot(uri: String): Bitmap? = withContext(D
                     out.write(buf, 0, read)
                 }
             }
-            BitmapFactory.decodeByteArray(out.toByteArray(), 0, out.size())?.also { NolaBitmapLruCache.put(cacheKey, it) }
+            com.nola.ui.screen.chat.decodeDownsampledBitmap(out.toByteArray(), maxDimensionPx = 1440)
+                ?.also { NolaBitmapLruCache.put(cacheKey, it) }
         } finally { conn.disconnect() }
     }.getOrNull()
 }
@@ -702,10 +704,6 @@ fun PermissionDialog(
             val stackPrimaryButtons = config.screenWidthDp < 500 || config.fontScale > 1.2f
             val hasConversationAllow = conversationAllowLabel != null && onAllowConversation != null
             val hasAlwaysAllow = alwaysAllowLabel != null && onAllowAlways != null
-            val useAlwaysAllow = hasAlwaysAllow && (!hasConversationAllow || alwaysAllowLabel != stringResource(R.string.permission_allow_always))
-            val unifiedAllowLabel = if (useAlwaysAllow) alwaysAllowLabel else if (hasConversationAllow) conversationAllowLabel else null
-            val onUnifiedAllow = if (useAlwaysAllow) onAllowAlways else if (hasConversationAllow) onAllowConversation else null
-            val unifiedAllowTag = if (useAlwaysAllow) "permission.allow-always.$permissionIdentity" else "permission.allow-conversation.$permissionIdentity"
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PermissionTactileButton(
                     label = allowLabel, enabled = allowEnabled, shape = NolaDialogTokens.buttonShape,
@@ -713,12 +711,21 @@ fun PermissionDialog(
                     modifier = Modifier.fillMaxWidth().testTag("permission.allow-once.$permissionIdentity"),
                     onClick = { haptics.primaryAction(); onAllow() },
                 )
+                if (hasConversationAllow) {
+                    PermissionTactileButton(
+                        label = conversationAllowLabel!!, enabled = allowEnabled, shape = NolaDialogTokens.optionShape,
+                        colors = nolaOptionButtonColors(), border = nolaOptionButtonBorder(), minHeight = 42.dp,
+                        modifier = Modifier.fillMaxWidth().testTag("permission.allow-conversation.$permissionIdentity"),
+                        onClick = { haptics.success(); onAllowConversation!!() },
+                    )
+                }
                 val renderSecondary: @Composable (Modifier) -> Unit = { btnMod ->
-                    if (unifiedAllowLabel != null && onUnifiedAllow != null) {
+                    if (hasAlwaysAllow) {
                         PermissionTactileButton(
-                            label = unifiedAllowLabel, enabled = allowEnabled, shape = NolaDialogTokens.optionShape,
+                            label = alwaysAllowLabel!!, enabled = allowEnabled, shape = NolaDialogTokens.optionShape,
                             colors = nolaOptionButtonColors(), border = nolaOptionButtonBorder(), minHeight = 42.dp,
-                            modifier = btnMod.testTag(unifiedAllowTag), onClick = { haptics.success(); onUnifiedAllow() },
+                            modifier = btnMod.testTag("permission.allow-always.$permissionIdentity"),
+                            onClick = { haptics.success(); onAllowAlways!!() },
                         )
                     }
                     PermissionTactileButton(
@@ -727,7 +734,7 @@ fun PermissionDialog(
                         modifier = btnMod.testTag("permission.deny.$permissionIdentity"), onClick = { haptics.warning(); onDeny() },
                     )
                 }
-                if (unifiedAllowLabel != null && onUnifiedAllow != null && !stackPrimaryButtons) {
+                if (hasAlwaysAllow && !stackPrimaryButtons) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { renderSecondary(Modifier.weight(1f)) }
                 } else {
                     renderSecondary(Modifier.fillMaxWidth())

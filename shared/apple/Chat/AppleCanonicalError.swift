@@ -31,6 +31,7 @@ nonisolated public enum AppleRecoveryAction: String, Codable, Equatable, Sendabl
     case none
     case retry
     case editAndRetry = "edit_and_retry"
+    case compactAndRetry = "compact_and_retry"
     case refreshState = "refresh_state"
     case switchModel = "switch_model"
     case configureModel = "configure_model"

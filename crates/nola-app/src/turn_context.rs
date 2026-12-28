@@ -148,10 +148,37 @@ fn configured_turn_policy(
         .or_else(|| conv_id.and_then(|id| load_conversation_memory_override(store, id)))
         .unwrap_or(security_policy.data_boundary.auto_recall_memory_default);
 
-    let default_profile = PermissionProfile::parse_strict(
-        &security_policy.tool_policy.default_permission_profile,
-    )
-    .unwrap_or(PermissionProfile::WorkspaceAuto);
+    let explicit_store_profile = store
+        .get_kv("security_policy")
+        .ok()
+        .flatten()
+        .and_then(|v| v.pointer("/tool_policy/default_permission_profile").and_then(Value::as_str).map(str::to_owned))
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            store
+                .get_kv("agent_settings")
+                .ok()
+                .flatten()
+                .and_then(|v| {
+                    v.get("permission_profile")
+                        .or_else(|| v.get("permissionProfile"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .filter(|s| !s.trim().is_empty())
+        });
+    let env_profile = std::env::var("NOLA_PERMISSION_PROFILE")
+        .ok()
+        .and_then(|s| PermissionProfile::parse_strict(&s).ok());
+    let default_profile = if explicit_store_profile.is_some() {
+        PermissionProfile::parse_strict(&security_policy.tool_policy.default_permission_profile)
+            .unwrap_or(PermissionProfile::WorkspaceAuto)
+    } else {
+        env_profile.unwrap_or_else(|| {
+            PermissionProfile::parse_strict(&security_policy.tool_policy.default_permission_profile)
+                .unwrap_or(PermissionProfile::WorkspaceAuto)
+        })
+    };
 
     ResolvedTurnPolicy {
         security_policy,
@@ -707,12 +734,12 @@ where
             }
             attempt_turn(None, &run_prompt).map_err(|retry_msg| {
                 recorder.finish(1, &retry_msg);
-                AgentError::Llm(nola_llm::LlmError::Wire(retry_msg))
+                AgentError::Llm(classify_external_cli_error(retry_msg))
             })?
         }
         Err(msg) => {
             recorder.finish(1, &msg);
-            return Err(AgentError::Llm(nola_llm::LlmError::Wire(msg)));
+            return Err(AgentError::Llm(classify_external_cli_error(msg)));
         }
     };
     let effective_sid = active_sid_for_run;
@@ -1092,4 +1119,49 @@ pub(crate) fn apply_reply_attribution_fields(
     if attribution.kind != nola_types::ReplyAttributionKind::Nola {
         payload["reply_attribution"] = json!(attribution);
     }
+}
+
+/// Classify raw external CLI failure text into an actionable `LlmError` so clients
+/// receive typed `CanonicalError` codes and `RecoveryAction`s instead of generic wire errors.
+pub(crate) fn classify_external_cli_error(msg: String) -> nola_llm::LlmError {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("context length")
+        || lower.contains("context window")
+        || lower.contains("maximum context")
+        || lower.contains("prompt is too long")
+        || lower.contains("too many tokens")
+        || lower.contains("context_length_exceeded")
+    {
+        return nola_llm::LlmError::Status { status: 400, body: msg };
+    }
+    if lower.contains("rate limit")
+        || lower.contains("429")
+        || lower.contains("quota exceeded")
+        || lower.contains("usage limit")
+        || lower.contains("too many requests")
+    {
+        return nola_llm::LlmError::Status { status: 429, body: msg };
+    }
+    if lower.contains("unauthorized")
+        || lower.contains("not logged in")
+        || lower.contains("please login")
+        || lower.contains("run `claude login`")
+        || lower.contains("authentication")
+        || lower.contains("invalid api key")
+        || lower.contains("token expired")
+        || lower.contains("401")
+    {
+        return nola_llm::LlmError::Status { status: 401, body: msg };
+    }
+    if lower.contains("not installed")
+        || lower.contains("binary not found")
+        || lower.contains("command not found")
+        || lower.contains("no such file or directory")
+    {
+        return nola_llm::LlmError::Status { status: 404, body: msg };
+    }
+    if lower.contains("timed out") || lower.contains("timeout") || lower.contains("connection refused") {
+        return nola_llm::LlmError::Http(msg);
+    }
+    nola_llm::LlmError::Wire(msg)
 }

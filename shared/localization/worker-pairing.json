@@ -195,14 +195,16 @@
         "verifyRuntime.projectUnavailable": "暂时无法读取会话的项目目录，请刷新后重试。",
         "verifyRuntime.taskCommand": "命令",
         "verifyRuntime.projectOnHost": "主机上的项目",
-        "verifyRuntime.workerNoteWindows": "协作设备使用本机模型与凭据。Windows 命令行节点独立读取 %USERPROFILE%\\.nola\\config.jsonc（或 config.json，与 Windows 桌面端界面数据库不同；可运行 nola config init 初始化，或用 --config 指定路径）。",
+        "verifyRuntime.workerNoteWindows": "协作设备使用本机模型与凭据。Windows 命令行节点独立读取 %USERPROFILE%\\.nola\\config.jsonc（或 config.json，与 Windows 桌面端界面数据库不同；可运行 nola config 初始化，或用 --config 指定路径）。",
         "verifyRuntime.openPairingTab": "在标签页中连接协作设备",
         "verifyRuntime.openVerifyTab": "打开设备协作标签页",
         "verifyRuntime.backToConversation": "返回对话",
         "verifyRuntime.closeTab": "关闭标签页",
         "verifyRuntime.serverStoppedTitle": "本地 Nola Server 未开启",
         "verifyRuntime.serverStoppedBody": "开启本地 Nola Server 后，即可生成同网直连配对码或跨网端到端加密中继凭据，接入 Windows、macOS 与 Linux 协作设备。",
-        "verifyRuntime.startLocalServer": "开启本地 Nola Server"
+        "verifyRuntime.startLocalServer": "开启本地 Nola Server",
+        "verifyRuntime.lanModelOnly": "{model}（仅同网）",
+        "verifyRuntime.relayModelChoice": "跨网中继不支持转发密钥。请改为“由主机调用”或“由节点自带”。"
     },
     "zh-Hant": {
         "verifyRuntime.prepareHere": "在此主機上",
@@ -400,14 +402,16 @@
         "verifyRuntime.projectUnavailable": "暫時無法讀取對話的專案目錄，請重新整理後再試。",
         "verifyRuntime.taskCommand": "指令",
         "verifyRuntime.projectOnHost": "主機上的專案",
-        "verifyRuntime.workerNoteWindows": "協作裝置使用本機模型與憑證。Windows 命令列節點獨立讀取 %USERPROFILE%\\.nola\\config.jsonc（或 config.json，與 Windows 桌面端介面資料庫不同；可執行 nola config init 初始化，或用 --config 指定路徑）。",
+        "verifyRuntime.workerNoteWindows": "協作裝置使用本機模型與憑證。Windows 命令列節點獨立讀取 %USERPROFILE%\\.nola\\config.jsonc（或 config.json，與 Windows 桌面端介面資料庫不同；可執行 nola config 初始化，或用 --config 指定路徑）。",
         "verifyRuntime.openPairingTab": "在分頁中連接協作裝置",
         "verifyRuntime.openVerifyTab": "開啟裝置協作分頁",
         "verifyRuntime.backToConversation": "返回對話",
         "verifyRuntime.closeTab": "關閉分頁",
         "verifyRuntime.serverStoppedTitle": "本機 Nola Server 未開啟",
         "verifyRuntime.serverStoppedBody": "開啟本機 Nola Server 後，即可產生同網直連配對碼或跨網端對端加密中繼憑證，接入 Windows、macOS 與 Linux 協作裝置。",
-        "verifyRuntime.startLocalServer": "開啟本機 Nola Server"
+        "verifyRuntime.startLocalServer": "開啟本機 Nola Server",
+        "verifyRuntime.lanModelOnly": "{model}（僅同網）",
+        "verifyRuntime.relayModelChoice": "跨網中繼不支援轉發金鑰。請改為「由主機呼叫」或「由節點自帶」。"
     },
     "en": {
         "verifyRuntime.prepareHere": "On this host",
@@ -605,14 +609,16 @@
         "verifyRuntime.projectUnavailable": "Couldn’t load the project folder for this chat. Refresh and try again.",
         "verifyRuntime.taskCommand": "Command",
         "verifyRuntime.projectOnHost": "Project on the host",
-        "verifyRuntime.workerNoteWindows": "The device uses its own local model and credentials. On Windows, the CLI worker reads %USERPROFILE%\\.nola\\config.jsonc (or config.json), separate from the Windows desktop app database; run `nola config init` or pass `--config`.",
+        "verifyRuntime.workerNoteWindows": "The device uses its own local model and credentials. On Windows, the CLI worker reads %USERPROFILE%\\.nola\\config.jsonc (or config.json), separate from the Windows desktop app database; run `nola config` or pass `--config`.",
         "verifyRuntime.openPairingTab": "Connect Worker in Workspace Tab",
         "verifyRuntime.openVerifyTab": "Open Device Collaboration Tab",
         "verifyRuntime.backToConversation": "Back to Chat",
         "verifyRuntime.closeTab": "Close Tab",
         "verifyRuntime.serverStoppedTitle": "Local Nola Server is stopped",
         "verifyRuntime.serverStoppedBody": "Start the local Nola Server to generate LAN pairing codes or end-to-end encrypted cross-network relay credentials for Windows, macOS, and Linux workers.",
-        "verifyRuntime.startLocalServer": "Start Local Nola Server"
+        "verifyRuntime.startLocalServer": "Start Local Nola Server",
+        "verifyRuntime.lanModelOnly": "{model} (same network only)",
+        "verifyRuntime.relayModelChoice": "Cross-network relay does not forward API keys. Choose \"Called by host\" or \"Worker uses its own models\"."
     },
     "ja": {
         "verifyRuntime.prepareHere": "このホストで",
@@ -810,14 +816,16 @@
         "verifyRuntime.projectUnavailable": "この会話のプロジェクトフォルダを読み込めません。更新してもう一度お試しください。",
         "verifyRuntime.taskCommand": "コマンド",
         "verifyRuntime.projectOnHost": "ホスト上のプロジェクト",
-        "verifyRuntime.workerNoteWindows": "対象デバイス自身のモデルと認証情報を使用します。Windows の CLI ワーカーはデスクトップ版 DB とは別に %USERPROFILE%\\.nola\\config.jsonc（または config.json）を読み込みます。`nola config init` または `--config` で指定してください。",
+        "verifyRuntime.workerNoteWindows": "対象デバイス自身のモデルと認証情報を使用します。Windows の CLI ワーカーはデスクトップ版 DB とは別に %USERPROFILE%\\.nola\\config.jsonc（または config.json）を読み込みます。`nola config` または `--config` で指定してください。",
         "verifyRuntime.openPairingTab": "ワークスペースタブでワーカーを接続",
         "verifyRuntime.openVerifyTab": "デバイス連携タブを開く",
         "verifyRuntime.backToConversation": "会話に戻る",
         "verifyRuntime.closeTab": "タブを閉じる",
         "verifyRuntime.serverStoppedTitle": "ローカル Nola Server が停止しています",
         "verifyRuntime.serverStoppedBody": "ローカル Nola Server を起動すると、Windows・macOS・Linux 向けの LAN ペアリングコードまたは E2EE クロスネットワーク接続コマンドを生成できます。",
-        "verifyRuntime.startLocalServer": "ローカル Nola Server を起動"
+        "verifyRuntime.startLocalServer": "ローカル Nola Server を起動",
+        "verifyRuntime.lanModelOnly": "{model}（同一ネットワークのみ）",
+        "verifyRuntime.relayModelChoice": "クロスネットワークリレーではキーを転送しません。「ホストが呼び出す」または「ワーカー自身のモデル」を選んでください。"
     },
     "ko": {
         "verifyRuntime.prepareHere": "이 호스트에서",
@@ -1015,14 +1023,16 @@
         "verifyRuntime.projectUnavailable": "이 대화의 프로젝트 폴더를 불러올 수 없습니다. 새로고침하고 다시 시도하세요.",
         "verifyRuntime.taskCommand": "명령",
         "verifyRuntime.projectOnHost": "호스트의 프로젝트",
-        "verifyRuntime.workerNoteWindows": "대상 기기의 자체 모델과 자격 증명을 사용합니다. Windows CLI 워커는 데스크톱 앱 DB와 별도로 %USERPROFILE%\\.nola\\config.jsonc(또는 config.json)를 읽습니다. `nola config init` 또는 `--config`를 사용하세요.",
+        "verifyRuntime.workerNoteWindows": "대상 기기의 자체 모델과 자격 증명을 사용합니다. Windows CLI 워커는 데스크톱 앱 DB와 별도로 %USERPROFILE%\\.nola\\config.jsonc(또는 config.json)를 읽습니다. `nola config` 또는 `--config`를 사용하세요.",
         "verifyRuntime.openPairingTab": "작업 공간 탭에서 워커 연결",
         "verifyRuntime.openVerifyTab": "기기 협업 탭 열기",
         "verifyRuntime.backToConversation": "대화로 돌아가기",
         "verifyRuntime.closeTab": "탭 닫기",
         "verifyRuntime.serverStoppedTitle": "로컬 Nola Server가 중지됨",
         "verifyRuntime.serverStoppedBody": "로컬 Nola Server를 시작하면 Windows, macOS, Linux 협업 기기를 위한 LAN 페어링 코드 또는 종단간 암호화 릴레이 명령을 생성할 수 있습니다.",
-        "verifyRuntime.startLocalServer": "로컬 Nola Server 시작"
+        "verifyRuntime.startLocalServer": "로컬 Nola Server 시작",
+        "verifyRuntime.lanModelOnly": "{model} (동일 네트워크 전용)",
+        "verifyRuntime.relayModelChoice": "교차 네트워크 릴레이는 키를 전달하지 않습니다. \"호스트가 호출\" 또는 \"워커 자체 모델 사용\"을 선택하세요."
     },
     "de": {
         "verifyRuntime.prepareHere": "Auf diesem Host",
@@ -1220,14 +1230,16 @@
         "verifyRuntime.projectUnavailable": "Der Projektordner für diesen Chat konnte nicht geladen werden. Bitte aktualisieren und erneut versuchen.",
         "verifyRuntime.taskCommand": "Befehl",
         "verifyRuntime.projectOnHost": "Projekt auf dem Host",
-        "verifyRuntime.workerNoteWindows": "Das Gerät nutzt sein eigenes Modell und eigene Zugangsdaten. Unter Windows liest der CLI-Worker %USERPROFILE%\\.nola\\config.jsonc (oder config.json), getrennt von der Desktop-App-Datenbank; nutzen Sie `nola config init` oder `--config`.",
+        "verifyRuntime.workerNoteWindows": "Das Gerät nutzt sein eigenes Modell und eigene Zugangsdaten. Unter Windows liest der CLI-Worker %USERPROFILE%\\.nola\\config.jsonc (oder config.json), getrennt von der Desktop-App-Datenbank; nutzen Sie `nola config` oder `--config`.",
         "verifyRuntime.openPairingTab": "Worker im Arbeitsbereich-Tab verbinden",
         "verifyRuntime.openVerifyTab": "Gerätezusammenarbeit-Tab öffnen",
         "verifyRuntime.backToConversation": "Zurück zum Chat",
         "verifyRuntime.closeTab": "Tab schließen",
         "verifyRuntime.serverStoppedTitle": "Lokaler Nola Server ist gestoppt",
         "verifyRuntime.serverStoppedBody": "Starten Sie den lokalen Nola Server, um LAN-Kopplungscodes oder Ende-zu-Ende-verschlüsselte Relay-Zugangsdaten für Windows, macOS und Linux zu erzeugen.",
-        "verifyRuntime.startLocalServer": "Lokalen Nola Server starten"
+        "verifyRuntime.startLocalServer": "Lokalen Nola Server starten",
+        "verifyRuntime.lanModelOnly": "{model} (nur im selben Netzwerk)",
+        "verifyRuntime.relayModelChoice": "Das Relay über Netzwerke hinweg leitet keine Schlüssel weiter. Wähle „Vom Host aufgerufen“ oder „Worker nutzt eigene Modelle“."
     },
     "es": {
         "verifyRuntime.prepareHere": "En este equipo principal",
@@ -1425,14 +1437,16 @@
         "verifyRuntime.projectUnavailable": "No se pudo cargar la carpeta de proyecto de este chat. Actualiza e inténtalo de nuevo.",
         "verifyRuntime.taskCommand": "Comando",
         "verifyRuntime.projectOnHost": "Proyecto en el anfitrión",
-        "verifyRuntime.workerNoteWindows": "El dispositivo usa su propio modelo y credenciales. En Windows, el worker CLI lee %USERPROFILE%\\.nola\\config.jsonc (o config.json), independiente de la base de datos de escritorio; ejecuta `nola config init` o pasa `--config`.",
+        "verifyRuntime.workerNoteWindows": "El dispositivo usa su propio modelo y credenciales. En Windows, el worker CLI lee %USERPROFILE%\\.nola\\config.jsonc (o config.json), independiente de la base de datos de escritorio; ejecuta `nola config` o pasa `--config`.",
         "verifyRuntime.openPairingTab": "Conectar dispositivo en pestaña",
         "verifyRuntime.openVerifyTab": "Abrir pestaña de colaboración",
         "verifyRuntime.backToConversation": "Volver al chat",
         "verifyRuntime.closeTab": "Cerrar pestaña",
         "verifyRuntime.serverStoppedTitle": "El servidor local de Nola está detenido",
         "verifyRuntime.serverStoppedBody": "Inicia el servidor local de Nola para generar códigos LAN o credenciales de relay cifrado de extremo a extremo para Windows, macOS y Linux.",
-        "verifyRuntime.startLocalServer": "Iniciar servidor local de Nola"
+        "verifyRuntime.startLocalServer": "Iniciar servidor local de Nola",
+        "verifyRuntime.lanModelOnly": "{model} (solo misma red)",
+        "verifyRuntime.relayModelChoice": "El relay entre redes no reenvía claves. Elige «Llamado por el host» o «El worker usa sus propios modelos»."
     },
     "fr": {
         "verifyRuntime.prepareHere": "Sur cet hôte",
@@ -1630,14 +1644,16 @@
         "verifyRuntime.projectUnavailable": "Impossible de charger le dossier du projet de cette discussion. Actualisez et réessayez.",
         "verifyRuntime.taskCommand": "Commande",
         "verifyRuntime.projectOnHost": "Projet sur l’hôte",
-        "verifyRuntime.workerNoteWindows": "L’appareil utilise son propre modèle et ses identifiants. Sous Windows, le worker CLI lit %USERPROFILE%\\.nola\\config.jsonc (ou config.json), distinct de la base de l’application bureau ; utilisez `nola config init` ou `--config`.",
+        "verifyRuntime.workerNoteWindows": "L’appareil utilise son propre modèle et ses identifiants. Sous Windows, le worker CLI lit %USERPROFILE%\\.nola\\config.jsonc (ou config.json), distinct de la base de l’application bureau ; utilisez `nola config` ou `--config`.",
         "verifyRuntime.openPairingTab": "Connecter un appareil dans un onglet",
         "verifyRuntime.openVerifyTab": "Ouvrir l’onglet de collaboration",
         "verifyRuntime.backToConversation": "Retour au chat",
         "verifyRuntime.closeTab": "Fermer l’onglet",
         "verifyRuntime.serverStoppedTitle": "Le serveur local Nola est arrêté",
         "verifyRuntime.serverStoppedBody": "Démarrez le serveur local Nola pour générer des codes LAN ou des commandes relais chiffrées de bout en bout pour Windows, macOS et Linux.",
-        "verifyRuntime.startLocalServer": "Démarrer le serveur local Nola"
+        "verifyRuntime.startLocalServer": "Démarrer le serveur local Nola",
+        "verifyRuntime.lanModelOnly": "{model} (même réseau uniquement)",
+        "verifyRuntime.relayModelChoice": "Le relais inter-réseaux ne transfère pas les clés. Choisissez « Appelé par l’hôte » ou « Le worker utilise ses propres modèles »."
     },
     "ru": {
         "verifyRuntime.prepareHere": "На этом хосте",
@@ -1835,13 +1851,15 @@
         "verifyRuntime.projectUnavailable": "Не удалось загрузить папку проекта для этого чата. Обновите и повторите попытку.",
         "verifyRuntime.taskCommand": "Команда",
         "verifyRuntime.projectOnHost": "Проект на хосте",
-        "verifyRuntime.workerNoteWindows": "Устройство использует собственную модель и учётные данные. В Windows CLI-воркер читает %USERPROFILE%\\.nola\\config.jsonc (или config.json) отдельно от базы десктопного приложения; используйте `nola config init` или `--config`.",
+        "verifyRuntime.workerNoteWindows": "Устройство использует собственную модель и учётные данные. В Windows CLI-воркер читает %USERPROFILE%\\.nola\\config.jsonc (или config.json) отдельно от базы десктопного приложения; используйте `nola config` или `--config`.",
         "verifyRuntime.openPairingTab": "Подключить устройство во вкладке",
         "verifyRuntime.openVerifyTab": "Открыть вкладку совместной работы",
         "verifyRuntime.backToConversation": "Назад к чату",
         "verifyRuntime.closeTab": "Закрыть вкладку",
         "verifyRuntime.serverStoppedTitle": "Локальный сервер Nola остановлен",
         "verifyRuntime.serverStoppedBody": "Запустите локальный сервер Nola, чтобы создавать LAN-коды сопряжения или команды сквозного шифрованного ретранслятора для Windows, macOS и Linux.",
-        "verifyRuntime.startLocalServer": "Запустить локальный сервер Nola"
+        "verifyRuntime.startLocalServer": "Запустить локальный сервер Nola",
+        "verifyRuntime.lanModelOnly": "{model} (только в одной сети)",
+        "verifyRuntime.relayModelChoice": "Межсетевой релей не пересылает ключи. Выберите «Вызов с хоста» или «Собственные модели узла»."
     }
 }

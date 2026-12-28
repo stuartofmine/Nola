@@ -247,6 +247,18 @@
                 openPromptInChat(msg.prompt, Boolean(msg.newConversation));
                 return;
             }
+            if (msg.source === 'nola-plugin' && typeof msg.type === 'string') {
+                const payload = (msg.payload && typeof msg.payload === 'object' ? msg.payload : {}) as Record<string, unknown>;
+                if ((msg.type === 'openWithPrompt' || msg.type === 'chat.openWithPrompt') && typeof payload.prompt === 'string') {
+                    openPromptInChat(payload.prompt, Boolean(payload.newConversation));
+                    return;
+                }
+                if (msg.type === 'toast' && typeof payload.message === 'string') {
+                    const level = payload.level === 'error' ? 'error' : payload.level === 'success' ? 'success' : 'info';
+                    pushToast(payload.message, level);
+                    return;
+                }
+            }
 
             if (msg.type === 'nola:rpc' && typeof msg.requestId === 'string' && typeof msg.method === 'string') {
                 const requestId = msg.requestId;

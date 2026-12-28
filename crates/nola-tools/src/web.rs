@@ -357,36 +357,55 @@ impl ToolHandler for WebFetchTool {
                 );
             }
             let resolve_res = {
-                let target_url = current_url_str.clone();
-                let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                std::thread::spawn(move || {
-                    let _ = tx.send(resolve_and_validate_public_url(&target_url));
-                });
-                let dns_deadline = Instant::now() + Duration::from_secs(15);
-                loop {
-                    if ctx
-                        .cancel
-                        .as_ref()
-                        .is_some_and(|c| c.load(Ordering::Relaxed))
-                    {
-                        break Err(("cancelled", "web_fetch cancelled by user".to_string()));
+                use std::sync::atomic::{AtomicUsize, Ordering};
+                const MAX_INFLIGHT_DNS_LOOKUPS: usize = 16;
+                static INFLIGHT_DNS: AtomicUsize = AtomicUsize::new(0);
+                struct DnsSlotGuard;
+                impl Drop for DnsSlotGuard {
+                    fn drop(&mut self) {
+                        INFLIGHT_DNS.fetch_sub(1, Ordering::AcqRel);
                     }
-                    match rx.recv_timeout(Duration::from_millis(50)) {
-                        Ok(Ok(v)) => break Ok(v),
-                        Ok(Err(e)) => break Err(("ssrf_blocked", e)),
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            if Instant::now() >= dns_deadline {
+                }
+                let prev = INFLIGHT_DNS.fetch_add(1, Ordering::AcqRel);
+                if prev >= MAX_INFLIGHT_DNS_LOOKUPS {
+                    INFLIGHT_DNS.fetch_sub(1, Ordering::AcqRel);
+                    Err((
+                        "fetch_error",
+                        format!("too many concurrent DNS lookups in flight for {current_url_str}"),
+                    ))
+                } else {
+                    let target_url = current_url_str.clone();
+                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                    std::thread::spawn(move || {
+                        let _slot = DnsSlotGuard;
+                        let _ = tx.send(resolve_and_validate_public_url(&target_url));
+                    });
+                    let dns_deadline = Instant::now() + Duration::from_secs(15);
+                    loop {
+                        if ctx
+                            .cancel
+                            .as_ref()
+                            .is_some_and(|c| c.load(Ordering::Relaxed))
+                        {
+                            break Err(("cancelled", "web_fetch cancelled by user".to_string()));
+                        }
+                        match rx.recv_timeout(Duration::from_millis(50)) {
+                            Ok(Ok(v)) => break Ok(v),
+                            Ok(Err(e)) => break Err(("ssrf_blocked", e)),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                if Instant::now() >= dns_deadline {
+                                    break Err((
+                                        "fetch_error",
+                                        format!("DNS resolution timed out for {current_url_str}"),
+                                    ));
+                                }
+                            }
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                                 break Err((
                                     "fetch_error",
-                                    format!("DNS resolution timed out for {current_url_str}"),
+                                    format!("DNS worker exited unexpectedly for {current_url_str}"),
                                 ));
                             }
-                        }
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                            break Err((
-                                "fetch_error",
-                                format!("DNS worker exited unexpectedly for {current_url_str}"),
-                            ));
                         }
                     }
                 }

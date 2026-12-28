@@ -10,6 +10,7 @@ struct ScheduledActionsView: View {
     @State private var latestRunsByActionId: [String: LocalJSONStorage.ScheduledActionRunRecord] = [:]
     @State private var latestSummaryByActionId: [String: String] = [:]
     @State private var latestRunsError: String? = nil
+    @State private var deleteError: String? = nil
     @State private var loadRunsTask: Task<Void, Never>? = nil
     @State private var choosingSource = false
     @State private var addingSource = false
@@ -74,6 +75,18 @@ struct ScheduledActionsView: View {
                 NolaPageHeader(title: NSLocalizedString("scheduled.actions.redesigned.title", value: "Automation & Scheduling", comment: "Scheduled actions redesigned page title"))
             }
 
+            if let deleteError {
+                NolaCard {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DesignTokens.dangerColor)
+                        Text(deleteError).font(.callout).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Button(NSLocalizedString("common.close", value: "Close", comment: "Dismiss error")) { self.deleteError = nil }
+                            .buttonStyle(NolaSecondaryButtonStyle()).frame(minHeight: 44)
+                    }
+                }
+            }
+
             if !scheduledActions.isEmpty {
                 let nextEntry = scheduledActions.first { $0.source.enabled && $0.nextRun != nil }
                 ScheduledActionsHeroCard(
@@ -132,6 +145,25 @@ struct ScheduledActionsView: View {
                             container.urlFetcher?.toggleSource(id: entry.source.id)
                             container.scheduler.scheduleNextRefresh()
                             refreshNonce += 1
+                        },
+                        onDelete: {
+                            var updated = entry.source
+                            updated.scheduleFrequency = nil
+                            updated.scheduledTimeISO = nil
+                            updated.scheduledWeekday = nil
+                            updated.scheduleCron = nil
+                            updated.scheduledDate = nil
+                            updated.enabled = false
+                            Task { @MainActor in
+                                do {
+                                    _ = try await container.urlFetcher?.saveSource(updated)
+                                    deleteError = nil
+                                    container.scheduler.scheduleNextRefresh()
+                                    refreshNonce += 1
+                                } catch {
+                                    deleteError = error.localizedDescription
+                                }
+                            }
                         }
                     )
                 }
@@ -444,6 +476,7 @@ private struct ScheduledActionSimpleRow: View {
     @State private var running = false
     @State private var runDetail: LocalJSONStorage.ScheduledActionRunRecord?
     @State private var historyUnavailable = false
+    @State private var confirmDelete = false
 
     let source: URLDataSource
     let nextRun: Date?
@@ -451,6 +484,7 @@ private struct ScheduledActionSimpleRow: View {
     let latestSummary: String?
     let onEdit: () -> Void
     let onToggleEnabled: () -> Void
+    let onDelete: () -> Void
 
     private var formatBadgeText: String? {
         switch source.format {
@@ -524,10 +558,16 @@ private struct ScheduledActionSimpleRow: View {
                     .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(running || !source.enabled || source.accessPolicy == .blocked)
+                .disabled(running || source.accessPolicy == .blocked)
                 .accessibilityLabel(running ? L10n.scheduledActionsRunning : L10n.scheduledActionsRunNow)
                 .accessibilityIdentifier("scheduled.action.run.\(source.id.uuidString)")
                 Spacer()
+                Button(role: .destructive) { confirmDelete = true } label: {
+                    Image(systemName: "trash").font(.caption.weight(.semibold))
+                }
+                .buttonStyle(NolaSecondaryButtonStyle()).controlSize(.regular).frame(minHeight: 44)
+                .accessibilityLabel(String(localized: "Delete"))
+                .accessibilityIdentifier("scheduled.action.delete.\(source.id.uuidString)")
                 Button(action: onEdit) {
                     Label(NSLocalizedString("Edit", tableName: "AutomationCenter", value: "Edit", comment: "Edit automation"), systemImage: "slider.horizontal.3").font(.caption.weight(.semibold))
                 }
@@ -553,6 +593,12 @@ private struct ScheduledActionSimpleRow: View {
         }
         .alert(Text("scheduled_actions.history.unavailable"), isPresented: $historyUnavailable) {
             Button(L10n.ok, role: .cancel) {}
+        }
+        .confirmationDialog(String(localized: "Delete"), isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button(String(localized: "Delete"), role: .destructive) { onDelete() }
+            Button(L10n.cancel, role: .cancel) {}
+        } message: {
+            Text(source.name)
         }
     }
 

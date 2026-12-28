@@ -118,7 +118,9 @@
     .plan-banner-steps {
         margin: 0;
         padding-inline-start: 18px;
-        color: var(--muted);
+        color: var(--content);
+        font-size: 13.5px;
+        line-height: 1.55;
     }
     .plan-banner-steps.expanded {
         max-height: 220px;
@@ -131,7 +133,9 @@
         color: var(--muted);
     }
     .plan-banner-markdown {
-        color: var(--muted);
+        color: var(--content);
+        font-size: 13.5px;
+        line-height: 1.55;
         max-height: 260px;
         overflow-y: auto;
         overscroll-behavior: contain;

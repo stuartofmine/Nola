@@ -429,6 +429,22 @@ struct MacMarkdownView: View {
     let animatesAppends: Bool
     var animatesInitialContent = true
     var suppressReveal = false
+    @State private var usesStreamingHost: Bool
+
+    init(
+        markdown: String,
+        isStreaming: Bool,
+        animatesAppends: Bool,
+        animatesInitialContent: Bool = true,
+        suppressReveal: Bool = false
+    ) {
+        self.markdown = markdown
+        self.isStreaming = isStreaming
+        self.animatesAppends = animatesAppends
+        self.animatesInitialContent = animatesInitialContent
+        self.suppressReveal = suppressReveal
+        _usesStreamingHost = State(initialValue: isStreaming)
+    }
 
     private var readingFont: AppleReadingFontPreference {
         AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system
@@ -441,7 +457,11 @@ struct MacMarkdownView: View {
     var body: some View {
         let activeFont = readingFont
         let activeScale = fontScale
-        if !isStreaming {
+        // Historical/completed messages take the direct cached document path.
+        // Live streaming messages stay inside MacStreamingMarkdownHostView even
+        // after `isStreaming` becomes false so completion seals in place with
+        // zero subtree teardown and zero vertical jump.
+        if !isStreaming && !usesStreamingHost {
             VStack(alignment: .leading, spacing: MacMarkdownTypography.blockSpacing) {
                 MacMarkdownDocumentView(source: markdown, cacheable: true,
                     repairsIncompleteInlineSyntax: false, animatesAppends: false,
@@ -456,18 +476,23 @@ struct MacMarkdownView: View {
         } else {
             MacStreamingMarkdownHostView(
                 markdown: markdown,
+                isStreaming: isStreaming,
                 animatesAppends: animatesAppends,
                 animatesInitialContent: animatesInitialContent,
                 suppressReveal: suppressReveal,
                 readingFont: activeFont,
                 fontScale: activeScale
             )
+            .onChange(of: isStreaming, initial: true) { _, streaming in
+                if streaming && !usesStreamingHost { usesStreamingHost = true }
+            }
         }
     }
 }
 
 private struct MacStreamingMarkdownHostView: View {
     let markdown: String
+    let isStreaming: Bool
     let animatesAppends: Bool
     let animatesInitialContent: Bool
     let suppressReveal: Bool
@@ -476,52 +501,97 @@ private struct MacStreamingMarkdownHostView: View {
     @State private var hasMounted = false
     @StateObject private var presentation: AppleMarkdownPresentationScheduler
 
-    init(markdown: String, animatesAppends: Bool, animatesInitialContent: Bool,
+    init(markdown: String, isStreaming: Bool, animatesAppends: Bool, animatesInitialContent: Bool,
          suppressReveal: Bool, readingFont: AppleReadingFontPreference, fontScale: CGFloat) {
         self.markdown = markdown
+        self.isStreaming = isStreaming
         self.animatesAppends = animatesAppends
         self.animatesInitialContent = animatesInitialContent
         self.suppressReveal = suppressReveal
         self.readingFont = readingFont
         self.fontScale = fontScale
         _presentation = StateObject(wrappedValue: AppleMarkdownPresentationScheduler(
-            .init(content: markdown, isStreaming: true)))
+            .init(content: markdown, isStreaming: isStreaming)))
+    }
+
+    private func partitionSpacing(before current: String, after previous: String) -> CGFloat {
+        let prevTrimmed = previous.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currTrimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prevLastLine = prevTrimmed.split(separator: "\n", omittingEmptySubsequences: true).last.map(String.init) ?? ""
+        let currFirstLine = currTrimmed.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
+
+        func headingLevel(_ line: String) -> Int? {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            let hashes = t.prefix { $0 == "#" }
+            guard (1...6).contains(hashes.count), t.dropFirst(hashes.count).first == " " else { return nil }
+            return hashes.count
+        }
+        func isListLine(_ line: String) -> Bool {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("- ") || t.hasPrefix("* ") || t.hasPrefix("+ ") { return true }
+            let digits = t.prefix { $0.isASCII && $0.isNumber }
+            guard !digits.isEmpty, digits.count <= 9 else { return false }
+            let rest = t.dropFirst(digits.count)
+            guard let marker = rest.first, marker == "." || marker == ")" else { return false }
+            return rest.dropFirst().first == " " || rest.dropFirst().first == "\t"
+        }
+
+        if headingLevel(prevLastLine) != nil {
+            return MacMarkdownTypography.headingBottomSpacing
+        }
+        if let level = headingLevel(currFirstLine) {
+            return MacMarkdownTypography.headingTopSpacing(level)
+        }
+        if isListLine(prevLastLine) && isListLine(currFirstLine) {
+            return MacMarkdownTypography.listItemSpacing
+        }
+        return MacMarkdownTypography.blockSpacing
     }
 
     var body: some View {
-        let inputSnapshot = AppleMarkdownRenderSnapshot(content: markdown, isStreaming: true)
-        // Stream partitions match MacMarkdownDocumentView's exact block spacing
-        // so settling into a single document causes zero vertical layout jump.
-        VStack(alignment: .leading, spacing: MacMarkdownTypography.blockSpacing) {
-            if !presentation.snapshot.isStreaming {
-                MacMarkdownDocumentView(source: presentation.snapshot.content, cacheable: true,
-                    repairsIncompleteInlineSyntax: false, animatesAppends: false,
-                    animatesInitialContent: false, suppressReveal: true,
-                    readingFont: readingFont, fontScale: fontScale)
+        let inputSnapshot = AppleMarkdownRenderSnapshot(content: markdown, isStreaming: isStreaming)
+        let settling = !presentation.snapshot.isStreaming
+        let renderedBlocks = presentation.buffer.renderBlocks(settleTail: settling).compactMap { block -> (id: String, source: String, isMutableTail: Bool)? in
+            let stabilizedSource = block.isMutableTail
+                ? AppleStreamingMarkdownTailNormalizer.stabilize(block.markdown)
+                : block.markdown
+            guard !stabilizedSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return (block.id, stabilizedSource, block.isMutableTail)
+        }
+        // Use the exact same inter-block spacing rules as MacMarkdownDocumentView
+        // and seal the final partition in place on completion for 0pt vertical jump.
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(renderedBlocks.enumerated()), id: \.element.id) { index, item in
+                MacMarkdownDocumentView(
+                    source: item.source,
+                    cacheable: !item.isMutableTail,
+                    repairsIncompleteInlineSyntax: item.isMutableTail,
+                    animatesAppends: item.isMutableTail && animatesAppends,
+                    animatesInitialContent: hasMounted || animatesInitialContent,
+                    suppressReveal: suppressReveal || !item.isMutableTail,
+                    readingFont: readingFont,
+                    fontScale: fontScale
+                )
                 .equatable()
-            } else {
-                ForEach(presentation.buffer.renderBlocks(settleTail: false)) { block in
-                    let stabilizedSource = block.isMutableTail
-                        ? AppleStreamingMarkdownTailNormalizer.stabilize(block.markdown)
-                        : block.markdown
-                    if !stabilizedSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        MacMarkdownDocumentView(
-                            source: stabilizedSource,
-                            cacheable: !block.isMutableTail,
-                            repairsIncompleteInlineSyntax: block.isMutableTail,
-                            animatesAppends: animatesAppends,
-                            animatesInitialContent: hasMounted || animatesInitialContent,
-                            suppressReveal: suppressReveal,
-                            readingFont: readingFont,
-                            fontScale: fontScale)
-                        .equatable()
-                    }
-                }
+                .padding(.top, index == 0 ? 0 : partitionSpacing(before: item.source, after: renderedBlocks[index - 1].source))
             }
         }
         .fontDesign(nil)
         .frame(maxWidth: .infinity, alignment: .leading)
         .macMarkdownWebLinks()
+        .background {
+            // Native 60/120Hz display-linked cursor driver. Mounted only while
+            // buffered streaming characters remain to reveal (0% CPU when idle).
+            if presentation.needsFrameTick {
+                TimelineView(.animation) { timeline in
+                    Color.clear
+                        .onChange(of: timeline.date) { _, now in
+                            presentation.tick(at: now)
+                        }
+                }
+                .frame(width: 0, height: 0)
+            }
+        }
         .onChange(of: inputSnapshot) { _, next in
             presentation.submit(next)
         }
@@ -796,6 +866,10 @@ private struct MacMarkdownDocumentView: View, Equatable {
         case .code(let language, let source):
             if language.lowercased() == "svg", !repairsIncompleteInlineSyntax {
                 AppleSafeSvgDiagramView(source: source)
+            } else if repairsIncompleteInlineSyntax && source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                // Wait for the first code line before mounting an empty fenced box
+                // so streaming does not flash a blank line-1 frame.
+                EmptyView()
             } else {
                 MacCodeBlockView(language: language, source: source, streaming: animatesAppends,
                                  animatesInitialContent: animatesInitialContent, suppressReveal: suppressReveal,
@@ -1135,9 +1209,9 @@ struct MacMermaidBlockView: View {
     }
 }
 
-/// One rendered value per mounted block. Unrelated layout/copy-button updates
-/// must not rerun syntax highlighting; streamed source or appearance changes
-/// replace the value, rather than accumulating historical token prefixes.
+/// Incremental per-line syntax highlighting cache for mounted code blocks.
+/// Completed lines remain frozen in O(1) while streaming so every frame only
+/// highlights the active tail line at native 60/120Hz without 300ms freezes.
 @MainActor
 final class MacInlineCodeHighlightCache {
     private struct Key: Equatable {
@@ -1146,24 +1220,44 @@ final class MacInlineCodeHighlightCache {
         let dark: Bool
         let scaleBucket: Int
     }
+    private struct LineConfig: Equatable {
+        let fileExtension: String
+        let dark: Bool
+        let scaleBucket: Int
+        let lineNumberWidth: Int
+    }
     private final class CachedEntry: NSObject {
         let source: String
         let text: AttributedString
         init(_ source: String, _ text: AttributedString) { self.source = source; self.text = text }
     }
     private static let sharedCache: NSCache<NSString, CachedEntry> = {
-        let cache = NSCache<NSString, CachedEntry>(); cache.countLimit = 512; return cache
+        let cache = NSCache<NSString, CachedEntry>()
+        cache.countLimit = 512
+        cache.totalCostLimit = 16 * 1_024 * 1_024
+        return cache
     }()
 
     private var entry: (key: Key, text: AttributedString)?
+    private var lineConfig: LineConfig?
+    private var frozenLines: [(source: String, attributed: AttributedString)] = []
+    private var frozenPrefix = AttributedString()
     private(set) var renderCount = 0
 
-    /// Minimum interval between full highlight passes while a block is still streaming.
-    static let streamingInterval: TimeInterval = 0.3
-    private var lastRenderAt: Date?
+    private static func scaleFont(_ source: NSAttributedString, fontScale: CGFloat) -> NSAttributedString {
+        guard abs(fontScale - 1.0) > 0.001 else { return source }
+        let scaled = NSMutableAttributedString(attributedString: source)
+        scaled.enumerateAttribute(.font, in: NSRange(location: 0, length: scaled.length)) { value, range, _ in
+            if let font = value as? NSFont {
+                scaled.addAttribute(.font, value: NSFont(descriptor: font.fontDescriptor, size: font.pointSize * fontScale) ?? font, range: range)
+            }
+        }
+        return scaled
+    }
 
     func text(source: String, fileExtension: String, dark: Bool, streaming: Bool = false,
               fontScale: CGFloat = 1.0, now: Date = Date()) -> AttributedString {
+        _ = now
         let scaleBucket = Int((fontScale * 100).rounded())
         let key = Key(source: source, fileExtension: fileExtension, dark: dark, scaleBucket: scaleBucket)
         if let entry, entry.key == key { return entry.text }
@@ -1174,32 +1268,93 @@ final class MacInlineCodeHighlightCache {
             entry = (key, cached.text)
             return cached.text
         }
-        if streaming, let entry, entry.key.fileExtension == fileExtension, entry.key.dark == dark,
-           entry.key.scaleBucket == scaleBucket,
-           let last = lastRenderAt, now.timeIntervalSince(last) < Self.streamingInterval {
-            return entry.text
-        }
-        lastRenderAt = now
+
         let normalized = source.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        let document = MacCodeReferenceDocument(
-            url: URL(fileURLWithPath: "/inline.\(fileExtension)"),
-            lines: normalized.components(separatedBy: "\n"),
-            byteCount: normalized.utf8.count, encodingName: "UTF-8")
-        let baseHighlighted = MacCodeSyntaxHighlighter.attributedText(
-            for: document, targetLine: nil, appearance: NSAppearance(named: dark ? .darkAqua : .aqua))
-        let text: AttributedString
-        if abs(fontScale - 1.0) > 0.001 {
-            let scaled = NSMutableAttributedString(attributedString: baseHighlighted)
-            scaled.enumerateAttribute(.font, in: NSRange(location: 0, length: scaled.length)) { value, range, _ in
-                if let font = value as? NSFont {
-                    scaled.addAttribute(.font, value: NSFont(descriptor: font.fontDescriptor, size: font.pointSize * fontScale) ?? font, range: range)
+        let lines = normalized.components(separatedBy: "\n")
+        let lineNumberWidth = max(3, String(max(1, lines.count)).count)
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let config = LineConfig(fileExtension: fileExtension, dark: dark, scaleBucket: scaleBucket, lineNumberWidth: lineNumberWidth)
+
+        if streaming || (!frozenLines.isEmpty && lineConfig == config) {
+            if lineConfig != config {
+                lineConfig = config
+                frozenLines.removeAll(keepingCapacity: true)
+                frozenPrefix = AttributedString()
+            }
+            let freezeTarget = streaming ? max(0, lines.count - 1) : lines.count
+            var matchingPrefix = 0
+            while matchingPrefix < frozenLines.count && matchingPrefix < freezeTarget && frozenLines[matchingPrefix].source == lines[matchingPrefix] {
+                matchingPrefix += 1
+            }
+            if matchingPrefix < frozenLines.count {
+                frozenLines.removeSubrange(matchingPrefix...)
+                frozenPrefix = AttributedString()
+                for item in frozenLines {
+                    frozenPrefix.append(item.attributed)
+                    frozenPrefix.append(AttributedString("\n"))
                 }
             }
-            text = AttributedString(scaled)
-        } else {
-            text = AttributedString(baseHighlighted)
+            if matchingPrefix < freezeTarget {
+                let newlyFrozenSources = Array(lines[matchingPrefix..<freezeTarget])
+                let highlighted = MacCodeSyntaxHighlighter.attributedLines(
+                    newlyFrozenSources,
+                    startingAt: matchingPrefix + 1,
+                    lineNumberWidth: lineNumberWidth,
+                    fileExtension: fileExtension,
+                    appearance: appearance
+                )
+                for (offset, attr) in highlighted.enumerated() {
+                    let scaled = AttributedString(Self.scaleFont(attr, fontScale: fontScale))
+                    frozenLines.append((source: newlyFrozenSources[offset], attributed: scaled))
+                    if !frozenPrefix.characters.isEmpty {
+                        frozenPrefix.append(AttributedString("\n"))
+                    }
+                    frozenPrefix.append(scaled)
+                }
+            }
+            var text = frozenPrefix
+            let tailStart = frozenLines.count
+            if tailStart < lines.count {
+                let tailSources = Array(lines[tailStart...])
+                let highlightedTail = MacCodeSyntaxHighlighter.attributedLines(
+                    tailSources,
+                    startingAt: tailStart + 1,
+                    lineNumberWidth: lineNumberWidth,
+                    fileExtension: fileExtension,
+                    appearance: appearance
+                )
+                for attr in highlightedTail {
+                    if !text.characters.isEmpty {
+                        text.append(AttributedString("\n"))
+                    }
+                    text.append(AttributedString(Self.scaleFont(attr, fontScale: fontScale)))
+                }
+            }
+            if !streaming {
+                if let cacheKey {
+                    Self.sharedCache.setObject(CachedEntry(source, text), forKey: cacheKey, cost: max(1, source.utf8.count * 4))
+                }
+                frozenLines.removeAll(keepingCapacity: false)
+                frozenPrefix = AttributedString()
+                lineConfig = nil
+            }
+            entry = (key, text)
+            renderCount += 1
+            return text
         }
-        if let cacheKey { Self.sharedCache.setObject(CachedEntry(source, text), forKey: cacheKey) }
+
+        // Completed cold code block: highlight once and cache with explicit byte cost.
+        frozenLines.removeAll(keepingCapacity: false)
+        frozenPrefix = AttributedString()
+        lineConfig = nil
+        let document = MacCodeReferenceDocument(
+            url: URL(fileURLWithPath: "/inline.\(fileExtension)"),
+            lines: lines,
+            byteCount: normalized.utf8.count, encodingName: "UTF-8")
+        let baseHighlighted = MacCodeSyntaxHighlighter.attributedText(
+            for: document, targetLine: nil, appearance: appearance)
+        let text = AttributedString(Self.scaleFont(baseHighlighted, fontScale: fontScale))
+        if let cacheKey { Self.sharedCache.setObject(CachedEntry(source, text), forKey: cacheKey, cost: max(1, source.utf8.count * 4)) }
         entry = (key, text)
         renderCount += 1
         return text

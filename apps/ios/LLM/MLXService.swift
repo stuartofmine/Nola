@@ -155,8 +155,23 @@ class MLXService {
                     }
                 }
             }
+            // Prefer the local downloaded directory from ModelDownloader (supports offline & ModelScope)
+            // instead of re-downloading from Hugging Face into Caches/huggingface.
+            let resolvedConfiguration: ModelConfiguration
+            if let matchingType = ModelDownloader.ModelType.allCases.first(where: {
+                $0.mlxModelName == model.name || $0.rawValue == model.id
+            }) {
+                let localDir = ModelDownloader.modelPath(for: matchingType)
+                if ModelDownloader.validateDownloadedModelOnDisk(matchingType, at: localDir) {
+                    resolvedConfiguration = ModelConfiguration(directory: localDir)
+                } else {
+                    resolvedConfiguration = model.configuration
+                }
+            } else {
+                resolvedConfiguration = model.configuration
+            }
             let container = try await factory.loadContainer(
-                hub: .defaultHub, configuration: model.configuration
+                hub: .defaultHub, configuration: resolvedConfiguration
             ) { progress in
                 Task { @MainActor in
                     if expectedEpoch == nil || self.runtimeEpoch == expectedEpoch {

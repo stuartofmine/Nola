@@ -309,6 +309,11 @@ nonisolated struct AppleStreamingMarkdownRenderBlock: Identifiable, Equatable, S
 }
 
 enum AppleStreamingMarkdownPartitioner {
+    private enum TopLevelListMarker {
+        case unordered
+        case ordered(Int)
+    }
+
     private static func startsList(_ line: String, partial: Bool) -> Bool {
         var rest = line[...]
         let digits = rest.prefix(while: { $0.isASCII && $0.isNumber })
@@ -319,18 +324,65 @@ enum AppleStreamingMarkdownPartitioner {
         rest = rest.dropFirst()
         return rest.isEmpty || rest.first == " " || rest.first == "\t"
     }
+
+    private static func topLevelCompleteListMarker(_ line: String) -> TopLevelListMarker? {
+        var leadingSpaces = 0
+        for ch in line {
+            if ch == " " { leadingSpaces += 1 }
+            else if ch == "\t" { return nil }
+            else { break }
+        }
+        guard leadingSpaces < 2 else { return nil }
+        let rest = line.dropFirst(leadingSpaces)
+        guard let first = rest.first else { return nil }
+        if first == "-" || first == "*" || first == "+" {
+            let after = rest.dropFirst()
+            guard let sep = after.first, sep == " " || sep == "\t" else { return nil }
+            return .unordered
+        }
+        let digits = rest.prefix(while: { $0.isASCII && $0.isNumber })
+        guard !digits.isEmpty, digits.count <= 9, let number = Int(digits) else { return nil }
+        let afterDigits = rest.dropFirst(digits.count)
+        guard let marker = afterDigits.first, marker == "." || marker == ")" else { return nil }
+        let afterMarker = afterDigits.dropFirst()
+        guard let sep = afterMarker.first, sep == " " || sep == "\t" else { return nil }
+        return .ordered(number)
+    }
+
     static func partition(_ markdown: String, settleTail: Bool) -> [AppleStreamingMarkdownRenderBlock] {
         guard !markdown.isEmpty else { return [] }
         let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var completed: [String] = [], current = "", fenceMarker: Character? = nil, fenceLength = 0
         var containsList = false, pendingListBreak = false
+        var lastOrderedNumber: Int? = nil
         for index in lines.indices {
             let line = lines[index], hasFollowingLine = index < lines.index(before: lines.endIndex)
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if fenceMarker == nil, !trimmed.isEmpty {
                 let listMarker = startsList(trimmed, partial: !hasFollowingLine)
+                let completeTopLevel = topLevelCompleteListMarker(line)
                 if pendingListBreak, !listMarker, line.first != " ", line.first != "\t" {
-                    completed.append(current); current = ""; containsList = false
+                    completed.append(current); current = ""; containsList = false; lastOrderedNumber = nil
+                } else if containsList,
+                          let completeTopLevel,
+                          !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    // Freeze each completed top-level list item into its own immutable
+                    // partition so streaming a long list only parses the active tail item.
+                    switch completeTopLevel {
+                    case .unordered:
+                        completed.append(current); current = ""; lastOrderedNumber = nil
+                    case .ordered(let number):
+                        if let previous = lastOrderedNumber, number > previous {
+                            completed.append(current); current = ""
+                        }
+                        lastOrderedNumber = number
+                    }
+                } else if let completeTopLevel {
+                    if case .ordered(let number) = completeTopLevel {
+                        lastOrderedNumber = number
+                    } else {
+                        lastOrderedNumber = nil
+                    }
                 }
                 pendingListBreak = false; containsList = containsList || listMarker
             }
@@ -346,7 +398,7 @@ enum AppleStreamingMarkdownPartitioner {
             }
             guard fenceMarker == nil, trimmed.isEmpty, hasFollowingLine else { continue }
             if containsList { pendingListBreak = true }
-            else if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { completed.append(current); current = "" }
+            else if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { completed.append(current); current = ""; lastOrderedNumber = nil }
         }
         var blocks = completed.enumerated().map { AppleStreamingMarkdownRenderBlock(ordinal: $0, markdown: $1, isMutableTail: false) }
         if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -462,6 +514,7 @@ enum AppleStreamingMarkdownTailNormalizer {
         var result = source
         while !result.isEmpty {
             if let stripped = stripTrailingIncompleteHeading(in: result) { result = stripped; continue }
+            if let stripped = stripTrailingIncompleteListMarker(in: result) { result = stripped; continue }
             let state = scanInlineState(result)
             if state.openBacktickCount > 0, !state.openBacktickHasContent { result.removeLast(min(state.openBacktickCount, result.count)); continue }
             guard state.openBacktickCount == 0 else { break }
@@ -504,6 +557,23 @@ enum AppleStreamingMarkdownTailNormalizer {
         let afterSpaces = source[lineStart...].drop(while: { $0 == " " || $0 == "\t" })
         let hashes = afterSpaces.prefix(while: { $0 == "#" })
         guard (1...6).contains(hashes.count), afterSpaces.dropFirst(hashes.count).allSatisfy({ $0 == " " || $0 == "\t" }) else { return nil }
+        return String(source[..<stripFrom])
+    }
+    private static func stripTrailingIncompleteListMarker(in source: String) -> String? {
+        let lastNewline = source.lastIndex(of: "\n")
+        let lineStart = lastNewline.map { source.index(after: $0) } ?? source.startIndex
+        let stripFrom = lastNewline ?? source.startIndex
+        let afterSpaces = source[lineStart...].drop(while: { $0 == " " || $0 == "\t" })
+        guard let first = afterSpaces.first else { return nil }
+        if first == "-" || first == "*" || first == "+" {
+            guard afterSpaces.dropFirst().allSatisfy({ $0 == " " || $0 == "\t" }) else { return nil }
+            return String(source[..<stripFrom])
+        }
+        let digits = afterSpaces.prefix(while: { $0.isASCII && $0.isNumber })
+        guard (1...9).contains(digits.count) else { return nil }
+        let afterDigits = afterSpaces.dropFirst(digits.count)
+        guard let punct = afterDigits.first, punct == "." || punct == ")",
+              afterDigits.dropFirst().allSatisfy({ $0 == " " || $0 == "\t" }) else { return nil }
         return String(source[..<stripFrom])
     }
     private static func closeOpenInlineSpans(in source: String) -> String {
@@ -586,71 +656,220 @@ struct AppleMarkdownRenderSnapshot: Equatable { let content: String; let isStrea
 @MainActor
 final class AppleMarkdownPresentationScheduler: ObservableObject {
     @Published private(set) var snapshot: AppleMarkdownRenderSnapshot
+    @Published private(set) var needsFrameTick = false
     private(set) var buffer = AppleStreamingMarkdownBuffer()
     private(set) var initialBlockCount = 0
     private(set) var hasStreamed = false
-    private var pending: AppleMarkdownRenderSnapshot?
-    private var scheduled: Task<Void, Never>?
-    private var generation = 0
+
+    // Adaptive display-synced pacer: decouples bursty network arrival from
+    // smooth 60/120Hz frame-aligned character reveal.
+    private var authoritativeContent: String
+    private var authoritativeStreaming: Bool
+    private var displayedText: String
+    private var displayedCount: Int
+    private var authoritativeCount: Int
+    private var fractionalCarry: Double = 0
+    private var lastTickDate: Date?
+
     init(_ snapshot: AppleMarkdownRenderSnapshot) {
         self.snapshot = snapshot
+        self.authoritativeContent = snapshot.content
+        self.authoritativeStreaming = snapshot.isStreaming
+        self.displayedText = snapshot.content
+        let initialCount = snapshot.content.count
+        self.displayedCount = initialCount
+        self.authoritativeCount = initialCount
         if snapshot.isStreaming { buffer.receive(snapshot.content, isStreaming: true) }
         initialBlockCount = buffer.renderBlocks(settleTail: false).count
         hasStreamed = snapshot.isStreaming
     }
 
-    private func commitSnapshot(_ next: AppleMarkdownRenderSnapshot) {
-        guard next != snapshot else { return }
+    private func commitVisible(_ visibleContent: String, isStreaming: Bool) {
+        let next = AppleMarkdownRenderSnapshot(content: visibleContent, isStreaming: isStreaming)
+        let pendingTick = authoritativeStreaming && displayedCount < authoritativeCount
+        guard next != snapshot || pendingTick != needsFrameTick else { return }
         var transaction = Transaction(animation: nil); transaction.disablesAnimations = true
         withTransaction(transaction) {
-            if next.isStreaming { self.buffer.receive(next.content, isStreaming: true) }
-            else { self.buffer = AppleStreamingMarkdownBuffer() }
+            if next.isStreaming {
+                self.buffer.receive(next.content, isStreaming: true)
+            } else if self.hasStreamed {
+                // Seal the existing streaming partitions in place so settling never
+                // tears down the document tree or shifts vertical spacing.
+                self.buffer.finish(with: next.content)
+            } else {
+                self.buffer = AppleStreamingMarkdownBuffer()
+            }
             self.hasStreamed = self.hasStreamed || next.isStreaming
             self.snapshot = next
+            self.needsFrameTick = pendingTick
         }
     }
 
-    func submit(_ next: AppleMarkdownRenderSnapshot) {
-        // Coalesce snapshots once. The inline reveal animates the new glyphs
-        // without replaying a second queue of partial Markdown documents.
-        if !next.isStreaming {
-            cancel()
-            commitSnapshot(next)
+    private func advanceDisplayed(by step: Int) {
+        guard step > 0, displayedCount < authoritativeCount else { return }
+        let remaining = authoritativeCount - displayedCount
+        let clampedStep = min(step, remaining)
+        if clampedStep == remaining {
+            displayedText = authoritativeContent
+            displayedCount = authoritativeCount
             return
         }
-        guard next != (pending ?? snapshot) else { return }
-        pending = next
-        guard scheduled == nil else { return }
-        let revision = generation
-        scheduled = Task { @MainActor [weak self] in
-            do { try await Task.sleep(nanoseconds: 16_000_000) } catch { return }
-            guard let self, self.generation == revision, !Task.isCancelled else { return }
-            self.scheduled = nil
-            guard let latest = self.pending else { return }
-            self.pending = nil
-            self.commitSnapshot(latest)
+        // O(1) seek into contiguous UTF-8 backing storage + O(step) grapheme advance.
+        let utf8Offset = displayedText.utf8.count
+        if utf8Offset <= authoritativeContent.utf8.count {
+            let start = authoritativeContent.utf8.index(authoritativeContent.startIndex, offsetBy: utf8Offset)
+            var cursor = start
+            var moved = 0
+            while moved < clampedStep, cursor < authoritativeContent.endIndex {
+                cursor = authoritativeContent.index(after: cursor)
+                moved += 1
+            }
+            displayedText.append(contentsOf: authoritativeContent[start..<cursor])
+            displayedCount += moved
+        } else {
+            displayedText = authoritativeContent
+            displayedCount = authoritativeCount
         }
     }
-    func cancel() { generation += 1; scheduled?.cancel(); scheduled = nil; pending = nil }
+
+    func submit(_ next: AppleMarkdownRenderSnapshot, at now: Date = Date()) {
+        if !next.isStreaming {
+            authoritativeContent = next.content
+            authoritativeCount = next.content.count
+            authoritativeStreaming = false
+            displayedText = next.content
+            displayedCount = authoritativeCount
+            fractionalCarry = 0
+            lastTickDate = nil
+            commitVisible(next.content, isStreaming: false)
+            return
+        }
+
+        authoritativeStreaming = true
+        let wasIdle = !needsFrameTick
+
+        if next.content == authoritativeContent {
+            if !snapshot.isStreaming {
+                commitVisible(displayedText, isStreaming: true)
+            }
+            return
+        }
+
+        // Fast-path monotonic append check using UTF-8 prefix comparison.
+        if next.content.utf8.count >= displayedText.utf8.count,
+           next.content.hasPrefix(displayedText) {
+            let added = next.content.count - authoritativeCount
+            authoritativeContent = next.content
+            authoritativeCount = added > 0 ? authoritativeCount + added : next.content.count
+        } else {
+            // Non-monotonic replacement (e.g. StreamReset or upstream edit).
+            authoritativeContent = next.content
+            authoritativeCount = next.content.count
+            displayedText = ""
+            displayedCount = 0
+            fractionalCarry = 0
+        }
+
+        let backlog = authoritativeCount - displayedCount
+        guard backlog > 0 else {
+            commitVisible(displayedText, isStreaming: true)
+            return
+        }
+
+        if displayedCount == 0 {
+            // Zero-latency first-token reveal: show initial 1-2 graphemes immediately,
+            // then let the display-linked cursor glide through the rest of the burst.
+            advanceDisplayed(by: min(2, backlog))
+            lastTickDate = now
+            fractionalCarry = 0
+            commitVisible(displayedText, isStreaming: true)
+        } else if wasIdle {
+            // Waking from an idle pause between network chunks: immediately step 1-2
+            // characters if enough time elapsed, and arm the native display link.
+            let elapsedSinceLast = lastTickDate.map { now.timeIntervalSince($0) } ?? 1.0
+            if elapsedSinceLast >= 0.012 {
+                let immediateStep = min(backlog, max(1, Int(floor(Double(backlog) * 0.12))))
+                advanceDisplayed(by: min(immediateStep, 3))
+            }
+            lastTickDate = now
+            fractionalCarry = 0
+            commitVisible(displayedText, isStreaming: true)
+        } else if !needsFrameTick {
+            lastTickDate = now
+            commitVisible(displayedText, isStreaming: true)
+        }
+    }
+
+    func tick(at now: Date) {
+        guard authoritativeStreaming else {
+            if needsFrameTick { needsFrameTick = false }
+            return
+        }
+        let backlog = authoritativeCount - displayedCount
+        guard backlog > 0 else {
+            fractionalCarry = 0
+            lastTickDate = now
+            if needsFrameTick { needsFrameTick = false }
+            return
+        }
+        let rawDelta = lastTickDate.map { now.timeIntervalSince($0) } ?? (1.0 / 60.0)
+        // On iOS, commit SwiftUI streaming snapshots at ~30Hz (~33ms) so ProMotion 120Hz
+        // displays don't execute 120 full SwiftUI/TextKit layout passes per second while the
+        // native CADisplayLink ink fade still glides at full 60/120Hz inside UITextView.
+        #if os(iOS)
+        let minCommitInterval: TimeInterval = 0.032
+        #else
+        let minCommitInterval: TimeInterval = 0.001
+        #endif
+        guard rawDelta >= minCommitInterval else { return }
+        let dt = min(0.064, max(0.004, rawDelta))
+        lastTickDate = now
+
+        // Adaptive velocity curve (ChatGPT-style liquid glide):
+        // - Gentle 60 chars/sec floor when backlog is small (1 char @ 60Hz, smooth on 120Hz)
+        // - Proportional catch-up (backlog * 7.5 chars/sec) so bursty 40-200 char SSE
+        //   chunks stream smoothly over ~130ms without single-frame dumps or falling behind.
+        let charsPerSecond = max(60.0, Double(backlog) * 7.5)
+        let exactStep = charsPerSecond * dt + fractionalCarry
+        let step = min(backlog, Int(floor(exactStep)))
+        fractionalCarry = exactStep - Double(step)
+
+        if step > 0 {
+            advanceDisplayed(by: step)
+            commitVisible(displayedText, isStreaming: true)
+        }
+    }
+
+    func cancel() {
+        authoritativeStreaming = false
+        fractionalCarry = 0
+        lastTickDate = nil
+        if needsFrameTick { needsFrameTick = false }
+    }
 }
 
 nonisolated enum AppleStreamingRevealTiming {
-    static let duration = NolaReplyMotion.append
-    static let completionDuration = NolaReplyMotion.leave
-    static let maximumAnimatedCharacters = 384
-    static let glyphsPerDraw = 3
-    static let initialOpacity = NolaReplyMotion.appendOpacity
+    static let duration: TimeInterval = 0.20
+    static let completionDuration: TimeInterval = 0.08
+    #if os(iOS)
+    static let maximumAnimatedCharacters = 96
+    static let glyphsPerDraw = 4
+    #else
+    static let maximumAnimatedCharacters = 192
+    static let glyphsPerDraw = 1
+    #endif
+    static let initialOpacity: Double = 0.18
     static func remaining(elapsed: TimeInterval, position: Double, completionElapsed: TimeInterval? = nil, precedingElapsed: TimeInterval? = nil) -> Double {
+        _ = precedingElapsed
         if elapsed >= duration || (completionElapsed ?? 0) >= completionDuration { return 0 }
-        let elapsed = if let completionElapsed {
+        let effectiveElapsed = if let completionElapsed {
             max(0, elapsed - completionElapsed) +
                 max(0, duration - max(0, elapsed - completionElapsed)) * min(1, max(0, completionElapsed) / completionDuration)
         } else { elapsed }
-        let progress = min(1, max(0, elapsed / duration))
-        let localProgress = min(1, max(0, (progress - position * 0.45) / 0.55))
-        let value = (1 - localProgress) * (1 - localProgress)
-        guard let precedingElapsed else { return value }
-        return max(value, remaining(elapsed: precedingElapsed, position: 1, completionElapsed: completionElapsed))
+        let progress = min(1, max(0, effectiveElapsed / duration))
+        let localProgress = min(1, max(0, (progress - position * 0.28) / 0.72))
+        let remaining = 1 - localProgress
+        return remaining * remaining
     }
 }
 
@@ -789,38 +1008,61 @@ struct AppleStreamingInlineText: View {
     private struct Update: Hashable { let text: String; let streaming: Bool }
     let renderedText: String; let streaming: Bool; let visiblePrefixCount: Int
     let render: ([AppleInlineAppendRevealState.Segment]) -> Text
-    @State private var reveal: AppleInlineAppendRevealState?
+    @State private var reveal: AppleInlineAppendRevealState
+    @State private var settleTask: Task<Void, Never>?
+
     init(renderedText: String, streaming: Bool, visiblePrefixCount: Int = 0, render: @escaping ([AppleInlineAppendRevealState.Segment]) -> Text) {
         self.renderedText = renderedText; self.streaming = streaming; self.visiblePrefixCount = visiblePrefixCount; self.render = render
+        _reveal = State(initialValue: AppleInlineAppendRevealState(
+            text: renderedText, streaming: streaming, visiblePrefixCount: visiblePrefixCount, at: Date()))
     }
+
     var body: some View {
-        let active = streaming || !(reveal?.segments.isEmpty ?? true)
-        let projection: AppleInlineAppendRevealState? = active ? {
-            if let current = reveal {
-                if current.text == renderedText, streaming == (current.completedAt == nil), current.segments.isEmpty { return current }
-                return current.updating(text: renderedText, streaming: streaming, at: Date())
-            }
-            return AppleInlineAppendRevealState(text: renderedText, streaming: streaming, visiblePrefixCount: visiblePrefixCount, at: Date())
-        }() : nil
-        let segments = projection?.segments ?? []
+        // Pure body evaluation: never mint fresh UUIDs or timestamps during layout.
+        // Only apply active segments whose character ranges still fit `renderedText`.
+        let maxCount = renderedText.count
+        let segments: [AppleInlineAppendRevealState.Segment] = reveal.segments.compactMap { seg in
+            guard seg.range.lowerBound < maxCount else { return nil }
+            let upper = min(seg.range.upperBound, maxCount)
+            return upper > seg.range.lowerBound
+                ? AppleInlineAppendRevealState.Segment(id: seg.id, range: seg.range.lowerBound..<upper, startedAt: seg.startedAt)
+                : nil
+        }
         let timings = ApplePhraseTextRenderer.timings(for: segments)
         let text = render(segments)
-        return TimelineView(.animation(minimumInterval: 1.0 / 60, paused: timings.isEmpty)) { timeline in
-            if #available(iOS 18.0, macOS 15.0, *), !timings.isEmpty {
-                text.textRenderer(ApplePhraseTextRenderer(now: timeline.date, timings: timings, completedAt: projection?.completedAt))
+        // Keep the TextRenderer branch mounted throughout active streaming so brief
+        // network pauses never swap CoreText rendering paths and cause subpixel flicker.
+        // TimelineView still pauses when `timings.isEmpty`, costing 0% CPU while idle.
+        let keepRendererMounted = streaming || !timings.isEmpty
+        return TimelineView(.animation(paused: timings.isEmpty)) { timeline in
+            if #available(iOS 18.0, macOS 15.0, *), keepRendererMounted {
+                text.textRenderer(ApplePhraseTextRenderer(now: timeline.date, timings: timings, completedAt: reveal.completedAt))
                     .textSelection(.disabled)
             } else { text }
         }
         .transaction { $0.animation = nil }
-        .task(id: Update(text: renderedText, streaming: streaming)) {
-            guard let projection else { reveal?.segments = []; return }
-            reveal = projection
-            guard let latest = projection.segments.last?.startedAt else { return }
-            let deadline = min(latest.addingTimeInterval(AppleStreamingRevealTiming.duration),
-                               projection.completedAt?.addingTimeInterval(AppleStreamingRevealTiming.completionDuration) ?? .distantFuture)
-            do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) } catch { return }
-            reveal?.segments = []
+        .onChange(of: Update(text: renderedText, streaming: streaming), initial: true) { _, next in
+            let now = Date()
+            if reveal.text != next.text || (next.streaming != (reveal.completedAt == nil) && reveal.hasStreamed) {
+                reveal = reveal.updating(text: next.text, streaming: next.streaming, at: now)
+            }
+            settleTask?.cancel()
+            guard let latest = reveal.segments.last?.startedAt else {
+                settleTask = nil
+                return
+            }
+            let deadline = min(
+                latest.addingTimeInterval(AppleStreamingRevealTiming.duration),
+                reveal.completedAt?.addingTimeInterval(AppleStreamingRevealTiming.completionDuration) ?? .distantFuture
+            )
+            let delay = max(0, deadline.timeIntervalSinceNow)
+            settleTask = Task { @MainActor in
+                do { try await Task.sleep(for: .seconds(delay + 0.01)) } catch { return }
+                guard !Task.isCancelled else { return }
+                reveal.segments = []
+            }
         }
+        .onDisappear { settleTask?.cancel(); settleTask = nil }
     }
 }
 

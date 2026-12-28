@@ -56,6 +56,20 @@ pub(crate) fn utf8_byte_slice(text: &str, offset: usize, max_bytes: usize) -> (&
     (&text[start..end], start, end)
 }
 
+const MAX_PRESERVED_SCALAR_BYTES: usize = 512;
+const MAX_SPILL_ENVELOPE_PREVIEW_HEAD_BYTES: usize = 6 * 1024;
+const MAX_SPILL_ENVELOPE_PREVIEW_TAIL_BYTES: usize = 4 * 1024;
+
+fn truncate_preserved_scalar(v: &Value) -> Value {
+    match v {
+        Value::String(s) if s.len() > MAX_PRESERVED_SCALAR_BYTES => {
+            let (slice, _, _) = utf8_byte_slice(s, 0, MAX_PRESERVED_SCALAR_BYTES);
+            Value::String(format!("{slice}... [truncated {} bytes]", s.len()))
+        }
+        other => other.clone(),
+    }
+}
+
 /// Convert a `ToolModelPayload` into clean multi-line text for line-oriented `tool_output`
 /// inspection, plus preserve key scalar metadata fields directly in the compact spilled envelope.
 fn render_spillable_text(payload: &ToolModelPayload) -> (String, serde_json::Map<String, Value>) {
@@ -79,7 +93,7 @@ fn render_spillable_text(payload: &ToolModelPayload) -> (String, serde_json::Map
                 ] {
                     if let Some(v) = obj.get(key) {
                         if !v.is_object() && !v.is_array() {
-                            preserved.insert(key.to_string(), v.clone());
+                            preserved.insert(key.to_string(), truncate_preserved_scalar(v));
                         }
                     }
                 }
@@ -121,17 +135,33 @@ fn session_scope_key(session_id: &str) -> String {
     sha256_hex(sid.as_bytes())[..16].to_string()
 }
 
+const MAX_STORED_OUTPUT_ENTRIES: usize = 512;
+
 /// Content-addressed, session-isolated spill store for large tool outputs.
 pub struct OutputStore {
     root_dir: PathBuf,
     default_session_id: String,
+    owns_root: bool,
     entries: Mutex<BTreeMap<(String, String), StoredOutputMeta>>,
 }
 
 impl Default for OutputStore {
     fn default() -> Self {
         let dir = std::env::temp_dir().join(format!("nola-v2-outputs-{}", std::process::id()));
-        Self::new(dir)
+        Self {
+            root_dir: dir,
+            default_session_id: "default".to_string(),
+            owns_root: true,
+            entries: Mutex::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl Drop for OutputStore {
+    fn drop(&mut self) {
+        if self.owns_root {
+            let _ = fs::remove_dir_all(&self.root_dir);
+        }
     }
 }
 
@@ -140,6 +170,7 @@ impl OutputStore {
         Self {
             root_dir,
             default_session_id: "default".to_string(),
+            owns_root: false,
             entries: Mutex::new(BTreeMap::new()),
         }
     }
@@ -150,8 +181,18 @@ impl OutputStore {
         Self {
             root_dir: self.root_dir.clone(),
             default_session_id: session_id.to_string(),
+            owns_root: false,
             entries: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Remove all spilled output files for a deleted/completed session.
+    pub fn cleanup_session(&self, session_id: &str) {
+        let (scope, dir) = self.session_dir(session_id);
+        if let Ok(mut guard) = self.entries.lock() {
+            guard.retain(|(s, _), _| s != &scope);
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn session_dir(&self, session_id: &str) -> (String, PathBuf) {
@@ -192,10 +233,17 @@ impl OutputStore {
             total_lines: text.lines().count(),
             path,
         };
-        self.entries
-            .lock()
-            .unwrap()
-            .insert((scope, output_id), meta.clone());
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert((scope, output_id), meta.clone());
+        if guard.len() > MAX_STORED_OUTPUT_ENTRIES {
+            let excess = guard.len() - MAX_STORED_OUTPUT_ENTRIES;
+            let stale_keys: Vec<(String, String)> = guard.keys().take(excess).cloned().collect();
+            for k in stale_keys {
+                if let Some(evicted) = guard.remove(&k) {
+                    let _ = fs::remove_file(&evicted.path);
+                }
+            }
+        }
         Ok(meta)
     }
 
@@ -221,12 +269,22 @@ impl OutputStore {
             return None;
         }
         let (full, preserved) = render_spillable_text(payload);
-        let head: String = full.chars().take(PREVIEW_HEAD_CHARS).collect();
+        let head_chars: String = full.chars().take(PREVIEW_HEAD_CHARS).collect();
+        let (head_slice, _, _) = utf8_byte_slice(&head_chars, 0, MAX_SPILL_ENVELOPE_PREVIEW_HEAD_BYTES);
+        let head = head_slice.to_string();
         let total_chars = full.chars().count();
         let tail: String = if total_chars > PREVIEW_HEAD_CHARS {
-            full.chars()
+            let tail_chars: String = full
+                .chars()
                 .skip(total_chars.saturating_sub(PREVIEW_TAIL_CHARS))
-                .collect()
+                .collect();
+            if tail_chars.len() > MAX_SPILL_ENVELOPE_PREVIEW_TAIL_BYTES {
+                let start = tail_chars.len().saturating_sub(MAX_SPILL_ENVELOPE_PREVIEW_TAIL_BYTES);
+                let (slice, _, _) = utf8_byte_slice(&tail_chars, start, MAX_SPILL_ENVELOPE_PREVIEW_TAIL_BYTES);
+                slice.to_string()
+            } else {
+                tail_chars
+            }
         } else {
             String::new()
         };
@@ -303,7 +361,7 @@ impl OutputStore {
         let scope = session_scope_key(session_id);
         self.entries
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter(|((s, _), _)| s == &scope)
             .map(|(_, m)| {
@@ -437,6 +495,8 @@ impl OutputStore {
         let text = self.read_stored_text(session_id, output_id)?;
         let re = RegexBuilder::new(pattern)
             .case_insensitive(true)
+            .size_limit(2 * 1024 * 1024)
+            .dfa_size_limit(2 * 1024 * 1024)
             .build()
             .map_err(|e| format!("invalid regex: {e}"))?;
         let mut hits = Vec::new();
@@ -477,7 +537,7 @@ impl OutputStore {
         if let Some(meta) = self
             .entries
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&(scope, output_id.to_string()))
         {
             return Ok(meta.path.clone());

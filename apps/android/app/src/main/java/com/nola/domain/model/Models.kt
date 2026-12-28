@@ -51,7 +51,7 @@ data class Conversation(
     val externalExecutionSessions: Map<String, String> = emptyMap(), val persistenceEnabled: Boolean = true,
     val compactedMemoryEntries: List<CompactedMemoryEntry> = emptyList(), @Transient val isPinned: Boolean = false,
     val botId: String? = null, val botName: String? = null, val botAvatarColor: String? = null, val botAvatarImage: String? = null,
-    val botModelOverride: String? = null,
+    val botModelOverride: String? = null, val botReasoningEffort: String? = null, val botEnabled: Boolean? = null,
 )
 
 @Serializable

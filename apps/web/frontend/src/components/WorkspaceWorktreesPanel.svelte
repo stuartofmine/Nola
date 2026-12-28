@@ -10,6 +10,7 @@
         integrateV2WorkspaceWorktree,
         listV2WorkspaceWorktrees,
         removeV2WorkspaceWorktree,
+        updateV2ConversationWorkspace,
         type V2GitWorktree,
     } from '../lib/v2Chat';
 
@@ -62,6 +63,25 @@
             error = workspaceErrorKey(cause, 'chatInspector.worktreeLoadFailed');
         } finally {
             if (!disposed && version === generation) loading = false;
+        }
+    }
+
+    async function switchWorktree(tree: V2GitWorktree) {
+        if (editingDisabled || tree === current || tree.prunable || !conversationId) return;
+        const owner = conversationId, folder = root;
+        const version = ++generation;
+        const valid = () => !disposed && version === generation && owner === conversationId && folder === root;
+        busy = true;
+        error = notice = '';
+        try {
+            await updateV2ConversationWorkspace(owner, tree.path);
+            if (!valid()) return;
+            onchanged?.();
+            await load();
+        } catch (cause) {
+            if (valid() && !isAbortError(cause)) error = workspaceErrorKey(cause, 'chatInspector.worktreeChangeFailed');
+        } finally {
+            if (valid()) busy = false;
         }
     }
 
@@ -179,14 +199,18 @@
                         </div>
                         <code class="wt-path">{tree.path}</code>
                     </div>
-                    {#if current && tree !== current && !tree.isMain && !tree.locked && !tree.prunable}
+                    {#if current && tree !== current && !tree.prunable}
                         <div class="wt-actions">
-                            {#if !tree.detached}
-                                <button type="button" class="wt-btn" disabled={editingDisabled || tree.dirty}
-                                    onclick={() => void change('integrate', tree)}>{t($locale, 'chatInspector.worktreeIntegrate')}</button>
+                            <button type="button" class="wt-btn" disabled={editingDisabled}
+                                onclick={() => void switchWorktree(tree)}>{t($locale, 'chatInspector.worktreeSwitch') !== 'chatInspector.worktreeSwitch' ? t($locale, 'chatInspector.worktreeSwitch') : ({ 'zh-Hans': '切换', 'zh-Hant': '切換', en: 'Switch', ja: '切替', ko: '전환', de: 'Wechseln', es: 'Cambiar', fr: 'Basculer', ru: 'Переключить' }[$locale] ?? 'Switch')}</button>
+                            {#if !tree.isMain && !tree.locked}
+                                {#if !tree.detached}
+                                    <button type="button" class="wt-btn" disabled={editingDisabled || tree.dirty}
+                                        onclick={() => void change('integrate', tree)}>{t($locale, 'chatInspector.worktreeIntegrate')}</button>
+                                {/if}
+                                <button type="button" class="wt-btn danger" disabled={editingDisabled}
+                                    onclick={() => void change('remove', tree)}>{t($locale, 'chatInspector.worktreeRemove')}</button>
                             {/if}
-                            <button type="button" class="wt-btn danger" disabled={editingDisabled}
-                                onclick={() => void change('remove', tree)}>{t($locale, 'chatInspector.worktreeRemove')}</button>
                         </div>
                     {/if}
                 </li>

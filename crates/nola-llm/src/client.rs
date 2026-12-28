@@ -614,7 +614,7 @@ impl LlmClient {
 
         let route = access.get();
         let plan = route.connection_id.starts_with("chatgpt-plan:");
-        if plan && route.protocol != ModelProtocol::OpenAiResponses {
+        if plan && !matches!(route.protocol, ModelProtocol::OpenAiResponses | ModelProtocol::SiwcResponses) {
             return Err(LlmError::Wire("Invalid ChatGPT plan protocol".into()));
         }
         let stream = stream || plan;

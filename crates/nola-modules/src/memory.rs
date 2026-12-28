@@ -324,16 +324,22 @@ pub fn is_sensitive_credential_memory(title: &str, content: &str) -> bool {
     {
         return true;
     }
-    for prefix in ["sk-proj-", "sk-ant-", "ghp_", "gho_", "github_pat_", "aiza", "akia"] {
+    for prefix in ["sk-proj-", "sk-ant-", "ghp_", "gho_", "github_pat_"] {
         if lower.contains(prefix) {
             return true;
         }
     }
-    if regex::Regex::new(r"\bsk-[A-Za-z0-9_-]{20,}\b")
-        .map(|re| re.is_match(&combined))
-        .unwrap_or(false)
-    {
-        return true;
+    for pat in [
+        r"\bsk-[A-Za-z0-9_-]{20,}\b",
+        r"\bAKIA[0-9A-Z]{16}\b",
+        r"\bAIza[0-9A-Za-z_-]{35}\b",
+    ] {
+        if regex::Regex::new(pat)
+            .map(|re| re.is_match(&combined))
+            .unwrap_or(false)
+        {
+            return true;
+        }
     }
     const BLOCKED_AUTH_PHRASES: &[&str] = &[
         "one-time passcode",

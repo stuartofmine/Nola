@@ -498,7 +498,7 @@ enum MacHooksStore {
     static let validEvents = ["PreToolUse", "PostToolUse", "SessionStart", "Stop"]
 
     static var hooksFileURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        MacAppEnvironment.shared.runtimeHome
             .appendingPathComponent(".nola", isDirectory: true)
             .appendingPathComponent("hooks.json", isDirectory: false)
     }

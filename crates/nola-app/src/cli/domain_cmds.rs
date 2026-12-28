@@ -163,10 +163,15 @@ pub(super) fn handle_memory_cmd(store: &Store, args: &[String], lang: Option<&st
                 if io::stdin().is_terminal() {
                     return Err(usage.to_string());
                 }
+                const MAX_STDIN_JSON_BYTES: u64 = 2 * 1024 * 1024;
                 let mut raw = String::new();
                 io::stdin()
+                    .take(MAX_STDIN_JSON_BYTES + 1)
                     .read_to_string(&mut raw)
                     .map_err(|e| format!("failed to read memory JSON from stdin: {e}"))?;
+                if raw.len() as u64 > MAX_STDIN_JSON_BYTES {
+                    return Err(format!("memory JSON from stdin exceeds {} MiB limit", MAX_STDIN_JSON_BYTES / (1024 * 1024)));
+                }
                 if raw.trim().is_empty() {
                     return Err(usage.to_string());
                 }
@@ -309,11 +314,110 @@ pub(super) fn session_source_usage(store: &Store, id: &str) -> Vec<Value> {
         .collect()
 }
 
+fn resolve_session_id_prefix(store: &Store, raw_id: &str) -> Result<nola_types::Session, String> {
+    let needle = raw_id.trim();
+    if needle.is_empty() {
+        return Err("session id must not be empty".into());
+    }
+    if let Some(exact) = store.get_session(needle).map_err(|e| e.to_string())? {
+        return Ok(exact);
+    }
+    let matches: Vec<_> = store
+        .list_sessions(500)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|s| s.id.starts_with(needle))
+        .collect();
+    match matches.len() {
+        0 => Err(format!("session '{needle}' not found")),
+        1 => Ok(matches.into_iter().next().unwrap()),
+        n => Err(format!("ambiguous session id prefix '{needle}' ({n} matches); specify more characters")),
+    }
+}
+
 pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[String], json_mode: bool) -> Result<u8, String> {
+    fn pad_display(text: &str, width: usize) -> String {
+        let truncated = crate::tui::truncate_with_ellipsis(text, width);
+        let w = crate::tui::str_display_width(&truncated);
+        format!("{truncated}{}", " ".repeat(width.saturating_sub(w)))
+    }
+
     match args.first().map(String::as_str) {
         Some("list") | None => {
-            let sessions = store.list_root_sessions(200).map_err(|e| e.to_string())?;
-            if json_mode {
+            let tail = if args.first().map(String::as_str) == Some("list") { &args[1..] } else { args };
+            let mut limit: usize = 30;
+            let mut search_query: Option<String> = None;
+            let mut workspace_filter: Option<PathBuf> = None;
+            let mut local_json = json_mode;
+            let mut i = 0;
+            while i < tail.len() {
+                let raw = tail[i].as_str();
+                let (flag, inline_val) = if let Some((f, v)) = raw.split_once('=') { (f, Some(v.to_string())) } else { (raw, None) };
+                match flag {
+                    "--json" => local_json = true,
+                    "--all" | "-a" => limit = 200,
+                    "--limit" | "-n" => {
+                        let val = if let Some(v) = inline_val {
+                            v
+                        } else {
+                            i += 1;
+                            tail.get(i).cloned().ok_or("--limit requires a positive integer")?
+                        };
+                        let n: usize = val.parse().map_err(|_| format!("invalid --limit '{val}'"))?;
+                        limit = n.clamp(1, 200);
+                    }
+                    "--search" | "-q" => {
+                        let val = if let Some(v) = inline_val {
+                            v
+                        } else {
+                            i += 1;
+                            tail.get(i).cloned().ok_or("--search requires a query string")?
+                        };
+                        if !val.trim().is_empty() { search_query = Some(val.trim().to_ascii_lowercase()); }
+                    }
+                    "--workspace" | "-w" => {
+                        let val = if let Some(v) = inline_val {
+                            v
+                        } else if let Some(next) = tail.get(i + 1).filter(|s| !s.starts_with('-')) {
+                            i += 1;
+                            next.clone()
+                        } else {
+                            ".".to_string()
+                        };
+                        let p = PathBuf::from(&val);
+                        workspace_filter = Some(std::fs::canonicalize(&p).unwrap_or(p));
+                    }
+                    other if other.starts_with('-') => return Err(format!("unknown sessions list flag '{other}'")),
+                    other => {
+                        if let Ok(n) = other.parse::<usize>() {
+                            limit = n.clamp(1, 200);
+                        } else {
+                            return Err(format!("unexpected sessions list argument '{other}'"));
+                        }
+                    }
+                }
+                i += 1;
+            }
+
+            let mut sessions = store.list_root_sessions(200).map_err(|e| e.to_string())?;
+            if let Some(ref wf) = workspace_filter {
+                sessions.retain(|s| {
+                    let sp = std::fs::canonicalize(&s.workspace_root).unwrap_or_else(|_| PathBuf::from(&s.workspace_root));
+                    sp == *wf || sp.starts_with(wf)
+                });
+            }
+            if let Some(ref q) = search_query {
+                sessions.retain(|s| {
+                    s.id.to_ascii_lowercase().contains(q)
+                        || s.title.to_ascii_lowercase().contains(q)
+                        || s.workspace_root.to_ascii_lowercase().contains(q)
+                        || s.model_id.as_deref().unwrap_or("").to_ascii_lowercase().contains(q)
+                });
+            }
+            let total_matched = sessions.len();
+            sessions.truncate(limit);
+
+            if local_json {
                 let summaries: Vec<Value> = sessions
                     .iter()
                     .map(|s| {
@@ -321,6 +425,8 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                         json!({
                             "id": s.id,
                             "title": s.title,
+                            "model_id": s.model_id,
+                            "workspace_root": s.workspace_root,
                             "updated_at": crate::web_api::ms_to_rfc3339(s.updated_at_ms),
                             "created_at": crate::web_api::ms_to_rfc3339(s.created_at_ms),
                             "message_count": msgs.len()
@@ -332,32 +438,77 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                     serde_json::to_string_pretty(&json!({"sessions": summaries})).unwrap()
                 );
             } else if sessions.is_empty() {
-                println!("No sessions recorded yet.");
+                if search_query.is_some() || workspace_filter.is_some() {
+                    println!("No sessions matched the filter.");
+                } else {
+                    println!("No sessions recorded yet.");
+                }
             } else {
-                println!("{:<10} {:>6}  {:<22} {:<18} {}", "ID", "MSGS", "MODEL", "WORKSPACE", "TITLE");
-                println!("{}", "-".repeat(86));
+                let tty = io::stdout().is_terminal();
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as i64);
+                let header = format!(
+                    "{}  {}  {:>4}  {}  {}  {}",
+                    pad_display("ID", 10),
+                    pad_display("UPDATED", 10),
+                    "MSGS",
+                    pad_display("MODEL", 22),
+                    pad_display("WORKSPACE", 16),
+                    "TITLE"
+                );
+                if tty {
+                    println!("\x1b[1m{header}\x1b[0m");
+                    println!("\x1b[2m{}\x1b[0m", "─".repeat(94));
+                } else {
+                    println!("{header}");
+                    println!("{}", "-".repeat(94));
+                }
                 for s in &sessions {
                     let (msgs, _) = crate::web_api::reconstruct_v2_messages(store, &s.id);
                     let short_id: String = s.id.chars().take(8).collect();
+                    let rel = crate::tui::format_relative_time(s.updated_at_ms, now_ms, crate::tui::i18n::TuiLocale::En);
                     let model = s.model_id.as_deref().unwrap_or("-");
-                    let model_short: String = model.chars().take(22).collect();
                     let ws = std::path::Path::new(&s.workspace_root)
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or(&s.workspace_root);
-                    let ws_short: String = ws.chars().take(18).collect();
                     let title = s.title.replace('\n', " ");
-                    println!("{:<10} {:>6}  {:<22} {:<18} {}", short_id, msgs.len(), model_short, ws_short, title);
+                    if tty {
+                        println!(
+                            "\x1b[36m{}\x1b[0m  \x1b[2m{}\x1b[0m  {:>4}  \x1b[2m{}  {}\x1b[0m  {}",
+                            pad_display(&short_id, 10),
+                            pad_display(&rel, 10),
+                            msgs.len(),
+                            pad_display(model, 22),
+                            pad_display(ws, 16),
+                            title
+                        );
+                    } else {
+                        println!(
+                            "{}  {}  {:>4}  {}  {}  {}",
+                            pad_display(&short_id, 10),
+                            pad_display(&rel, 10),
+                            msgs.len(),
+                            pad_display(model, 22),
+                            pad_display(ws, 16),
+                            title
+                        );
+                    }
+                }
+                if tty {
+                    if total_matched > sessions.len() {
+                        println!("\x1b[2m… showing {} of {} sessions (use --all or --limit N)\x1b[0m", sessions.len(), total_matched);
+                    }
+                    println!("\x1b[2mTip: nola --session <id> to resume · nola sessions show <id> · nola sessions list -q <query>\x1b[0m");
                 }
             }
             Ok(0)
         }
         Some("show") => {
-            let id = args.get(1).ok_or("usage: nola sessions show <id>")?;
-            let session = store
-                .get_session(id)
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("session '{id}' not found"))?;
+            let raw_id = args.get(1).ok_or("usage: nola sessions show <id>")?;
+            let session = resolve_session_id_prefix(store, raw_id)?;
+            let id = session.id.as_str();
             let events = store
                 .read_event_range(id, 0, 5000)
                 .map_err(|e| e.to_string())?;
@@ -381,8 +532,10 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
             Ok(0)
         }
         Some("part") => {
-            let id = args.get(1).ok_or("usage: nola sessions part <id> <seq>")?;
+            let raw_id = args.get(1).ok_or("usage: nola sessions part <id> <seq>")?;
             let seq_raw = args.get(2).ok_or("usage: nola sessions part <id> <seq>")?;
+            let session = resolve_session_id_prefix(store, raw_id)?;
+            let id = session.id.as_str();
             let seq: i64 = seq_raw
                 .parse()
                 .map_err(|_| format!("invalid event sequence '{seq_raw}' (expected integer)"))?;
@@ -397,11 +550,9 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
             Ok(0)
         }
         Some("sources") => {
-            let id = args.get(1).ok_or("usage: nola sessions sources <id>")?;
-            let _session = store
-                .get_session(id)
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("session '{id}' not found"))?;
+            let raw_id = args.get(1).ok_or("usage: nola sessions sources <id>")?;
+            let session = resolve_session_id_prefix(store, raw_id)?;
+            let id = session.id.as_str();
             if let Some(action) = args.get(2) {
                 let enabled = match action.as_str() {
                     "enable" => true,
@@ -435,9 +586,14 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
             Ok(0)
         }
         Some("delete") => {
-            let id = args.get(1).ok_or("usage: nola sessions delete <id>")?;
-            store.delete_session(id).map_err(|e| e.to_string())?;
-            println!("{}", json!({"ok": true, "deleted": true, "id": id}));
+            let raw_id = args.get(1).ok_or("usage: nola sessions delete <id>")?;
+            let session = resolve_session_id_prefix(store, raw_id)?;
+            crate::continuity::authorize(store, &session.id).map_err(|(_, msg)| msg)?;
+            let deleted = store.delete_session_tree(&session.id).map_err(|e| e.to_string())?;
+            if deleted.is_empty() {
+                return Err(format!("session '{}' not found", session.id));
+            }
+            println!("{}", json!({"ok": true, "deleted": true, "id": session.id, "deleted_ids": deleted}));
             Ok(0)
         }
         Some("backup") => {
@@ -523,7 +679,7 @@ pub(super) fn handle_scheduler_cmd(
     args: &[String],
 ) -> Result<u8, String> {
     match args.first().map(String::as_str) {
-        Some("tick") => {
+        Some("tick" | "run") => {
             #[cfg(target_os = "macos")]
             if std::env::var("NOLA_MAC_SCHEDULER_OWNER").as_deref() == Ok("worker") {
                 return run_mac_scheduler_worker(store, suite, opts);

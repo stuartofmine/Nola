@@ -542,7 +542,7 @@
     <string name="data_sources_kind_document">Document</string>
     <string name="data_sources_kind_mcp">Connexion MCP</string>
     <string name="data_sources_kind_file">Fichier</string>
-    <string name="data_sources_kind_host">Web Host</string>
+    <string name="data_sources_kind_host">Hôte web</string>
     <string name="data_sources_kind_external">Source externe</string>
     <string name="models_endpoint_saved">Enregistré et défini par défaut · non testé</string>
     <string name="models_invalid_endpoint_url">Saisissez une URL HTTP(S) sans nom d’utilisateur, mot de passe ni fragment.</string>
@@ -883,9 +883,9 @@
     <string name="canonical_part_error">Cette étape a échoué.</string>
     <string name="canonical_message_owner_error">Cette réponse est associée à une conversation non valide et ne peut pas être affichée.</string>
     <string name="tab_information">Bibliothèque</string>
-    <string name="models_default_model_id">Default model ID</string>
+    <string name="models_default_model_id">ID du modèle par défaut</string>
     <string name="models_manual_setup_summary">Enregistrez pour activer ce modèle et l’utiliser par défaut. Aucune requête de détection n’est nécessaire.</string>
-    <string name="models_save_and_use">Save and use</string>
+    <string name="models_save_and_use">Enregistrer et utiliser</string>
     <string name="models_service_tab">Fournisseurs</string>
     <string name="chat_edit_resend">Modifier et renvoyer</string>
     <string name="chat_edit_text">Message</string>
@@ -1881,4 +1881,17 @@
     <string name="chat_queue_to_first">Début de la file</string>
     <string name="chat_queue_to_last">Fin de la file</string>
     <string name="host_model_inherited">Réglages de l’ordinateur</string>
+    <string name="chat_btw_promote">Promouvoir en conversation</string>
+    <string name="chat_btw_promoting">Création de la conversation…</string>
+    <string name="chat_btw_promote_hint">Non enregistré ici — promouvable en conversation après la réponse</string>
+    <string name="chat_btw_promote_failed">Impossible de créer la conversation. Veuillez réessayer.</string>
+    <string name="chat_btw_copy_answer">Copier la réponse</string>
+    <string name="chat_btw_copied">Copié</string>
+    <string name="chat_slash_commands">Commandes slash</string>
+    <string name="host_sheet_readonly_preview">Aperçu de l\'hôte (lecture seule). Ouvrez une conversation pour changer son espace de travail ou son modèle.</string>
+    <string name="scheduled_run_now">Exécuter maintenant</string>
+    <string name="models_chatgpt_models_count">Modèles (%1$d)</string>
+    <string name="models_connections_api_cta">Ajouter un modèle API</string>
+    <string name="models_connections_api_hide">Masquer la configuration</string>
+    <string name="models_connections_api_steps_hint">1. Choisissez un fournisseur ou saisissez l’URL  →  2. Saisissez la clé API  →  3. Découvrir et enregistrer</string>
 </resources>

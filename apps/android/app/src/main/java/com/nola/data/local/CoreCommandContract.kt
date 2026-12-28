@@ -305,6 +305,7 @@ internal object CoreCommandContract {
         "conversation_queue_remove" to listOf("conversation_id", "session_id", "id"),
         "conversation_queue_steer_now" to listOf("conversation_id", "session_id", "id"),
         "conversation_side_question" to listOf("conversation_id", "session_id", "id"),
+        "conversation_side_question_promote" to listOf("conversation_id", "session_id", "id"),
         "create_conversation" to listOf("input.id"),
         "delete_conversation" to listOf("conversation_id"),
         "delete_conversation_resource" to listOf("input.conversation_id", "conversation_id"),

@@ -315,6 +315,18 @@ pub(crate) fn save_account(store: &Store, payload: &Value, args: &Value) -> Resu
     check_expected(&format!("model_account:{id}"), actual, payload, args)?;
     let secret = input.str_non_empty(&["api_key", "apiKey", "token"]);
     let vault = secret.map(|_| crate::config::open_vault_for_store(store)).transpose().storage_err()?;
+    let mirror_only = input.bool_any(&["mirror_secret_only"]).unwrap_or(false)
+        || payload.bool_any(&["mirror_secret_only"]).unwrap_or(false);
+    if mirror_only {
+        if let (Some(existing), Some(vault), Some(value)) = (prior.as_ref(), vault.as_ref(), secret) {
+            let secret_key = format!("model_account_secret:{id}");
+            let already_same = vault.get_secret(&secret_key).ok().flatten().as_deref() == Some(value);
+            if !already_same {
+                vault.set_secret(&secret_key, value).storage_err()?;
+            }
+            return Ok(json!({"ok":true,"id":id,"revision":existing["revision"],"account":existing,"mirrored":true}));
+        }
+    }
     let row = store
         .with_write_tx(|tx| {
             if tx.get_module_record::<Value>("model_account", &id)? != prior {

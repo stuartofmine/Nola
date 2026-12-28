@@ -790,17 +790,14 @@ impl TuiLocale {
             "{header}\n  {sec_session}\n    \
              /new | /resume [id] | /sessions [n]    {}\n    \
              /compact | /clear | /history [n]       {}\n    \
-             /btw <question>                       {}\n    \
-             /continue [msg] | /export <path>       {}\n    \
-             /edit | /attach <path|list|clear>      {}\n    \
-             /paste | /copy | /mouse [on|off]       {}\n    \
+             /btw <question>                        {}\n    \
+             /continue [msg] | /export | /edit      {}\n    \
+             /attach | /paste | /copy | /mouse      {}\n    \
              /status | /config | /verbose           {}\n  \
              {sec_model}\n    \
-             /model [id] [effort]                   {}\n    \
-             /thinking [auto|none|low|medium|high]  {}\n    \
+             /model [id] [effort] | /thinking       {}\n    \
              /lang [code|system]                    {}\n    \
-             /guide <text>                          {}\n    \
-             /now [text]                            {}\n    \
+             /guide <text> | /now [text]            {}\n    \
              /allow [workspace_auto|cautious|allow_all] {}\n    \
              /plan [on|off|show|approve]            {}\n  \
              {sec_git}\n    \
@@ -817,8 +814,8 @@ impl TuiLocale {
              /goal | /sources | /mcp | /memory      {}\n    \
              /room <id> <msg> | /skills | /tools    {}\n    \
              /quit | /exit | //<text>               {}",
-            d("/resume"), d("/compact"), d("/btw"), d("/export"), d("/attach"), d("/copy"), d("/status"),
-            d("/model"), d("/thinking"), d("/lang"), d("/guide"), d("/now"), d("/allow"), d("/plan"),
+            d("/resume"), d("/compact"), d("/btw"), d("/export"), d("/copy"), d("/status"),
+            d("/model"), d("/lang"), d("/guide"), d("/allow"), d("/plan"),
             d("/checkpoint"), d("/undo"), d("/diff"), d("/worktree"),
             d("/sidebar"), d("/focus"), d("/delegate"), d("/experts"),
             d("/tasks"), d("/goal"), d("/room"), d("/exit"),

@@ -515,12 +515,14 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             public var models: [Model]? = nil
             public let id, display_name, availability: String
             public let available: Bool?
+            public let policyDenied: Bool
             public let executable_path, version, diagnostic, default_model_id, default_reasoning_effort: String?
             public let installCommands: [String]?
             public let capabilities: Capabilities
             public let usageQuota: UsageQuota?
             private enum CodingKeys: String, CodingKey {
                 case models, id, display_name, availability, available, executable_path, version, diagnostic
+                case policyDenied = "policy_denied"
                 case installCommands = "install_commands", default_model_id, default_reasoning_effort, capabilities, usageQuota = "usage_quota"
             }
             public init(from decoder: Decoder) throws {
@@ -528,6 +530,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 let id = try c.decode(String.self, forKey: .id); self.id = id
                 display_name = (try? c.decodeIfPresent(String.self, forKey: .display_name)) ?? id
                 let available = try? c.decodeIfPresent(Bool.self, forKey: .available); self.available = available
+                policyDenied = (try? c.decodeIfPresent(Bool.self, forKey: .policyDenied)) ?? false
                 availability = (try? c.decodeIfPresent(String.self, forKey: .availability)) ?? (available == true ? "available" : "unavailable")
                 executable_path = try? c.decodeIfPresent(String.self, forKey: .executable_path); version = try? c.decodeIfPresent(String.self, forKey: .version)
                 diagnostic = try? c.decodeIfPresent(String.self, forKey: .diagnostic)
@@ -541,7 +544,8 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 usageQuota = try? c.decodeIfPresent(UsageQuota.self, forKey: .usageQuota)
             }
             public var availabilityState: AvailabilityState {
-                switch availability {
+                if policyDenied || availability == "policy_denied" { return .unavailable }
+                return switch availability {
                 case "available": .available; case "not_installed": .notInstalled; case "unauthenticated": .signInRequired
                 case "incompatible": .incompatible; case "unreachable": .unreachable
                 default: available == true ? .available : .unavailable
@@ -2465,17 +2469,33 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     private final class PinnedSessionCache: @unchecked Sendable {
+        private static let maxCachedSessions = 4
         private let lock = NSLock()
         private var sessions: [String: URLSession] = [:]
+        private var order: [String] = []
         func session(for normalizedSHA256: String) -> URLSession {
-            lock.withLock {
-                if let cached = sessions[normalizedSHA256] { return cached }
+            var evicted: [URLSession] = []
+            let result = lock.withLock { () -> URLSession in
+                if let cached = sessions[normalizedSHA256] {
+                    order.removeAll { $0 == normalizedSHA256 }
+                    order.append(normalizedSHA256)
+                    return cached
+                }
                 let config = NolaTailcatTransport.sessionConfiguration()
                 config.urlCache = nil; config.httpCookieStorage = nil; config.urlCredentialStorage = nil
                 let session = URLSession(configuration: config, delegate: PinnedCertificateDelegate(expectedSHA256: normalizedSHA256), delegateQueue: nil)
                 sessions[normalizedSHA256] = session
+                order.append(normalizedSHA256)
+                while order.count > Self.maxCachedSessions {
+                    let oldest = order.removeFirst()
+                    if let old = sessions.removeValue(forKey: oldest) {
+                        evicted.append(old)
+                    }
+                }
                 return session
             }
+            for old in evicted { old.finishTasksAndInvalidate() }
+            return result
         }
     }
 

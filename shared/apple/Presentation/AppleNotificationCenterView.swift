@@ -371,23 +371,13 @@ struct AppleNotificationCenterView: View {
     }
     private func openConversation(_ id: String, from item: MacNotificationInboxItem) {
         markOpened(item)
-        MacMainChatNavigationHandoff.pendingSessionID = id
-        if let mainChatWindow = NSApp.windows.first(where: { $0.identifier?.rawValue == "nola.main.chat" }) {
-            if mainChatWindow.isMiniaturized { mainChatWindow.deminiaturize(nil) }
-            mainChatWindow.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            NotificationCenter.default.post(
-                name: Notification.Name("NolaMacOpenConversationInMainChat"),
-                object: nil,
-                userInfo: ["sessionId": id]
+        if AppleActivityConversation.isAutomation(id) {
+            MacMainChatNavigationHandoff.openAutomationConversationTabInMainWorkspace(
+                conversationID: id, title: item.title, openWindow: openWindow
             )
         } else {
-            openWindow(id: "chat")
-            NSApp.activate(ignoringOtherApps: true)
-            NotificationCenter.default.post(
-                name: Notification.Name("NolaMacOpenConversationInMainChat"),
-                object: nil,
-                userInfo: ["sessionId": id]
+            MacMainChatNavigationHandoff.openConversationInMainWorkspace(
+                conversationID: id, openWindow: openWindow
             )
         }
     }

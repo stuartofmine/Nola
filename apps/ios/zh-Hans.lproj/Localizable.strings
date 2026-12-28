@@ -3408,3 +3408,28 @@
 "url_fetcher.error.http.access" = "无法读取数据源（HTTP %ld）。请确认该链接无需登录即可访问。";
 "url_fetcher.error.http.retry" = "数据源暂时不可用（HTTP %ld）。请稍后重试。";
 "url_fetcher.error.http.other" = "无法读取数据源（HTTP %ld）。请检查数据源地址。";
+
+"chat.activity.thinking" = "正在思考";
+"chat.activity.responding" = "正在回复";
+"a2ui.tabs" = "标签页";
+"chat.host_sheet.readonly_preview" = "当前为宿主机概览（只读）。请打开具体会话以切换该会话的工作区或模型。";
+"model.chatgpt.models_count" = "可用模型 (%lld)";
+"model.connections.api_cta" = "新增 API 模型";
+"model.connections.api_hide" = "收起配置";
+"model.connections.api_steps_hint" = "1. 选择服务商或填写地址  →  2. 填写 API Key  →  3. 获取并启用模型";
+
+/* Shared Apple & Handoff additions */
+"Tailcat remote tunnel is not enabled on this Nola Server. Enable Tailcat ingress and configure the helper on the host, then retry." = "此 Nola 服务未启用 Tailcat 远程隧道。请在主机端开启 Tailcat 入口并配置助手后重试。";
+"Tailcat tunnel timed out while starting on the host. Check the host's network connection and try again." = "主机端启动 Tailcat 隧道超时。请检查主机网络连接后重试。";
+"The Tailcat helper on the host failed to start or verify. Check the helper path and SHA-256 configuration on the host." = "主机上的 Tailcat 助手启动或校验失败。请检查主机端的助手路径与 SHA-256 配置。";
+"The host identity did not match during Tailcat verification. Remove the saved connection and pair again." = "Tailcat 校验期间主机身份不匹配。请移除已保存的连接后重新配对。";
+"The host reached its maximum number of active Tailcat sessions. Close unused sessions and try again." = "主机已达到活跃 Tailcat 会话数量上限。请关闭未使用的会话后重试。";
+"Tailcat could not resolve the host or relay address (DNS). Check your network DNS settings and try again." = "Tailcat 无法解析主机或中继地址（DNS）。请检查网络 DNS 设置后重试。";
+"Tailcat failed TLS certificate verification. Check your system clock, network proxy, or firewall settings." = "Tailcat TLS 证书校验失败。请检查系统时间、网络代理或防火墙设置。";
+"Tailcat tunnel connection timed out. The first connection can take up to 30 seconds; check network reachability and retry." = "Tailcat 隧道连接超时。首次连接可能需要最多 30 秒，请检查网络连通性后重试。";
+"Network permission was denied for the Tailcat tunnel. Allow Local Network and VPN/network access in System Settings." = "Tailcat 隧道的网络权限被拒绝。请在“系统设置”中允许本地网络与 VPN/网络访问。";
+"Text extraction is not available for %@." = "%@ 不支持文本提取。";
+"Nola could not update the clipboard." = "Nola 无法更新剪贴板。";
+"Close" = "关闭";
+"Expand" = "展开";
+"common.more" = "更多";

@@ -327,11 +327,14 @@ nonisolated enum MacBuiltInSkillRegistry {
             throw CocoaError(.fileReadUnsupportedScheme)
         }
         let dir = cacheRootURL.appendingPathComponent(id.rawValue, isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try stageBundledCompanionResources(for: id, into: dir, resourceRootURL: resourceRootURL)
         let fileURL = dir.appendingPathComponent("SKILL.md", isDirectory: false)
         let data = Data(record.instructionsText.utf8)
-        if (try? Data(contentsOf: fileURL)) != data { try data.write(to: fileURL, options: .atomic) }
+        if let existing = try? Data(contentsOf: fileURL), existing == data {
+            return fileURL
+        }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try stageBundledCompanionResources(for: id, into: dir, resourceRootURL: resourceRootURL)
+        try data.write(to: fileURL, options: .atomic)
         return fileURL
     }
 

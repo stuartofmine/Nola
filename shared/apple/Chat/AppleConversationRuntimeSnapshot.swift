@@ -47,19 +47,23 @@ nonisolated struct AppleConversationControlPatch: Encodable, Equatable, Sendable
     var activeToolsetIDs: [String]?; var draftText: String?; var draftExperts: [AppleCanonicalJSONValue]?
     var permissionProfile: String?; var planMode: Bool?; var projectionCursor: UInt64?
     var modelOverride: String?; var clearModelOverride: Bool; var reasoningEffort: String?; var clearReasoningEffort: Bool
+    var executionBackend: String?
 
     enum CodingKeys: String, CodingKey {
         case draftText = "draft_text", draftExperts = "draft_experts", permissionProfile = "permission_profile"
         case planMode = "plan_mode", projectionCursor = "projection_cursor", modelOverride = "model_override"
         case reasoningEffort = "reasoning_effort", activeToolsetIDs = "active_toolset_ids"
+        case executionBackend = "execution_backend"
     }
 
     init(draftText: String? = nil, draftExperts: [AppleCanonicalJSONValue]? = nil, permissionProfile: String? = nil,
          planMode: Bool? = nil, projectionCursor: UInt64? = nil, modelOverride: String? = nil, clearModelOverride: Bool = false,
-         reasoningEffort: String? = nil, clearReasoningEffort: Bool = false, activeToolsetIDs: [String]? = nil) {
+         reasoningEffort: String? = nil, clearReasoningEffort: Bool = false, activeToolsetIDs: [String]? = nil,
+         executionBackend: String? = nil) {
         self.draftText = draftText; self.draftExperts = draftExperts; self.permissionProfile = permissionProfile
         self.planMode = planMode; self.projectionCursor = projectionCursor; self.modelOverride = modelOverride
-        self.clearModelOverride = clearModelOverride; self.reasoningEffort = reasoningEffort; self.activeToolsetIDs = activeToolsetIDs; self.clearReasoningEffort = clearReasoningEffort
+        self.clearModelOverride = clearModelOverride; self.reasoningEffort = reasoningEffort; self.activeToolsetIDs = activeToolsetIDs
+        self.clearReasoningEffort = clearReasoningEffort; self.executionBackend = executionBackend
     }
 
     func encode(to encoder: Encoder) throws {
@@ -69,6 +73,7 @@ nonisolated struct AppleConversationControlPatch: Encodable, Equatable, Sendable
         try c.encodeIfPresent(planMode, forKey: .planMode); try c.encodeIfPresent(projectionCursor, forKey: .projectionCursor)
         if clearModelOverride { try c.encodeNil(forKey: .modelOverride) } else { try c.encodeIfPresent(modelOverride, forKey: .modelOverride) }
         if clearReasoningEffort { try c.encodeNil(forKey: .reasoningEffort) } else { try c.encodeIfPresent(reasoningEffort, forKey: .reasoningEffort) }
+        try c.encodeIfPresent(executionBackend, forKey: .executionBackend)
     }
 }
 

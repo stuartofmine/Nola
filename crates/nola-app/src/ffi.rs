@@ -327,7 +327,9 @@ pub unsafe extern "C" fn nola_core_application_open(path_utf8: *const u8, path_l
         crate::orchestrator::recover_interrupted_runs(&store);
         if let Err(e) = crate::daemon::recover_embedded_turns(&store) { eprintln!("Embedded turn recovery deferred: {e}"); }
         let ws = db_path.parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        let suite = ModulesSuite::new(store.clone(), ws, None);
+        let runtime_home = db_path.parent().map(|p| p.join("Runtime/Home")).filter(|p| p.is_dir())
+            .or_else(|| std::env::var_os("NOLA_HOME").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty()));
+        let suite = ModulesSuite::new(store.clone(), ws, runtime_home);
         let mcp = Arc::new(McpManager::new(Vault::open(vault_path).ok().map(Arc::new)));
         if let Ok(mut slot) = active_app_store_slot().lock() { *slot = Some(store.clone()); }
         Ok(Box::into_raw(Box::new(NolaCoreApplication { inner: Arc::new(AppInner { store, suite, mcp }) })))

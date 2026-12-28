@@ -334,7 +334,7 @@ internal data class AndroidConversationSettings(
     val executionBackend: String = "nola", val externalExecutionSessions: Map<String, String> = emptyMap(),
     val persistenceEnabled: Boolean = true, val compactedMemoryEntries: List<CompactedMemoryEntry> = emptyList(),
     val botId: String? = null, val botName: String? = null, val botAvatarColor: String? = null, val botAvatarImage: String? = null,
-    val botModelOverride: String? = null,
+    val botModelOverride: String? = null, val botReasoningEffort: String? = null, val botEnabled: Boolean? = null,
 )
 
 internal fun requireValidConversationPermissionMode(value: String): String = AndroidAgentPermissionMode.fromWireValue(value).wireValue
@@ -385,6 +385,8 @@ internal fun decodeConversationSettings(settingsJson: String?): AndroidConversat
         botAvatarColor = fields.str("botAvatarColor")?.takeIf { it.isNotBlank() } ?: fields.str("bot_avatar_color")?.takeIf { it.isNotBlank() },
         botAvatarImage = fields.str("botAvatarImage")?.takeIf { it.isNotBlank() } ?: fields.str("bot_avatar_image")?.takeIf { it.isNotBlank() },
         botModelOverride = fields.str("botModelOverride")?.takeIf { it.isNotBlank() } ?: fields.str("model_override")?.takeIf { it.isNotBlank() },
+        botReasoningEffort = fields.str("botReasoningEffort")?.takeIf { it.isNotBlank() } ?: fields.str("bot_reasoning_effort")?.takeIf { it.isNotBlank() },
+        botEnabled = (fields["botEnabled"] as? JsonPrimitive)?.booleanOrNull ?: (fields["bot_enabled"] as? JsonPrimitive)?.booleanOrNull ?: base.botEnabled,
     )
 }
 
@@ -401,5 +403,5 @@ private fun CanonicalConversation.toDomain(model: ModelInfo?, s: AndroidConversa
     workspaceRoot = workspaceRoot, lastUserMessageAt = lastUserMessageAtMs, externalExecutionSessions = s.externalExecutionSessions,
     persistenceEnabled = s.persistenceEnabled, compactedMemoryEntries = s.compactedMemoryEntries,
     botId = s.botId, botName = s.botName, botAvatarColor = s.botAvatarColor, botAvatarImage = s.botAvatarImage,
-    botModelOverride = s.botModelOverride,
+    botModelOverride = s.botModelOverride, botReasoningEffort = s.botReasoningEffort, botEnabled = s.botEnabled,
 )

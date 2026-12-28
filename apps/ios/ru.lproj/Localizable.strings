@@ -1415,7 +1415,7 @@
 "personal.capabilities.name" = "Название";
 "personal.capabilities.description" = "Описание";
 "personal.capabilities.instructions" = "Инструкции навыка";
-"personal.capabilities.endpoint" = "Endpoint";
+"personal.capabilities.endpoint" = "Конечная точка";
 "personal.capabilities.characters" = "символов";
 "personal.capabilities.invalid_endpoint" = "Введите корректный HTTP- или HTTPS-endpoint.";
 "personal.capabilities.skill" = "Навык";
@@ -3278,3 +3278,28 @@
 "url_fetcher.error.http.access" = "Доступ запрещён (HTTP %ld). Проверьте, открывается ли ссылка без входа в аккаунт.";
 "url_fetcher.error.http.retry" = "Источник недоступен (HTTP %ld). Повторите попытку позже.";
 "url_fetcher.error.http.other" = "Не удалось прочитать источник (HTTP %ld). Проверьте его адрес.";
+
+"chat.activity.thinking" = "Думает";
+"chat.activity.responding" = "Отвечает";
+"a2ui.tabs" = "Вкладки";
+"chat.host_sheet.readonly_preview" = "Обзор хоста (только чтение). Откройте чат, чтобы сменить рабочую папку или модель для беседы.";
+"model.chatgpt.models_count" = "Модели (%lld)";
+"model.connections.api_cta" = "Добавить API-модель";
+"model.connections.api_hide" = "Скрыть настройку";
+"model.connections.api_steps_hint" = "1. Выберите провайдера или URL  →  2. Введите API-ключ  →  3. Найдите и сохраните модель";
+
+/* Shared Apple & Handoff additions */
+"Tailcat remote tunnel is not enabled on this Nola Server. Enable Tailcat ingress and configure the helper on the host, then retry." = "Удалённый туннель Tailcat не включён на этом сервере Nola. Включите входящий туннель Tailcat и настройте помощник на хосте, затем повторите попытку.";
+"Tailcat tunnel timed out while starting on the host. Check the host's network connection and try again." = "Истекло время ожидания запуска туннеля Tailcat на хосте. Проверьте сетевое подключение хоста и повторите попытку.";
+"The Tailcat helper on the host failed to start or verify. Check the helper path and SHA-256 configuration on the host." = "Не удалось запустить или проверить помощник Tailcat на хосте. Проверьте путь к помощнику и конфигурацию SHA-256 на хосте.";
+"The host identity did not match during Tailcat verification. Remove the saved connection and pair again." = "Идентификатор хоста не совпал при проверке Tailcat. Удалите сохранённое подключение и выполните сопряжение заново.";
+"The host reached its maximum number of active Tailcat sessions. Close unused sessions and try again." = "Хост достиг максимального числа активных сессий Tailcat. Закройте неиспользуемые сессии и повторите попытку.";
+"Tailcat could not resolve the host or relay address (DNS). Check your network DNS settings and try again." = "Tailcat не смог разрешить адрес хоста или ретранслятора (DNS). Проверьте настройки DNS сети и повторите попытку.";
+"Tailcat failed TLS certificate verification. Check your system clock, network proxy, or firewall settings." = "Tailcat не удалось проверить TLS-сертификат. Проверьте системные часы, сетевой прокси или настройки брандмауэра.";
+"Tailcat tunnel connection timed out. The first connection can take up to 30 seconds; check network reachability and retry." = "Истекло время ожидания подключения к туннелю Tailcat. Первое подключение может занять до 30 секунд; проверьте доступность сети и повторите попытку.";
+"Network permission was denied for the Tailcat tunnel. Allow Local Network and VPN/network access in System Settings." = "Отказано в сетевом доступе для туннеля Tailcat. Разрешите доступ к локальной сети и VPN/сети в Системных настройках.";
+"Text extraction is not available for %@." = "Извлечение текста недоступно для %@.";
+"Nola could not update the clipboard." = "Nola не удалось обновить буфер обмена.";
+"Close" = "Закрыть";
+"Expand" = "Развернуть";
+"common.more" = "Ещё";

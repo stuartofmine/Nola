@@ -470,6 +470,7 @@ struct MacConversationSidebar: View {
                         .foregroundStyle(.secondary)
                     TextField(String(localized: "Search conversations"), text: $model.searchText)
                         .textFieldStyle(.plain)
+                        .focusEffectDisabled()
                         .font(.system(size: 12.5))
                         .focused($isSearchFocused)
                     if !model.searchText.isEmpty {

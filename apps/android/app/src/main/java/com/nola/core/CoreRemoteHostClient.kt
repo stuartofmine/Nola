@@ -111,6 +111,8 @@ object CoreRemoteHostClient {
         )
         check(handle != 0L) { "Failed to open Core remote host SSE stream" }
         try {
+            var lastActivityAtMs = System.nanoTime() / 1_000_000L
+            val maxIdleTimeoutMs = 90_000L
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val raw = AgentCoreNative.nativeRemoteHostStreamPoll(handle, pollWaitMs) ?: break
@@ -118,19 +120,39 @@ object CoreRemoteHostClient {
                     json.parseToJsonElement(raw.toString(Charsets.UTF_8)) as? JsonObject
                 }.getOrNull() ?: continue
                 when (obj["kind"]?.jsonPrimitive?.contentOrNull) {
-                    "idle" -> continue
+                    "idle" -> {
+                        val nowMs = System.nanoTime() / 1_000_000L
+                        if (nowMs - lastActivityAtMs >= maxIdleTimeoutMs) {
+                            emit(
+                                CoreRemoteSseEvent.Error(
+                                    status = 504,
+                                    message = "Remote stream timed out while idle",
+                                    canonicalError = null,
+                                    cancelled = false,
+                                ),
+                            )
+                            break
+                        }
+                        continue
+                    }
                     "eof" -> break
-                    "connected" -> emit(
-                        CoreRemoteSseEvent.Connected(obj["status"]?.jsonPrimitive?.intOrNull ?: 200),
-                    )
-                    "sse_event" -> emit(
-                        CoreRemoteSseEvent.Frame(
-                            event = obj["event"]?.jsonPrimitive?.contentOrNull ?: "message",
-                            id = obj["id"]?.jsonPrimitive?.contentOrNull,
-                            data = obj["data"],
-                            rawData = obj["raw_data"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                        ),
-                    )
+                    "connected" -> {
+                        lastActivityAtMs = System.nanoTime() / 1_000_000L
+                        emit(
+                            CoreRemoteSseEvent.Connected(obj["status"]?.jsonPrimitive?.intOrNull ?: 200),
+                        )
+                    }
+                    "sse_event" -> {
+                        lastActivityAtMs = System.nanoTime() / 1_000_000L
+                        emit(
+                            CoreRemoteSseEvent.Frame(
+                                event = obj["event"]?.jsonPrimitive?.contentOrNull ?: "message",
+                                id = obj["id"]?.jsonPrimitive?.contentOrNull,
+                                data = obj["data"],
+                                rawData = obj["raw_data"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            ),
+                        )
+                    }
                     "reconnecting" -> emit(
                         CoreRemoteSseEvent.Reconnecting(
                             attempt = obj["attempt"]?.jsonPrimitive?.intOrNull ?: 1,

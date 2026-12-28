@@ -332,7 +332,7 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
     }
 
     func installRelayTransportHooks() {
-        NolaRelayClientTransport.tunnelStarter = { [weak self] pairingURL in
+        let starter: @Sendable (String) async throws -> NolaRelayTunnelEndpoint = { [weak self] pairingURL in
             guard let self else { throw MacApplicationServiceError.rejected("Application service deallocated.") }
             struct StartCmd: Encodable, Sendable {
                 let type = "relay_client_start"
@@ -372,7 +372,7 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
                 roomID: res.room_id
             )
         }
-        NolaRelayClientTransport.tunnelStopper = { [weak self] tunnelID in
+        let stopper: @Sendable (String?) async -> Void = { [weak self] tunnelID in
             guard let self else { return }
             struct StopCmd: Encodable, Sendable {
                 let type = "relay_client_stop"
@@ -386,6 +386,7 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
                 }
             }
         }
+        NolaRelayClientTransport.installTunnelHooks(starter: starter, stopper: stopper)
     }
 
     private static func makeExpertHostJournal(_ database: URL) -> ApplePendingCommandJournal {

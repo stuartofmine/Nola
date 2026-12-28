@@ -315,6 +315,54 @@ pub fn reconcile_orphaned_runs_on_startup(store: &Store) -> (usize, usize) {
         }
     }
 
+    // 2b. Reconcile orphaned `"running"` `automation_run` module records left behind by a crash/restart.
+    if let Ok(runs) = store.list_module_records::<Value>("automation_run") {
+        for mut run in runs {
+            let is_running = run.str_any(&["status"]).is_some_and(|s| s.eq_ignore_ascii_case("running"));
+            if !is_running { continue; }
+            let Some(run_id) = run.str_non_empty(&["id"]).map(ToString::to_string) else { continue; };
+            if let Some(obj) = run.as_object_mut() {
+                obj.insert("status".into(), json!("interrupted"));
+                obj.insert("updated_at_ms".into(), json!(now));
+                if obj.get("finished_at_ms").is_none_or(Value::is_null) {
+                    obj.insert("finished_at_ms".into(), json!(now));
+                }
+                if obj.get("error").is_none_or(Value::is_null) && obj.get("error_json").is_none_or(Value::is_null) {
+                    obj.insert("error".into(), json!("automation run interrupted after daemon restart or crash"));
+                }
+            }
+            if store.put_module_record("automation_run", &run_id, &run).is_ok() {
+                reconciled_runs += 1;
+            }
+        }
+    }
+
+    // 2c. Prune unbounded historical `cmd_receipt:*` rows so debounced keystroke mutations
+    //     cannot bloat SQLite `kv` indefinitely across restarts.
+    const MAX_RETAINED_CMD_RECEIPTS: usize = 2_000;
+    if let Ok(receipts) = store.list_kv_prefix("cmd_receipt:") {
+        if receipts.len() > MAX_RETAINED_CMD_RECEIPTS {
+            let mut ranked: Vec<(i64, String)> = receipts
+                .into_iter()
+                .map(|(k, v)| {
+                    let ts = v.get("updated_at_ms")
+                        .or_else(|| v.get("created_at_ms"))
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    (ts, k)
+                })
+                .collect();
+            ranked.sort_by_key(|(ts, _)| *ts);
+            let excess = ranked.len() - MAX_RETAINED_CMD_RECEIPTS;
+            let _ = store.with_write_tx(|tx| {
+                for (_, key) in ranked.into_iter().take(excess) {
+                    let _ = tx.delete_kv(&key);
+                }
+                Ok(())
+            });
+        }
+    }
+
     // 3. Emit projection updates for every reconciled conversation and the global list scope.
     for conv_id in &affected_conversations {
         append_projection_event(
@@ -733,8 +781,24 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
     // or serialize a live host turn behind an outbound model request.
     let ephemeral = cmd_type == "conversation_side_question"
         || (cmd_type == "slash_command_execute" && crate::slash_commands::is_side_question(&cmd_args));
+    // Never hold the process-wide WRITE_MUTEX across long-running external network/subprocess
+    // commands (their SQLite writes are already serialized by Store's write transaction lock),
+    // otherwise every concurrent draft save, approval, and turn submission blocks up to 30s.
+    let skips_global_write_mutex = matches!(
+        cmd_type,
+        "custom_tool_test"
+            | "relay_client_start"
+            | "relay_client_stop"
+            | "relay_test"
+            | "backup"
+            | "compact_conversation"
+            | "model_endpoint_discover"
+            | "model_connection_probe"
+            | "local_model_download_start"
+            | "plugin_test"
+    );
     let is_mutation = !ephemeral && is_mutating_command(cmd_type, &cmd_args);
-    let _write_guard = if is_mutation {
+    let _write_guard = if is_mutation && !skips_global_write_mutex {
         Some(WRITE_MUTEX.lock().unwrap_or_else(|e| e.into_inner()))
     } else { None };
 
@@ -1050,8 +1114,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         }
         "projection_snapshot" => dispatch_projection_snapshot(store, suite, args),
         "conversation_handoff_status" | "conversation_handoff"
-        | "conversation_transcript" | "conversation_side_question" => {
-            crate::continuity::dispatch(store, cmd_type, args)
+        | "conversation_transcript" | "conversation_side_question" | "conversation_side_question_promote" => {
+            crate::continuity::dispatch(store, &suite.workspace_root, cmd_type, args)
         }
         "conversation_runtime_snapshot" => {
             let rt = crate::shared_conversation_runtime();
@@ -1076,13 +1140,23 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         }
         "model_presets_list" => Ok(json!({"presets": crate::web_api::canonical_model_provider_presets()})),
         "execution_backends_list" => {
+            crate::execution_backends::hydrate_external_provider_env_policies(store);
             let with_usage = args.bool_any(&["with_usage", "withUsage", "include_usage", "includeUsage"]).unwrap_or(false);
             let force_refresh = args.bool_any(&["refresh", "force"]).unwrap_or(false);
-            Ok(json!({"backends": crate::execution_backends::inventory_with_usage_refresh(force_refresh, with_usage)}))
+            let backends = crate::execution_backends::apply_external_agents_policy(
+                store,
+                crate::execution_backends::inventory_with_usage_refresh(force_refresh, with_usage),
+            );
+            Ok(json!({"backends": backends}))
         }
         "execution_backends_usage" => {
+            crate::execution_backends::hydrate_external_provider_env_policies(store);
             let force_refresh = args.bool_any(&["refresh", "force"]).unwrap_or(false);
-            Ok(json!({"backends": crate::execution_backends::query_usage(args.str_non_empty(&["backend_id", "id"]), force_refresh)}))
+            let backends = crate::execution_backends::apply_external_agents_policy(
+                store,
+                crate::execution_backends::query_usage(args.str_non_empty(&["backend_id", "id"]), force_refresh),
+            );
+            Ok(json!({"backends": backends}))
         }
         "external_terminal_snapshot" => {
             let conv_id = args.req_str(&["conversation_id", "conversationId", "id"], "invalid_argument", "missing conversation_id")?;
@@ -1201,10 +1275,14 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 .map(str::to_string)
                 .or_else(|| existing.as_ref().map(|b| b.description.clone()))
                 .unwrap_or_default();
-            let avatar_color = args
-                .str_non_empty(&["avatar_color", "avatarColor", "color"])
-                .map(str::to_string)
-                .or_else(|| existing.as_ref().and_then(|b| b.avatar_color.clone()));
+            let avatar_color = if args.get("avatar_color").is_some()
+                || args.get("avatarColor").is_some()
+                || args.get("color").is_some()
+            {
+                args.str_non_empty(&["avatar_color", "avatarColor", "color"]).map(str::to_string)
+            } else {
+                existing.as_ref().and_then(|b| b.avatar_color.clone())
+            };
             let avatar_image = if args.get("avatar_image").is_some() || args.get("avatarImage").is_some() {
                 args.str_non_empty(&["avatar_image", "avatarImage"]).map(str::to_string)
             } else {
@@ -1362,13 +1440,14 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 id: conv_id.clone(),
                 title: title.clone(),
                 workspace_root: bot.workspace_path.clone(),
-                model_connection: bot.execution_backend.clone(),
-                model_id: bot.model_override.clone(),
+                model_connection: None,
+                model_id: None,
                 created_at_ms: now,
                 updated_at_ms: now,
             };
-            let mut meta = json!({
+            let meta = json!({
                 "title": title,
+                "titleSource": "bot_default",
                 "botId": bot.id,
                 "bot_id": bot.id,
                 "botName": bot.name,
@@ -1378,31 +1457,24 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 "revision": 1,
                 "configurationRevision": 1,
             });
-            if let Some(ref backend) = bot.execution_backend {
-                meta["executionBackend"] = json!(backend);
-            }
-            if let Some(ref model) = bot.model_override {
-                meta["selectedModelId"] = json!(model);
-            }
-            if let Some(ref effort) = bot.reasoning_effort {
-                meta["reasoningEffort"] = json!(effort);
-            }
-            if let Some(ref perm) = bot.permission_profile {
-                meta["permissionProfile"] = json!(perm);
-            }
             let mut settings = json!({
                 "botId": bot.id,
                 "botName": bot.name,
                 "botAvatarColor": bot.avatar_color,
                 "botAvatarImage": bot.avatar_image,
             });
+            if let Some(ref backend) = bot.execution_backend {
+                settings["executionBackend"] = json!(backend);
+            }
             if let Some(ref model) = bot.model_override {
                 settings["botModelOverride"] = json!(model);
             }
             if let Some(ref effort) = bot.reasoning_effort {
+                settings["botReasoningEffort"] = json!(effort);
                 settings["reasoningEffort"] = json!(effort);
             }
             if let Some(ref perm) = bot.permission_profile {
+                settings["botPermissionProfile"] = json!(perm);
                 settings["permissionModeRawValue"] = json!(perm);
                 settings["permissionProfile"] = json!(perm);
             }
@@ -1681,7 +1753,20 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             use nola_modules::local_models_plugins::bundle::Bundle;
             let id = args.req_str_non_empty(&["plugin_id"], "invalid_params", "missing plugin_id")?;
             let invalid = |e| ("invalid_params", e);
-            let mut bundle = Bundle::load(store, id).map_err(invalid)?;
+            let mut bundle = match Bundle::load(store, id) {
+                Ok(existing) => existing,
+                Err(_) if cmd_type == "plugin_configuration_get" => {
+                    // Allow inspecting any installed/discovered plugin even if it
+                    // declares no settings/providers/sources bundle record.
+                    let catalog = nola_modules::list_harness_plugins(Some(store), &suite.workspace_root);
+                    let exists = catalog["plugins"].as_array().is_some_and(|arr| arr.iter().any(|p| p["id"] == id));
+                    if !exists {
+                        return Err(("invalid_params", "plugin_not_registered".into()));
+                    }
+                    Bundle::default()
+                }
+                Err(e) => return Err(invalid(e)),
+            };
             if cmd_type == "plugin_configuration_save" {
                 let previous = bundle.clone();
                 bundle.apply(args).map_err(invalid)?;
@@ -1709,7 +1794,40 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 } else { None };
                 bundle.commit(store, id, &previous, &models, initial, &vault, args).map_err(invalid)?;
             }
-            Ok(bundle.view(store, id))
+            let mut view = bundle.view(store, id);
+            if let Some(obj) = view.as_object_mut() {
+                let catalog = nola_modules::list_harness_plugins(Some(store), &suite.workspace_root);
+                let (hooks_enabled, plugin_hooks_enabled) =
+                    nola_modules::local_models_plugins::read_hooks_settings(store);
+                if let Some(meta) = catalog["plugins"].as_array().and_then(|arr| arr.iter().find(|p| p["id"] == id)) {
+                    obj.insert("plugin".into(), json!({
+                        "id": meta["id"],
+                        "name": meta["name"],
+                        "version": meta["version"],
+                        "runtime": meta["runtime"],
+                        "enabled": meta["enabled"],
+                    }));
+                    obj.insert("needs_configuration".into(), meta["needs_configuration"].clone());
+                    obj.insert("mcp_paused_for_config".into(), meta["mcp_paused_for_config"].clone());
+                    obj.insert("hooks_count".into(), meta["hooks_count"].clone());
+                    obj.insert("hooks_active".into(), meta["hooks_active"].clone());
+                }
+                obj.insert("hooks_enabled".into(), json!(hooks_enabled));
+                obj.insert("plugin_hooks_enabled".into(), json!(plugin_hooks_enabled));
+                let pages: Vec<Value> = nola_modules::list_plugin_pages(store, &suite.workspace_root)
+                    .into_iter()
+                    .filter(|p| p["plugin_id"] == id)
+                    .map(|p| json!({"id": p["id"], "title": p["title"], "render_mode": p["render_mode"]}))
+                    .collect();
+                let skills: Vec<Value> = nola_modules::skills::discover_skills_detailed(store, &suite.workspace_root, suite.user_home.as_deref())
+                    .into_iter()
+                    .filter(|s| s["plugin_id"] == id)
+                    .map(|s| json!({"id": s["id"], "name": s["name"], "description": s["description"]}))
+                    .collect();
+                obj.insert("pages".into(), json!(pages));
+                obj.insert("skills".into(), json!(skills));
+            }
+            Ok(view)
         }
         "plugin_model_provider_activate" => {
             let provider_id = args.req_str_non_empty(&["provider_id", "id"], "invalid_params", "missing provider_id")?;
@@ -2281,7 +2399,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 "start" | "run" | "running" | "resume" => GoalStatus::Running,
                 "pause" | "paused" => GoalStatus::Paused,
                 "complete" | "completed" | "finish" | "done" => GoalStatus::Completed,
-                "fail" | "failed" | "abort" => GoalStatus::Failed,
+                "fail" | "failed" | "abort" | "cancel" | "cancelled" | "canceled" => GoalStatus::Failed,
                 "reset" | "pending" => GoalStatus::Pending,
                 "advance" | "step" => match goal.status {
                     GoalStatus::Pending | GoalStatus::Paused => GoalStatus::Running,
@@ -2322,15 +2440,18 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             Ok(Value::Array(waits))
         }
         "respond_to_conversation_wait" => {
-            let conv_id = args.str_or(&["conversation_id"], "");
-            let wait_id = args.str_or(&["wait_id", "request_id", "id"], "");
-            let answer = args.str_any(&["answer", "text", "response"]).map(ToString::to_string);
-            let decision_lc = args.str_any(&["decision"]).map(|d| d.trim().to_ascii_lowercase());
-            let allow_bool = args.bool_any(&["allow", "approved"]).or_else(|| {
+            let input = args.get("input").unwrap_or(args);
+            let raw_conv_id = pick_str_non_empty(&[input, args], &["conversation_id", "id"])
+                .ok_or(("invalid_argument", "missing conversation_id".into()))?;
+            let conv_id = crate::runtime_state::resolve_canonical_session_id(store, raw_conv_id);
+            let wait_id = pick_str_non_empty(&[input, args], &["wait_id", "request_id", "id"]).unwrap_or("");
+            let answer = pick_str(&[input, args], &["answer", "text", "response"]).map(ToString::to_string);
+            let decision_lc = pick_str(&[input, args], &["decision"]).map(|d| d.trim().to_ascii_lowercase());
+            let allow_bool = input.bool_any(&["allow", "approved"]).or_else(|| args.bool_any(&["allow", "approved"])).or_else(|| {
                 decision_lc.as_deref().map(|d| matches!(d,
                     "allow" | "allow_once" | "allow_conversation" | "allow_session" | "allow_always" | "approve" | "approved" | "yes" | "true"))
             });
-            let scope = args.str_any(&["scope"]).unwrap_or_else(|| match decision_lc.as_deref() {
+            let scope = pick_str(&[input, args], &["scope"]).unwrap_or_else(|| match decision_lc.as_deref() {
                 Some("allow_always") => "always",
                 Some("allow_conversation" | "allow_session") => "session",
                 _ => "once",
@@ -2340,11 +2461,11 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             if !conv_id.is_empty() && !wait_id.is_empty() {
                 if let Some(allow) = allow_bool {
                     let resolution = nola_engine::runtime::ApprovalResolution::from_allow_and_scope(allow, scope);
-                    resolved = interactions.resolve_approval(conv_id, wait_id, resolution);
+                    resolved = interactions.resolve_approval(&conv_id, wait_id, resolution);
                 }
-                if !resolved { resolved = interactions.resolve_question(Some(conv_id), wait_id, answer); }
+                if !resolved { resolved = interactions.resolve_question(Some(&conv_id), wait_id, answer); }
                 if !resolved && allow_bool.is_none() {
-                    resolved = interactions.resolve_approval(conv_id, wait_id, nola_engine::runtime::ApprovalResolution::Deny);
+                    resolved = interactions.resolve_approval(&conv_id, wait_id, nola_engine::runtime::ApprovalResolution::Deny);
                 }
             }
             if resolved && !conv_id.is_empty() && !wait_id.is_empty() {
@@ -2360,13 +2481,13 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "request_run_cancellation" => {
             let input = args.get("input").unwrap_or(args);
             if input.get("expected_run_id").is_some() { return host_run::request_cancellation(store, input); }
-            let conv_id = args.str_or(&["conversation_id", "id"], "");
-            if !conv_id.is_empty() {
-                let _ = store.set_kv(&format!("cancel_requested:{conv_id}"), &json!({"requested_at_ms": now_ms()}));
-                clear_active_run(store, conv_id);
-                crate::shared_conversation_runtime().request_cancel(conv_id);
-            }
-            Ok(json!({"ok": true, "cancelled": true, "conversation_id": conv_id}))
+            let raw_conv_id = pick_str_non_empty(&[input, args], &["conversation_id", "id"])
+                .ok_or(("invalid_argument", "missing conversation_id".into()))?;
+            let conv_id = crate::runtime_state::resolve_canonical_session_id(store, raw_conv_id);
+            let _ = store.set_kv(&format!("cancel_requested:{conv_id}"), &json!({"requested_at_ms": now_ms()}));
+            clear_active_run(store, &conv_id);
+            let cancelled = crate::shared_conversation_runtime().request_cancel(&conv_id);
+            Ok(json!({"ok": true, "cancelled": cancelled, "conversation_id": conv_id}))
         }
         "resolve_chat_model" => {
             if args.get("candidates").is_some() || args.get("intent").is_some() { return Ok(resolve_chat_model_from_candidates(args)); }
@@ -2631,6 +2752,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 patch["expectedRevision"] = json!(expected);
             }
             if let Some(pin) = effective.bool_any(&["is_pinned", "isPinned"]) { patch["isPinned"] = json!(pin); }
+            if let Some(archived) = effective.bool_any(&["is_archived", "isArchived"]) { patch["isArchived"] = json!(archived); }
             if let Some(mode) = effective.bool_any(&["plan_mode", "planMode"]) { patch["planMode"] = json!(mode); }
             let settings = effective.get("settings_json").and_then(|raw| match raw.as_str() {
                 Some(text) => serde_json::from_str::<Value>(text).ok(),
@@ -4040,8 +4162,14 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "upsert_permission_grant" => {
             let input = args.get("input").unwrap_or(args);
             let grant_src = input.get("grant").unwrap_or(input);
-            let conv_id = pick_str_non_empty(&[input, args, grant_src], &["conversation_id"])
+            let raw_conv_id = pick_str_non_empty(&[input, args, grant_src], &["conversation_id"])
                 .or_else(|| grant_src.ptr_str_non_empty(&["/target/conversation_id"])).unwrap_or("global");
+            let conv_id_owned = if raw_conv_id == "global" {
+                "global".to_string()
+            } else {
+                crate::runtime_state::resolve_canonical_session_id(store, raw_conv_id)
+            };
+            let conv_id = conv_id_owned.as_str();
             let grant_id = pick_str_non_empty(&[grant_src, input], &["id", "grant_id"]).map(ToString::to_string).unwrap_or_else(new_id);
             let ts = now_ms();
             let raw_ws = pick_str_non_empty(&[grant_src, input], &["workspace_root"]).map(PathBuf::from)
@@ -4085,7 +4213,13 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         }
         "revoke_permission_grant" => {
             let input = args.get("input").unwrap_or(args);
-            let conv_id = pick_str_non_empty(&[input, args], &["conversation_id"]).unwrap_or("global");
+            let raw_conv_id = pick_str_non_empty(&[input, args], &["conversation_id"]).unwrap_or("global");
+            let conv_id_owned = if raw_conv_id == "global" {
+                "global".to_string()
+            } else {
+                crate::runtime_state::resolve_canonical_session_id(store, raw_conv_id)
+            };
+            let conv_id = conv_id_owned.as_str();
             let grant_id = pick_str(&[input, args], &["grant_id", "id"]);
             let tool = input.str_any(&["tool", "tool_pattern", "tool_name"]);
             let grant_matches_tool = |g: &Value, t: &str| {
@@ -4379,6 +4513,22 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 if exp != cur { return Err(("invalid_argument", "archive manifest digest mismatch".into())); }
             }
             let (mut conversation_count, mut message_count) = (0u64, 0u64);
+            let mut consumed_uploads: Vec<String> = Vec::new();
+            let mut cleared_tool_source_keys: HashSet<String> = HashSet::new();
+            // Clear existing local conversations & stale tool_sources before committing the restored snapshot
+            // so restoring an archive replaces collections cleanly instead of duplicating messages (2x/3x).
+            if let Ok(existing_sessions) = store.list_sessions(100_000) {
+                for existing_sess in existing_sessions {
+                    let _ = store.delete_session(&existing_sess.id);
+                    let _ = store.delete_kv(&format!("conv_settings:{}", existing_sess.id));
+                    let _ = store.delete_kv(&crate::web_api::session_meta_key(&existing_sess.id));
+                }
+            }
+            if let Ok(existing_sources) = store.list_kv_prefix("tool_sources:") {
+                for (k, _) in existing_sources {
+                    let _ = store.delete_kv(&k);
+                }
+            }
             for entry in &entries {
                 match entry.str_any(&["kind"]) {
                     Some("profile") => if let Some(prof) = entry.get("profile") {
@@ -4402,6 +4552,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                             for up in entry.arr_any(&["uploads"]).into_iter().flatten() {
                                 let (uid, pid, field) = (up.str_or(&["uploadID", "upload_id"], ""), up.str_or(&["partID", "part_id"], ""), up.str_or(&["field"], "content_text"));
                                 if !uid.is_empty() && !pid.is_empty() {
+                                    consumed_uploads.push(uid.to_string());
                                     if let Some(body) = store.kv_opt(&format!("content_upload:{uid}")).and_then(|u| u.str_any(&["content"]).map(ToString::to_string)) {
                                         upload_map.insert((pid.to_string(), field.to_string()), body);
                                     }
@@ -4454,18 +4605,22 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                     Some("tool_source") => if let Some(claim) = entry.get("claim") {
                         let (cid, mid, pid) = owner_triplet(&claim["owner"]);
                         let uid = entry.str_or(&["uploadID", "upload_id"], "");
+                        if !uid.is_empty() { consumed_uploads.push(uid.to_string()); }
                         let body_json = if uid.is_empty() { String::new() } else {
                             store.kv_opt(&format!("content_upload:{uid}")).and_then(|u| u.str_any(&["content"]).map(ToString::to_string)).unwrap_or_default()
                         };
                         if !cid.is_empty() && !mid.is_empty() && !pid.is_empty() {
                             let key = format!("tool_sources:{cid}:{mid}:{pid}");
-                            let mut list = store.kv_arr(&key);
+                            let mut list = if cleared_tool_source_keys.insert(key.clone()) { Vec::new() } else { store.kv_arr(&key) };
                             list.push(json!({"claim": claim, "body_json": body_json}));
                             let _ = store.set_kv(&key, &Value::Array(list));
                         }
                     },
                     _ => {}
                 }
+            }
+            for uid in consumed_uploads {
+                let _ = store.delete_kv(&format!("content_upload:{uid}"));
             }
             let next_rev = cur_rev + 1;
             let rec = json!({

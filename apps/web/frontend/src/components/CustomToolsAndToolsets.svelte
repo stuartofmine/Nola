@@ -40,6 +40,7 @@
 <script lang="ts">
     import { onMount, tick } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
+    import { desktopPluginsChanged } from '../lib/desktopPluginPages';
     import { workspacePageApi } from '../lib/workspacePageLocation';
     import { locale, localizedToolName, t } from '../lib/i18n';
     import { copyTextToClipboard } from '../lib/clipboard';
@@ -57,8 +58,10 @@
     let error = $state('');
     let notice = $state('');
 
-    // New Custom Tool Form
+    // New / Edit Custom Tool Form
     let showToolForm = $state(false);
+    let editingTool = $state<CustomToolDef | null>(null);
+    let toolEditorEl = $state<HTMLFormElement>();
     function newToolDraft() {
         return {
             toolName: '',
@@ -82,9 +85,39 @@
     let toolDraft = $state(newToolDraft());
 
     function setToolForm(open: boolean) {
+        editingTool = null;
         toolDraft = newToolDraft();
         showToolForm = open;
         error = '';
+    }
+
+    async function openToolEditor(tool: CustomToolDef) {
+        const d = tool.driver as Record<string, unknown>;
+        editingTool = tool;
+        toolDraft = {
+            ...newToolDraft(),
+            toolName: tool.name,
+            toolDisplayName: tool.display_name || tool.name,
+            toolDescription: tool.description || '',
+            driverKind: tool.driver.kind,
+            toolReadOnly: tool.read_only,
+            toolSecret: '',
+            paramsSchemaText: JSON.stringify(tool.parameters_schema ?? { type: 'object', properties: {} }, null, 2),
+            httpMethod: typeof d.method === 'string' ? d.method : 'GET',
+            httpUrl: typeof d.url_template === 'string' ? d.url_template : 'https://',
+            httpAuthHeader: typeof d.auth_header === 'string' ? d.auth_header : '',
+            httpBody: typeof d.body_template === 'string' ? d.body_template : '',
+            shellCmd: typeof d.command_template === 'string' ? d.command_template : '',
+            jsScript: typeof d.script === 'string' ? d.script : 'return { ok: true, input: ARGS };',
+            sqlitePath: typeof d.db_path === 'string' ? d.db_path : 'data.sqlite',
+            sqliteSql: typeof d.query_template === 'string' ? d.query_template : 'SELECT 1',
+            sqliteParams: Array.isArray(d.param_order) ? d.param_order.map(String).join(', ') : '',
+        };
+        showToolForm = true;
+        error = '';
+        await tick();
+        toolEditorEl?.scrollIntoView({ block: 'nearest' });
+        toolEditorEl?.querySelector('input')?.focus();
     }
 
     // New Toolset Form
@@ -214,10 +247,14 @@
                 driver: buildDriverPayload(),
                 read_only: toolDraft.toolReadOnly,
                 domain,
-                enabled: true,
+                enabled: editingTool ? editingTool.enabled : true,
                 ...(toolDraft.toolSecret.trim() ? { secret: toolDraft.toolSecret.trim() } : {}),
             };
-            await api('/api/tools/custom', { method: 'POST', body: JSON.stringify(payload) });
+            if (editingTool) {
+                await api(`/api/tools/custom/${encodeURIComponent(editingTool.id)}`, { method: 'PATCH', body: JSON.stringify(payload) });
+            } else {
+                await api('/api/tools/custom', { method: 'POST', body: JSON.stringify(payload) });
+            }
             setToolForm(false);
             await loadAll();
         }, { clearNotice: true });
@@ -331,7 +368,12 @@
         });
     }
 
-    onMount(() => { void loadAll(); });
+    onMount(() => {
+        void loadAll();
+        const handlePluginsChanged = () => { void loadAll(); };
+        window.addEventListener(desktopPluginsChanged, handlePluginsChanged);
+        return () => window.removeEventListener(desktopPluginsChanged, handlePluginsChanged);
+    });
 </script>
 
 <ConfirmationDialog bind:this={confirmation} />
@@ -487,7 +529,7 @@
         </div>
 
         {#if showToolForm}
-            <form class="ct-form" inert={busy} onsubmit={createCustomTool}>
+            <form class="ct-form" bind:this={toolEditorEl} inert={busy} onsubmit={createCustomTool}>
                 <div class="ct-grid">
                     <label>{t($locale, 'customTools.nameLabel')}<input type="text" required pattern="[a-z][a-z0-9_]+" bind:value={toolDraft.toolName} placeholder="my_api_lookup" /></label>
                     <label>{t($locale, 'customTools.displayNameLabel')}<input type="text" bind:value={toolDraft.toolDisplayName} placeholder={t($locale, 'customTools.displayNamePlaceholder')} /></label>
@@ -566,6 +608,9 @@
                         </div>
                         <p class="ct-desc">{tool.description}</p>
                         <div class="ct-card-actions">
+                            <button type="button" class="ct-btn small" disabled={busy} onclick={() => void openToolEditor(tool)}>
+                                {t($locale, 'customTools.edit')}
+                            </button>
                             <button
                                 type="button"
                                 class="ct-btn small"

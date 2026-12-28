@@ -92,6 +92,10 @@ pub(crate) struct BotIdentity {
     pub color: Option<String>,
     pub image: Option<String>,
     pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub permission_profile: Option<String>,
+    pub execution_backend: Option<String>,
+    pub enabled: Option<bool>,
 }
 
 impl BotIdentity {
@@ -103,6 +107,10 @@ impl BotIdentity {
             color: bot.avatar_color.filter(filled),
             image: bot.avatar_image.filter(filled),
             model: bot.model_override.filter(filled),
+            reasoning_effort: bot.reasoning_effort.filter(filled),
+            permission_profile: bot.permission_profile.filter(filled),
+            execution_backend: bot.execution_backend.filter(filled),
+            enabled: Some(bot.enabled),
         }
     }
 
@@ -125,6 +133,10 @@ impl BotIdentity {
                 color: field(&["botAvatarColor", "bot_avatar_color"]),
                 image: field(&["botAvatarImage", "bot_avatar_image"]),
                 model: field(&["botModelOverride", "bot_model_override"]),
+                reasoning_effort: field(&["botReasoningEffort", "bot_reasoning_effort"]),
+                permission_profile: field(&["botPermissionProfile", "bot_permission_profile"]),
+                execution_backend: field(&["executionBackend", "execution_backend"]),
+                enabled: settings.bool_any(&["botEnabled", "bot_enabled"]),
             };
         }
         if let Some(identity) = lookup(id) {
@@ -142,6 +154,12 @@ impl BotIdentity {
                     .str_non_empty(&["botAvatarImage", "bot_avatar_image"])
                     .map(str::to_owned),
                 model: None,
+                reasoning_effort: None,
+                permission_profile: None,
+                execution_backend: meta
+                    .str_non_empty(&["execution_backend", "executionBackend"])
+                    .map(str::to_owned),
+                enabled: Some(true),
             }
         }
     }
@@ -183,6 +201,10 @@ pub(crate) fn settings_from_header(
                 color: header["botAvatarColor"].as_str().map(str::to_owned),
                 image: header["botAvatarImage"].as_str().map(str::to_owned),
                 model: header["botModelOverride"].as_str().map(str::to_owned),
+                reasoning_effort: header["botReasoningEffort"].as_str().map(str::to_owned),
+                permission_profile: header["botPermissionProfile"].as_str().map(str::to_owned),
+                execution_backend: header["botExecutionBackend"].as_str().map(str::to_owned),
+                enabled: header["botEnabled"].as_bool(),
             }
         } else {
             BotIdentity::resolve(store, header, fields)
@@ -203,12 +225,15 @@ fn merge_settings(
         return raw;
     }
     let map = fields.as_object_mut()?;
+    let live_model = identity.model.clone();
     for (key, alias, value) in [
         ("botId", "bot_id", identity.id),
         ("botName", "bot_name", identity.name),
         ("botAvatarColor", "bot_avatar_color", identity.color),
         ("botAvatarImage", "bot_avatar_image", identity.image),
         ("botModelOverride", "bot_model_override", identity.model),
+        ("botReasoningEffort", "bot_reasoning_effort", identity.reasoning_effort.clone()),
+        ("botPermissionProfile", "bot_permission_profile", identity.permission_profile.clone()),
     ] {
         let had_alias = map.remove(alias).is_some();
         if let Some(s) = value {
@@ -218,6 +243,66 @@ fn merge_settings(
             map.insert(key.to_owned(), Value::String(s));
         } else {
             map.remove(key);
+        }
+    }
+    if let Some(enabled) = identity.enabled {
+        map.insert("botEnabled".to_owned(), Value::Bool(enabled));
+    }
+    let explicit_conv_backend = map
+        .get("executionBackendExplicit")
+        .or_else(|| map.get("execution_backend_explicit"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let explicit_conv_model = map
+        .get("modelExplicit")
+        .or_else(|| map.get("model_explicit"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !explicit_conv_backend {
+        if let Some(s) = identity.execution_backend {
+            let is_external = crate::execution_backends::is_external_backend(Some(s.as_str()));
+            map.insert("executionBackend".to_owned(), Value::String(s.clone()));
+            if is_external && !explicit_conv_model {
+                if let Some(ref m) = live_model {
+                    let ext_map = map
+                        .entry("externalExecutionModelIDs".to_owned())
+                        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                    if let Some(obj) = ext_map.as_object_mut() {
+                        obj.insert(s, Value::String(m.clone()));
+                    }
+                }
+            }
+        } else {
+            map.remove("executionBackend");
+            map.remove("execution_backend");
+        }
+    }
+    let explicit_conv_effort = map
+        .get("reasoningEffortExplicit")
+        .or_else(|| map.get("reasoning_effort_explicit"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !explicit_conv_effort {
+        if let Some(s) = identity.reasoning_effort {
+            map.insert("reasoningEffort".to_owned(), Value::String(s));
+        } else {
+            map.remove("reasoningEffort");
+            map.remove("reasoning_effort");
+        }
+    }
+    let explicit_conv_perm = map
+        .get("permissionProfileExplicit")
+        .or_else(|| map.get("permission_profile_explicit"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !explicit_conv_perm {
+        if let Some(s) = identity.permission_profile {
+            map.insert("permissionProfile".to_owned(), Value::String(s.clone()));
+            map.insert("permissionModeRawValue".to_owned(), Value::String(s));
+        } else {
+            map.remove("permissionProfile");
+            map.remove("permission_profile");
+            map.remove("permissionModeRawValue");
         }
     }
     Some(fields.to_string())

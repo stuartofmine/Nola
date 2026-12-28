@@ -299,7 +299,7 @@ private fun NolaNavigationHost(
     fun openChat(owner: String? = null, newConversation: Boolean = false) {
         dismissInput()
         // Both scheduled occurrences and manual Web runs are outside the chat directory.
-        if (owner != null && (owner.startsWith("automation:") || owner.startsWith("auto-"))) {
+        if (owner != null && (owner.startsWith("automation:") || owner.startsWith("auto-") || owner.startsWith("auto_"))) {
             automationHistoryId = owner
             return
         }

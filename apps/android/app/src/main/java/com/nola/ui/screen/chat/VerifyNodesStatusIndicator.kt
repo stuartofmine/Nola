@@ -190,7 +190,9 @@ internal fun VerifyNodesStatusIndicator(
     }
 
     val host = status?.host
-    val active = !nodeFailed && (conversationActive || host?.active == true)
+    // Collaboration icon reflects cross-device host/worker activity only,
+    // never ordinary conversation generation.
+    val active = !nodeFailed && host?.active == true
     val connected = !nodeFailed && host != null
     val title = stringResource(R.string.verify_title)
     val availability = when {

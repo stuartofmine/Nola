@@ -1,6 +1,7 @@
 <script module lang="ts">
     import type { CapabilitySnapshot } from '../lib/capabilities';
     const capabilityEndpoint = '/api/agent/settings?view=capabilities';
+    let cachedCapabilities: { revision: number; snapshot: CapabilitySnapshot } | undefined;
 </script>
 
 <script lang="ts">
@@ -9,6 +10,7 @@
     import PluginOrigin from '../components/PluginOrigin.svelte';
     import { onMount, tick, untrack } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
+    import { relayTransportRevision } from '../lib/relayTransport';
     import { builtin, capabilitySnapshot, capabilityName, capabilityDraft, capabilityMutation, updatedCapability, capabilityCatalog, capabilitySections, restoredSkill, stdioMcp, CapabilityValidationError, type Capability, type CapabilityMode } from '../lib/capabilities';
     import { buildGithubSkillInstallPayload, parseGithubSkillInstallResponse, parseGithubSkillSearchResponse, type GithubSkillSearchResult } from '../lib/githubSkills';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
@@ -29,7 +31,7 @@
     const allTabs = ['skills', 'mcp', 'toolsets', 'experts', 'plugins'] as const;
     type CapabilityTab = typeof allTabs[number];
     const tabLabelKeys: Record<CapabilityTab, string> = { skills: 'capability.skills', mcp: 'capability.mcp', toolsets: 'customTools.tabTitle', experts: 'rooms.experts', plugins: 'plugin.title' };
-    const builtInCategories = ['documents', 'data-analysis', 'design-presentations', 'communication', 'planning-automation', 'knowledge-research', 'workspace'] as const;
+    const builtInCategories = ['documents', 'data-analysis', 'design-presentations', 'communication', 'planning-automation', 'knowledge-research'] as const;
     const builtinDescKeys: Record<string, string> = { 'code-review': 'capability.builtinDesc.code-review', debugging: 'capability.builtinDesc.debugging', tdd: 'capability.builtinDesc.tdd', 'deep-research': 'capability.builtinDesc.deep-research', 'meeting-summary': 'capability.builtinDesc.meeting-summary', 'writing-polish': 'capability.builtinDesc.writing-polish', 'nola-plugin-builder': 'capability.builtinDesc.nola-plugin-builder' };
 
     const requestedTab = $derived.by((): CapabilityTab => {
@@ -53,7 +55,11 @@
         if (isCapabilityListTab && untrack(() => !settings && !refreshing)) void load();
     });
 
-    let settings = $state.raw<CapabilitySnapshot>();
+    let settings = $state.raw<CapabilitySnapshot | undefined>(
+        cachedCapabilities && cachedCapabilities.revision === relayTransportRevision()
+            ? cachedCapabilities.snapshot
+            : undefined
+    );
     let nameInput = $state<HTMLInputElement>();
     let skillReview = $state<{ expected_revision: number; pending: boolean; previous: unknown; current: Capability[] }>();
     let reviewDialog = $state<HTMLDialogElement>(null!), dialog = $state<HTMLDialogElement>(null!), githubDialog = $state<HTMLDialogElement>(null!);
@@ -134,6 +140,7 @@
             if (!controller.signal.aborted) {
                 const restoreResultFocus = !!retryButton && document.activeElement === retryButton;
                 settings = result;
+                cachedCapabilities = { revision: relayTransportRevision(), snapshot: result };
                 error = errorDetail = '';
                 await tick();
                 if (restoreResultFocus && !controller.signal.aborted && document.activeElement === document.body) pageElements.element('capability-panel')?.focus({ preventScroll: true });
@@ -264,6 +271,7 @@
             const result = capabilitySnapshot(await api<unknown>(capabilityEndpoint, { method: 'POST', body: JSON.stringify(capabilityMutation(baseline, mode, inlineIndex ?? selected, replacement)) }));
             if (disposed) return;
             settings = result;
+            cachedCapabilities = { revision: relayTransportRevision(), snapshot: result };
             if (!hasEntries) { queries[mode] = ''; if (mode === 'skills') source = 'all'; }
             if (savedId && activeTab === tab) {
                 // Use the Host's final identity and order, preserving filters that still match.
@@ -407,8 +415,8 @@
                                 {#if item.category_name}<span class="capability-category muted">{item.category_name}</span>{/if}
                             </button>
                             <div class="capability-footer">
-                                {#if item.plugin_id || String(item.id).startsWith('plugin:')}
-                                    <PluginOrigin id={item.id} owner={item.plugin_id}/>
+                                {#if item.plugin_id || String(item.id ?? '').startsWith('plugin:') || String(item.server_id ?? '').startsWith('plugin:')}
+                                    <PluginOrigin id={item.id ?? item.server_id} owner={item.plugin_id}/>
                                 {:else}
                                 <span class="capability-badge">
                                     <svg class="capability-badge-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -450,11 +458,12 @@
 <dialog class="capability-editor" use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }}
     bind:this={dialog} oncancel={close} aria-label={editorTitle}>
     {#if original}
-        {@const locked = mode === 'skills' && isBuiltIn(original)}
+        {@const pluginOwned = Boolean(original.plugin_id) || String(original.id ?? '').startsWith('plugin:') || String(original.server_id ?? '').startsWith('plugin:')}
+        {@const locked = pluginOwned || (mode === 'skills' && isBuiltIn(original))}
         <form onsubmit={save} aria-busy={editorBusy}>
             <h2>{editorTitle}</h2>
             <div class="editor-fields">
-                <fieldset disabled={editorBusy}>
+                <fieldset disabled={editorBusy || pluginOwned}>
                     <label>
                         {t($locale, 'capability.name')}
                         <input bind:this={nameInput} bind:value={draft.name} readonly={locked} required />
@@ -509,13 +518,17 @@
                     <button type="button" disabled={editorBusy} onclick={() => close()}>{t($locale, 'capability.cancel')}</button>
                     <button type="button" class="primary" disabled={editorBusy} onclick={() => close(undefined, true)}>{t($locale, refreshing ? 'capability.loading' : 'capability.reload')}</button>
                 {:else}
-                    {#if locked && typeof original.default_content === 'string'}
-                        <button type="button" class="alternative" disabled={busy || (!dirty && original.content === original.default_content)} onclick={restore}>{t($locale, 'capability.restore')}</button>
-                    {:else if selected !== null && !locked}
-                        <button type="button" class="alternative danger" disabled={busy} onclick={remove}>{t($locale, 'capability.delete')}</button>
+                    {#if pluginOwned}
+                        <button type="button" class="primary" onclick={() => close()}>{t($locale, 'capability.cancel')}</button>
+                    {:else}
+                        {#if locked && typeof original.default_content === 'string'}
+                            <button type="button" class="alternative" disabled={busy || (!dirty && original.content === original.default_content)} onclick={restore}>{t($locale, 'capability.restore')}</button>
+                        {:else if selected !== null && !locked}
+                            <button type="button" class="alternative danger" disabled={busy} onclick={remove}>{t($locale, 'capability.delete')}</button>
+                        {/if}
+                        <button type="button" disabled={busy} onclick={() => close()}>{t($locale, 'capability.cancel')}</button>
+                        <button type="submit" class="primary" disabled={busy || (selected !== null && !dirty)}>{t($locale, busy ? 'capability.saving' : 'capability.save')}</button>
                     {/if}
-                    <button type="button" disabled={busy} onclick={() => close()}>{t($locale, 'capability.cancel')}</button>
-                    <button type="submit" class="primary" disabled={busy || (selected !== null && !dirty)}>{t($locale, busy ? 'capability.saving' : 'capability.save')}</button>
                 {/if}
             </div>
         </form>
@@ -624,7 +637,16 @@
         box-shadow: none;
         backdrop-filter: none;
         -webkit-backdrop-filter: none;
-        transition: background-color var(--motion-fast) ease;
+        transition: background-color var(--motion-fast) ease, transform 160ms ease, box-shadow 160ms ease;
+    }
+    .gallery .capability:hover { transform: translateY(-1px); box-shadow: 0 4px 14px rgb(0 0 0 / 0.06); }
+    .capability-panel:not([hidden]),
+    .capability-list-panel:not([hidden]) { animation: capTabReveal 180ms cubic-bezier(0.22, 1, 0.36, 1); }
+    @keyframes capTabReveal { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+    @media (prefers-reduced-motion: reduce) {
+        .gallery .capability:hover { transform: none; }
+        .capability-panel:not([hidden]),
+        .capability-list-panel:not([hidden]) { animation: none; }
     }
     .gallery .capability:has(.capability-open:focus-visible) { outline: 2px solid var(--info); outline-offset: 2px; }
     .capabilities-toolbar {

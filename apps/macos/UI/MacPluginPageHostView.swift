@@ -166,7 +166,9 @@ struct MacPluginPageHostView: View {
             else if mode == "dsh_cordis" { dshInstallGuidanceView }
             else { emptyDocumentPlaceholder }
         } else if mode == "a2ui" {
-            if let html = doc.html, !html.isEmpty { webView(for: .html(html)) } else { a2uiNativeFallbackView }
+            if let html = doc.html, !html.isEmpty { webView(for: .html(html)) }
+            else if let a2ui = doc.a2ui { a2uiNativeView(a2ui) }
+            else { a2uiNativeFallbackView }
         } else if let html = doc.html, !html.isEmpty {
             webView(for: .html(html))
         } else if let urlString = effectiveURLString, let url = Self.validatedLoopbackURL(urlString) {
@@ -214,6 +216,104 @@ struct MacPluginPageHostView: View {
         .background(MacDesignColor.surfaceRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(MacDesignColor.hairline, lineWidth: 0.75) }
         .padding(24).accessibilityIdentifier("plugin.host.dsh_guidance")
+    }
+
+    private static func a2uiString(_ value: MacCanonicalJSONValue?) -> String? {
+        guard case .string(let s) = value else { return nil }
+        return s.isEmpty ? nil : s
+    }
+
+    private static func a2uiScalar(_ value: MacCanonicalJSONValue?) -> String? {
+        switch value {
+        case .string(let s): return s.isEmpty ? nil : s
+        case .signedInteger(let n): return String(n)
+        case .unsignedInteger(let n): return String(n)
+        case .number(let d): return String(d)
+        case .bool(let b): return b ? "true" : "false"
+        default: return nil
+        }
+    }
+
+    private static func a2uiObjects(_ value: MacCanonicalJSONValue?) -> [[String: MacCanonicalJSONValue]] {
+        guard case .array(let arr) = value else { return [] }
+        return arr.compactMap { if case .object(let m) = $0 { return m } else { return nil } }
+    }
+
+    @ViewBuilder
+    private func a2uiCardView(_ card: [String: MacCanonicalJSONValue]) -> some View {
+        let cardTitle = Self.a2uiString(card["title"]) ?? Self.a2uiString(card["label"]) ?? Self.a2uiString(card["name"])
+        let cardValue = Self.a2uiScalar(card["value"]) ?? Self.a2uiScalar(card["metric"])
+        let cardBody = Self.a2uiString(card["description"]) ?? Self.a2uiString(card["detail"]) ?? Self.a2uiString(card["summary"]) ?? Self.a2uiString(card["body"])
+        let cardPrompt = Self.a2uiString(card["prompt"])
+        let cardActionLabel = Self.a2uiString(card["action_label"]) ?? String(localized: "Send")
+        VStack(alignment: .leading, spacing: 6) {
+            if let cardTitle {
+                Text(verbatim: cardTitle).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(Color("NolaTextPrimary"))
+            }
+            if let cardValue {
+                Text(verbatim: cardValue).font(.system(size: 20, weight: .bold)).foregroundStyle(MacDesignColor.brand)
+            }
+            if let cardBody {
+                Text(verbatim: cardBody).font(.system(size: 12.5)).foregroundStyle(Color("NolaTextSecondary")).fixedSize(horizontal: false, vertical: true)
+            }
+            if let cardPrompt {
+                Button(cardActionLabel) { onSendToChat(cardPrompt, false) }
+                    .buttonStyle(MacActionButtonStyle()).controlSize(.small).padding(.top, 2)
+            }
+        }
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .background(MacDesignColor.surfaceRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(MacDesignColor.hairline, lineWidth: 0.75) }
+    }
+
+    @ViewBuilder
+    private func a2uiNativeView(_ surface: MacCanonicalJSONValue) -> some View {
+        if case .object(let obj) = surface {
+            let title = Self.a2uiString(obj["title"]) ?? localizedPageTitle
+            let subtitle = Self.a2uiString(obj["subtitle"])
+            let summary = Self.a2uiString(obj["summary"])
+            let cards = Self.a2uiObjects(obj["cards"] ?? obj["items"] ?? obj["sections"] ?? obj["metrics"])
+            let actions = Self.a2uiObjects(obj["actions"])
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(verbatim: title).font(.system(size: 18, weight: .semibold)).foregroundStyle(Color("NolaTextPrimary"))
+                        if let subtitle {
+                            Text(verbatim: subtitle).font(.system(size: 13.5)).foregroundStyle(Color("NolaTextSecondary"))
+                        }
+                        if let summary {
+                            Text(verbatim: summary).font(.system(size: 13.5)).foregroundStyle(Color("NolaTextPrimary")).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if !cards.isEmpty {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12)], alignment: .leading, spacing: 12) {
+                            ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
+                                a2uiCardView(card)
+                            }
+                        }
+                    }
+                    if !actions.isEmpty {
+                        HStack(spacing: 10) {
+                            ForEach(Array(actions.enumerated()), id: \.offset) { _, act in
+                                if let prompt = Self.a2uiString(act["prompt"]) {
+                                    let label = Self.a2uiString(act["label"]) ?? Self.a2uiString(act["title"]) ?? prompt
+                                    let newChat: Bool = {
+                                        if case .bool(let b) = (act["newConversation"] ?? act["new_conversation"]) { return b }
+                                        return false
+                                    }()
+                                    Button(label) { onSendToChat(prompt, newChat) }.buttonStyle(.nolaProminent)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(24)
+                .frame(maxWidth: 880, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+            }
+        } else {
+            a2uiNativeFallbackView
+        }
     }
 
     private var a2uiNativeFallbackView: some View {

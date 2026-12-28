@@ -1121,10 +1121,8 @@ pub(super) fn resolve_remote_model_profile(
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let wire_protocol = source_val
-            .get("wire_protocol")
-            .or_else(|| source_val.get("protocol"))
-            .or_else(|| rec.get("protocol"))
-            .and_then(|v| v.as_str())
+            .str_any(&["wire_protocol", "wireProtocol", "protocol"])
+            .or_else(|| rec.str_any(&["wire_protocol", "wireProtocol", "protocol"]))
             .unwrap_or("chat_completions");
         let revision = rec.u64_any(&["revision"]).unwrap_or(1);
         if let Some(exp) = pick_u64(&[input, args], &["expected_revision"])

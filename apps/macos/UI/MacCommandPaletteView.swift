@@ -269,7 +269,7 @@ struct MacCommandPaletteView: View {
                 shortcut: "⇧⌘D"
             ) {
                 dismiss()
-                openWindow(id: "data-center")
+                MacMainChatNavigationHandoff.openSectionInMainWorkspace("memory", openWindow: openWindow)
             },
             PaletteCommand(
                 id: "open-automation-center",
@@ -279,7 +279,7 @@ struct MacCommandPaletteView: View {
                 shortcut: "⇧⌘A"
             ) {
                 dismiss()
-                openWindow(id: "automation-center")
+                MacMainChatNavigationHandoff.openSectionInMainWorkspace("automations", openWindow: openWindow)
             },
             PaletteCommand(
                 id: "open-model-center",
@@ -289,7 +289,7 @@ struct MacCommandPaletteView: View {
                 shortcut: nil
             ) {
                 dismiss()
-                openWindow(id: "model-center")
+                MacMainChatNavigationHandoff.openSectionInMainWorkspace("models", openWindow: openWindow)
             },
             PaletteCommand(
                 id: "open-extensions-center",
@@ -299,7 +299,7 @@ struct MacCommandPaletteView: View {
                 shortcut: "⇧⌘E"
             ) {
                 dismiss()
-                openWindow(id: "extensions-center")
+                MacMainChatNavigationHandoff.openSectionInMainWorkspace("extensions", openWindow: openWindow)
             },
             PaletteCommand(
                 id: "open-settings",

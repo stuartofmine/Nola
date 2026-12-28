@@ -1,43 +1,102 @@
 <script lang="ts">
     import { untrack } from 'svelte';
+    import { api as base, errorMessage } from '../lib/api';
     import { locale, t } from '../lib/i18n';
-    import { workspacePageLocation } from '../lib/workspacePageLocation';
-    import { getV2Conversation, loadV2MessagesWithUsage, messageRenderKey, type V2Message } from '../lib/v2Chat';
+    import { workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
+    import { getV2Conversation, getV2ConversationRuntimeSnapshot, loadV2MessagesWithUsage, messageRenderKey, type V2Message } from '../lib/v2Chat';
     import { navigateWorkspace } from '../lib/workspaceNavigation';
     import Markdown from '../components/Markdown.svelte';
+    import ChatMessageToolCalls from '../components/chat/ChatMessageToolCalls.svelte';
     import InformationEmpty from '../components/InformationEmpty.svelte';
 
+    const continueLabels: Record<string, string> = {
+        'zh-Hans': '在对话中继续',
+        'zh-Hant': '在對話中繼續',
+        en: 'Continue in Chat',
+        ja: 'チャットで続ける',
+        ko: '대화에서 계속하기',
+        de: 'Im Chat fortsetzen',
+        es: 'Continuar en el chat',
+        fr: 'Continuer dans le chat',
+        ru: 'Продолжить в чате',
+    };
+
+    const api = workspacePageApi(base);
     const pageLocation = workspacePageLocation();
     const conversationId = $derived(pageLocation.read().searchParams.get('conversation')?.trim() ?? '');
     let title = $state('');
     let messages = $state<V2Message[]>([]);
     let loading = $state(false);
     let failed = $state(false);
+    let liveActive = $state(false);
+    let branching = $state(false);
+    let branchError = $state('');
     let request: AbortController | undefined;
-    async function loadSession(cid: string) {
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
+
+    function clearPoll() {
+        if (pollTimer !== undefined) {
+            clearTimeout(pollTimer);
+            pollTimer = undefined;
+        }
+    }
+
+    async function loadSession(cid: string, silent = false) {
+        clearPoll();
         request?.abort();
         if (!cid) {
             failed = false;
             loading = false;
+            liveActive = false;
             return;
         }
         const controller = new AbortController();
         request = controller;
         const { signal } = controller;
-        loading = true;
-        failed = false;
+        if (!silent) {
+            loading = true;
+            failed = false;
+        }
         try {
-            const [conv, loaded] = await Promise.all([
+            const [conv, loaded, snapshot] = await Promise.all([
                 getV2Conversation(cid, signal),
                 loadV2MessagesWithUsage(cid, signal),
+                getV2ConversationRuntimeSnapshot(cid, signal).catch(() => null),
             ]);
             if (signal.aborted || conversationId !== cid) return;
             title = conv.title ?? '';
             messages = loaded.messages;
+            const active = snapshot?.phase === 'running' || snapshot?.phase === 'waiting_interaction';
+            liveActive = active;
+            if (active) {
+                pollTimer = setTimeout(() => {
+                    if (conversationId === cid) void loadSession(cid, true);
+                }, 2500);
+            }
         } catch {
-            if (!signal.aborted && conversationId === cid) failed = true;
+            if (!signal.aborted && conversationId === cid && !silent) failed = true;
         } finally {
-            if (!signal.aborted && conversationId === cid) loading = false;
+            if (!signal.aborted && conversationId === cid && !silent) loading = false;
+        }
+    }
+
+    async function continueInChat() {
+        const cid = conversationId;
+        if (!cid || branching) return;
+        branching = true;
+        branchError = '';
+        try {
+            const res = await api<{ conversation?: { id?: string } }>(`/api/chat/conversations/${encodeURIComponent(cid)}/branch`, {
+                method: 'POST',
+                body: JSON.stringify({}),
+            });
+            const nextId = res?.conversation?.id?.trim();
+            if (!nextId) throw new Error('Missing branched conversation id');
+            navigateWorkspace(`/chat?${new URLSearchParams({ conversation: nextId })}`);
+        } catch (err) {
+            branchError = errorMessage(err);
+        } finally {
+            branching = false;
         }
     }
 
@@ -45,8 +104,13 @@
         const id = conversationId;
         title = '';
         messages = [];
+        liveActive = false;
+        branchError = '';
         untrack(() => { void loadSession(id); });
-        return () => request?.abort();
+        return () => {
+            clearPoll();
+            request?.abort();
+        };
     });
 </script>
 
@@ -60,12 +124,17 @@
     <header class="auto-session-header">
         <div class="auto-session-title">
             <h1>{title || t($locale, 'settings.connections.automationReadOnly')}</h1>
-            {#if title}<span>{t($locale, 'settings.connections.automationReadOnly')}</span>{/if}
+            {#if title}<span>{t($locale, 'settings.connections.automationReadOnly')}{#if liveActive} · {t($locale, 'activity.status.running')}{/if}</span>{/if}
         </div>
         <div class="auto-session-actions">
             <button type="button" onclick={() => navigateWorkspace('/automations')}>
                 {t($locale, 'settings.connections.backToAutomations')}
             </button>
+            {#if messages.length > 0}
+                <button type="button" class="primary" disabled={branching} onclick={() => void continueInChat()} data-testid="automation-continue-in-chat">
+                    {continueLabels[$locale] ?? 'Continue in Chat'}
+                </button>
+            {/if}
             <button type="button" disabled={loading} onclick={() => void loadSession(conversationId)}>
                 {t($locale, 'models.reload')}
             </button>
@@ -73,6 +142,9 @@
     </header>
 
     <div class="auto-session-body">
+        {#if branchError}
+            <p role="alert" class="auto-session-error">{branchError}</p>
+        {/if}
         {#if failed}
             <p role="alert" class="auto-session-error">{t($locale, 'settings.connections.automationUnavailable')}</p>
         {/if}
@@ -85,9 +157,24 @@
                 {#each messages as msg (messageRenderKey(msg))}
                     <article class="auto-msg" class:is-user={msg.role === 'user'}>
                         <div class="auto-msg-role">{msg.role === 'assistant' ? 'Nola' : t($locale, msg.role === 'user' ? 'role.user' : 'role.system')}</div>
-                        <div class="auto-msg-content">
-                            <Markdown source={msg.content} />
-                        </div>
+                        {#if msg.role === 'assistant' && msg.reasoning?.trim()}
+                            <details class="auto-reasoning">
+                                <summary class="disclosure-toggle">{t($locale, 'chatPage.thinking')}</summary>
+                                <div class="auto-reasoning-body"><Markdown source={msg.reasoning} /></div>
+                            </details>
+                        {/if}
+                        {#if msg.role === 'assistant' && msg.toolCalls?.length}
+                            <div class="auto-tools">
+                                <ChatMessageToolCalls toolCalls={msg.toolCalls} onreveal={() => {}} />
+                            </div>
+                        {/if}
+                        {#if msg.content?.trim()}
+                            <div class="auto-msg-content">
+                                <Markdown source={msg.content} />
+                            </div>
+                        {:else if msg.role === 'assistant' && msg.outcome}
+                            <p class="auto-msg-outcome">{t($locale, msg.outcome.status === 'cancelled' ? 'chatPage.cancelled' : 'chatPage.failed')}</p>
+                        {/if}
                     </article>
                 {/each}
             </div>
@@ -134,6 +221,11 @@
     .auto-session-messages { display: flex; flex-direction: column; gap: 24px; }
     .auto-msg { min-width: 0; overflow-wrap: anywhere; }
     .auto-msg-role { font-size: .875rem; font-weight: 600; margin-bottom: 6px; }
+    .auto-reasoning { margin-bottom: 10px; border: 1px solid var(--row-divider); border-radius: 10px; padding: 8px 12px; background: var(--surface); }
+    .auto-reasoning summary { font-size: 0.85rem; font-weight: 500; color: var(--content); cursor: pointer; width: 100%; display: flex; align-items: center; justify-content: space-between; }
+    .auto-reasoning-body { margin-top: 8px; font-size: 0.9rem; color: var(--muted); }
+    .auto-tools { margin-bottom: 10px; }
+    .auto-msg-outcome { margin: 4px 0 0; font-size: 0.875rem; color: var(--danger); }
     .auto-msg.is-user { align-self: flex-end; max-width: min(76%, 760px); }
     .is-user .auto-msg-role { color: var(--muted); text-align: end; font-weight: 500; }
     .is-user .auto-msg-content {

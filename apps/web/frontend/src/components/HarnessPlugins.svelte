@@ -1,5 +1,11 @@
 <script module lang="ts">
-    type Plugin = {id?: string; configurable?: boolean; source: string; enabled?: boolean; pages: {id:string; title:string}[]; links: {title:string; url:string}[]};
+    type Plugin = {
+        id?: string; name?: string; version?: string; configurable?: boolean; source: string; enabled?: boolean;
+        needs_configuration?: boolean; mcp_paused_for_config?: boolean;
+        skills_count?: number; mcp_count?: number; providers_count?: number; pages_count?: number;
+        hooks_count?: number; hooks_active?: boolean;
+        pages: {id:string; title:string}[]; links: {title:string; url:string}[];
+    };
     type ListedPlugin = {id: string; name?: string; version?: string; entry_path?: string; enabled?: boolean};
     type Profile = {runtime:string; profile:string; available:boolean; packages:Plugin[]; error?:string};
 
@@ -20,6 +26,7 @@
     import type { ConfirmationHandle } from '../lib/confirmation';
 
     const RUNTIME_LABELS: Record<string, string> = {
+        nola: 'Nola',
         pi: 'Pi',
         dsh: 'DeepSeek Harness',
     };
@@ -38,6 +45,11 @@
         revision:string; settings:Field[]; values:Record<string,string|boolean>; stored:string[];
         providers:{name:string;endpoint:string}[]; data_sources:{name:string;location:string}[];
         mcp_servers:{name:string;target:string}[]; requires:string[];
+        needs_configuration?: boolean; mcp_paused_for_config?: boolean;
+        hooks_count?: number; hooks_active?: boolean; hooks_enabled?: boolean; plugin_hooks_enabled?: boolean;
+        plugin?:{id?:string; name?:string; version?:string; runtime?:string; enabled?:boolean};
+        pages?:{id:string; title:string; render_mode?:string}[];
+        skills?:{id:string; name:string; description?:string}[];
     };
     let configuration = $state<Configuration>();
     let editing = $state('');
@@ -59,9 +71,17 @@
         setupError = '';
         try {
             const {revision,values} = configuration;
-            await api('/api/plugins/configuration', {method:'POST',body:JSON.stringify({plugin_id:editing,revision,values})});
+            const cleanedValues: Record<string, unknown> = { ...values };
+            for (const f of configuration.settings) {
+                if (f.type === 'select' && !f.required && (!cleanedValues[f.key] || cleanedValues[f.key] === '—')) {
+                    delete cleanedValues[f.key];
+                }
+            }
+            await api('/api/plugins/configuration', {method:'POST',body:JSON.stringify({plugin_id:editing,revision,values:cleanedValues})});
             dialog.close();
             window.dispatchEvent(new Event(desktopPluginsChanged));
+            window.dispatchEvent(new Event('nola:models-updated'));
+            await read();
         } catch (cause) { setupError = errorMessage(cause); }
         finally { busy = false; }
     }
@@ -77,14 +97,33 @@
     let field = $state<HTMLInputElement>();
     let addButton = $state<HTMLButtonElement>();
     let list = $state<HTMLUListElement>();
-    const selected = $derived(profiles?.find(profile => profileKey(profile) === chosen));
+    const selected = $derived(
+        chosen === 'auto'
+            ? { runtime: 'auto', profile: '', available: true, packages: [] as Plugin[] }
+            : profiles?.find(profile => profileKey(profile) === chosen),
+    );
     const entries = $derived(profiles?.flatMap(profile => profile.packages.map(plugin => ({profile,plugin}))) ?? []);
     const usable = $derived(profiles?.some(profile => profile.available));
     const profileErrors = $derived(profiles?.filter(profile => profile.error) ?? []);
 
+    const openUiLabels: Record<string, string> = { 'zh-Hans': '打开界面', 'zh-Hant': '開啟介面', en: 'Open UI', ja: 'UI を開く', ko: 'UI 열기', de: 'UI öffnen', es: 'Abrir interfaz', fr: 'Ouvrir l’interface', ru: 'Открыть UI' };
+    const detailsLabels: Record<string, string> = { 'zh-Hans': '详情', 'zh-Hant': '詳情', en: 'Details', ja: '詳細', ko: '세부 정보', de: 'Details', es: 'Detalles', fr: 'Détails', ru: 'Подробнее' };
+    const autoDetectLabels: Record<string, string> = { 'zh-Hans': '自动识别（推荐）', 'zh-Hant': '自動識別（推薦）', en: 'Auto-detect (Recommended)', ja: '自動検出（推奨）', ko: '자동 감지(권장)', de: 'Automatisch erkennen (Empfohlen)', es: 'Detección automática (Recomendado)', fr: 'Détection automatique (Recommandé)', ru: 'Автоопределение (рекомендуется)' };
+    const setupRequiredLabels: Record<string, string> = { 'zh-Hans': '待配置', 'zh-Hant': '待設定', en: 'Setup required', ja: '要設定', ko: '설정 필요', de: 'Einrichtung nötig', es: 'Configuración pendiente', fr: 'Configuration requise', ru: 'Требуется настройка' };
+    const mcpPausedLabels: Record<string, string> = { 'zh-Hans': '待配置 · MCP 已暂停', 'zh-Hant': '待設定 · MCP 已暫停', en: 'Setup required · MCP paused', ja: '要設定・MCP 一時停止中', ko: '설정 필요 · MCP 일시 중지됨', de: 'Einrichtung nötig · MCP pausiert', es: 'Configuración pendiente · MCP en pausa', fr: 'Configuration requise · MCP en pause', ru: 'Требуется настройка · MCP на паузе' };
+    const hooksActiveLabels: Record<string, string> = { 'zh-Hans': 'Hook 已激活', 'zh-Hant': 'Hook 已啟用', en: 'Hooks active', ja: 'Hook 有効', ko: 'Hook 활성', de: 'Hooks aktiv', es: 'Hooks activos', fr: 'Hooks actifs', ru: 'Hooks активны' };
+    const hooksInactiveLabels: Record<string, string> = { 'zh-Hans': '请在「设置 → 生命周期 Hook」中启用插件 Hook 以生效', 'zh-Hant': '請在「設定 → 生命週期 Hook」中啟用外掛 Hook 以生效', en: 'Enable plugin hooks in Settings → Lifecycle Hooks to activate', ja: '設定 → ライフサイクル Hook でプラグイン Hook を有効化してください', ko: '설정 → 수명 주기 Hook에서 플러그인 Hook을 활성화하세요', de: 'Aktiviere Plugin-Hooks unter Einstellungen → Lifecycle-Hooks', es: 'Activa los hooks de plugins en Ajustes → Hooks de ciclo de vida', fr: 'Activez les hooks d’extension dans Paramètres → Hooks de cycle de vie', ru: 'Включите хуки плагинов в Настройки → Хуки жизненного цикла' };
+    function pluginCapabilitiesSummary(plugin: Plugin): string[] {
+        const chips: string[] = [];
+        if ((plugin.skills_count ?? 0) > 0) chips.push(`${plugin.skills_count} Skills`);
+        if ((plugin.mcp_count ?? 0) > 0) chips.push(`${plugin.mcp_count} MCP`);
+        if ((plugin.hooks_count ?? 0) > 0) chips.push(`${plugin.hooks_count} Hooks`);
+        if ((plugin.pages_count ?? plugin.pages.length) > 0) chips.push(`${plugin.pages_count ?? plugin.pages.length} UI`);
+        return chips;
+    }
     function label(profile: Profile) {
         const baseLabel = runtimeLabel(profile.runtime);
-        if (profile.runtime === 'pi' || profile.runtime === 'dsh') return baseLabel;
+        if (profile.runtime === 'nola' || profile.runtime === 'pi' || profile.runtime === 'dsh') return baseLabel;
         const suffix = profile.profile === 'web'
             ? 'Web'
             : profile.profile === 'terminal'
@@ -156,6 +195,7 @@
             if (!disposed) {
                 busy = false;
                 window.dispatchEvent(new Event(desktopPluginsChanged));
+                window.dispatchEvent(new Event('nola:models-updated'));
             }
         }
     }
@@ -169,8 +209,7 @@
     }
     async function begin() {
         if (disposed || busy || !!readError || !usable) return;
-        const firstAvailable = profiles?.find(p => p.available);
-        chosen = firstAvailable ? profileKey(firstAvailable) : '';
+        chosen = 'auto';
         draft = ''; error = ''; adding = true;
         await tick(); if (!disposed) field?.focus();
     }
@@ -201,6 +240,7 @@
             if (!disposed) {
                 busy = false;
                 window.dispatchEvent(new Event(desktopPluginsChanged));
+                window.dispatchEvent(new Event('nola:models-updated'));
                 if (action === 'remove' && !error) { await tick(); if (!disposed) addButton?.focus(); }
                 if (action === 'install' && !adding) {
                     draft = '';
@@ -234,12 +274,34 @@
 <section class="library" aria-label={t($locale,'plugin.title')}>
     <dialog use:ownedDialog bind:this={dialog} aria-labelledby="bundle-title" onclose={() => configuration = undefined} oncancel={e => { if (busy) e.preventDefault(); }}>
         {#if configuration}
-            <form onsubmit={e => {e.preventDefault(); void applyConfiguration();}}>
-                <h2 id="bundle-title">{t($locale,'chatInspector.plugin_bundle_setup')} · {editing}</h2>
+            {@const hasEditable = configuration.settings.length > 0 || configuration.providers.length > 0 || configuration.data_sources.length > 0}
+            <form onsubmit={e => {e.preventDefault(); if (hasEditable) void applyConfiguration(); else dialog.close();}}>
+                <h2 id="bundle-title">{configuration.plugin?.name || editing}{#if configuration.plugin?.version}<small style="margin-inline-start:8px;font-weight:400">v{configuration.plugin.version}</small>{/if}</h2>
+                {#if configuration.pages?.length}
+                    <div class="targets">
+                        {#each configuration.pages as page (page.id)}
+                            <a class="page-link" href={desktopPluginPath(page.id)} onclick={() => dialog.close()}>{page.title} →</a>
+                        {/each}
+                    </div>
+                {/if}
+                {#if configuration.skills?.length}
+                    <div class="targets">
+                        {#each configuration.skills as skill (skill.id)}
+                            <strong>{skill.name}</strong>{#if skill.description}<small>{skill.description}</small>{/if}
+                        {/each}
+                    </div>
+                {/if}
+                {#if configuration.mcp_paused_for_config}
+                    <div class="plugin-setup-alert" role="status">{mcpPausedLabels[$locale] ?? 'Setup required · MCP paused'}</div>
+                {/if}
                 <div class="targets">
                     {#each configuration.providers as item}<strong>{item.name}</strong><small>{item.endpoint}</small>{/each}
                     {#each configuration.data_sources as item}<strong>{item.name}</strong><small>{item.location}</small>{/each}
                     {#each configuration.mcp_servers ?? [] as item}<strong>MCP · {item.name}</strong><small>{item.target}</small>{/each}
+                    {#if (configuration.hooks_count ?? 0) > 0}
+                        <strong>Hooks · {configuration.hooks_count}</strong>
+                        <small>{configuration.hooks_active ? (hooksActiveLabels[$locale] ?? 'Hooks active') : (hooksInactiveLabels[$locale] ?? 'Enable plugin hooks in Settings → Lifecycle Hooks to activate')}</small>
+                    {/if}
                     {#if configuration.requires.length}<small>{configuration.requires.join(' · ')}</small>{/if}
                 </div>
                 {#each configuration.settings as f (f.key)}
@@ -260,11 +322,15 @@
                         {/if}
                     </label>
                 {/each}
-                <small>{t($locale,'chatInspector.plugin_bundle_notice')}</small>
+                {#if hasEditable}
+                    <small>{t($locale,'chatInspector.plugin_bundle_notice')}</small>
+                {/if}
                 {#if setupError}<div role="alert">{setupError}</div>{/if}
                 <div class="form-actions">
-                    <button type="button" disabled={busy} onclick={() => dialog.close()}>{t($locale,'shell.cancel')}</button>
-                    <button type="submit" class="primary" disabled={busy}>{t($locale,'chatInspector.plugin_bundle_apply')}</button>
+                    <button type="button" disabled={busy} onclick={() => dialog.close()}>{t($locale, hasEditable ? 'shell.cancel' : 'shell.close')}</button>
+                    {#if hasEditable}
+                        <button type="submit" class="primary" disabled={busy}>{t($locale,'chatInspector.plugin_bundle_apply')}</button>
+                    {/if}
                 </div>
             </form>
         {/if}
@@ -281,8 +347,9 @@
     {#if adding}
         <form onsubmit={e => {e.preventDefault(); if(selected) void change('install',selected,draft.trim());}}>
             <p class="muted" style="margin:0;font-size:13px;line-height:1.5">{t($locale,'plugin.addHint')}</p>
-            <label>{t($locale,'plugin.source')}<input bind:this={field} bind:value={draft} placeholder="dsh-ppt · @scope/package · https://github.com/org/plugin · /path/to/plugin" required maxlength="512" disabled={busy} autocapitalize="off" spellcheck="false"/></label>
+            <label>{t($locale,'plugin.source')}<input bind:this={field} bind:value={draft} placeholder="@scope/plugin · https://github.com/org/plugin · /path/to/plugin" required maxlength="512" disabled={busy} autocapitalize="off" spellcheck="false"/></label>
             <label>{t($locale,'plugin.destination')}<select bind:value={chosen} disabled={busy}>
+                <option value="auto">{autoDetectLabels[$locale] ?? 'Auto-detect (Recommended)'}</option>
                 {#each profiles ?? [] as profile (profileKey(profile))}<option value={profileKey(profile)} disabled={!profile.available}>{label(profile)}{profile.available ? '' : ' · '+t($locale,'plugin.runtimeMissing')}</option>{/each}
             </select></label>
             <div class="form-actions"><button type="button" disabled={busy} onclick={end}>{t($locale,'shell.cancel')}</button><button class="primary" disabled={busy || !!readError || !selected?.available || !!selected.error || !draft.trim()}>{t($locale, busy ? 'plugin.installing' : 'plugin.install')}</button></div>
@@ -304,13 +371,30 @@
                                     <span class="site-link">{link.title}</span>
                                 {/if}
                             {/each}
-                            {#if !plugin.pages.length && !plugin.links.length}<strong>{info.name}</strong>{/if}
-                            <small class="metadata">{label(profile)}{#if (plugin.pages.length || plugin.links.length) && ![...plugin.pages,...plugin.links].some(page => page.title === info.name)}{' · '}{info.name}{/if}{#if info.version}{' · '}{info.version}{/if}{#if !profile.available}{' · '}{t($locale,'plugin.runtimeMissing')}{/if}</small>
+                            {#if !plugin.pages.length && !plugin.links.length}
+                                <button type="button" class="plugin-title-btn" disabled={busy} onclick={() => configure(pluginId(plugin))}>
+                                    <strong>{plugin.name || info.name}</strong>
+                                </button>
+                            {/if}
+                            <small class="metadata">{label(profile)}{#if (plugin.pages.length || plugin.links.length) && ![...plugin.pages,...plugin.links].some(page => page.title === (plugin.name || info.name))}{' · '}{plugin.name || info.name}{/if}{#if plugin.version || info.version}{' · v'}{plugin.version || info.version}{/if}{#if !profile.available}{' · '}{t($locale,'plugin.runtimeMissing')}{/if}</small>
+                            {#if (enabled && (plugin.mcp_paused_for_config || plugin.needs_configuration)) || pluginCapabilitiesSummary(plugin).length > 0}
+                                <div class="plugin-badges">
+                                    {#if enabled && plugin.mcp_paused_for_config}
+                                        <span class="plugin-badge is-warning">{mcpPausedLabels[$locale] ?? 'Setup required · MCP paused'}</span>
+                                    {:else if enabled && plugin.needs_configuration}
+                                        <span class="plugin-badge is-warning">{setupRequiredLabels[$locale] ?? 'Setup required'}</span>
+                                    {/if}
+                                    {#each pluginCapabilitiesSummary(plugin) as chip (chip)}
+                                        <span class="plugin-badge">{chip}</span>
+                                    {/each}
+                                </div>
+                            {/if}
                         </div>
                         <div class="plugin-controls">
-                            {#if plugin.configurable && plugin.id}
-                                <button class="configure" disabled={busy || !enabled} onclick={() => configure(plugin.id!)}>{t($locale,'chatInspector.plugin_bundle_setup')}</button>
+                            {#if plugin.pages.length && enabled}
+                                <a class="open-ui-link" href={desktopPluginPath(plugin.pages[0].id)} title={plugin.pages[0].title}>{openUiLabels[$locale] ?? 'Open UI'}</a>
                             {/if}
+                            <button class="configure" disabled={busy || (plugin.configurable && !enabled)} onclick={() => configure(pluginId(plugin))}>{plugin.configurable ? t($locale,'chatInspector.plugin_bundle_setup') : (detailsLabels[$locale] ?? 'Details')}</button>
                             <label class="plugin-toggle">
                                 <input type="checkbox" role="switch" aria-label={t($locale, 'plugin.toggle', { name: info.name })} checked={enabled} disabled={busy || !!readError || !profile.available || !!profile.error} onchange={event => {
                                     event.currentTarget.checked = enabled;
@@ -329,7 +413,7 @@
                                     <button type="button" class="danger" aria-label={`${t($locale,'plugin.remove')}: ${info.name}`} disabled={busy || !!readError || !profile.available || !!profile.error} onclick={event => {
                                     const details = event.currentTarget.closest('details');
                                     if (details) { details.open = false; details.querySelector('summary')?.focus(); }
-                                    void change('remove',profile,plugin.source);
+                                    void change('remove',profile,pluginId(plugin),plugin.id);
                                 }}>{t($locale,'plugin.remove')}</button></div>
                             </details>
                         </div>
@@ -375,8 +459,37 @@
     li:last-child { border-bottom:0; }
     .resource { display: grid; gap: 2px; align-content: center; min-width: 0; overflow-wrap: anywhere; }
     .resource strong,.page-link,.site-link { font-weight:600;line-height:1.4; }
+    .plugin-title-btn { display:inline-flex; align-items:center; width:fit-content; min-height:36px; padding:0; border:0; background:transparent; color:var(--content); text-align:start; cursor:pointer; }
+    .plugin-title-btn:hover { color:var(--accent); text-decoration:underline; text-underline-offset:.24em; }
+    .open-ui-link { display:inline-flex; align-items:center; min-height:36px; padding:0 12px; border-radius:var(--radius-control); background:var(--accent-subtle); color:var(--accent); font-size:13px; font-weight:600; text-decoration:none; }
+    .open-ui-link:hover { filter:brightness(0.96); }
     .resource a { display:flex;align-items:center;flex-wrap:wrap;gap:.4em;min-height:44px;width:fit-content;color:var(--content);text-decoration:underline;text-decoration-color:var(--border);text-underline-offset:.24em; }
     .metadata,.site-link small,.empty,.feedback { color: var(--muted); }
+    .plugin-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+    .plugin-badge {
+        display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+        font-size: 11.5px; font-weight: 500; line-height: 1.4;
+        background: var(--glass-track-bg); color: var(--content); border: 1px solid var(--row-divider);
+    }
+    .plugin-badge.is-warning {
+        background: color-mix(in srgb, var(--warning, #d97706) 14%, transparent);
+        color: var(--warning, #b45309);
+        border-color: color-mix(in srgb, var(--warning, #d97706) 40%, transparent);
+        font-weight: 600;
+    }
+    .plugin-setup-alert {
+        padding: 10px 14px; border-radius: var(--field-radius);
+        background: color-mix(in srgb, var(--warning, #d97706) 14%, transparent);
+        color: var(--warning, #b45309);
+        border: 1px solid color-mix(in srgb, var(--warning, #d97706) 38%, transparent);
+        font-size: 13px; font-weight: 600;
+    }
+    :global(:root[data-appearance='dark']) .plugin-badge.is-warning,
+    :global(:root[data-appearance='dark']) .plugin-setup-alert { color: #fbbf24; }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .plugin-badge.is-warning,
+        :global(:root:not([data-appearance='light'])) .plugin-setup-alert { color: #fbbf24; }
+    }
     small { font-size:.83rem;font-weight:400; }
     .row-actions { position:relative;flex:none; }
     .row-actions summary { display:grid;place-items:center;list-style:none;cursor:pointer;width:44px;height:44px;color:var(--muted);border-radius:999px; }

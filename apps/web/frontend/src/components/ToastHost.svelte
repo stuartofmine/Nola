@@ -5,13 +5,15 @@
 
     let { hasMobileNav = false }: { hasMobileNav?: boolean } = $props();
     let hostEl = $state<HTMLDivElement>();
+    let leavingCount = $state(0);
+    const hasVisibleToasts = $derived($toasts.length > 0 || leavingCount > 0);
 
     $effect(() => {
         const el = hostEl;
-        const count = $toasts.length;
+        const open = hasVisibleToasts;
         if (!el || typeof el.showPopover !== 'function') return;
         try {
-            if (count > 0) {
+            if (open) {
                 if (!el.matches(':popover-open')) el.showPopover();
             } else if (el.matches(':popover-open')) {
                 el.hidePopover();
@@ -27,14 +29,16 @@
     popover="manual"
     class="toast-host"
     class:with-mobile-nav={hasMobileNav}
-    class:has-toasts={$toasts.length > 0}
+    class:has-toasts={hasVisibleToasts}
     role="region"
     aria-live="polite"
     aria-label={t($locale, 'shell.notifications')}
 >
     {#each $toasts as item (item.replaceKey ?? item.id)}
         <div class="toast" data-tone={item.tone} role={item.tone === 'error' ? 'alert' : 'status'}
-            in:fly={{ y: -8, duration: 180 }} out:fade={{ duration: 100 }}>
+            in:fly={{ y: -8, duration: 180 }} out:fade={{ duration: 120 }}
+            onoutrostart={() => { leavingCount += 1; }}
+            onoutroend={() => { leavingCount = Math.max(0, leavingCount - 1); }}>
             {#if item.tone !== 'info'}
                 <svg viewBox="0 0 20 20" aria-hidden="true">
                     <circle cx="10" cy="10" r="8" />
@@ -59,6 +63,8 @@
         padding: 0;
         border: 0;
         background: transparent;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
         overflow: visible;
         display: grid;
         gap: 8px;
@@ -68,10 +74,13 @@
     .toast-host:not(.has-toasts) {
         display: none;
     }
-    .toast-host[popover] {
+    .toast-host[popover],
+    .toast-host[popover]:popover-open {
         inset: calc(var(--topbar-height, 56px) + 12px) 16px auto auto;
         opacity: 1;
         transform: none;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
     }
     .toast {
         pointer-events: auto;

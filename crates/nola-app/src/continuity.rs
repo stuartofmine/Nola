@@ -14,7 +14,7 @@ pub(crate) use directory::handoff_directory;
 mod side;
 mod transcript;
 mod turn;
-pub(crate) use side::side_question;
+pub(crate) use side::{promote_side_question, side_question};
 pub(crate) use transcript::{export_text, register_history_tool};
 pub(crate) use turn::TurnPermit;
 
@@ -214,7 +214,7 @@ pub(crate) fn collaboration_active(store: &Store) -> Result<bool, Error> {
             .any(|(_, value)| deadline(value, now) > 0))
 }
 
-pub(crate) fn dispatch(store: &Store, kind: &str, args: &Value) -> Result<Value, Error> {
+pub(crate) fn dispatch(store: &Store, workspace_fallback: &std::path::Path, kind: &str, args: &Value) -> Result<Value, Error> {
     if kind == "conversation_handoff_status" && args["directory"] == true {
         let now = now_ms();
         let entries = store.list_kv_prefix(PREFIX).map_err(storage)?;
@@ -241,6 +241,16 @@ pub(crate) fn dispatch(store: &Store, kind: &str, args: &Value) -> Result<Value,
         "conversation_side_question" => {
             let answer = side_question(store, id, args.str_or(&["question"], ""), language)?;
             Ok(json!({"conversation_id":id,"answer":answer}))
+        }
+        "conversation_side_question_promote" => {
+            side::promote_side_question(
+                store,
+                id,
+                args.str_or(&["question"], ""),
+                args.str_or(&["answer"], ""),
+                workspace_fallback,
+                language,
+            )
         }
         _ => Err(failure("invalid_argument")),
     }

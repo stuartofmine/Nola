@@ -139,6 +139,9 @@ internal class ChatRunRegistry(
     private val execution = ThreadLocal<ChatRunSession?>()
     val current: ChatRunSession? get() = execution.get()
     fun find(key: String): ChatRunSession? = sessions[key]?.takeUnless { it.retired }
+    fun updateAllActiveStates(transform: (ChatUiState) -> ChatUiState) {
+        sessions.values.filterNot { it.retired }.forEach { it.state.update(transform) }
+    }
     fun sessionsForHost(address: String, pin: String): List<ChatRunSession> = sessions.values.filter {
         !it.retired && it.configuration?.hostBaseUrl == address && it.configuration?.pinnedCertificateSha256 == pin
     }

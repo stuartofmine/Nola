@@ -36,6 +36,7 @@
     import { settingsCategories as categories, resolveSettingsCategory, type SettingsCategory as Category } from '../lib/settingsCategories';
     import { api as unscopedApi } from '../lib/api';
     import { locale, t } from '../lib/i18n';
+    import { pushToast } from '../lib/toast';
     import { visibleTabScrollLeft } from '../lib/settingsTabVisibility.ts';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import PermissionsAndDataSettings from '../components/PermissionsAndDataSettings.svelte';
@@ -112,6 +113,7 @@
                 if (!disposed) {
                     hooksCount = typeof agentRes?.hooks_count === 'number' ? agentRes.hooks_count : res.user_hooks.length;
                     cachedHooksCount = hooksCount;
+                    pushToast(t($locale, 'remote.saved'), 'success', 1800, 'settings-hooks-saved');
                 }
             }
         } catch { if (!disposed) hooksError = t($locale, 'settings.writeFailed'); }
@@ -147,7 +149,7 @@
         a.href = url;
         a.download = 'hooks.json';
         a.click();
-        URL.revokeObjectURL(url);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
     async function updateHookSetting(patch: { hooks_enabled?: boolean; plugin_hooks_enabled?: boolean }) {
@@ -168,6 +170,7 @@
                 if (typeof res.hooks_enabled === 'boolean') { hooksEnabled = res.hooks_enabled; cachedHooksEnabled = hooksEnabled; }
                 if (typeof res.plugin_hooks_enabled === 'boolean') { pluginHooksEnabled = res.plugin_hooks_enabled; cachedPluginHooksEnabled = pluginHooksEnabled; }
                 if (typeof res.hooks_count === 'number') { hooksCount = res.hooks_count; cachedHooksCount = hooksCount; }
+                pushToast(t($locale, 'remote.saved'), 'success', 1800, 'settings-hooks-saved');
             }
         } catch (cause) {
             if (!disposed) {
@@ -478,7 +481,7 @@
                 <p class="muted">{t($locale, 'settings.agentDefaults.externalMcpBridgeDetail')}</p>
                 <label>{t($locale, 'settings.agentDefaults.reasoning')}
                     <select value={webPrefs.defaultReasoningEffort} onchange={e => updateWebPref('defaultReasoningEffort', e.currentTarget.value as V2ReasoningEffort)}>
-                        {#each (['automatic', 'none', 'low', 'medium', 'high', 'xhigh', 'max'] as const) as effort}<option value={effort}>{t($locale, `chatSession.${effort}`)}</option>{/each}
+                        {#each (['automatic', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'ultra', 'max'] as const) as effort}<option value={effort}>{t($locale, `chatSession.${effort}`)}</option>{/each}
                     </select>
                 </label>
                 <label>{t($locale, 'settings.agentDefaults.autoCompact')}

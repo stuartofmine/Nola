@@ -373,6 +373,24 @@ pub(super) fn handle_sse_chat_turn(
         }
     };
 
+    let live_bot = crate::bot_conversation::conversation_bot_record(&store, &conversation_id);
+    if let Some(ref bot) = live_bot {
+        if !bot.enabled {
+            drop(cancel_guard);
+            let _ = respond_api_json(req, 403, &json!({
+                "error": "bot_paused", "code": "bot_paused", "message": "This Bot is paused."
+            }), crypto_tok.as_deref());
+            return;
+        }
+        if paired_mobile && !bot.mobile_accessible {
+            drop(cancel_guard);
+            let _ = respond_api_json(req, 403, &json!({
+                "error": "forbidden", "code": "forbidden", "message": "Bot unavailable"
+            }), crypto_tok.as_deref());
+            return;
+        }
+    }
+
     let effective_workspace_root = match crate::turn_context::turn_workspace(&store, sess.as_ref(), &suite.workspace_root) {
         Ok(root) => root,
         Err((code, message)) => {
@@ -406,13 +424,31 @@ pub(super) fn handle_sse_chat_turn(
     };
     let profile = turn_policy.effective_permission_profile;
 
+    let explicit_conv_backend = conv_meta.bool_any(&["executionBackendExplicit", "execution_backend_explicit"]).unwrap_or(false);
+    let explicit_conv_model = conv_meta.bool_any(&["modelExplicit", "model_explicit"]).unwrap_or(false);
+    let explicit_conv_effort = conv_meta.bool_any(&["reasoningEffortExplicit", "reasoning_effort_explicit"]).unwrap_or(false);
+    let live_bot_backend = live_bot.as_ref().and_then(|b| b.execution_backend.as_deref()).map(str::trim).filter(|s| !s.is_empty());
+    let live_bot_model = live_bot.as_ref().and_then(|b| b.model_override.as_deref()).map(str::trim).filter(|s| !s.is_empty());
+    let live_bot_effort = live_bot.as_ref().and_then(|b| b.reasoning_effort.as_deref()).map(str::trim).filter(|s| !s.is_empty());
+
     let turn_execution_backend = body.str_non_empty(&["execution_backend", "executionBackend", "backend_id", "backendId"])
-        .or_else(|| conv_meta.str_non_empty(&["execution_backend", "executionBackend"])).map(ToString::to_string);
+        .or_else(|| {
+            if live_bot.is_some() && !explicit_conv_backend {
+                live_bot_backend
+            } else {
+                conv_meta.str_non_empty(&["execution_backend", "executionBackend"]).or(live_bot_backend)
+            }
+        })
+        .map(ToString::to_string);
     let is_external_turn = crate::execution_backends::is_external_backend(turn_execution_backend.as_deref());
     let turn_execution_model = body.str_non_empty(&["execution_model", "executionModel"])
         .or_else(|| {
             if is_external_turn {
-                conv_meta.str_non_empty(&["execution_model", "executionModel", "selectedModelId", "model_override"])
+                if live_bot.is_some() && !explicit_conv_model {
+                    live_bot_model
+                } else {
+                    conv_meta.str_non_empty(&["execution_model", "executionModel", "selectedModelId", "model_override"]).or(live_bot_model)
+                }
             } else {
                 None
             }
@@ -430,10 +466,20 @@ pub(super) fn handle_sse_chat_turn(
         }
     }
 
-    let plan_selection = chatgpt_plan_selection(sess.as_ref(), &body);
+    let effective_sess_for_model: Option<nola_types::Session> = sess.as_ref().map(|s| {
+        let mut copy = s.clone();
+        if live_bot.is_some() && !explicit_conv_model {
+            copy.model_id = live_bot_model.map(ToString::to_string);
+            if copy.model_id.is_some() {
+                copy.model_connection = None;
+            }
+        }
+        copy
+    });
+    let plan_selection = chatgpt_plan_selection(effective_sess_for_model.as_ref(), &body);
     let using_plan = !is_external_turn && plan_selection.is_some();
     if !using_plan && !is_external_turn {
-        if let Err(e) = apply_conversation_model_selection(&store, &mut cfg, sess.as_ref(), &body) {
+        if let Err(e) = apply_conversation_model_selection(&store, &mut cfg, effective_sess_for_model.as_ref(), &body) {
             drop(cancel_guard);
             let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok.as_deref());
             return;
@@ -462,10 +508,16 @@ pub(super) fn handle_sse_chat_turn(
     };
     if !is_external_turn { crate::config::ensure_fresh_route_credentials(&store, &mut route); }
     let sse_route_model = route.model.clone();
-    if let Some(eff) = body.str_any(&["reasoningEffort", "reasoning_effort"])
-        .or_else(|| conv_meta.str_any(&["reasoningEffort", "reasoning_effort"]))
+    let effective_effort = body.str_any(&["reasoningEffort", "reasoning_effort"])
         .map(str::trim).filter(|s| !s.is_empty())
-    {
+        .or_else(|| {
+            if live_bot.is_some() && !explicit_conv_effort {
+                live_bot_effort
+            } else {
+                conv_meta.str_any(&["reasoningEffort", "reasoning_effort"]).map(str::trim).filter(|s| !s.is_empty()).or(live_bot_effort)
+            }
+        });
+    if let Some(eff) = effective_effort {
         route.reasoning_effort = match eff.to_ascii_lowercase().as_str() {
             "automatic" | "auto" | "default" => None,
             "off" => Some("none".to_string()),
@@ -1096,9 +1148,14 @@ pub(super) fn handle_sse_chat_turn(
                         attachments: (!turn_image_attachments.is_empty()).then_some(&turn_image_attachments),
                         reply_progress,
                     };
+                    // Release turn slot BEFORE delivering terminal SSE completion so an immediate
+                    // follow-up queued message from the client never hits conversation_busy.
+                    drop(turn_guard);
                     if let Some(bytes) = encode_sse_serializable(&completion, crypto_ref) {
                         let _ = tx.send(bytes);
                     }
+                    let _ = tx.send(b"data: [DONE]\n\n".to_vec());
+                    return;
                 }
             }
         }

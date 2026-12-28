@@ -520,6 +520,8 @@ final class MacAutomationStore {
             "prompt": .string(automation.prompt),
             "userPrompt": .string(automation.prompt),
             "frequency": .string(automation.frequency.rawValue),
+            "time": .string(String(format: "%02d:%02d", automation.hour, automation.minute)),
+            "weekday": .signedInteger(Int64(automation.weekday + 1)),
             "format": .string(automation.effectiveFormat.rawValue),
             "workspaceRoot": .string(automation.workspacePath),
             "enabled": .bool(automation.isEnabled),

@@ -58,9 +58,15 @@ pub(super) fn extract_hybrid_device_tool_specs(body: &Value) -> Vec<(ToolSpec, S
 }
 
 pub(super) fn mcp_baseline_matches(baseline: &Value, current: &[nola_store::db::McpRecord]) -> bool {
-    let mut revisions: BTreeMap<_, _> = current.iter().map(|r| (r.config.id.as_str(), r.revision)).collect();
+    let mut revisions: BTreeMap<_, _> = current.iter()
+        .filter(|r| !r.config.id.starts_with("plugin:"))
+        .map(|r| (r.config.id.as_str(), r.revision))
+        .collect();
     baseline.as_array().is_some_and(|rows| {
-        rows.len() == revisions.len() && rows.iter().all(|row| {
+        let user_rows: Vec<_> = rows.iter()
+            .filter(|row| !row["server_id"].as_str().is_some_and(|id| id.starts_with("plugin:")))
+            .collect();
+        user_rows.len() == revisions.len() && user_rows.iter().all(|row| {
             row["server_id"].as_str().and_then(|id| revisions.remove(id)).is_some_and(|rev| Some(rev) == row["revision"].as_i64())
         })
     })
@@ -69,9 +75,13 @@ pub(super) fn mcp_baseline_matches(baseline: &Value, current: &[nola_store::db::
 pub(super) fn replace_settings_mcp_servers(
     tx: &nola_store::StoreTx<'_>, entries: &mut [nola_store::db::McpRecord], current: &[nola_store::db::McpRecord],
 ) -> Result<(Vec<String>, Vec<String>), nola_store::StoreError> {
-    let mut remaining: BTreeMap<_, _> = current.iter().map(|r| (r.config.id.as_str(), r)).collect();
+    let mut remaining: BTreeMap<_, _> = current.iter()
+        .filter(|r| !r.config.id.starts_with("plugin:"))
+        .map(|r| (r.config.id.as_str(), r))
+        .collect();
     let mut changed = Vec::new();
     for row in entries {
+        if row.config.id.starts_with("plugin:") { continue; }
         let cfg = &mut row.config;
         if let Some(old) = remaining.remove(cfg.id.as_str()) {
             cfg.env.clone_from(&old.config.env);

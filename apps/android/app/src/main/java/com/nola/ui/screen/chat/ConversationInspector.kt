@@ -726,6 +726,8 @@ private fun InlineResourcePreview(context: Context, activePreview: AndroidInline
         HorizontalDivider(thickness = 0.5.dp, color = NolaColors.hairlineBorder)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (loadingPreview) LinearProgressIndicator(Modifier.fillMaxWidth())
+            val currentBitmap = previewBitmap
+            val currentText = previewText
             when {
                 previewPdfPages.isNotEmpty() -> previewPdfPages.forEachIndexed { idx, pageBitmap ->
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -735,18 +737,18 @@ private fun InlineResourcePreview(context: Context, activePreview: AndroidInline
                         Text("${idx + 1} / ${previewPdfPages.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.End))
                     }
                 }
-                previewBitmap != null -> Box(
+                currentBitmap != null -> Box(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
                         .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(20.dp)).padding(12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Image(previewBitmap!!.asImageBitmap(), activePreview.title, Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 460.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Fit)
+                    Image(currentBitmap.asImageBitmap(), activePreview.title, Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 460.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Fit)
                 }
-                previewText != null -> Box(
+                currentText != null -> Box(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
                         .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(20.dp)).horizontalScroll(rememberScrollState()).padding(14.dp),
                 ) {
-                    SelectionContainer { Text(previewText!!, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurface, softWrap = false) }
+                    SelectionContainer { Text(currentText, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurface, softWrap = false) }
                 }
                 !loadingPreview -> NolaCard {
                     Text(activePreview.title, style = MaterialTheme.typography.titleSmall)

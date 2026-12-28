@@ -32,7 +32,7 @@ const MAX_CDP_BUFFERED_EVENTS: usize = 256;
 const MAX_CONSOLE_ENTRIES: usize = 256;
 const MAX_NETWORK_ENTRIES: usize = 512;
 const MAX_DIALOG_ENTRIES: usize = 16;
-const MAX_NETWORK_BODY_BYTES: usize = 64 * 1024;
+const MAX_NETWORK_BODY_BYTES: usize = 16 * 1024;
 const MAX_CDP_MSG_BYTES: usize = 64 * 1024 * 1024;
 const CDP_RX_COMPACT_THRESHOLD: usize = 65_536;
 const DEFAULT_CDP_OP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -65,8 +65,12 @@ fn f64_or(v: &Value, key: &str, default: f64) -> f64 {
 fn json_str_lit(opt: Option<&str>) -> String {
     serde_json::to_string(&opt).unwrap_or_else(|_| "null".into())
 }
-fn loopback_http_client(timeout_secs: u64) -> Result<Client, String> {
-    Client::builder().no_proxy().timeout(Duration::from_secs(timeout_secs)).build().map_err(|e| e.to_string())
+fn shared_loopback_http_client() -> Result<&'static Client, String> {
+    static CLIENT: std::sync::OnceLock<Result<Client, String>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| Client::builder().no_proxy().build().map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(Clone::clone)
 }
 fn png_attachment(filename: &str, bytes: &[u8], pre_b64: Option<&str>) -> MediaAttachment {
     MediaAttachment {
@@ -224,8 +228,8 @@ fn attached_bridge_unavailable_error(detail: Option<&str>) -> String {
 }
 
 fn query_remote_native_browser_status(base_url: &str, token: Option<&str>) -> Result<Value, String> {
-    let client = loopback_http_client(3)?;
-    let mut req = client.get(format!("{base_url}/api/native-browser/status"));
+    let client = shared_loopback_http_client()?;
+    let mut req = client.get(format!("{base_url}/api/native-browser/status")).timeout(Duration::from_secs(3));
     if let Some(tok) = token { req = req.header("X-Nola-Native-Browser-Token", tok); }
     let resp = req.send().map_err(|e| format!("failed to reach native browser server: {e}"))?;
     let status = resp.status();
@@ -249,8 +253,9 @@ fn send_remote_native_browser_command(
         .filter(|(k, _)| !matches!(k.as_str(), "id" | "command_id" | "action" | "target" | "args"))
         .map(|(k, v)| (k.clone(), v.clone())).collect();
     let timeout_secs = timeout.as_secs().clamp(1, 30);
-    let client = loopback_http_client(timeout_secs.saturating_add(5))?;
+    let client = shared_loopback_http_client()?;
     let mut req = client.post(format!("{base_url}/api/native-browser/command"))
+        .timeout(Duration::from_secs(timeout_secs.saturating_add(5)))
         .json(&json!({"action": operation, "args": Value::Object(args_obj), "timeout_sec": timeout_secs}));
     if let Some(tok) = token { req = req.header("X-Nola-Native-Browser-Token", tok); }
     let (tx, rx) = std::sync::mpsc::channel();
@@ -289,6 +294,27 @@ struct NetworkRecord {
     request_headers: Value, response_headers: Value, finished: bool,
 }
 
+fn redact_and_cap_headers(headers: &Value) -> Value {
+    let Some(obj) = headers.as_object() else { return json!({}); };
+    let mut out = serde_json::Map::new();
+    for (k, v) in obj.iter().take(24) {
+        let lower = k.to_ascii_lowercase();
+        let redacted = matches!(
+            lower.as_str(),
+            "authorization" | "proxy-authorization" | "cookie" | "set-cookie" | "x-api-key" | "x-auth-token"
+        ) || lower.contains("token") || lower.contains("secret") || lower.contains("cookie");
+        if redacted {
+            out.insert(k.clone(), json!("[redacted]"));
+        } else if let Some(s) = v.as_str() {
+            let (slice, trunc) = truncate_utf8_bytes(s, 120);
+            out.insert(k.clone(), json!(if trunc { format!("{slice}...") } else { slice.to_string() }));
+        } else {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    Value::Object(out)
+}
+
 impl NetworkRecord {
     fn new(request_id: String, url: String, method: String, resource_type: String, started_ts: f64) -> Self {
         Self {
@@ -297,15 +323,26 @@ impl NetworkRecord {
             request_headers: json!({}), response_headers: json!({}), finished: false,
         }
     }
-    fn to_json(&self) -> Value {
-        json!({
-            "request_id": self.request_id, "url": self.url, "method": self.method,
-            "resource_type": self.resource_type, "status": self.status, "status_text": self.status_text,
-            "failed": self.failed, "error_text": self.error_text, "started_ts": self.started_ts,
-            "duration_ms": self.duration_ms.map(|d| (d * 100.0).round() / 100.0),
-            "mime_type": self.mime_type, "finished": self.finished,
-            "request_headers": self.request_headers, "response_headers": self.response_headers
-        })
+    fn to_json(&self, include_headers: bool) -> Value {
+        let (url_slice, url_trunc) = truncate_utf8_bytes(&self.url, 256);
+        let url_out = if url_trunc { format!("{url_slice}...") } else { url_slice.to_string() };
+        let mut map = serde_json::Map::new();
+        map.insert("request_id".into(), json!(self.request_id));
+        map.insert("url".into(), json!(url_out));
+        map.insert("method".into(), json!(self.method));
+        map.insert("resource_type".into(), json!(self.resource_type));
+        if let Some(s) = self.status { map.insert("status".into(), json!(s)); }
+        if let Some(ref st) = self.status_text { if !st.is_empty() { map.insert("status_text".into(), json!(st)); } }
+        if self.failed { map.insert("failed".into(), json!(true)); }
+        if let Some(ref err) = self.error_text { map.insert("error_text".into(), json!(err)); }
+        if let Some(d) = self.duration_ms { map.insert("duration_ms".into(), json!((d * 100.0).round() / 100.0)); }
+        if let Some(ref mt) = self.mime_type { if !mt.is_empty() { map.insert("mime_type".into(), json!(mt)); } }
+        map.insert("finished".into(), json!(self.finished));
+        if include_headers {
+            map.insert("request_headers".into(), redact_and_cap_headers(&self.request_headers));
+            map.insert("response_headers".into(), redact_and_cap_headers(&self.response_headers));
+        }
+        Value::Object(map)
     }
 }
 
@@ -343,7 +380,7 @@ fn format_cdp_stack_frames(stack_trace: Option<&Value>) -> (String, Option<i64>,
         return (String::new(), None, None, Vec::new());
     };
     let (mut url, mut line, mut col, mut out) = (String::new(), None, None, Vec::new());
-    for (idx, f) in frames.iter().take(10).enumerate() {
+    for (idx, f) in frames.iter().take(4).enumerate() {
         let f_url = str_or(f, "url", "").to_string();
         let f_line = f.get("lineNumber").and_then(Value::as_i64);
         let f_col = f.get("columnNumber").and_then(Value::as_i64);
@@ -388,7 +425,7 @@ impl CdpEventBuffers {
                 let (url, line, column, stack) = format_cdp_stack_frames(p.get("stackTrace"));
                 push_capped(&mut self.console_entries, json!({
                     "source": "cdp_runtime", "level": normalize_console_level(str_or(p, "type", "log")),
-                    "text": args_txt.chars().take(2000).collect::<String>(),
+                    "text": args_txt.chars().take(400).collect::<String>(),
                     "url": url, "line": line, "column": column, "stack": stack, "timestamp": p.get("timestamp")
                 }), MAX_CONSOLE_ENTRIES);
             }
@@ -396,7 +433,7 @@ impl CdpEventBuffers {
                 let (s_url, s_line, s_col, stack) = format_cdp_stack_frames(ent.get("stackTrace"));
                 push_capped(&mut self.console_entries, json!({
                     "source": "cdp_log", "level": normalize_console_level(str_or(ent, "level", "info")),
-                    "text": str_or(ent, "text", "").chars().take(2000).collect::<String>(),
+                    "text": str_or(ent, "text", "").chars().take(400).collect::<String>(),
                     "url": trimmed_str(ent, "url").map(ToString::to_string).unwrap_or(s_url),
                     "line": ent.get("lineNumber").and_then(Value::as_i64).or(s_line),
                     "column": s_col, "stack": stack, "timestamp": ent.get("timestamp")
@@ -410,8 +447,8 @@ impl CdpEventBuffers {
                     .or_else(|| details.pointer("/exception/value").and_then(Value::as_str)).unwrap_or(text);
                 push_capped(&mut self.console_entries, json!({
                     "source": "cdp_exception", "level": "exception",
-                    "text": text.chars().take(1000).collect::<String>(),
-                    "description": desc.chars().take(2000).collect::<String>(),
+                    "text": text.chars().take(400).collect::<String>(),
+                    "description": desc.chars().take(500).collect::<String>(),
                     "url": trimmed_str(details, "url").map(ToString::to_string).unwrap_or(s_url),
                     "line": details.get("lineNumber").and_then(Value::as_i64).or(s_line),
                     "column": details.get("columnNumber").and_then(Value::as_i64).or(s_col),
@@ -494,6 +531,7 @@ impl CdpEventBuffers {
     fn query_network(
         &mut self, failed_only: bool, min_status: Option<u16>, url_filter: Option<&str>,
         method_filter: Option<&str>, resource_type_filter: Option<&str>, limit: usize, clear: bool,
+        include_headers: bool,
     ) -> (Vec<Value>, usize) {
         let url_lc = url_filter.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
         let method_uc = method_filter.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_uppercase);
@@ -504,7 +542,7 @@ impl CdpEventBuffers {
             if url_lc.as_ref().is_some_and(|sub| !rec.url.to_ascii_lowercase().contains(sub)) { return None; }
             if method_uc.as_ref().is_some_and(|m| !rec.method.eq_ignore_ascii_case(m)) { return None; }
             if rtype_lc.as_ref().is_some_and(|rt| !rec.resource_type.eq_ignore_ascii_case(rt)) { return None; }
-            Some(rec.to_json())
+            Some(rec.to_json(include_headers))
         })
     }
 
@@ -1104,12 +1142,12 @@ impl ManagedBrowser {
             format!("failed to launch {bin}: {e}")
         })?;
 
-        let client = loopback_http_client(2)?;
+        let client = shared_loopback_http_client()?;
         let version_url = format!("http://127.0.0.1:{port}/json/version");
         let deadline = Instant::now() + Duration::from_secs(8);
         let mut ready = false;
         while Instant::now() < deadline {
-            if client.get(&version_url).send().is_ok_and(|r| r.status().is_success()) { ready = true; break; }
+            if client.get(&version_url).timeout(Duration::from_secs(2)).send().is_ok_and(|r| r.status().is_success()) { ready = true; break; }
             std::thread::sleep(Duration::from_millis(120));
         }
         if !ready {
@@ -1151,8 +1189,8 @@ impl ManagedBrowser {
 
     fn list_tabs(&self) -> Result<Vec<Value>, String> {
         let port = self.cdp_port()?;
-        let tabs: Vec<Value> = loopback_http_client(5)?
-            .get(format!("http://127.0.0.1:{port}/json/list")).send()
+        let tabs: Vec<Value> = shared_loopback_http_client()?
+            .get(format!("http://127.0.0.1:{port}/json/list")).timeout(Duration::from_secs(5)).send()
             .map_err(|e| format!("cdp list failed: {e}"))?.json().map_err(|e| e.to_string())?;
         Ok(tabs.into_iter().filter(|t| t.get("type").and_then(Value::as_str) == Some("page")).collect())
     }
@@ -1181,7 +1219,7 @@ impl ManagedBrowser {
         };
         let tid = tab.get("id").and_then(Value::as_str).ok_or_else(|| "selected tab missing id".to_string())?.to_string();
         let port = self.cdp_port()?;
-        let _ = loopback_http_client(3)?.get(format!("http://127.0.0.1:{port}/json/activate/{tid}")).send();
+        let _ = shared_loopback_http_client()?.get(format!("http://127.0.0.1:{port}/json/activate/{tid}")).timeout(Duration::from_secs(3)).send();
         self.set_active_target_id(Some(tid.clone()));
         Ok(json!({"ok": true, "index": idx, "target_id": tid, "url": str_or(tab, "url", ""), "title": str_or(tab, "title", "")}))
     }
@@ -1210,8 +1248,8 @@ impl ManagedBrowser {
 
     fn browser_ws_url(&self) -> Result<String, String> {
         let port = self.cdp_port()?;
-        let body: Value = loopback_http_client(3)?
-            .get(format!("http://127.0.0.1:{port}/json/version")).send()
+        let body: Value = shared_loopback_http_client()?
+            .get(format!("http://127.0.0.1:{port}/json/version")).timeout(Duration::from_secs(3)).send()
             .map_err(|e| format!("cdp version failed: {e}"))?.json().map_err(|e| e.to_string())?;
         body.get("webSocketDebuggerUrl").and_then(Value::as_str).map(ToString::to_string)
             .ok_or_else(|| "browser /json/version missing webSocketDebuggerUrl".to_string())
@@ -1607,19 +1645,25 @@ fn run_cdp_op(
             let _ = sock.cdp("Accessibility.enable", json!({}), cancel);
             let tree = sock.cdp("Accessibility.getFullAXTree", json!({"depth": 6}), cancel)?;
             let nodes: Vec<Value> = tree.get("nodes").and_then(Value::as_array).into_iter().flatten()
-                .take(250).filter(|n| !bool_or(n, "ignored", false))
+                .filter(|n| !bool_or(n, "ignored", false))
                 .filter_map(|n| {
                     let (role, name) = (n.pointer("/role/value").and_then(Value::as_str).unwrap_or(""), n.pointer("/name/value").and_then(Value::as_str).unwrap_or(""));
-                    (!role.is_empty() || !name.is_empty()).then(|| json!({
-                        "nodeId": n.get("nodeId"), "role": role, "name": name.chars().take(120).collect::<String>(), "value": n.pointer("/value/value")
-                    }))
-                }).collect();
+                    if role.is_empty() && name.is_empty() { return None; }
+                    let mut m = serde_json::Map::new();
+                    if let Some(id) = n.get("nodeId") { m.insert("nodeId".into(), id.clone()); }
+                    if !role.is_empty() { m.insert("role".into(), json!(role)); }
+                    if !name.is_empty() { m.insert("name".into(), json!(name.chars().take(100).collect::<String>())); }
+                    if let Some(v) = n.pointer("/value/value").filter(|v| !v.is_null() && v.as_str() != Some("")) {
+                        m.insert("value".into(), v.clone());
+                    }
+                    Some(Value::Object(m))
+                }).take(120).collect();
             Ok(json!({"ok": true, "node_count": nodes.len(), "nodes": nodes}))
         }
         "console_logs" => {
             let dur_ms = u64_or(params, "duration_ms", 200).min(5000);
             if dur_ms > 0 { sock.drain_events(Duration::from_millis(dur_ms), cancel); }
-            let limit = u64_or(params, "limit", 100).clamp(1, MAX_CONSOLE_ENTRIES as u64) as usize;
+            let limit = u64_or(params, "limit", 40).clamp(1, 100) as usize;
             let (logs, total) = sock.buffers.query_console(
                 params.get("level").and_then(Value::as_str),
                 params.get("filter").or_else(|| params.get("text")).and_then(Value::as_str),
@@ -1631,17 +1675,18 @@ fn run_cdp_op(
         "network_events" => {
             let dur_ms = u64_or(params, "duration_ms", 200).min(5000);
             let resources = sock.eval_value(
-                "performance.getEntriesByType('resource').slice(-100).map(e=>({name:e.name,initiatorType:e.initiatorType,duration_ms:Math.round(e.duration),transferSize:e.transferSize||0,responseStatus:e.responseStatus||null}))",
+                "performance.getEntriesByType('resource').slice(-40).map(e=>({name:String(e.name||'').slice(0,256),initiatorType:e.initiatorType,duration_ms:Math.round(e.duration),transferSize:e.transferSize||0,responseStatus:e.responseStatus||null}))",
                 cancel,
             ).unwrap_or_else(|_| json!([]));
             if dur_ms > 0 { sock.drain_events(Duration::from_millis(dur_ms), cancel); }
-            let limit = u64_or(params, "limit", 100).clamp(1, MAX_NETWORK_ENTRIES as u64) as usize;
+            let limit = u64_or(params, "limit", 40).clamp(1, 100) as usize;
+            let include_headers = bool_or(params, "include_headers", false);
             let (live, total) = sock.buffers.query_network(
                 bool_or(params, "failed_only", false),
                 params.get("min_status").and_then(Value::as_u64).map(|s| s.min(u16::MAX as u64) as u16),
                 params.get("filter").or_else(|| params.get("url_contains")).and_then(Value::as_str),
                 params.get("method").and_then(Value::as_str), params.get("resource_type").and_then(Value::as_str),
-                limit, bool_or(params, "clear", false),
+                limit, bool_or(params, "clear", false), include_headers,
             );
             Ok(json!({"ok": true, "resource_count": resources.as_array().map_or(0, Vec::len),
                 "live_count": live.len(), "total_buffered": total, "resources": resources, "events": live}))
@@ -1660,15 +1705,15 @@ fn run_cdp_op(
         }
         "storage" => {
             let cookies_res = sock.cdp("Network.getCookies", json!({}), cancel).unwrap_or_else(|_| json!({"cookies": []}));
-            let cookies: Vec<Value> = cookies_res.get("cookies").and_then(Value::as_array).into_iter().flatten().take(200).map(|c| {
+            let cookies: Vec<Value> = cookies_res.get("cookies").and_then(Value::as_array).into_iter().flatten().take(40).map(|c| {
                 let val = str_or(c, "value", "");
-                let (preview, truncated) = truncate_utf8_bytes(val, 512);
+                let (preview, truncated) = truncate_utf8_bytes(val, 128);
                 json!({"name": c.get("name"), "value": preview, "value_len": val.len(), "value_truncated": truncated,
                     "domain": c.get("domain"), "path": c.get("path"), "httpOnly": c.get("httpOnly"),
                     "secure": c.get("secure"), "sameSite": c.get("sameSite"), "expires": c.get("expires")})
             }).collect();
             let ws = sock.eval_value(
-                "(()=>{const rd=s=>{const o={};try{for(let i=0,n=Math.min(s.length,100);i<n;i++){const k=s.key(i);if(k!==null)o[k]=String(s.getItem(k)||'').slice(0,1024);}}catch(e){return{__error:String(e)};}return o;};return{origin:location.origin||'',localStorage:rd(window.localStorage),sessionStorage:rd(window.sessionStorage)};})()",
+                "(()=>{const rd=s=>{const o={};try{for(let i=0,n=Math.min(s.length,40);i<n;i++){const k=s.key(i);if(k!==null)o[k]=String(s.getItem(k)||'').slice(0,256);}}catch(e){return{__error:String(e)};}return o;};return{origin:location.origin||'',localStorage:rd(window.localStorage),sessionStorage:rd(window.sessionStorage)};})()",
                 cancel,
             ).unwrap_or_else(|_| json!({"localStorage": {}, "sessionStorage": {}}));
             Ok(json!({"ok": true, "origin": ws.get("origin").cloned().unwrap_or_else(|| json!("")),
@@ -1736,21 +1781,54 @@ fn run_cdp_op(
 }
 
 fn is_blocked_metadata_ipv4(v4: std::net::Ipv4Addr) -> bool {
-    v4.is_link_local() || v4.is_unspecified()
+    v4.is_link_local()
+        || v4.is_unspecified()
+        || v4 == std::net::Ipv4Addr::new(100, 100, 100, 200)
+}
+
+fn is_blocked_metadata_ipv6(v6: std::net::Ipv6Addr) -> bool {
+    v6.is_unspecified()
+        || (v6.segments()[0] & 0xffc0) == 0xfe80
+        || v6 == std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
+        || v6.to_ipv4_mapped().is_some_and(is_blocked_metadata_ipv4)
 }
 
 fn validate_browser_url(raw: &str, network_allowed: bool) -> Result<(), String> {
+    use std::net::ToSocketAddrs;
     let parsed = Url::parse(raw).map_err(|e| format!("invalid url: {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") { return Err("browser navigate only allows http:// and https:// URLs".into()); }
     if !parsed.username().is_empty() || parsed.password().is_some() { return Err("URL userinfo is not allowed in browser navigate".into()); }
     match parsed.host() {
         Some(Host::Ipv4(v4)) if is_blocked_metadata_ipv4(v4) => return Err(format!("browser navigation to metadata/unspecified address '{v4}' is blocked")),
-        Some(Host::Ipv6(v6)) if v6.is_unspecified() || (v6.segments()[0] & 0xffc0) == 0xfe80 || v6.to_ipv4_mapped().is_some_and(is_blocked_metadata_ipv4) =>
+        Some(Host::Ipv6(v6)) if is_blocked_metadata_ipv6(v6) =>
             return Err(format!("browser navigation to metadata/unspecified IPv6 address '{v6}' is blocked")),
         Some(Host::Domain(d)) => {
             let low = d.trim_end_matches('.').to_ascii_lowercase();
-            if matches!(low.as_str(), "metadata.google.internal" | "metadata.goog" | "instance-data" | "169.254.169.254") || low.ends_with(".metadata.google.internal") {
+            if matches!(
+                low.as_str(),
+                "metadata.google.internal"
+                    | "metadata.goog"
+                    | "instance-data"
+                    | "169.254.169.254"
+                    | "100.100.100.200"
+                    | "metadata.tencentyun.com"
+                    | "metadata.azure.com"
+                    | "metadata.packet.net"
+            ) || low.ends_with(".metadata.google.internal") {
                 return Err(format!("browser navigation to cloud metadata host '{d}' is blocked"));
+            }
+            // Reject domains that resolve to cloud metadata / link-local / unspecified IPs (e.g., 169.254.169.254.nip.io).
+            let port = parsed.port_or_known_default().unwrap_or(80);
+            if let Ok(addrs) = (low.as_str(), port).to_socket_addrs() {
+                for sa in addrs {
+                    let blocked = match sa.ip() {
+                        std::net::IpAddr::V4(v4) => is_blocked_metadata_ipv4(v4),
+                        std::net::IpAddr::V6(v6) => is_blocked_metadata_ipv6(v6),
+                    };
+                    if blocked {
+                        return Err(format!("browser navigation to host '{d}' resolving to blocked metadata address '{}' is blocked", sa.ip()));
+                    }
+                }
             }
         }
         None => return Err("browser URL missing host".into()),
@@ -2067,7 +2145,17 @@ impl ToolHandler for BrowserTool {
             "tabs" => match browser.list_tabs() {
                 Ok(tabs) => {
                     let count = tabs.len();
-                    ToolExecutionResult::ok_structured(json!({"count": count, "active_target_id": browser.active_target_id(), "tabs": tabs}), format!("Listed {count} browser tab(s)"))
+                    let compact_tabs: Vec<Value> = tabs.iter().take(50).enumerate().map(|(idx, t)| {
+                        let (url_s, _) = truncate_utf8_bytes(str_or(t, "url", ""), 256);
+                        let (title_s, _) = truncate_utf8_bytes(str_or(t, "title", ""), 160);
+                        json!({
+                            "index": idx,
+                            "id": str_or(t, "id", ""),
+                            "title": title_s,
+                            "url": url_s,
+                        })
+                    }).collect();
+                    ToolExecutionResult::ok_structured(json!({"count": count, "active_target_id": browser.active_target_id(), "tabs": compact_tabs}), format!("Listed {count} browser tab(s)"))
                 }
                 Err(e) => ToolExecutionResult::err_structured("browser_error", e, None),
             },

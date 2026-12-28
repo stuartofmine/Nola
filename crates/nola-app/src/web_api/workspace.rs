@@ -69,6 +69,26 @@ pub(crate) fn list_workspace_checkpoints(suite: &ModulesSuite, root: &Path) -> R
     Ok(items)
 }
 
+pub(crate) fn restore_workspace_checkpoint(root: &Path, checkpoint_id: &str) -> Result<Value, (u16, String)> {
+    let trimmed = checkpoint_id.trim();
+    if trimmed.is_empty() {
+        return Err((400, "checkpoint_id is required".to_owned()));
+    }
+    let ctx = nola_tools::ToolContext::new(root);
+    let effects = nola_tools::CheckpointManager::default()
+        .restore(&ctx, trimmed)
+        .map_err(|err| {
+            let status = if err.to_ascii_lowercase().contains("not found") { 404 } else { 409 };
+            (status, err)
+        })?;
+    Ok(json!({
+        "ok": true,
+        "checkpoint_id": trimmed,
+        "restored_count": effects.len(),
+        "effects": effects,
+    }))
+}
+
 fn inventory(root: &Path, prefix: &str) -> (Vec<Value>, bool, Value) {
     let result = git_preview(root, &scoped(&["status", "--porcelain=v1", "-z", "-uall"]), MAX_REVIEW_DIFF_BYTES);
     let (out, mut truncated) = match result {

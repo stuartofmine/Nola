@@ -234,9 +234,8 @@ final class MacActivityStore {
 
     private func coreAutomationEntry(_ automation: MacAutomation, run: MacCanonicalAutomationRun) -> MacActivityEntry {
         let status: MacActivityEntry.Status = run.status == "succeeded" ? .actionCompleted : .failed
-        let conversationID = run.sessionID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            ? run.sessionID
-            : "auto_\(run.id)"
+        let trimmedSessionID = run.sessionID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let conversationID: String? = (trimmedSessionID?.isEmpty == false) ? trimmedSessionID : nil
         let outputPreview = (run.errorJSON ?? run.resultJSON ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return MacActivityEntry(
             id: UUID(),

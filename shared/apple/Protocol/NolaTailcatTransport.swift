@@ -668,6 +668,20 @@ nonisolated enum NolaRelayClientTransport {
     nonisolated(unsafe) static var tunnelStarter: (@Sendable (String) async throws -> NolaRelayTunnelEndpoint)?
     nonisolated(unsafe) static var tunnelStopper: (@Sendable (String?) async -> Void)?
 
+    static var hasTunnelHooks: Bool {
+        lock.withLock { tunnelStarter != nil && tunnelStopper != nil }
+    }
+
+    static func installTunnelHooks(
+        starter: @escaping @Sendable (String) async throws -> NolaRelayTunnelEndpoint,
+        stopper: @escaping @Sendable (String?) async -> Void
+    ) {
+        lock.withLock {
+            tunnelStarter = starter
+            tunnelStopper = stopper
+        }
+    }
+
     private static func originKey(_ url: URL) -> String? {
         guard let host = url.host?.lowercased(), host.hasPrefix("relay-"), host.hasSuffix(".localhost") else { return nil }
         return "http://\(host)"

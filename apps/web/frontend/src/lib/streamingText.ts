@@ -33,29 +33,189 @@ export function streamFrames(render: () => void) {
     return { cancel, flush, schedule };
 }
 
-/** Presentation-only ink reveal. Accepted text and line layout are never paced. */
-export const TEXT_REVEAL_MS = replyMotion.appendMs;
+/**
+ * Adaptive display-synced stream pacer (60/120Hz via requestAnimationFrame).
+ * Decouples bursty SSE network arrival from smooth visual character reveal.
+ * Tool boundaries, resets, and completion call `flush()` / `cancel()` immediately.
+ */
+export function createAdaptiveStreamPacer(
+    emit: (textChunk: string, reasoningChunk: string) => void
+) {
+    let textBuf = '';
+    let reasoningBuf = '';
+    let textCarry = 0;
+    let reasoningCarry = 0;
+    let frame: number | undefined;
+    let timer: number | undefined;
+    let lastTick = 0;
+    let firstText = true;
+    let firstReasoning = true;
+
+    function takeGraphemes(source: string, count: number): [string, string] {
+        if (count >= source.length) return [source, ''];
+        if (!graphemes) {
+            // Avoid splitting UTF-16 surrogate pairs when Intl.Segmenter is absent.
+            let cut = count;
+            const code = source.charCodeAt(cut - 1);
+            if (code >= 0xd800 && code <= 0xdbff && cut < source.length) cut += 1;
+            return [source.slice(0, cut), source.slice(cut)];
+        }
+        let seen = 0;
+        let cut = source.length;
+        for (const { index, segment } of graphemes.segment(source)) {
+            seen += 1;
+            if (seen >= count) {
+                cut = index + segment.length;
+                break;
+            }
+        }
+        return [source.slice(0, cut), source.slice(cut)];
+    }
+
+    function stopTimers() {
+        if (frame !== undefined) cancelAnimationFrame(frame);
+        if (timer !== undefined) clearTimeout(timer);
+        frame = timer = undefined;
+    }
+
+    function cancel() {
+        stopTimers();
+        textBuf = '';
+        reasoningBuf = '';
+        textCarry = 0;
+        reasoningCarry = 0;
+        lastTick = 0;
+        firstText = true;
+        firstReasoning = true;
+    }
+
+    function flush() {
+        stopTimers();
+        textCarry = 0;
+        reasoningCarry = 0;
+        lastTick = 0;
+        const t = textBuf;
+        const r = reasoningBuf;
+        textBuf = '';
+        reasoningBuf = '';
+        if (t || r) emit(t, r);
+    }
+
+    function stepBuffer(buf: string, carry: number, dt: number, isFirst: boolean): [string, string, number] {
+        if (!buf) return ['', '', 0];
+        if (isFirst) {
+            const [head, rest] = takeGraphemes(buf, Math.min(2, buf.length));
+            return [head, rest, 0];
+        }
+        const backlog = buf.length;
+        const rate = Math.max(60, backlog * 7.5);
+        const exact = rate * dt + carry;
+        const count = Math.min(backlog, Math.floor(exact));
+        const nextCarry = exact - count;
+        if (count <= 0) return ['', buf, nextCarry];
+        const [head, rest] = takeGraphemes(buf, count);
+        return [head, rest, nextCarry];
+    }
+
+    function tick(now: number) {
+        frame = undefined;
+        if (!textBuf && !reasoningBuf) {
+            lastTick = 0;
+            return;
+        }
+        const rawDt = lastTick > 0 ? (now - lastTick) / 1000 : 1 / 60;
+        const dt = Math.min(0.05, Math.max(0.004, rawDt));
+        lastTick = now;
+
+        const [tChunk, nextT, nextTCarry] = stepBuffer(textBuf, textCarry, dt, firstText);
+        const [rChunk, nextR, nextRCarry] = stepBuffer(reasoningBuf, reasoningCarry, dt, firstReasoning);
+        textBuf = nextT;
+        textCarry = nextTCarry;
+        if (tChunk) firstText = false;
+        reasoningBuf = nextR;
+        reasoningCarry = nextRCarry;
+        if (rChunk) firstReasoning = false;
+
+        if (tChunk || rChunk) emit(tChunk, rChunk);
+        if (textBuf || reasoningBuf) scheduleNext(0);
+        else lastTick = 0;
+    }
+
+    function scheduleNext(delayMs: number) {
+        if (timer !== undefined) return;
+        if (document.hidden) {
+            stopTimers();
+            timer = window.setTimeout(flush, 50);
+            return;
+        }
+        if (delayMs > 0) {
+            if (frame !== undefined) { cancelAnimationFrame(frame); frame = undefined; }
+            timer = window.setTimeout(() => {
+                timer = undefined;
+                if (document.hidden) flush();
+                else if (frame === undefined && (textBuf || reasoningBuf)) {
+                    frame = requestAnimationFrame(tick);
+                }
+            }, delayMs);
+        } else if (frame === undefined) {
+            frame = requestAnimationFrame(tick);
+        }
+    }
+
+    function push(kind: 'text' | 'reasoning', delta: string, delayMs = 0) {
+        if (!delta) return;
+        if (kind === 'text') {
+            textBuf += delta;
+            if (firstText && delayMs <= 0 && !document.hidden) {
+                firstText = false;
+                const [head, rest] = takeGraphemes(textBuf, Math.min(2, textBuf.length));
+                textBuf = rest;
+                lastTick = performance.now();
+                if (head) emit(head, '');
+                if (textBuf || reasoningBuf) scheduleNext(0);
+                return;
+            }
+        } else {
+            if (textBuf) flush();
+            reasoningBuf += delta;
+            if (firstReasoning && delayMs <= 0 && !document.hidden) {
+                firstReasoning = false;
+                const [head, rest] = takeGraphemes(reasoningBuf, Math.min(2, reasoningBuf.length));
+                reasoningBuf = rest;
+                lastTick = performance.now();
+                if (head) emit('', head);
+                if (textBuf || reasoningBuf) scheduleNext(0);
+                return;
+            }
+        }
+        scheduleNext(delayMs);
+    }
+
+    return { push, flush, cancel };
+}
+
+/** Presentation-only ink reveal. */
+export const TEXT_REVEAL_MS = 200;
 export const TEXT_COMPLETION_MS = replyMotion.leaveMs;
 export const MAX_REVEAL_PIECES = 32;
-const GRAPHEMES_PER_PIECE = 12;
+const GRAPHEMES_PER_PIECE = 4;
 export type RevealPiece = {
     id: number; text: string; started: number; position: number; precedingStarted?: number;
 };
 export type RevealView = { settled: string; pieces: RevealPiece[] };
 
-/** Same traveling wave as the Apple renderer; later batches follow the preceding tail. */
+/** Smooth liquid-ink wave aligned with Apple renderer without dimming settled words. */
 export function waterRemaining(elapsed: number, position: number, completionElapsed?: number,
     precedingElapsed?: number): number {
+    void precedingElapsed;
     if (completionElapsed !== undefined) {
         const before = Math.max(0, elapsed - completionElapsed);
         elapsed = before + Math.max(0, TEXT_REVEAL_MS - before)
             * Math.min(1, Math.max(0, completionElapsed) / TEXT_COMPLETION_MS);
     }
     const progress = Math.min(1, Math.max(0, elapsed / TEXT_REVEAL_MS));
-    const local = Math.min(1, Math.max(0, (progress - .45 * position) / .55));
-    const value = (1 - local) ** 2;
-    return precedingElapsed === undefined ? value : Math.max(value,
-        waterRemaining(precedingElapsed, 1, completionElapsed));
+    const local = Math.min(1, Math.max(0, (progress - 0.28 * position) / 0.72));
+    return (1 - local) ** 2;
 }
 
 const graphemes = typeof Intl.Segmenter === 'function'

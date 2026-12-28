@@ -326,14 +326,38 @@ impl Store {
                         params![source, dest.id, last])?;
             tx.execute("INSERT INTO event_watermarks SELECT ?1,MIN(seq),MAX(seq) FROM events
                         WHERE scope=?1 HAVING COUNT(*)>0", [&dest.id])?;
-            for prefix in ["session_state", "conv_meta", "conv_knowledge"] {
+            for prefix in ["session_state", "conv_knowledge"] {
                 tx.execute("INSERT INTO kv(key,value_json,updated_at_ms)
                             SELECT ?2,value_json,updated_at_ms FROM kv WHERE key=?1",
                            params![format!("{prefix}:{source}"), format!("{prefix}:{}", dest.id)])?;
             }
+            if let Ok((raw_meta, updated_ms)) = tx.query_row(
+                "SELECT value_json, updated_at_ms FROM kv WHERE key=?1",
+                params![format!("conv_meta:{source}")],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            ) {
+                let cleaned = match serde_json::from_str::<Value>(&raw_meta) {
+                    Ok(mut v) => {
+                        if let Some(obj) = v.as_object_mut() {
+                            if obj.get("origin").and_then(Value::as_str).is_some_and(|o| o.eq_ignore_ascii_case("automation")) {
+                                obj.remove("origin");
+                            }
+                            obj.remove("automationId");
+                            obj.remove("automation_id");
+                        }
+                        v.to_string()
+                    }
+                    Err(_) => raw_meta,
+                };
+                tx.execute(
+                    "INSERT INTO kv(key,value_json,updated_at_ms) VALUES (?1,?2,?3)",
+                    params![format!("conv_meta:{}", dest.id), cleaned, updated_ms],
+                )?;
+            }
             if let Some(from) = last.checked_add(1) {
                 trim_model_history(tx, source, &dest.id, from)?;
             }
+            Store::bump_conversations_projection_tx(tx, "session_upserted", &dest.id, dest.updated_at_ms)?;
             Ok(())
         })
     }

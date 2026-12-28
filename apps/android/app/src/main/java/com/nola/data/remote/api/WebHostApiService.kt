@@ -154,7 +154,7 @@ class WebHostApiService @Inject constructor(
             if (method == HttpMethod.Post && path == "verify/runs") {
                 timeout { requestTimeoutMillis = 90_000; socketTimeoutMillis = 90_000 }
             }
-            if (path.endsWith("/side-question")) timeout { requestTimeoutMillis = 65_000; socketTimeoutMillis = 65_000 }
+            if (path.endsWith("/side-question") || path.endsWith("/side-question/promote")) timeout { requestTimeoutMillis = 65_000; socketTimeoutMillis = 65_000 }
             if (path.substringBefore('?').endsWith("/handoff")) timeout { requestTimeoutMillis = 5_000; socketTimeoutMillis = 5_000 }
             lease?.let { header("X-Nola-Handoff-Key", it.key) }
             header("X-Nola-Client", "android")
@@ -182,7 +182,7 @@ class WebHostApiService @Inject constructor(
                     throw WebHostStatusException(status, code)
                 }
             }
-            if (path.substringBefore('?').endsWith("/handoff") || path.endsWith("/side-question") || path.contains("/transcript?") ||
+            if (path.substringBefore('?').endsWith("/handoff") || path.endsWith("/side-question") || path.endsWith("/side-question/promote") || path.contains("/transcript?") ||
                 (path == "chat/conversations" && body?.get("handoff_only") == JsonPrimitive(true))) {
                 throw WebHostStatusException(status, boundedWebHostErrorCode(decryptOrParseJsonObject(text, token)))
             }
@@ -283,6 +283,16 @@ class WebHostApiService @Inject constructor(
         decodeSideAnswer(postV2Json(host.hostBaseUrl, host.token, "chat/conversations/${encodeUrlSegment(id)}/side-question",
             buildJsonObject { put("question", question); put("locale", locale); put("expected_host_id", host.expectedHostId) },
             host.pinnedCertificateSha256).requireHost(host), id)
+
+    internal suspend fun promoteSideQuestion(
+        host: WebAgentProvider.Config, id: String, question: String, answer: String, locale: String,
+    ): String =
+        decodePromotedSideConversation(postV2Json(host.hostBaseUrl, host.token, "chat/conversations/${encodeUrlSegment(id)}/side-question/promote",
+            buildJsonObject {
+                put("question", question); put("answer", answer); put("locale", locale)
+                put("expected_host_id", host.expectedHostId)
+            },
+            host.pinnedCertificateSha256).requireHost(host))
 
     internal suspend fun transcriptPage(host: WebAgentProvider.Config, id: String, offset: Long, revision: Long?, locale: String): TranscriptPage {
         val path = "chat/conversations/${encodeUrlSegment(id)}/transcript?offset=$offset&limit=65536&locale=${encodeUrlSegment(locale)}" +

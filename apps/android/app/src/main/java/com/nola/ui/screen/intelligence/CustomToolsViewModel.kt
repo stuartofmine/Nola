@@ -196,6 +196,7 @@ class CustomToolsViewModel @Inject constructor(
                         statusMessage = context.getString(R.string.custom_tools_import_success),
                     )
                 }
+                CustomToolsSwrCache.store(_uiState.value)
                 onSuccess()
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -215,7 +216,11 @@ class CustomToolsViewModel @Inject constructor(
             _uiState.update { it.copy(isBusy = true, errorMessage = null) }
             try {
                 withContext(Dispatchers.IO) {
-                    repository.createCustomTool(tool, secret?.takeIf { it.isNotBlank() })
+                    if (tool.id.isBlank()) {
+                        repository.createCustomTool(tool, secret?.takeIf { it.isNotBlank() })
+                    } else {
+                        repository.updateCustomTool(tool.id, tool, secret?.takeIf { it.isNotBlank() })
+                    }
                 }
                 val tools = withContext(Dispatchers.IO) { repository.listCustomTools() }
                 _uiState.update {
@@ -225,6 +230,7 @@ class CustomToolsViewModel @Inject constructor(
                         statusMessage = context.getString(R.string.custom_tools_tool_created),
                     )
                 }
+                CustomToolsSwrCache.store(_uiState.value)
                 onSuccess()
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -253,6 +259,7 @@ class CustomToolsViewModel @Inject constructor(
                         isBusy = false,
                     )
                 }
+                CustomToolsSwrCache.store(_uiState.value)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {

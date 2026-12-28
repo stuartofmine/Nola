@@ -9,14 +9,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -26,6 +29,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.nola.data.remote.dto.WorkerAccess
 import com.nola.data.remote.dto.WorkerInvitation
 import com.nola.data.remote.dto.WorkerTarget
+import com.nola.ui.components.NolaChoiceFilterChip
 import com.nola.ui.components.nolaChoiceChipBorder
 import com.nola.ui.components.nolaChoiceChipColors
 import com.nola.ui.components.rememberWorkerPairingStrings
@@ -280,14 +284,11 @@ internal fun WorkerChoiceGroup(
 ) {
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         values.forEach { item ->
-            FilterChip(
+            NolaChoiceFilterChip(
                 selected = item == selection,
                 enabled = enabled,
                 onClick = { onSelect(item) },
                 label = { Text(label(item)) },
-                shape = CircleShape,
-                colors = nolaChoiceChipColors(),
-                border = nolaChoiceChipBorder(enabled, item == selection),
                 modifier = Modifier.testTag("$tagPrefix.$item"),
             )
         }
@@ -326,7 +327,7 @@ private fun WorkerOptions(
             }
         }
         Text(
-            workerCopy(draft.modelSource + "Note"),
+            workerCopy(if (draft.modelSource == "worker" && draft.os == "windows") "workerNoteWindows" else draft.modelSource + "Note"),
             style = MaterialTheme.typography.bodySmall,
             color = if (draft.modelSource == "delegated") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -383,6 +384,7 @@ private fun WorkerInstructions(device: WorkerTarget, pending: WorkerInvitation?,
 @Composable
 private fun WorkerCode(pending: WorkerInvitation) {
     val workerCopy = rememberWorkerPairingStrings()
+    val clipboard = LocalClipboardManager.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     fun remaining() = ((pending.deadline - System.currentTimeMillis() + 999) / 1_000L).coerceIn(0L, 300L)
     val seconds by produceState(remaining(), pending, lifecycle) {
@@ -400,8 +402,17 @@ private fun WorkerCode(pending: WorkerInvitation) {
     }
     HorizontalDivider()
     PairingHint(workerCopy("workerHost"))
-    SelectionContainer {
-        Text(pending.address, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.titleMedium)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SelectionContainer(Modifier.weight(1f)) {
+            Text(pending.address, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.titleMedium)
+        }
+        IconButton(onClick = { clipboard.setText(AnnotatedString(pending.address)) }) {
+            Icon(Icons.Filled.ContentCopy, contentDescription = workerCopy("workerHost"), modifier = Modifier.size(18.dp))
+        }
+    }
+    val addrLower = pending.address.lowercase()
+    if (addrLower.contains("127.0.0.1") || addrLower.contains("localhost") || addrLower.contains("[::1]")) {
+        Text(workerCopy("localOnly"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(workerCopy("codeLabel"), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
@@ -413,17 +424,25 @@ private fun WorkerCode(pending: WorkerInvitation) {
             color = if (seconds <= 30L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-    Text(
-        pending.code.chunked(4).joinToString(" "), modifier = Modifier.testTag("worker.pair.code"),
-        style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold,
-    )
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            pending.code.chunked(4).joinToString(" "), modifier = Modifier.weight(1f).testTag("worker.pair.code"),
+            style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold,
+        )
+        IconButton(onClick = { clipboard.setText(AnnotatedString(pending.code)) }) {
+            Icon(Icons.Filled.ContentCopy, contentDescription = workerCopy("codeLabel"), modifier = Modifier.size(18.dp))
+        }
+    }
     PairingHint(workerCopy("tokenScopeNote"))
     if (pending.target.os == "linux") {
-        SelectionContainer {
-            Text(
-                "nola worker --pair " + pending.address + " --model-source " + pending.target.modelSource,
-                fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
-            )
+        val linuxCmd = "nola worker --pair " + pending.address + " --model-source " + pending.target.modelSource
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SelectionContainer(Modifier.weight(1f)) {
+                Text(linuxCmd, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+            }
+            IconButton(onClick = { clipboard.setText(AnnotatedString(linuxCmd)) }) {
+                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy command", modifier = Modifier.size(18.dp))
+            }
         }
     } else {
         Text(workerCopy("pairCompare"), style = MaterialTheme.typography.bodyMedium)

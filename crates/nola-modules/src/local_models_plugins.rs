@@ -466,7 +466,17 @@ struct RunningLocalModel {
 }
 
 impl RunningLocalModel {
-    fn kill_and_wait(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); }
+    fn kill_and_wait(&mut self) {
+        #[cfg(unix)]
+        {
+            let pid = self.child.id() as libc::pid_t;
+            if pid > 0 {
+                unsafe { libc::kill(-pid, libc::SIGKILL); }
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
     fn recent_stderr_lines(&self) -> Vec<String> { self.stderr_tail.lock().map(|q| q.iter().cloned().collect()).unwrap_or_default() }
     fn recent_stderr_summary(&self) -> String { self.recent_stderr_lines().join("\n") }
     fn to_json(&self) -> Value {
@@ -638,7 +648,8 @@ impl LocalModelProcessManager {
         let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOCAL_MODEL_STDERR_LINES)));
         if let Some(stderr) = child.stderr.take() {
             let tail_ref = Arc::clone(&stderr_tail);
-            let _ = std::thread::Builder::new().name(format!("nola-local-stderr-{}", &entry_id[..entry_id.len().min(8)])).spawn(move || {
+            let thread_suffix: String = entry_id.chars().take(8).collect();
+            let _ = std::thread::Builder::new().name(format!("nola-local-stderr-{thread_suffix}")).spawn(move || {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                     let trimmed = line.trim_end();
                     if !trimmed.is_empty() {
@@ -739,6 +750,12 @@ impl LocalModelProcessManager {
             if let Ok(mut ex) = self.last_exit_stderr.lock() { ex.extend(exited_logs); }
         }
         guard.values().map(RunningLocalModel::to_json).collect()
+    }
+}
+
+impl Drop for LocalModelProcessManager {
+    fn drop(&mut self) {
+        self.stop_all();
     }
 }
 
@@ -1678,6 +1695,13 @@ impl ModelDownloadManager {
     pub fn cancel_download(&self, store: &Store, download_id: Option<&str>) -> Result<Value, String> {
         let target_id = download_id.map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string)
             .or_else(|| self.list_downloads().into_iter().find(|d| is_download_active_status(&d.status)).map(|d| d.download_id))
+            .or_else(|| {
+                store.get_kv(KV_MODEL_DOWNLOADS_V2).ok().flatten()
+                    .and_then(|v| v.as_array().cloned())
+                    .into_iter().flatten()
+                    .find(|item| item.get("status").and_then(Value::as_str).is_some_and(is_download_active_status))
+                    .and_then(|item| item.get("downloadId").or_else(|| item.get("id")).and_then(Value::as_str).map(ToString::to_string))
+            })
             .unwrap_or_default();
         let mut found = false;
         if !target_id.is_empty() {
@@ -1689,12 +1713,32 @@ impl ModelDownloadManager {
             });
             if let Some(st) = updated {
                 persist_download_state(&self.tasks, store, &st);
-            } else if let Ok(Some(mut st)) = store.get_kv(&format!("local_model_download:{target_id}")) {
-                if let Some(obj) = st.as_object_mut().filter(|o| o.get("status").and_then(Value::as_str) == Some("downloading")) {
-                    obj.insert("status".into(), json!("cancelled"));
-                    obj.insert("updatedAtMs".into(), json!(now_ms()));
-                    let _ = store.set_kv(&format!("local_model_download:{target_id}"), &st);
-                    let _ = store.set_kv(KV_MODEL_DOWNLOAD_STATUS, &st);
+            } else {
+                if let Ok(Some(mut st)) = store.get_kv(&format!("local_model_download:{target_id}")) {
+                    if let Some(obj) = st.as_object_mut().filter(|o| o.get("status").and_then(Value::as_str).is_some_and(is_download_active_status)) {
+                        obj.insert("status".into(), json!("cancelled"));
+                        obj.insert("updatedAtMs".into(), json!(now_ms()));
+                        let _ = store.set_kv(&format!("local_model_download:{target_id}"), &st);
+                        let _ = store.set_kv(KV_MODEL_DOWNLOAD_STATUS, &st);
+                        found = true;
+                    }
+                }
+                if let Ok(Some(mut v2)) = store.get_kv(KV_MODEL_DOWNLOADS_V2) {
+                    if let Some(arr) = v2.as_array_mut() {
+                        let mut changed = false;
+                        for item in arr.iter_mut() {
+                            let id_match = item.get("downloadId").or_else(|| item.get("id")).and_then(Value::as_str) == Some(target_id.as_str());
+                            if id_match && item.get("status").and_then(Value::as_str).is_some_and(is_download_active_status) {
+                                if let Some(obj) = item.as_object_mut() {
+                                    obj.insert("status".into(), json!("cancelled"));
+                                    obj.insert("updatedAtMs".into(), json!(now_ms()));
+                                    changed = true;
+                                    found = true;
+                                }
+                            }
+                        }
+                        if changed { let _ = store.set_kv(KV_MODEL_DOWNLOADS_V2, &v2); }
+                    }
                 }
             }
         }
@@ -2826,7 +2870,7 @@ fn normalize_git_shorthand(source: &str) -> Option<String> {
 }
 
 fn install_staged_plugin_dir(
-    store: &Store, workspace_root: &Path, rt: &str, prof: &str, src_dir: &Path,
+    store: &Store, workspace_root: &Path, rt_in: &str, prof_in: &str, src_dir: &Path,
     explicit_manifest_path: Option<&Path>, origin_source: Option<&str>, fallback_id: Option<&str>, expected_id: Option<&str>,
 ) -> Result<PluginRecord, String> {
     let nola_manifest_path = explicit_manifest_path.map(Path::to_path_buf).unwrap_or_else(|| src_dir.join("nola-plugin.json"));
@@ -2840,6 +2884,31 @@ fn install_staged_plugin_dir(
     let Some(primary_manifest) = nola_manifest.as_ref().or(pkg_manifest.as_ref()).or(eco_manifest.as_ref()) else {
         return Err(format!("plugin directory '{}' must contain nola-plugin.json, package.json, or standard plugin skills/MCP files", src_dir.display()));
     };
+    let rt_detected: String = if rt_in.trim().is_empty() || rt_in.eq_ignore_ascii_case("auto") {
+        if let Some(explicit_rt) = nola_manifest.as_ref().and_then(|m| m.get("runtime").and_then(Value::as_str)).map(str::trim).filter(|s| !s.is_empty()) {
+            explicit_rt.to_string()
+        } else if nola_manifest.is_none() && pkg_manifest.as_ref().is_some_and(is_dsh_cordis_package) {
+            "dsh".to_string()
+        } else if nola_manifest.is_none() && pkg_manifest.as_ref().is_some_and(|p| p.get("pi").is_some()) {
+            "pi".to_string()
+        } else {
+            "nola".to_string()
+        }
+    } else {
+        rt_in.trim().to_string()
+    };
+    let rt = rt_detected.as_str();
+    let prof_resolved = if prof_in.trim().is_empty() || rt_in.eq_ignore_ascii_case("auto") {
+        match rt {
+            "pi" => "pi",
+            "dsh" => "web",
+            _ => "native",
+        }
+    } else {
+        let p = prof_in.trim();
+        if rt == "dsh" && p == "tui" { "terminal" } else { p }
+    };
+    let prof = prof_resolved;
 
     let raw_id = nola_manifest.as_ref().and_then(|m| m.get("id").or_else(|| m.get("name")).and_then(Value::as_str)).filter(|s| !s.trim().is_empty())
         .or_else(|| pkg_manifest.as_ref().and_then(|m| m.get("name").and_then(Value::as_str)).filter(|s| !s.trim().is_empty()))
@@ -2982,9 +3051,16 @@ pub fn update_plugin_package(store: &Store, workspace_root: &Path, id: &str) -> 
 fn install_checked(store: &Store, workspace_root: &Path, runtime: &str, profile: &str, source: &str, expected_id: Option<&str>) -> Result<PluginRecord,String> {
     let src_trimmed = source.trim();
     if src_trimmed.is_empty() { return Err("plugin source must not be empty".into()); }
-    let rt = if runtime.trim().is_empty() { "dsh" } else { runtime.trim() };
-    let prof = if profile.trim().is_empty() {
-        if rt == "pi" { "pi" } else { "web" }
+    let rt_raw = runtime.trim();
+    let rt = if rt_raw.is_empty() || rt_raw.eq_ignore_ascii_case("auto") { "auto" } else { rt_raw };
+    let prof = if rt == "auto" {
+        ""
+    } else if profile.trim().is_empty() {
+        match rt {
+            "pi" => "pi",
+            "dsh" => "web",
+            _ => "native",
+        }
     } else {
         profile.trim()
     };
@@ -3071,15 +3147,46 @@ pub fn remove_plugin_package(suite: &ModulesSuite, id: &str) -> Result<bool, nol
         }
     }
     if !id.is_empty() && sanitize_plugin_dir_name(id) == id {
-        let workspace = suite.workspace_root.canonicalize()?;
-        let directory = workspace.join(".nola/plugins").join(id);
+        let mut candidate_roots: Vec<PathBuf> = Vec::new();
+        if let Ok(ws) = suite.workspace_root.canonicalize() {
+            candidate_roots.push(ws);
+        }
+        if let Ok(Some(tools)) = suite.store.get_module_record::<InstalledPluginTools>(KIND_PLUGIN_TOOLS, id) {
+            if let Ok(ws) = tools.workspace.canonicalize() {
+                if !candidate_roots.contains(&ws) { candidate_roots.push(ws); }
+            }
+        }
         if let Some(record) = suite.get_record::<PluginRecord>(KIND_PLUGIN, id)? {
-            if record.capabilities.iter().any(|cap| cap.starts_with("sha256:"))
-                && Path::new(&record.entry_path).starts_with(&directory)
-                && path_within_workspace(&workspace, &directory)
-                && fs::symlink_metadata(&directory).is_ok_and(|meta| meta.is_dir())
-            {
-                fs::remove_dir_all(directory)?;
+            if record.capabilities.iter().any(|cap| cap.starts_with("sha256:")) {
+                // Also derive workspace root from `<ws>/.nola/plugins/<id>/...` if installed from another workspace.
+                let ep = Path::new(&record.entry_path);
+                let mut cur = if ep.is_dir() { Some(ep) } else { ep.parent() };
+                while let Some(dir) = cur {
+                    if dir.file_name().and_then(|s| s.to_str()) == Some(id)
+                        && dir.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()) == Some("plugins")
+                        && dir.parent().and_then(Path::parent).and_then(|p| p.file_name()).and_then(|s| s.to_str()) == Some(".nola")
+                    {
+                        if let Some(ws_raw) = dir.parent().and_then(Path::parent).and_then(Path::parent) {
+                            if let Ok(ws) = ws_raw.canonicalize() {
+                                if !candidate_roots.contains(&ws) { candidate_roots.push(ws); }
+                            }
+                        }
+                        break;
+                    }
+                    cur = dir.parent();
+                }
+                for workspace in candidate_roots {
+                    let directory = workspace.join(".nola/plugins").join(id);
+                    let ep_raw = Path::new(&record.entry_path);
+                    let ep_resolved = if ep_raw.is_absolute() { ep_raw.to_path_buf() } else { workspace.join(ep_raw) };
+                    if (ep_resolved.starts_with(&directory)
+                        || ep_resolved.canonicalize().is_ok_and(|c| c.starts_with(&directory)))
+                        && path_within_workspace(&workspace, &directory)
+                        && fs::symlink_metadata(&directory).is_ok_and(|meta| meta.is_dir())
+                    {
+                        fs::remove_dir_all(&directory)?;
+                    }
+                }
             }
         }
     }
@@ -3357,13 +3464,9 @@ fn plugin_enabled_state(records: &[PluginRecord], id: &str, folder: &str, manife
 
 pub fn reconcile_enabled_plugins(store: &Store, workspace_root: &Path) -> PluginRuntimeSummary {
     let mut summary = PluginRuntimeSummary::default();
-    let stored: BTreeMap<String, PluginRecord> = store.list_module_records::<PluginRecord>(KIND_PLUGIN).unwrap_or_default()
-        .into_iter().map(|r| (r.id.clone(), r)).collect();
-    let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) else { return summary };
-    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    dirs.sort();
-    for dir in dirs {
-        let folder_name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("plugin").to_string();
+    let records = store.list_module_records::<PluginRecord>(KIND_PLUGIN).unwrap_or_default();
+    let stored: BTreeMap<String, &PluginRecord> = records.iter().map(|r| (r.id.clone(), r)).collect();
+    for (_discovered_id, folder_name, dir, _nola_opt, _pkg_opt) in collect_all_plugin_dirs(store, workspace_root, &records) {
         let nola_path = dir.join("nola-plugin.json");
         let manifest: Value = if nola_path.is_file() {
             match fs::read_to_string(&nola_path).and_then(|raw| serde_json::from_str(&raw).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))) {
@@ -3966,7 +4069,7 @@ pub fn test_plugin(store: &Store, workspace_root: &Path, id: &str) -> Value {
     let runtime = record
         .as_ref()
         .and_then(|r| r.capabilities.iter().find_map(|c| c.strip_prefix("runtime:")))
-        .unwrap_or("dsh")
+        .unwrap_or("nola")
         .to_string();
 
     let mut parse_json = |path: PathBuf, label: &str| -> Option<Value> {
@@ -4027,59 +4130,160 @@ pub fn test_plugin(store: &Store, workspace_root: &Path, id: &str) -> Value {
     })
 }
 
+pub fn count_plugin_hooks_in_dir(dir: &Path) -> usize {
+    let path = dir.join("hooks.json");
+    let Some(val) = read_json_file(&path) else { return 0; };
+    if let Some(arr) = val.as_array() {
+        arr.len()
+    } else if let Some(arr) = val.get("hooks").and_then(Value::as_array) {
+        arr.len()
+    } else if let Some(obj) = val.as_object() {
+        obj.values()
+            .map(|v| v.as_array().map(Vec::len).unwrap_or(usize::from(!v.is_null())))
+            .sum()
+    } else {
+        0
+    }
+}
+
 pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Value {
     let (pi_available, dsh_available) = (find_binary_on_path("pi").is_some(), find_binary_on_path("dsh").is_some());
+    let (hooks_enabled, plugin_hooks_enabled) = store.map(read_hooks_settings).unwrap_or((false, false));
     let records = store.and_then(|s| s.list_module_records::<PluginRecord>(KIND_PLUGIN).ok()).unwrap_or_default();
-    let (mut discovered_plugins, mut pi_packages, mut dsh_packages) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut discovered_plugins, mut nola_packages, mut pi_packages, mut dsh_packages) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
 
-    if let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) {
-        for dir in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
-            let folder_name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("plugin").to_string();
-            if folder_name.starts_with('.') { continue; }
-            let (nola_manifest, pkg_manifest) = read_manifest_pair(&dir);
-            let Some(primary) = nola_manifest.as_ref().or(pkg_manifest.as_ref()) else { continue };
-            let id = nola_manifest.as_ref().map(|m| plugin_manifest_id(m, &folder_name)).unwrap_or_else(|| folder_name.clone());
-            let m = Args(primary);
-            let name = nola_manifest.as_ref().and_then(|n| n["name"].as_str())
-                .or_else(|| pkg_manifest.as_ref().and_then(|p| p.pointer("/dsh/displayName").or_else(|| p.get("name")).and_then(Value::as_str)))
-                .filter(|s| !s.trim().is_empty()).unwrap_or(&id).to_string();
-            let version = m.str_or("version", "0.1.0").to_string();
-            let stored = records.iter().find(|r| r.id == id);
-            let scope = |prefix: &str| stored.and_then(|r| r.capabilities.iter().find_map(|cap| cap.strip_prefix(prefix)));
-            let runtime = scope("runtime:").or_else(|| m.str("runtime")).unwrap_or("dsh");
-            let source = scope("source:").or_else(|| m.str("source")).map(str::to_string).unwrap_or_else(|| format!("{name}@{version}"));
-            let pages: Vec<Value> = discover_plugin_pages_in_dir(&dir, &folder_name, &id, nola_manifest.as_ref(), pkg_manifest.as_ref(), dsh_available)
-                .into_iter().map(|p| json!({"id": p["id"], "title": p["title"], "render_mode": p["render_mode"]})).collect();
-            let links: Vec<Value> = primary["links"].as_array().map(|arr| {
-                arr.iter().filter_map(|l| l["url"].as_str().map(|url| json!({"title": l["title"].as_str().unwrap_or(url), "url": url}))).collect()
-            }).unwrap_or_default();
-            let enabled = plugin_enabled_state(&records, &id, &folder_name, primary);
-            let configurable = store.and_then(|s| bundle::Bundle::load(s, &id).ok()).is_some_and(|b| !b.settings.is_empty() || !b.providers.is_empty() || !b.sources.is_empty());
-            let pkg_entry = json!({"id": id, "configurable":configurable, "enabled": enabled, "source": source, "pages": if enabled { pages } else { Vec::new() }, "links": if enabled { links } else { Vec::new() }});
-            if runtime == "pi" { pi_packages.push(pkg_entry); } else { dsh_packages.push(pkg_entry); }
-            discovered_plugins.push(json!({
-                "id": id, "name": name, "version": version,
-                "entry_path": stored.map(|s| s.entry_path.as_str()).unwrap_or_else(|| m.str_or("entry_path", "")),
-                "manifest_path": dir.join(if nola_manifest.is_some() { "nola-plugin.json" } else { "package.json" }).display().to_string(),
-                "enabled": enabled, "capabilities": stored.map(|s| json!(s.capabilities)).unwrap_or_else(|| primary.get("capabilities").cloned().unwrap_or_else(|| json!([]))),
-                "native_compat": true, "source": "manifest"
-            }));
+    let plugin_dirs = match store {
+        Some(s) => collect_all_plugin_dirs(s, workspace_root, &records),
+        None => {
+            let mut seen = std::collections::BTreeSet::new();
+            let mut out = Vec::new();
+            scan_plugin_root(&workspace_root.join(".nola/plugins"), true, false, &mut seen, &mut out);
+            out
         }
+    };
+    for (discovered_id, folder_name, dir, nola_manifest, pkg_manifest) in plugin_dirs {
+        let Some(primary) = nola_manifest.as_ref().or(pkg_manifest.as_ref()) else { continue };
+        let id = nola_manifest.as_ref().map(|m| plugin_manifest_id(m, &folder_name)).unwrap_or(discovered_id);
+        let m = Args(primary);
+        let name = nola_manifest.as_ref().and_then(|n| n["name"].as_str())
+            .or_else(|| pkg_manifest.as_ref().and_then(|p| p.pointer("/dsh/displayName").or_else(|| p.get("name")).and_then(Value::as_str)))
+            .filter(|s| !s.trim().is_empty()).unwrap_or(&id).to_string();
+        let version = m.str_or("version", "0.1.0").to_string();
+        let stored = records.iter().find(|r| r.id == id);
+        let scope = |prefix: &str| stored.and_then(|r| r.capabilities.iter().find_map(|cap| cap.strip_prefix(prefix)));
+        let inferred_runtime = if nola_manifest.is_none() && pkg_manifest.as_ref().is_some_and(is_dsh_cordis_package) {
+            "dsh"
+        } else if nola_manifest.is_none() && pkg_manifest.as_ref().is_some_and(|p| p.get("pi").is_some()) {
+            "pi"
+        } else {
+            "nola"
+        };
+        let runtime = scope("runtime:").or_else(|| m.str("runtime")).unwrap_or(inferred_runtime);
+        let source = scope("source:").or_else(|| m.str("source")).map(str::to_string).unwrap_or_else(|| format!("{name}@{version}"));
+        let pages: Vec<Value> = discover_plugin_pages_in_dir(&dir, &folder_name, &id, nola_manifest.as_ref(), pkg_manifest.as_ref(), dsh_available)
+            .into_iter().map(|p| json!({"id": p["id"], "title": p["title"], "render_mode": p["render_mode"]})).collect();
+        let links: Vec<Value> = primary["links"].as_array().map(|arr| {
+            arr.iter().filter_map(|l| l["url"].as_str().map(|url| json!({"title": l["title"].as_str().unwrap_or(url), "url": url}))).collect()
+        }).unwrap_or_default();
+        let enabled = plugin_enabled_state(&records, &id, &folder_name, primary);
+        let tools_rec = store.and_then(|s| s.get_module_record::<InstalledPluginTools>(KIND_PLUGIN_TOOLS, &id).ok().flatten());
+        let mcp_count = tools_rec.as_ref().map(|t| t.servers.len()).unwrap_or(0);
+        let has_mcp = mcp_count > 0;
+        let bundle_rec = store.and_then(|s| bundle::Bundle::load(s, &id).ok());
+        let needs_configuration = bundle_rec.as_ref().is_some_and(|b| !b.configured && !b.settings.is_empty());
+        let mcp_paused_for_config = enabled && needs_configuration && has_mcp;
+        let providers_count = bundle_rec.as_ref().map(|b| b.providers.len()).unwrap_or(0);
+        let skills_count = discover_dir_skills(&dir).len();
+        let hooks_count = count_plugin_hooks_in_dir(&dir);
+        let hooks_active = enabled && hooks_count > 0 && hooks_enabled && plugin_hooks_enabled;
+        let pages_count = pages.len();
+        let configurable = has_mcp
+            || bundle_rec.as_ref().is_some_and(|b| !b.settings.is_empty() || !b.providers.is_empty() || !b.sources.is_empty());
+        let pkg_entry = json!({
+            "id": id, "name": name, "version": version, "configurable": configurable, "enabled": enabled,
+            "needs_configuration": needs_configuration,
+            "mcp_paused_for_config": mcp_paused_for_config,
+            "skills_count": skills_count,
+            "mcp_count": mcp_count,
+            "providers_count": providers_count,
+            "pages_count": pages_count,
+            "hooks_count": hooks_count,
+            "hooks_active": hooks_active,
+            "source": source, "pages": if enabled { pages } else { Vec::new() }, "links": if enabled { links } else { Vec::new() }
+        });
+        match runtime {
+            "pi" => pi_packages.push(pkg_entry),
+            "dsh" => dsh_packages.push(pkg_entry),
+            _ => nola_packages.push(pkg_entry),
+        }
+        discovered_plugins.push(json!({
+            "id": id, "name": name, "version": version, "runtime": runtime,
+            "entry_path": stored.map(|s| s.entry_path.as_str()).unwrap_or_else(|| m.str_or("entry_path", "")),
+            "manifest_path": dir.join(if nola_manifest.is_some() { "nola-plugin.json" } else { "package.json" }).display().to_string(),
+            "enabled": enabled,
+            "needs_configuration": needs_configuration,
+            "mcp_paused_for_config": mcp_paused_for_config,
+            "skills_count": skills_count,
+            "mcp_count": mcp_count,
+            "providers_count": providers_count,
+            "pages_count": pages_count,
+            "hooks_count": hooks_count,
+            "hooks_active": hooks_active,
+            "capabilities": stored.map(|s| json!(s.capabilities)).unwrap_or_else(|| primary.get("capabilities").cloned().unwrap_or_else(|| json!([]))),
+            "native_compat": true, "source": "manifest"
+        }));
     }
     for rec in records {
         if discovered_plugins.iter().any(|p| p["id"] == rec.id) { continue; }
         let src = if rec.id.starts_with("harness:") { rec.name.clone() } else { format!("{}@{}", rec.name, rec.version) };
-        let pkg_entry = json!({"id": rec.id, "enabled": rec.enabled, "source": src, "pages": [], "links": []});
-        if rec.capabilities.iter().any(|c| c.trim().eq_ignore_ascii_case("pi") || c.trim().eq_ignore_ascii_case("runtime:pi")) {
-            pi_packages.push(pkg_entry);
-        } else { dsh_packages.push(pkg_entry); }
+        let tools_rec = store.and_then(|s| s.get_module_record::<InstalledPluginTools>(KIND_PLUGIN_TOOLS, &rec.id).ok().flatten());
+        let mcp_count = tools_rec.as_ref().map(|t| t.servers.len()).unwrap_or(0);
+        let has_mcp = mcp_count > 0;
+        let bundle_rec = store.and_then(|s| bundle::Bundle::load(s, &rec.id).ok());
+        let needs_configuration = bundle_rec.as_ref().is_some_and(|b| !b.configured && !b.settings.is_empty());
+        let mcp_paused_for_config = rec.enabled && needs_configuration && has_mcp;
+        let providers_count = bundle_rec.as_ref().map(|b| b.providers.len()).unwrap_or(0);
+        let configurable = has_mcp
+            || bundle_rec.as_ref().is_some_and(|b| !b.settings.is_empty() || !b.providers.is_empty() || !b.sources.is_empty());
+        let runtime = rec.capabilities.iter().find_map(|c| c.strip_prefix("runtime:")).unwrap_or_else(|| {
+            if rec.capabilities.iter().any(|c| c.trim().eq_ignore_ascii_case("pi")) { "pi" }
+            else if rec.capabilities.iter().any(|c| c.trim().eq_ignore_ascii_case("dsh")) { "dsh" }
+            else { "nola" }
+        });
+        let pkg_entry = json!({
+            "id": rec.id, "name": rec.name, "version": rec.version, "configurable": configurable, "enabled": rec.enabled,
+            "needs_configuration": needs_configuration,
+            "mcp_paused_for_config": mcp_paused_for_config,
+            "skills_count": 0,
+            "mcp_count": mcp_count,
+            "providers_count": providers_count,
+            "pages_count": 0,
+            "hooks_count": 0,
+            "hooks_active": false,
+            "source": src, "pages": [], "links": []
+        });
+        match runtime {
+            "pi" => pi_packages.push(pkg_entry),
+            "dsh" => dsh_packages.push(pkg_entry),
+            _ => nola_packages.push(pkg_entry),
+        }
         discovered_plugins.push(json!({
-            "id": rec.id, "name": rec.name, "version": rec.version, "entry_path": rec.entry_path,
-            "enabled": rec.enabled, "capabilities": rec.capabilities, "native_compat": true, "source": "store"
+            "id": rec.id, "name": rec.name, "version": rec.version, "runtime": runtime, "entry_path": rec.entry_path,
+            "enabled": rec.enabled,
+            "needs_configuration": needs_configuration,
+            "mcp_paused_for_config": mcp_paused_for_config,
+            "skills_count": 0,
+            "mcp_count": mcp_count,
+            "providers_count": providers_count,
+            "pages_count": 0,
+            "hooks_count": 0,
+            "hooks_active": false,
+            "capabilities": rec.capabilities, "native_compat": true, "source": "store"
         }));
     }
     json!({
         "profiles": [
+            {"runtime": "nola", "profile": "native", "available": true, "native_compat": true, "cli_available": true, "packages": nola_packages},
             {"runtime": "dsh", "profile": "web", "available": true, "native_compat": true, "cli_available": dsh_available, "packages": dsh_packages},
             {"runtime": "pi", "profile": "pi", "available": true, "native_compat": true, "cli_available": pi_available, "packages": pi_packages}
         ],
@@ -4089,18 +4293,47 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
 
 pub fn list_desktop_plugin_pages(workspace_root: &Path) -> Vec<Value> { active_desktop_plugin_pages(workspace_root, &[]) }
 
+fn plugin_root_dir_from_entry(entry_path: &str, plugin_id: &str) -> Option<PathBuf> {
+    let ep = Path::new(entry_path);
+    let mut cur = if ep.is_dir() { Some(ep) } else { ep.parent() };
+    let fallback = cur.map(Path::to_path_buf);
+    while let Some(dir) = cur {
+        if dir.join("nola-plugin.json").is_file() || dir.join("package.json").is_file() || dir.join("pages.json").is_file() {
+            return Some(dir.to_path_buf());
+        }
+        if dir.file_name().and_then(|s| s.to_str()) == Some(plugin_id)
+            && dir.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()) == Some("plugins")
+        {
+            return Some(dir.to_path_buf());
+        }
+        cur = dir.parent();
+    }
+    fallback
+}
+
 pub fn active_desktop_plugin_pages(workspace_root: &Path, records: &[PluginRecord]) -> Vec<Value> {
     let mut pages = Vec::new();
-    let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) else { return pages };
-    for entry in entries.flatten() {
-        let (dir, folder) = (entry.path(), entry.file_name());
-        let Some(package) = folder.to_str().filter(|p| !p.starts_with('.')) else { continue };
-        if !dir.is_dir() { continue; }
-        let manifest = read_json_file(&dir.join("nola-plugin.json")).unwrap_or(Value::Null);
-        let id = plugin_manifest_id(&manifest, package);
-        if plugin_enabled_state(records, &id, package, &manifest) {
-            pages.extend(plugin_page_documents(&dir, package, &id, &manifest));
+    let mut seen_ids = std::collections::BTreeSet::new();
+    if let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) {
+        for entry in entries.flatten() {
+            let (dir, folder) = (entry.path(), entry.file_name());
+            let Some(package) = folder.to_str().filter(|p| !p.starts_with('.')) else { continue };
+            if !dir.is_dir() { continue; }
+            let manifest = read_json_file(&dir.join("nola-plugin.json")).unwrap_or(Value::Null);
+            let id = plugin_manifest_id(&manifest, package);
+            seen_ids.insert(id.clone());
+            if plugin_enabled_state(records, &id, package, &manifest) {
+                pages.extend(plugin_page_documents(&dir, package, &id, &manifest));
+            }
         }
+    }
+    for rec in records {
+        if !rec.enabled || seen_ids.contains(&rec.id) || rec.entry_path.trim().is_empty() { continue; }
+        let Some(dir) = plugin_root_dir_from_entry(&rec.entry_path, &rec.id).filter(|d| d.is_dir()) else { continue };
+        let package = dir.file_name().and_then(|s| s.to_str()).unwrap_or(&rec.id);
+        let manifest = read_json_file(&dir.join("nola-plugin.json")).unwrap_or(Value::Null);
+        seen_ids.insert(rec.id.clone());
+        pages.extend(plugin_page_documents(&dir, package, &rec.id, &manifest));
     }
     pages.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     pages
@@ -4198,6 +4431,9 @@ impl ToolHandler for LocalModelManageTool {
             }
             "recommend" => ok_json(recommend_local_models(&probe_hardware()), "Computed local model recommendations"),
             "search_hub" => {
+                if !ctx.network_allowed {
+                    return err_tool("network_disabled", "Hub model search is disabled because network access is off for this run.");
+                }
                 let (query, engine) = (a.str_or("query", ""), a.str_or("engine", "llama.cpp"));
                 match search_hub_models(query, engine, a.str("mirror_base")) {
                     Ok(models) => ok_json(json!({"query": query, "engine": engine, "count": models.len(), "models": models}), format!("Found {} hub model candidate(s)", models.len())),
@@ -4347,19 +4583,24 @@ impl ToolHandler for PluginManageTool {
                 Err(e) => e,
                 Ok(source) => {
                     let src = source.trim();
+                    let local_candidate = {
+                        let p = Path::new(src);
+                        if p.is_absolute() { p.to_path_buf() } else { self.suite.workspace_root.join(p) }
+                    };
                     let is_remote = src.starts_with("http://") || src.starts_with("https://")
-                        || src.starts_with("gh:") || src.starts_with("npm:");
+                        || src.starts_with("gh:") || src.starts_with("github:") || src.starts_with("npm:")
+                        || (!src.starts_with('/') && !src.starts_with("./") && !src.starts_with("../") && !local_candidate.exists());
                     if is_remote && !ctx.network_allowed {
                         return err_tool("network_denied", "Network access is disabled; cannot install remote plugin.");
                     }
                     if !is_remote {
-                        let p = Path::new(src);
-                        let resolved = if p.is_absolute() { p.to_path_buf() } else { self.suite.workspace_root.join(p) };
-                        if crate::data_sources::is_sensitive_local_path(&resolved) {
+                        if crate::data_sources::is_sensitive_local_path(&local_candidate) {
                             return err_tool("sensitive_path_denied", format!("local plugin source targets a sensitive path: {src}"));
                         }
                     }
-                    match install_plugin_package(&self.suite.store, &self.suite.workspace_root, a.str_or("runtime", "dsh"), a.str_or("profile", "web"), source) {
+                    let req_runtime = a.str_or("runtime", "auto");
+                    let default_profile = match req_runtime { "pi" => "pi", "dsh" => "web", "auto" | "" => "", _ => "native" };
+                    match install_plugin_package(&self.suite.store, &self.suite.workspace_root, req_runtime, a.str_or("profile", default_profile), source) {
                         Ok(rec) => ok_val(&rec, format!("Installed plugin '{}'", rec.name)),
                         Err(e) => err_tool("plugin_install_error", e),
                     }
@@ -4386,7 +4627,8 @@ impl ToolHandler for PluginManageTool {
                 Ok(records) => {
                     let plugins: Vec<Value> = records.into_iter().map(|mut rec| {
                         rec.capabilities.retain(|c| c != "dsh_cli_available:false");
-                        let skills = Path::new(&rec.entry_path).parent().map(discover_dir_skills).unwrap_or_default();
+                        let skill_root = plugin_root_dir_from_entry(&rec.entry_path, &rec.id);
+                        let skills = skill_root.as_deref().map(discover_dir_skills).unwrap_or_default();
                         json!({
                             "id": rec.id, "name": rec.name, "version": rec.version, "entry_path": rec.entry_path,
                             "enabled": rec.enabled, "native_compat": true, "skills": skills, "capabilities": rec.capabilities,

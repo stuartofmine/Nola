@@ -1009,7 +1009,12 @@ nonisolated final class MacApplicationPort:
         let canonicalDatabaseURL = databaseURL.standardizedFileURL
         self.databaseURL = canonicalDatabaseURL
         serviceClient = try MacApplicationServiceClient(databaseURL: canonicalDatabaseURL)
-        serviceClient.installRelayTransportHooks()
+        // Only install Relay hooks when unset or when constructing the canonical shared store,
+        // so short-lived ephemeral ports never overwrite live hooks with a dangling `[weak self]`.
+        if !NolaRelayClientTransport.hasTunnelHooks
+            || canonicalDatabaseURL == MacAppEnvironment.shared.databaseURL.standardizedFileURL {
+            serviceClient.installRelayTransportHooks()
+        }
     }
 
     func assistantJournalReceptionState(sourceHostID: String, through: MacAssistantJournalCursor) throws -> MacAssistantJournalReceptionState {
@@ -1712,6 +1717,25 @@ nonisolated final class MacApplicationPort:
                 ?? (try fields.decodeIfPresent(Int64.self, forKey: .authorized_at_ms))
                 ?? updatedAtMs
             let frequency = try fields.decodeIfPresent(String.self, forKey: .frequency) ?? "custom_cron"
+            let rawTime = try fields.decodeIfPresent(String.self, forKey: .time)
+            let parsedTime: (Int, Int)? = rawTime.flatMap { raw in
+                let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":")
+                guard parts.count >= 2, let h = Int(parts[0]), let m = Int(parts[1]), (0...23).contains(h), (0...59).contains(m) else { return nil }
+                return (h, m)
+            }
+            let rawHour = try fields.decodeIfPresent(Int.self, forKey: .hour)
+            let rawMinute = try fields.decodeIfPresent(Int.self, forKey: .minute)
+            let decodedHour = parsedTime?.0 ?? rawHour ?? 9
+            let decodedMinute = parsedTime?.1 ?? rawMinute ?? 0
+            let rawWeekday = try fields.decodeIfPresent(Int.self, forKey: .weekday)
+            // Rust Core uses 1-indexed weekdays (1 = Sunday .. 7 = Saturday; 0 also maps to Sunday),
+            // whereas MacAutomation stores 0-indexed weekdays (0 = Sunday .. 6 = Saturday).
+            let decodedWeekday: Int = {
+                guard let w = rawWeekday else { return 1 }
+                if (1...7).contains(w) { return w - 1 }
+                return max(0, min(6, w))
+            }()
+            let decodedFormat = try fields.decodeIfPresent(String.self, forKey: .automationFormat) ?? "agent"
             let notifyChannelId = try fields.decodeIfPresent(String.self, forKey: .notifyChannelId)
                 ?? fields.decodeIfPresent(String.self, forKey: .notify_channel_id)
             let approvedCapabilities = try fields.decodeIfPresent([String].self, forKey: .approvedCapabilities)
@@ -1737,16 +1761,16 @@ nonisolated final class MacApplicationPort:
                 modelSelection: "use_current_default_at_admission",
                 contextRefs: [],
                 skillRefs: [],
-                format: "agent",
+                format: decodedFormat,
                 cron: schedule.isEmpty ? nil : schedule,
                 notifyChannelId: notifyChannelId
             )
             var meta: [String: Any] = [
                 "frequency": frequency,
-                "weekday": 2,
-                "hour": 9,
-                "minute": 0,
-                "format": "agent",
+                "weekday": decodedWeekday,
+                "hour": decodedHour,
+                "minute": decodedMinute,
+                "format": decodedFormat,
                 "isCoreBridged": true,
                 "scheduleFormat": "nola.core.automation.v1",
             ]
@@ -1777,7 +1801,9 @@ nonisolated final class MacApplicationPort:
 
         private enum Keys: String, CodingKey {
             case format = "schedule_format"
+            case automationFormat = "format"
             case id, name, prompt, userPrompt, enabled, revision, schedule, cron, frequency
+            case time, hour, minute, weekday
             case workspaceRoot, workspace_root, updated_at_ms, created_at_ms
             case notifyChannelId, notify_channel_id
             case approvedCapabilities, approved_capabilities
@@ -1999,10 +2025,17 @@ nonisolated final class MacApplicationPort:
     }
 
     func pluginStorageGet(pluginID: String, key: String) throws -> String? {
-        struct Envelope: Decodable { let value: String? }
+        struct Envelope: Decodable { let value: MacCanonicalJSONValue? }
         let response = try serviceClient.execute(commandData: Self.makeEncoder().encode(rpc("plugin_storage_get", ["plugin_id": pluginID, "key": key])))
         let decoder = Self.makeDecoder()
-        if let envelope = try? decoder.decode(Envelope.self, from: response) { return envelope.value }
+        if let envelope = try? decoder.decode(Envelope.self, from: response), let val = envelope.value {
+            switch val {
+            case .null: return nil
+            case .string(let s): return s
+            default:
+                if let data = try? Self.makeEncoder().encode(val), let s = String(data: data, encoding: .utf8) { return s }
+            }
+        }
         if let rawValue = try? decoder.decode(String?.self, from: response) { return rawValue }
         return nil
     }
@@ -2399,6 +2432,23 @@ nonisolated struct MacPluginConfiguration: Decodable, Sendable {
         let location: String?
         let target: String?
     }
+    struct PluginMeta: Decodable, Sendable {
+        let id: String?
+        let name: String?
+        let version: String?
+        let runtime: String?
+        let enabled: Bool?
+    }
+    struct Page: Decodable, Identifiable, Sendable {
+        let id: String
+        let title: String
+        let render_mode: String?
+    }
+    struct Skill: Decodable, Identifiable, Sendable {
+        let id: String
+        let name: String
+        let description: String?
+    }
     let settings: [Field]
     let stored: [String]
     let values: [String: AppleCoreJSONValue]
@@ -2407,9 +2457,28 @@ nonisolated struct MacPluginConfiguration: Decodable, Sendable {
     let data_sources: [Target]
     let mcp_servers: [Target]?
     let requires: [String]
+    let needs_configuration: Bool?
+    let mcp_paused_for_config: Bool?
+    let hooks_count: Int?
+    let hooks_active: Bool?
+    let hooks_enabled: Bool?
+    let plugin_hooks_enabled: Bool?
+    let plugin: PluginMeta?
+    let pages: [Page]?
+    let skills: [Skill]?
 }
 
 extension MacApplicationPort {
+    struct BranchConversationResult: Decodable, Sendable {
+        struct ConversationRef: Decodable, Sendable { let id: String }
+        let conversation: ConversationRef
+    }
+
+    func branchConversation(_ conversationID: String) throws -> String {
+        let res: BranchConversationResult = try executeRPC("branch_conversation", ["conversation_id": conversationID])
+        return res.conversation.id
+    }
+
     struct PluginSkills: Decodable, Sendable {
         struct Item: Decodable, Sendable {
             let id, name, plugin_id, description, path: String

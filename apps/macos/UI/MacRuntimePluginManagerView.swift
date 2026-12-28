@@ -98,7 +98,16 @@ struct MacRuntimePluginManagerView: View {
             }
         }
         .sheet(item: $configuring) { package in
-            MacPluginConfigurationSheet(pluginID: package.id, port: .shared, saved: refresh)
+            MacPluginConfigurationSheet(
+                pluginID: package.id,
+                fallbackTitle: package.displayName,
+                port: .shared,
+                openPage: { page in
+                    configuring = nil
+                    openPage(page)
+                },
+                saved: refresh
+            )
         }
         .sheet(isPresented: $adding) {
             MacAddPluginSheet(profiles: profiles, source: $source, destination: $destination, updating: updating, failure: failure ?? libraryError, refresh: refresh,
@@ -115,42 +124,136 @@ struct MacRuntimePluginManagerView: View {
         }
         .alert(item: $removal) { item in
             Alert(title: Text(String(localized: "Remove")), message: Text(verbatim: item.package.source + "\n" + item.profile.title),
-                  primaryButton: .destructive(Text(String(localized: "Remove"))) { mutate(item.profile, action: "remove", source: item.package.source) },
+                  primaryButton: .destructive(Text(String(localized: "Remove"))) { mutate(item.profile, action: "remove", source: item.package.id) },
                   secondaryButton: .cancel())
         }
     }
 
+    private static func localizedPluginText(
+        zhHans: String, zhHant: String, en: String, ja: String, ko: String,
+        de: String, es: String, fr: String, ru: String
+    ) -> String {
+        let lang = Locale.preferredLanguages.first?.lowercased() ?? "en"
+        if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") { return zhHant }
+        if lang.hasPrefix("zh") { return zhHans }
+        if lang.hasPrefix("ja") { return ja }
+        if lang.hasPrefix("ko") { return ko }
+        if lang.hasPrefix("de") { return de }
+        if lang.hasPrefix("es") { return es }
+        if lang.hasPrefix("fr") { return fr }
+        if lang.hasPrefix("ru") { return ru }
+        return en
+    }
+
     private func packageRow(_ package: Package, in profile: Profile) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: package.pages.isEmpty ? "puzzlepiece.extension" : "rectangle.on.rectangle")
-                .foregroundStyle(.secondary).frame(width: 24, height: 30)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                if package.pages.isEmpty {
-                    Text(verbatim: package.source).font(.headline).textSelection(.enabled)
-                    Text(verbatim: profile.title).font(.caption).foregroundStyle(.secondary)
+        let openUILabel = Self.localizedPluginText(
+            zhHans: "打开界面", zhHant: "開啟介面", en: "Open UI", ja: "UI を開く", ko: "UI 열기",
+            de: "UI öffnen", es: "Abrir interfaz", fr: "Ouvrir l’interface", ru: "Открыть UI"
+        )
+        let detailsLabel = Self.localizedPluginText(
+            zhHans: "详情", zhHant: "詳情", en: "Details", ja: "詳細", ko: "세부 정보",
+            de: "Details", es: "Detalles", fr: "Détails", ru: "Подробнее"
+        )
+        return HStack(alignment: .center, spacing: 12) {
+            Button {
+                if let firstPage = package.pages.first, package.enabled != false {
+                    openPage(MacDesktopPluginPage(id: firstPage.id, title: firstPage.title, package: package.source))
                 } else {
-                    ForEach(package.pages) { page in
-                        Button {
-                            openPage(MacDesktopPluginPage(id: page.id, title: page.title, package: package.source))
-                        } label: {
-                            Text(verbatim: page.title).font(.headline).lineLimit(2)
-                                .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-                                .padding(.horizontal, 6).contentShape(Rectangle())
-                        }
-                        .buttonStyle(MacSidebarNavigationButtonStyle(isSelected: false))
-                        .accessibilityIdentifier("workspace.plugins.open." + page.id)
-                    }
-                    Text(verbatim: package.source + " · " + profile.title)
-                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                        .padding(.horizontal, 6)
+                    configuring = package
                 }
+            } label: {
+                HStack(alignment: .center, spacing: 12) {
+                    Image(systemName: package.pages.isEmpty ? "puzzlepiece.extension" : "rectangle.on.rectangle")
+                        .foregroundStyle(package.pages.isEmpty ? .secondary : MacDesignColor.brand)
+                        .frame(width: 24, height: 30)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: package.pages.first?.title ?? package.displayName)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                        HStack(spacing: 6) {
+                            Text(verbatim: profile.title)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if let version = package.version, !version.isEmpty {
+                                Text(verbatim: "· v" + version)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            } else if package.pages.first != nil && package.displayName != package.pages.first?.title {
+                                Text(verbatim: "· " + package.displayName)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if package.pages.count > 1 {
+                                Text(verbatim: "· \(package.pages.count) UI")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        let needsSetup = package.enabled != false && (package.mcpPausedForConfig == true || package.needsConfiguration == true)
+                        let badges = package.capabilityBadges
+                        if needsSetup || !badges.isEmpty {
+                            HStack(spacing: 6) {
+                                if package.enabled != false && package.mcpPausedForConfig == true {
+                                    Text(verbatim: Self.localizedPluginText(
+                                        zhHans: "待配置 · MCP 已暂停", zhHant: "待設定 · MCP 已暫停", en: "Setup required · MCP paused",
+                                        ja: "要設定・MCP 一時停止中", ko: "설정 필요 · MCP 일시 중지됨",
+                                        de: "Einrichtung nötig · MCP pausiert", es: "Configuración pendiente · MCP en pausa",
+                                        fr: "Configuration requise · MCP en pause", ru: "Требуется настройка · MCP на паузе"
+                                    ))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(MacDesignColor.warning)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(MacDesignColor.warning.opacity(0.14), in: Capsule())
+                                } else if needsSetup {
+                                    Text(verbatim: Self.localizedPluginText(
+                                        zhHans: "待配置", zhHant: "待設定", en: "Setup required",
+                                        ja: "要設定", ko: "설정 필요",
+                                        de: "Einrichtung nötig", es: "Configuración pendiente",
+                                        fr: "Configuration requise", ru: "Требуется настройка"
+                                    ))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(MacDesignColor.warning)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(MacDesignColor.warning.opacity(0.14), in: Capsule())
+                                }
+                                ForEach(badges, id: \.self) { chip in
+                                    Text(verbatim: chip)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(MacDesignColor.subtleFill, in: Capsule())
+                                }
+                            }
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 0)
-            if package.configurable == true {
-                Button(String(localized: "plugin_bundle_setup")) { configuring = package }
-                    .disabled(updating || package.enabled == false)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(package.pages.first.map { "workspace.plugins.open." + $0.id } ?? ("workspace.plugins.inspect." + package.id))
+
+            if let firstPage = package.pages.first, package.enabled != false {
+                Button {
+                    openPage(MacDesktopPluginPage(id: firstPage.id, title: firstPage.title, package: package.source))
+                } label: {
+                    Label(openUILabel, systemImage: "macwindow")
+                }
+                .buttonStyle(MacActionButtonStyle())
+                .disabled(updating)
+                .accessibilityIdentifier("workspace.plugins.openButton." + firstPage.id)
             }
+            Button(package.configurable == true ? String(localized: "plugin_bundle_setup") : detailsLabel) {
+                configuring = package
+            }
+            .buttonStyle(MacActionButtonStyle())
+            .disabled(updating || (package.configurable == true && package.enabled == false))
+            .accessibilityIdentifier("workspace.plugins.configure." + package.id)
             if let enabled = package.enabled, let id = package.pluginID {
                 Toggle(String(localized: "plugin_bundle_enabled"), isOn: Binding(
                     get: { enabled },
@@ -158,6 +261,16 @@ struct MacRuntimePluginManagerView: View {
                     .toggleStyle(.switch).labelsHidden().disabled(updating)
             }
             Menu {
+                if package.pages.count > 1, package.enabled != false {
+                    ForEach(package.pages) { page in
+                        Button {
+                            openPage(MacDesktopPluginPage(id: page.id, title: page.title, package: package.source))
+                        } label: {
+                            Label(page.title, systemImage: "macwindow")
+                        }
+                    }
+                    Divider()
+                }
                 if let links = package.links {
                     let safeLinks = links.filter { link in
                         guard let scheme = link.url.scheme?.lowercased() else { return false }
@@ -172,6 +285,8 @@ struct MacRuntimePluginManagerView: View {
                         Divider()
                     }
                 }
+                Button(String(localized: "plugin_bundle_setup")) { configuring = package }
+                    .disabled(updating || (package.configurable == true && package.enabled == false))
                 if package.configurable == true {
                     Button(String(localized: "plugin_bundle_update")) { updateTarget = Removal(profile: profile, package: package) }
                         .disabled(updating)
@@ -191,7 +306,10 @@ struct MacRuntimePluginManagerView: View {
     }
 
     private func refresh() {
+        MacExtensionsCatalogLoader.invalidateSharedCache()
         NotificationCenter.default.post(name: .macDesktopPluginsChanged, object: nil)
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+        NotificationCenter.default.post(name: .nolaMacPersistentDataDidChange, object: nil)
     }
 
     private func mutate(_ profile: Profile, action: String, source input: String) {
@@ -218,8 +336,13 @@ struct MacAddPluginSheet: View {
     let refresh: () -> Void
     let cancel: () -> Void
     let install: (Profile, String) -> Void
+    private static let autoDestinationID = "__auto__"
+    private static let autoProfile = Profile(runtime: "auto", profile: "auto", available: true, packages: [], error: nil)
     private var selected: Profile? {
-        profiles.first { $0.id == destination } ?? profiles.first { $0.available && $0.error == nil } ?? profiles.first
+        if destination == nil || destination == Self.autoDestinationID {
+            return Self.autoProfile
+        }
+        return profiles.first { $0.id == destination } ?? Self.autoProfile
     }
     private var installableSource: String { source.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -278,7 +401,7 @@ struct MacAddPluginSheet: View {
                     TextField(
                         sourceLabel,
                         text: $source,
-                        prompt: Text(verbatim: "dsh-ppt · @scope/package · https://github.com/org/repo")
+                        prompt: Text(verbatim: "@scope/plugin · https://github.com/org/plugin · /path/to/plugin")
                     )
                     .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("workspace.plugins.source")
@@ -299,7 +422,13 @@ struct MacAddPluginSheet: View {
                 de: "Plugin-Format", es: "Formato de plugin",
                 fr: "Format d’extension", ru: "Формат плагина"
             )) {
-                Picker(String(localized: "Runtime"), selection: Binding(get: { selected?.id ?? "" }, set: { destination = $0 })) {
+                Picker(String(localized: "Runtime"), selection: Binding(get: { destination ?? Self.autoDestinationID }, set: { destination = $0 })) {
+                    Text(verbatim: Self.localized(
+                        zhHans: "自动识别（推荐）", zhHant: "自動識別（推薦）", en: "Auto-detect (Recommended)",
+                        ja: "自動検出（推奨）", ko: "자동 감지(권장)",
+                        de: "Automatisch erkennen (Empfohlen)", es: "Detección automática (Recomendado)",
+                        fr: "Détection automatique (Recommandé)", ru: "Автоопределение (рекомендуется)"
+                    )).tag(Self.autoDestinationID)
                     ForEach(profiles) { Text(verbatim: $0.title).tag($0.id) }
                 }
                 .labelsHidden()
@@ -377,7 +506,9 @@ struct MacAddPluginSheet: View {
 
 struct MacPluginConfigurationSheet: View {
     let pluginID: String
+    var fallbackTitle: String? = nil
     let port: MacApplicationPort
+    var openPage: ((MacDesktopPluginPage) -> Void)? = nil
     let saved: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var config: MacPluginConfiguration?
@@ -385,12 +516,142 @@ struct MacPluginConfigurationSheet: View {
     @State private var failure: String?
     @State private var saving = false
 
+    private static func localized(
+        zhHans: String, zhHant: String, en: String, ja: String, ko: String,
+        de: String, es: String, fr: String, ru: String
+    ) -> String {
+        let lang = Locale.preferredLanguages.first?.lowercased() ?? "en"
+        if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") { return zhHant }
+        if lang.hasPrefix("zh") { return zhHans }
+        if lang.hasPrefix("ja") { return ja }
+        if lang.hasPrefix("ko") { return ko }
+        if lang.hasPrefix("de") { return de }
+        if lang.hasPrefix("es") { return es }
+        if lang.hasPrefix("fr") { return fr }
+        if lang.hasPrefix("ru") { return ru }
+        return en
+    }
+
+    private var hasEditableConfiguration: Bool {
+        guard let config else { return false }
+        return !config.settings.isEmpty || !config.providers.isEmpty || !config.data_sources.isEmpty
+    }
+
     var body: some View {
+        let displayTitle = config?.plugin?.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? (config?.plugin?.name ?? pluginID)
+            : (fallbackTitle ?? pluginID)
+        let runtimeBadge: String? = switch config?.plugin?.runtime?.lowercased() {
+        case "nola": "Nola"
+        case "dsh": "DeepSeek Harness"
+        case "pi": "Pi"
+        default: config?.plugin?.runtime
+        }
         VStack(alignment: .leading, spacing: 16) {
-            Text(String(localized: "plugin_bundle_setup") + " · " + pluginID).font(.title2.bold())
+            HStack(alignment: .center, spacing: 8) {
+                Text(verbatim: displayTitle).font(.title2.bold())
+                if let version = config?.plugin?.version, !version.isEmpty {
+                    Text(verbatim: "v" + version).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                if let runtimeBadge {
+                    Text(verbatim: runtimeBadge)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                        .background(MacDesignColor.subtleFill, in: Capsule())
+                }
+                Spacer(minLength: 0)
+            }
             if let config {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
+                        if config.mcp_paused_for_config == true {
+                            MacInlineNotice(
+                                message: Self.localized(
+                                    zhHans: "待配置 · MCP 已暂停。请先填写下方必填配置并应用，以启动该插件的 MCP 服务。",
+                                    zhHant: "待設定 · MCP 已暫停。請先填寫下方必填設定並套用，以啟動此外掛的 MCP 服務。",
+                                    en: "Setup required · MCP paused. Complete and apply the required configuration below to start this plugin's MCP servers.",
+                                    ja: "要設定・MCP 一時停止中。下の必須設定を入力して適用すると MCP サーバーが起動します。",
+                                    ko: "설정 필요 · MCP 일시 중지됨. 아래 필수 설정을 입력하고 적용하면 MCP 서버가 시작됩니다.",
+                                    de: "Einrichtung nötig · MCP pausiert. Fülle die erforderlichen Felder unten aus, um die MCP-Server zu starten.",
+                                    es: "Configuración pendiente · MCP en pausa. Completa y aplica los campos obligatorios para iniciar los servidores MCP.",
+                                    fr: "Configuration requise · MCP en pause. Remplissez et appliquez les champs requis ci-dessous pour démarrer les serveurs MCP.",
+                                    ru: "Требуется настройка · MCP на паузе. Заполните и примените обязательные поля ниже, чтобы запустить MCP-серверы."
+                                ),
+                                kind: .warning
+                            )
+                        }
+                        if let hooksCount = config.hooks_count, hooksCount > 0 {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(verbatim: "Hooks · \(hooksCount)").font(.headline)
+                                Text(verbatim: config.hooks_active == true
+                                    ? Self.localized(
+                                        zhHans: "插件生命周期 Hook 已激活。", zhHant: "外掛生命週期 Hook 已啟用。",
+                                        en: "Plugin lifecycle hooks are active.",
+                                        ja: "プラグインのライフサイクル Hook は有効です。", ko: "플러그인 수명 주기 Hook이 활성화되었습니다.",
+                                        de: "Plugin-Lifecycle-Hooks sind aktiv.", es: "Los hooks de ciclo de vida del plugin están activos.",
+                                        fr: "Les hooks de cycle de vie de l’extension sont actifs.", ru: "Хуки жизненного цикла плагина активны."
+                                    )
+                                    : Self.localized(
+                                        zhHans: "请在「设置 → 生命周期 Hook」中启用插件 Hook 以生效。",
+                                        zhHant: "請在「設定 → 生命週期 Hook」中啟用外掛 Hook 以生效。",
+                                        en: "Enable plugin hooks in Settings → Lifecycle Hooks to activate.",
+                                        ja: "設定 → ライフサイクル Hook でプラグイン Hook を有効化してください。",
+                                        ko: "설정 → 수명 주기 Hook에서 플러그인 Hook을 활성화하세요.",
+                                        de: "Aktiviere Plugin-Hooks unter Einstellungen → Lifecycle-Hooks.",
+                                        es: "Activa los hooks de plugins en Ajustes → Hooks de ciclo de vida.",
+                                        fr: "Activez les hooks d’extension dans Paramètres → Hooks de cycle de vie.",
+                                        ru: "Включите хуки плагинов в Настройки → Хуки жизненного цикла."
+                                    )
+                                )
+                                .font(.callout)
+                                .foregroundStyle(config.hooks_active == true ? MacDesignColor.success : .secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                            .macPanel(cornerRadius: 12)
+                        }
+                        if let pages = config.pages, !pages.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(Self.localized(
+                                    zhHans: "插件界面", zhHant: "外掛介面", en: "Plugin UI", ja: "プラグイン UI", ko: "플러그인 UI",
+                                    de: "Plugin-Oberfläche", es: "Interfaz del plugin", fr: "Interface d’extension", ru: "Интерфейс плагина"
+                                )).font(.headline)
+                                ForEach(pages) { page in
+                                    HStack {
+                                        Label(page.title, systemImage: "macwindow").font(.body)
+                                        Spacer(minLength: 8)
+                                        if let openPage {
+                                            Button(Self.localized(
+                                                zhHans: "打开界面", zhHant: "開啟介面", en: "Open UI", ja: "UI を開く", ko: "UI 열기",
+                                                de: "UI öffnen", es: "Abrir interfaz", fr: "Ouvrir l’interface", ru: "Открыть UI"
+                                            )) {
+                                                openPage(MacDesktopPluginPage(id: page.id, title: page.title, package: displayTitle))
+                                            }
+                                            .buttonStyle(.nolaProminent)
+                                        }
+                                    }
+                                    .padding(12)
+                                    .macPanel(cornerRadius: 10)
+                                }
+                            }
+                        }
+                        if let skills = config.skills, !skills.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(String(localized: "Skills")).font(.headline)
+                                VStack(alignment: .leading, spacing: 8) {
+                                    ForEach(skills) { skill in
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(verbatim: skill.name).font(.body.weight(.medium))
+                                            if let desc = skill.description, !desc.isEmpty {
+                                                Text(verbatim: desc).font(.callout).foregroundStyle(.secondary)
+                                            }
+                                        }
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(14).macPanel(cornerRadius: 12)
+                            }
+                        }
                         let targets = config.providers + config.data_sources + (config.mcp_servers ?? [])
                         if !targets.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
@@ -407,22 +668,45 @@ struct MacPluginConfigurationSheet: View {
                         ForEach(config.settings, id: \.key) { field in
                             control(field, stored: config.stored.contains(field.key))
                         }
-                        Text(String(localized: "plugin_bundle_notice")).foregroundStyle(.secondary).font(.callout)
+                        if !hasEditableConfiguration && (config.pages?.isEmpty ?? true) && (config.skills?.isEmpty ?? true) && targets.isEmpty {
+                            Text(Self.localized(
+                                zhHans: "该插件无需额外配置，启用后即可在对话中自动使用。",
+                                zhHant: "此外掛無需額外設定，啟用後即可在對話中自動使用。",
+                                en: "This plugin requires no extra configuration and is ready to use when enabled.",
+                                ja: "このプラグインは追加設定不要で、有効化すればそのまま利用できます。",
+                                ko: "이 플러그인은 추가 설정이 필요 없으며 활성화하면 바로 사용할 수 있습니다.",
+                                de: "Dieses Plugin benötigt keine zusätzliche Konfiguration und ist sofort einsatzbereit.",
+                                es: "Este plugin no requiere configuración adicional y está listo para usarse al activarlo.",
+                                fr: "Cette extension ne nécessite aucune configuration supplémentaire et est prête dès son activation.",
+                                ru: "Этому плагину не требуется дополнительная настройка — он готов к работе сразу после включения."
+                            ))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        }
                     }.padding(4)
+                }
+                if hasEditableConfiguration {
+                    Text(String(localized: "plugin_bundle_notice"))
+                        .foregroundStyle(.secondary)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else if failure == nil { ProgressView() }
             if let failure { Text(verbatim: failure).foregroundStyle(MacDesignColor.danger).textSelection(.enabled) }
             HStack {
                 Spacer()
-                Button(String(localized: "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
-                Button(String(localized: "plugin_bundle_apply")) {
-                    guard let config else { return }
-                    saving = true
-                    Task { await request(revision: config.revision) }
-                }.buttonStyle(.nolaProminent).disabled(config == nil || saving)
+                Button(hasEditableConfiguration ? String(localized: "Cancel") : String(localized: "Done")) { dismiss() }
+                    .keyboardShortcut(.cancelAction).disabled(saving)
+                if hasEditableConfiguration {
+                    Button(String(localized: "plugin_bundle_apply")) {
+                        guard let config else { return }
+                        saving = true
+                        Task { await request(revision: config.revision) }
+                    }.buttonStyle(.nolaProminent).disabled(config == nil || saving)
+                }
             }
         }
-        .padding(24).frame(width: 500, height: 520)
+        .padding(24).frame(width: 520, height: 540)
         .interactiveDismissDisabled(saving)
         .task { await request(revision: nil) }
     }

@@ -129,25 +129,17 @@ struct MacConversationCanvas: View {
         GeometryReader { viewport in
             VStack(spacing: 0) {
                 MacCanvasStack(spacing: 0) {
-                    if model.isTranscriptSearchVisible {
-                        MacConversationSearchBar(model: model).transition(.move(edge: .top).combined(with: .opacity))
+                    VStack(spacing: 0) {
+                        if model.isTranscriptSearchVisible {
+                            MacConversationSearchBar(model: model).transition(.move(edge: .top).combined(with: .opacity))
+                        }
                     }
+                    .animation(.spring(response: 0.24, dampingFraction: 0.86), value: model.isTranscriptSearchVisible)
                     MacExecutionReadinessBanner(location: model.executionLocation)
                     if let expertWorkspace, expertWorkspace.conversationAssociation?.conversationID == model.selectedConversationID {
                         VStack(spacing: 0) {
                             MacUnifiedExpertTranscript(model: model, workspace: expertWorkspace, width: viewport.size.width, viewportStore: viewportStore)
                                 .id(model.selectedConversationID)
-                            if model.isSelectedConversationVisiblyRunning && !model.isViewingStoredHistory,
-                               let activeStep = model.visibleActivity.last(where: { !$0.state.isTerminal }) ?? model.visibleActivity.last {
-                                HStack(spacing: 8) {
-                                    ProgressView().controlSize(.small)
-                                    Text(activeStep.title).font(.caption.weight(.medium)).lineLimit(1)
-                                    if !activeStep.detail.isEmpty {
-                                        Text(activeStep.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-                                    }
-                                    Spacer(minLength: 0)
-                                }.padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
-                            }
                         }
                     } else if model.isSelectedConversationPendingLoad && model.selectedMessages.isEmpty {
                         // Only the model's delayed indicator owns the loading animation.
@@ -205,6 +197,7 @@ struct MacConversationCanvas: View {
                     if hasInterruption {
                         let maxH = min(320, viewport.size.height * 0.42)
                         MacConversationInterruptionSurface(maxHeight: maxH) { interruptionContent(maxHeight: maxH) }
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                     if model.isSelectedConversationDeleting {
                         HStack(spacing: 8) {
@@ -226,6 +219,7 @@ struct MacConversationCanvas: View {
                 .padding(.horizontal, MacDesignTokens.Layout.chatTranscriptHorizontalPadding)
                 .padding(.top, MacDesignTokens.Spacing.md).padding(.bottom, MacDesignTokens.Spacing.lg)
                 .background(MacDesignColor.canvas).zIndex(1)
+                .animation(.spring(response: 0.24, dampingFraction: 0.86), value: hasInterruption)
                 .accessibilityElement(children: .contain).accessibilityIdentifier("chat.composer-region")
             }
             .clipped()
@@ -285,7 +279,27 @@ struct MacConversationCanvas: View {
         if let failure = model.localSubmissionFailure, failure.conversationID == model.selectedConversationID {
             let text = failure.message.isEmpty ? String(localized: "Message was not submitted", table: "Chat") : failure.message
             interruptionBanner(icon: "exclamationmark.circle.fill", tint: MacDesignColor.danger, text: text) {
-                dismissButton(identifier: "chat.local.dismissSubmissionFailure") { model.dismissLocalSubmissionFailure() }
+                HStack(spacing: 10) {
+                    if failure.recoveryAction == .compactAndRetry {
+                        Button(String(localized: "Compact", table: "Chat")) {
+                            Task {
+                                _ = await model.compactSelectedConversation()
+                                model.dismissLocalSubmissionFailure()
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(MacDesignColor.brand)
+                        .buttonStyle(.plain)
+                    } else if failure.recoveryAction == .configureModel || failure.recoveryAction == .reauthenticate || failure.recoveryAction == .switchModel {
+                        Button(String(localized: "Models", table: "ModelCenter")) {
+                            MacMainChatNavigationHandoff.openSectionInMainWorkspace("models", openWindow: nil)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(MacDesignColor.brand)
+                        .buttonStyle(.plain)
+                    }
+                    dismissButton(identifier: "chat.local.dismissSubmissionFailure") { model.dismissLocalSubmissionFailure() }
+                }
             }.accessibilityIdentifier("chat.local.submissionFailure")
         }
         if let recovery = model.localRunRecovery, recovery.conversationID == model.selectedConversationID {
@@ -398,14 +412,26 @@ struct MacConversationCanvas: View {
 
     @ViewBuilder
     private func composerDock(viewport: CGSize) -> some View {
-        if let commandError { Text(commandError).foregroundStyle(MacDesignColor.danger).font(.callout) }
-        if let slashResult = slashCommandOutput {
-            MacCommandOutputPanel(title: slashResult.title, output: slashResult.output, viewport: viewport) {
-                slashCommandOutput = nil
-                localComposerFocusRequest &+= 1
-                composerFocused.wrappedValue = true
+        Group {
+            if let commandError {
+                Text(commandError)
+                    .foregroundStyle(MacDesignColor.danger)
+                    .font(.callout)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+            if let slashResult = slashCommandOutput {
+                MacCommandOutputPanel(title: slashResult.title, output: slashResult.output, viewport: viewport) {
+                    withAnimation(.spring(response: 0.22, dampingFraction: 0.88)) {
+                        slashCommandOutput = nil
+                    }
+                    localComposerFocusRequest &+= 1
+                    composerFocused.wrappedValue = true
+                }
+                .transition(.opacity.combined(with: .move(edge: .bottom)).combined(with: .scale(scale: 0.985, anchor: .bottom)))
             }
         }
+        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: slashCommandOutput?.title)
+        .animation(.easeOut(duration: 0.18), value: commandError)
         if hostNotice == nil && (!modelSetupRequired || !model.selectedMessages.isEmpty) { modelControls }
         conversationControls
         MacComposerView(
@@ -429,25 +455,55 @@ struct MacConversationCanvas: View {
                 pasted: { dismissedExpertMention = $0 }
             ),
             localCommand: executeCommand, currentRunID: { model.selectedComposerRunID },
-            queueCompletion: { model.composerQueueCompletion }, quotedMessage: quotedMessage, onDismissQuote: onDismissQuote
+            queueCompletion: { model.composerQueueCompletion }, quotedMessage: quotedMessage, onDismissQuote: onDismissQuote,
+            showsSlashCommands: commandsVisible,
+            onToggleSlashCommands: {
+                if commandsVisible {
+                    showsCommandHelp = false
+                    dismissedCommand = model.draft
+                } else {
+                    dismissedCommand = nil
+                    showsCommandHelp = true
+                    localComposerFocusRequest &+= 1
+                    composerFocused.wrappedValue = true
+                }
+            }
         )
         .overlay(alignment: .topLeading) {
-            if commandsVisible {
-                let candidates = visibleCommandCandidates
-                ExpertMentionPanel(
-                    candidates: candidates.map { ExpertMentionCandidate(id: $0.rawValue, name: "/" + $0.rawValue, detail: $0.title) },
-                    highlightedID: highlightedCommand ?? candidates.first?.rawValue, error: nil,
-                    select: { completeCommand($0) }, accessibilityTitle: "composer.command.help", identifierPrefix: "chat.command.", showsAvatar: false
-                ).shadow(color: Color.black.opacity(0.14), radius: 12, y: 4).alignmentGuide(.top) { $0[.bottom] + 8 }
-            } else if expertMentionsVisible, let expertWorkspace {
-                ExpertMentionPanel(
-                    candidates: expertMentionCandidates, highlightedID: highlightedExpertID ?? expertMentionCandidates.first?.id,
-                    error: expertMentionFailure?.conversationID == model.selectedComposerState.conversationID ? expertMentionFailure?.message : expertWorkspace.directoryError,
-                    select: selectExpertMention
-                ).disabled(selectingExpertID != nil).shadow(color: Color.black.opacity(0.14), radius: 12, y: 4)
-                    .alignmentGuide(.top) { $0[.bottom] + 8 }
+            ZStack {
+                if commandsVisible {
+                    let candidates = visibleCommandCandidates
+                    AppleSlashCommandPanel(
+                        commands: candidates,
+                        highlightedID: highlightedCommand ?? candidates.first?.rawValue,
+                        select: { completeCommand($0) },
+                        accessibilityTitle: "composer.command.help",
+                        identifierPrefix: "chat.command."
+                    )
+                    .shadow(color: Color.black.opacity(0.16), radius: 18, y: 6)
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .move(edge: .bottom)).combined(with: .scale(scale: 0.985, anchor: .bottom)),
+                        removal: .opacity.combined(with: .scale(scale: 0.99, anchor: .bottom))
+                    ))
+                } else if expertMentionsVisible, let expertWorkspace {
+                    ExpertMentionPanel(
+                        candidates: expertMentionCandidates, highlightedID: highlightedExpertID ?? expertMentionCandidates.first?.id,
+                        error: expertMentionFailure?.conversationID == model.selectedComposerState.conversationID ? expertMentionFailure?.message : expertWorkspace.directoryError,
+                        select: selectExpertMention
+                    )
+                    .disabled(selectingExpertID != nil)
+                    .shadow(color: Color.black.opacity(0.14), radius: 12, y: 4)
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .move(edge: .bottom)).combined(with: .scale(scale: 0.985, anchor: .bottom)),
+                        removal: .opacity.combined(with: .scale(scale: 0.99, anchor: .bottom))
+                    ))
                     .task(id: expertWorkspace.mainSourceReady) { await expertWorkspace.refreshExpertDirectory() }
+                }
             }
+            .alignmentGuide(.top) { $0[.bottom] + 8 }
+            .zIndex(20)
+            .animation(.spring(response: 0.24, dampingFraction: 0.86), value: commandsVisible)
+            .animation(.spring(response: 0.24, dampingFraction: 0.86), value: expertMentionsVisible)
         }
         .onChange(of: model.selectedComposerState.draft) { _, newDraft in
             if !newDraft.isEmpty { showsCommandHelp = false }
@@ -553,24 +609,41 @@ struct MacConversationCanvas: View {
         }
     }
 
-    nonisolated static func shouldShowCommandPanel(focused: Bool, dismissedCommand: String?, draft: String) -> Bool {
-        focused && dismissedCommand != draft && !ComposerCommand.candidates(draft).isEmpty
+    nonisolated static func shouldShowCommandPanel(focused: Bool, dismissedCommand: String?, draft: String, showsHelp: Bool = false) -> Bool {
+        if showsHelp { return !ComposerCommand.candidates(draft.isEmpty ? "/" : draft).isEmpty }
+        guard dismissedCommand != draft, ComposerCommand.query(draft) != nil else { return false }
+        return !ComposerCommand.candidates(draft).isEmpty && (focused || draft.first == "/")
     }
     private var visibleCommandCandidates: [ComposerCommand] {
-        ComposerCommand.candidates((showsCommandHelp && model.draft.isEmpty) ? "/" : model.draft,
+        let queryDraft = (showsCommandHelp && ComposerCommand.query(model.draft) == nil) ? "/" : model.draft
+        let all = ComposerCommand.candidates(queryDraft,
             running: model.selectedComposerState.isVisiblyRunning,
             hasConversation: !model.selectedComposerState.conversationID.isEmpty)
+        let trimmed = queryDraft.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed == "/" {
+            return all.filter { $0 != .command }
+        }
+        return all
     }
     private var commandsVisible: Bool {
-        composerFocused.wrappedValue && (showsCommandHelp || dismissedCommand != model.draft)
+        // Show immediately when toggled via the `/` button or whenever the active draft
+        // starts with `/` (not relying exclusively on SwiftUI @FocusState over NSTextView).
+        (showsCommandHelp || (ComposerCommand.query(model.draft) != nil && dismissedCommand != model.draft))
             && !visibleCommandCandidates.isEmpty
     }
 
     private func completeCommand(_ id: String, executeIfNoArg: Bool = true) {
         showsCommandHelp = false
         let convID = model.selectedComposerState.conversationID
-        if executeIfNoArg, ComposerCommand(rawValue: id)?.acceptsArgument == false {
-            model.setDraft("/" + id, conversationID: convID); _ = executeCommand(); return
+        if executeIfNoArg, let cmd = ComposerCommand(rawValue: id) {
+            if cmd == .btw {
+                commandError = nil
+                model.presentSideQuestion(owner: convID, prompt: "")
+                return
+            }
+            if !cmd.acceptsArgument {
+                model.setDraft("/" + id, conversationID: convID); _ = executeCommand(); return
+            }
         }
         let completed = "/" + id + " "
         model.setDraft(completed, conversationID: convID)

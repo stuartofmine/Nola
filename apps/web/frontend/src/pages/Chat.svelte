@@ -32,8 +32,9 @@
 
 <script lang="ts">
     import { onMount, tick, untrack } from 'svelte';
+    import { fade, fly, slide } from 'svelte/transition';
     import { SvelteMap } from 'svelte/reactivity';
-    import { streamFrames } from '../lib/streamingText';
+    import { createAdaptiveStreamPacer } from '../lib/streamingText';
     import { replyMotion } from '../lib/replyMotion';
     import { ChatHandoff } from '../lib/chatHandoff.svelte.ts';
     import { isHandoffClient, type HandoffSource } from '../lib/handoffDirectory';
@@ -42,7 +43,7 @@
     import ChatSideQuestion from '../components/chat/ChatSideQuestion.svelte';
     import { locale, t } from '../lib/i18n';
     import { darkAppearance, toggleAppearance } from '../lib/appearance';
-    import { api, ApiError, conversationActionError, errorMessage, hostDisconnected, HostTransportError, isAbortError } from '../lib/api';
+    import { api, ApiError, conversationActionError, errorMessage, hostDisconnected, HostTransportError, isAbortError, type CanonicalError } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { isRelayTransportActive, relayTransportRevision } from '../lib/relayTransport';
     import { conversationErrorKey } from '../lib/conversationErrors';
@@ -57,13 +58,13 @@
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { composerHeightFor } from '../lib/composerSize';
     import { inspectorUsesOverlay, layoutDefaults, setWorkspaceWidth, visiblePanelWidths, workspaceWidths } from '../lib/workspaceLayout';
-    import { expertAccentPalette, expertBubbleColor, expertBubblePalette, observeExpertBubbleColors } from '../lib/expertBubbleColors';
+    import { botAccentColor, botAvatarInitial, expertAccentPalette, expertBubbleColor, expertBubblePalette, observeExpertBubbleColors } from '../lib/expertBubbleColors';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { emptyContentTabs, managementContentPath, openPageContentTab, selectContentTab, closeContentTab, updatePageContentLocation, conversationTabKey, contentTabDomId, type ConversationContentTabs } from '../lib/conversationContentTabs';
     import { conversationTitleRequest, conversationUrl, displayConversationTitle, parseChatConversation, parsePermissionProfile, sameConversationId, type ChatConversation } from '../lib/chatConversations';
     import { uiIdentityKey, type UiInteraction, type UiSnapshot, type UiSubmissionOutcome } from '../lib/generativeUi';
     import {
-        cancelV2Turn, createV2Conversation, deduplicateSeededDelta, emptyV2TokenUsage,
+        cancelV2Turn, compactV2Conversation, createV2Conversation, deduplicateSeededDelta, emptyV2TokenUsage,
         mergeV2ToolCall, parseV2ToolCalls, projectPendingInteractions, fetchV2AgentRoomsDirectory, fetchV2ExpertCatalog, expertDisplay, type ExpertLabels, formatPermissionSummary,
         getV2Conversation, parseReplyAttribution, getV2ConversationConfiguration, getV2ConversationPlan,
         getV2ConversationRuntimeSnapshot, getV2ExecutionBackendsUsage, isActiveConversationPhase, isActiveBackgroundTask,
@@ -169,13 +170,14 @@
         void tick().then(() => { transcriptSearchInputEl?.focus(); transcriptSearchInputEl?.select(); });
     }
     function closeTranscriptSearch() { transcriptSearchOpen = false; transcriptSearchQuery = ''; transcriptSearchIndex = 0; }
+    $effect(() => {
+        const targetId = activeSearchMatchId;
+        if (!transcriptSearchOpen || !targetId || !transcriptEl) return;
+        transcriptEl.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(targetId)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
     function stepTranscriptSearch(delta: 1 | -1) {
         if (!transcriptSearchMatches.length) return;
         transcriptSearchIndex = (transcriptSearchIndex + delta + transcriptSearchMatches.length) % transcriptSearchMatches.length;
-        const targetId = transcriptSearchMatches[transcriptSearchIndex];
-        if (targetId && transcriptEl) {
-            transcriptEl.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(targetId)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        }
     }
 
     // Quote-reply & stable message item callbacks (zero inline closures inside {#each messages})
@@ -216,9 +218,14 @@
         const panel = trigger.closest('.process-history') ?? trigger.nextElementSibling;
         if (panel?.matches('.process-history') && panel.getAnimations().length) {
             // Svelte replaces its initial zero-duration animation with the intro.
-            // The intro event covers both stages, including an early pane switch.
+            // Bounded fallback timeout guarantees listeners never leak on unmount/switch.
             await new Promise<void>(resolve => {
+                let done = false;
+                const fallback = setTimeout(finish, replyMotion.handoffMs + 150);
                 function finish() {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(fallback);
                     panel?.removeEventListener('introend', finish);
                     panel?.removeEventListener('outrostart', finish);
                     resolve();
@@ -998,10 +1005,13 @@
         : profile === 'cautious' ? t($locale, 'chatSession.cautious')
         : t($locale, 'chatSession.workspaceAuto');
     }
-    const accessLabel = $derived(selectedExecutionBackend !== 'nola' ? t($locale, 'customTools.chatToolsetsLabel')
-        : permissionSaving ? t($locale, 'models.saving')
+    const accessLabel = $derived(
+        permissionSaving ? t($locale, 'models.saving')
         : permissionProfile ? permissionName(permissionProfile)
-        : t($locale, 'chatSession.permission'));
+        : t($locale, 'chatSession.permission')
+    );
+    let canonicalError = $state<CanonicalError | null>(null);
+    let recoveringError = $state(false);
     let activeToolsetIds = $state<string[]>([]);
     let toolsetSaving = $state(false);
     const expertSetIds = $derived([...new Set(selectedExperts.flatMap(expert =>
@@ -1054,7 +1064,11 @@
     let slashQuery = $state('');
     let slashHighlightIdx = $state(0);
     let slashPopupEl = $state<HTMLDivElement>();
-    const filteredSlashCommands = $derived(slashPickerOpen ? filterSlashCommands(slashQuery, slashCatalog) : []);
+    const filteredSlashCommands = $derived.by(() => {
+        if (!slashPickerOpen) return [];
+        const matches = filterSlashCommands(slashQuery, slashCatalog);
+        return slashQuery.trim() === '' ? matches.filter(item => item.command !== '/command') : matches;
+    });
     const commandDraft = $derived(splitComposerCommand(draft));
     const queueHasExtras = $derived(importingFiles || attachments.length > 0 || selectedExperts.length > 0);
     const queueHint = $derived.by(() => {
@@ -1119,17 +1133,24 @@
         } catch { if (request === hostRequest) hostOnline = false; }
     }
 
+    let workspaceMetadataRequestId = 0;
+
     async function refreshHostWorkspaceMetadata(path?: string | null) {
+        const requestId = ++workspaceMetadataRequestId;
         workspacePickerLoading = true; workspacePickerError = '';
         try {
             const listing = await listV2WorkspaceDirectories(path);
+            if (requestId !== workspaceMetadataRequestId) return;
             workspaceListing = listing;
             if (!hostWorkspacePath && listing.defaultWorkspaceDir) {
                 hostWorkspacePath = listing.defaultWorkspaceDir;
                 hostWorkspaceIsScratch = listing.isScratchWorkspace;
             }
-        } catch (err) { workspacePickerError = formatDisplayError(errorMessage(err)); }
-        finally { workspacePickerLoading = false; }
+        } catch (err) {
+            if (requestId === workspaceMetadataRequestId) workspacePickerError = formatDisplayError(errorMessage(err));
+        } finally {
+            if (requestId === workspaceMetadataRequestId) workspacePickerLoading = false;
+        }
     }
 
     const openWorkspacePicker = () => { workspacePickerOpen = true; void refreshHostWorkspaceMetadata(activeWorkspaceFullPath || null); };
@@ -1345,7 +1366,9 @@
                 const handoffKey = boundLease();
                 if (signal.aborted || handoffKey === null) return;
                 try {
-                    const attSig = JSON.stringify(draft_attachments);
+                    const attSig = draft_attachments.map(a =>
+                        `${a.name}|${a.mimeType ?? ''}|${a.dataUrl?.length ?? 0}|${a.text?.length ?? 0}|${a.path ?? ''}`
+                    ).join('\n');
                     const expSig = JSON.stringify(draft_experts);
                     const prevMeta = draftSyncedMetaSigs.get(key);
                     const patch: { draft_text: string; draft_attachments?: V2Attachment[]; draft_experts?: V2Expert[] } = { draft_text: text };
@@ -1661,8 +1684,9 @@
             isPinnedToBottom = true;
         } else if (isPinnedToBottom) {
             // Explicit upward user scroll (scrollbar thumb drag, PageUp/ArrowUp) must disengage
-            // follow immediately even if document height grew on the same frame during streaming.
-            if (top < lastScrollTop - 1 && distanceFromBottom > 8 && scrollHeight >= lastObservedScrollHeight) {
+            // follow immediately even if document height grew or shrank slightly on the same frame.
+            const shrink = Math.max(0, lastObservedScrollHeight - scrollHeight);
+            if (top < lastScrollTop - shrink - 2 && distanceFromBottom > 8) {
                 disengageFollowForUserScroll();
             } else if (layoutChanged || now < followLockUntil) {
                 // Mirror macOS MacTranscriptScrollController: never mistake document growth/shrink
@@ -1754,8 +1778,9 @@
         const bottom = Math.max(0, scrollHeight - clientHeight);
         const gap = bottom - scrollTop;
         // A scrollbar drag can arrive before the scheduled scroll event.
-        // Never write over that movement, even if another line just appeared.
-        if (!pendingForceScroll && scrollTop < lastScrollTop - 1 && gap > 8 && scrollHeight >= lastObservedScrollHeight) {
+        // Never write over that movement, even if another line just appeared or shrank.
+        const shrink = Math.max(0, lastObservedScrollHeight - scrollHeight);
+        if (!pendingForceScroll && scrollTop < lastScrollTop - shrink - 2 && gap > 8) {
             disengageFollowForUserScroll();
             recordViewportMetrics(scrollTop, scrollHeight, clientHeight);
             return;
@@ -1928,6 +1953,7 @@
         const convId = active.conversationId;
         planBusy = true;
         error = '';
+        canonicalError = null;
         try {
             const updated = await updateV2ConversationPlan(convId, {
                 action,
@@ -1936,10 +1962,31 @@
             if (active?.conversationId === convId) {
                 conversationPlan = updated;
             }
+            if (action === 'approve' && active?.conversationId === convId && !streaming && !sending) {
+                const proceedText = t($locale, 'chatPage.planApprovedProceed');
+                draft = proceedText;
+                await tick();
+                void send();
+            }
         } catch (cause) {
             if (active?.conversationId === convId) reportChatError(cause);
         } finally {
             planBusy = false;
+        }
+    }
+
+    async function handleCompactAndRetry() {
+        if (!active || recoveringError) return;
+        recoveringError = true;
+        try {
+            await compactV2Conversation(active.conversationId);
+            error = '';
+            canonicalError = null;
+            await retryFailedTurn();
+        } catch (cause) {
+            reportChatError(cause);
+        } finally {
+            recoveringError = false;
         }
     }
 
@@ -2007,10 +2054,8 @@
         let committedReasoningLen = seededTarget?.replyProgress?.active_reasoning_start_utf16
             ?? (seededTarget?.toolCalls?.length ? seededLiveReasoning.length : 0);
         const progress = (start: number | null) => ({ active_reasoning_start_utf16: start, text_before_tools_utf16: committedTextLen });
-        let needsTextBreakAfterTool = false, pendingTextDelta = '', pendingReasoningDelta = '';
-        const frames = streamFrames(() => {
-            const textChunk = pendingTextDelta, reasoningChunk = pendingReasoningDelta;
-            pendingTextDelta = pendingReasoningDelta = '';
+        let needsTextBreakAfterTool = false;
+        const frames = createAdaptiveStreamPacer((textChunk, reasoningChunk) => {
             if (serial !== generation || (!textChunk && !reasoningChunk)) return;
             const target = resolveTarget();
             if (!target) return;
@@ -2046,12 +2091,7 @@
                 if (!deduped.append) return;
                 chunk = deduped.append;
             }
-            if (kind === 'text') pendingTextDelta += chunk;
-            else {
-                if (pendingTextDelta) flushDeltas();
-                pendingReasoningDelta += chunk;
-            }
-            frames.schedule(Math.min(scrollBatchMs, scrollingUntil - performance.now()));
+            frames.push(kind, chunk, Math.min(scrollBatchMs, scrollingUntil - performance.now()));
         };
         const syncCommittedLens = () => {
             const t = resolveTarget();
@@ -2068,7 +2108,7 @@
             onStreamReset: () => {
                 if (serial !== generation) return;
                 frames.cancel();
-                pendingTextDelta = pendingReasoningDelta = seededLiveText = seededLiveReasoning = '';
+                seededLiveText = seededLiveReasoning = '';
                 needsTextBreakAfterTool = breakTextAfterTool && committedTextLen > 0;
                 updateMessage(m => ({ ...m, content: m.content.slice(0, committedTextLen), reasoning: (m.reasoning ?? '').slice(0, committedReasoningLen), replyProgress: progress(null) }));
             },
@@ -2231,6 +2271,8 @@
     }
 
     async function reconnectActiveTurn(convId: string, serial: number, attempt = 0) {
+        clearTimeout(observeRetry);
+        streamController?.abort();
         const controller = new AbortController();
         streamController = controller;
         try {
@@ -2421,12 +2463,12 @@
 
     function toggleAccess() {
         accessOpen = !accessOpen;
-        setsExpanded = selectedExecutionBackend !== 'nola';
+        setsExpanded = false;
         if (accessOpen) {
             closeSlashPicker();
             void tick().then(() => accessPanel?.querySelector<HTMLElement>('select:enabled, summary')?.focus({ preventScroll: true }));
             expertPickerOpen = false;
-            void ensureToolsetsLoaded(true);
+            if (selectedExecutionBackend === 'nola') void ensureToolsetsLoaded(true);
         }
     }
 
@@ -2495,10 +2537,14 @@
     }
 
     let modelSaving = $state(false);
+    let queuedBackendSelection: { backend: string; model?: string } | null = null;
     let openingNewConversation = $state.raw<Promise<void> | null>(null);
 
     async function selectBackend(backend: string, model?: string) {
-        if (modelSaving) return;
+        if (modelSaving) {
+            queuedBackendSelection = { backend, model };
+            return;
+        }
         const previous = { backend: selectedExecutionBackend, model: selectedExternalModelId, effort: reasoningEffort };
         if (backend !== selectedExecutionBackend) applyBackendPrefs(backend, true);
         if (model !== undefined) selectedExternalModelId = model;
@@ -2514,6 +2560,7 @@
             if (isCurrentConversation(id, serial)) {
                 active = { ...active, executionBackend: backend, selectedModelId: selected, selectedModelSource: source };
             }
+            conversationManager?.patchConversation(id, { executionBackend: backend, selectedModelId: selected, selectedModelSource: source });
         } catch (cause) {
             if (!isCurrentConversation(id, serial)) return;
             selectedExecutionBackend = previous.backend;
@@ -2521,9 +2568,19 @@
             reasoningEffort = previous.effort;
             reportChatError(cause);
         } finally {
-            if (serial === generation) modelSaving = false;
+            if (serial === generation) {
+                modelSaving = false;
+                const queued = queuedBackendSelection;
+                queuedBackendSelection = null;
+                if (queued && isCurrentConversation(id, serial)) {
+                    void selectBackend(queued.backend, queued.model);
+                }
+            }
         }
     }
+
+    let modelChangeRequestId = 0;
+    let reasoningEffortRequestId = 0;
 
     async function handleModelChange(nextModelId: string) {
         const prevModelId = selectedModelId;
@@ -2531,13 +2588,19 @@
         const nextModelSource = resolveModelSource(nextModelId);
         if (!active) return;
         const targetId = active.conversationId;
+        const requestId = ++modelChangeRequestId;
         try {
             await patchV2ConversationConfiguration(targetId, { executionBackend: 'nola', selectedModelId: nextModelId, selectedModelSource: nextModelSource });
+            if (requestId !== modelChangeRequestId) return;
             if (active?.conversationId === targetId && selectedModelId === nextModelId) {
-                active = { ...active, selectedModelId: nextModelId, selectedModelSource: nextModelSource };
+                active = { ...active, executionBackend: 'nola', selectedModelId: nextModelId, selectedModelSource: nextModelSource };
             }
+            conversationManager?.patchConversation(targetId, { executionBackend: 'nola', selectedModelId: nextModelId, selectedModelSource: nextModelSource });
         } catch (cause) {
-            if (active?.conversationId === targetId && selectedModelId === nextModelId) { selectedModelId = prevModelId; reportChatError(cause); }
+            if (requestId === modelChangeRequestId && active?.conversationId === targetId && selectedModelId === nextModelId) {
+                selectedModelId = prevModelId;
+                reportChatError(cause);
+            }
         }
     }
 
@@ -2546,14 +2609,19 @@
         reasoningEffort = normalized; hasPerConversationReasoningOverride = normalized !== 'automatic';
         if (!active) return;
         const targetId = active.conversationId;
+        const requestId = ++reasoningEffortRequestId;
         try {
             const snap = await patchV2ConversationRuntimeState(targetId, { reasoning_effort: normalized });
+            if (requestId !== reasoningEffortRequestId) return;
             if (active?.conversationId === targetId) {
                 applyRuntimeSnapshot(snap);
                 reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
             }
         } catch (cause) {
-            if (active?.conversationId === targetId) { reasoningEffort = prevEffort; reportChatError(cause); }
+            if (requestId === reasoningEffortRequestId && active?.conversationId === targetId) {
+                reasoningEffort = prevEffort;
+                reportChatError(cause);
+            }
         }
     }
 
@@ -2720,6 +2788,8 @@
         goalInput = null;
         slashCommandResult = null;
         closeSlashPicker();
+        closeTranscriptSearch();
+        queuedBackendSelection = null;
         if (conv === null) {
             transcriptRevealed = true;
             messages = [];
@@ -2879,12 +2949,16 @@
             return;
         }
         const cached = getCachedConversation(conv.conversationId);
-        transcriptRevealed = created || Boolean(cached);
+        // Hide reused transcript until cached messages are laid out and snapped to bottom
+        // so switching between cached conversations never flashes a top/stale scroll frame.
+        transcriptRevealed = created;
         if (cached) {
             messages = cached.messages; sessionUsage = cached.usage; sessionContextBreakdown = cached.contextBreakdown;
             historyCursor = cached.beforeOrdinal; historySequence = cached.eventSequence;
             loading = false; showLoadingIndicator = false;
-            void scrollToBottom(true);
+            void scrollToBottom(true).then(() => {
+                if (serial === generation) transcriptRevealed = true;
+            });
         } else {
             messages = [];
             loading = !created;
@@ -2909,13 +2983,24 @@
                 const page = await loadV2MessagesWithUsage(conv.conversationId, loadSignal);
                 if (serial !== generation || loadSignal.aborted || sending || streaming) return;
                 clearTimeout(loadingIndicatorTimer); showLoadingIndicator = false;
-                if (cached) applyCanonicalMessages(page.messages);
-                else messages = page.messages;
-                applyHistoryUsage(page);
-                setCachedConversation(conv.conversationId, {
-                    messages: page.messages, usage: page.usage, contextBreakdown: page.contextBreakdown ?? null,
-                    beforeOrdinal: page.beforeOrdinal, eventSequence: page.eventSequence,
-                });
+                const preserveEarlier = Boolean(
+                    cached
+                    && cached.messages.length > page.messages.length
+                    && page.eventSequence !== null
+                    && cached.eventSequence === page.eventSequence
+                );
+                if (preserveEarlier && cached) {
+                    applyCanonicalMessages(cached.messages);
+                    applyHistoryUsage({ ...page, beforeOrdinal: cached.beforeOrdinal });
+                } else {
+                    if (cached) applyCanonicalMessages(page.messages);
+                    else messages = page.messages;
+                    applyHistoryUsage(page);
+                    setCachedConversation(conv.conversationId, {
+                        messages: page.messages, usage: page.usage, contextBreakdown: page.contextBreakdown ?? null,
+                        beforeOrdinal: page.beforeOrdinal, eventSequence: page.eventSequence,
+                    });
+                }
                 loading = false;
                 if (!cached || isPinnedToBottom) {
                     await scrollToBottom(true);
@@ -2936,7 +3021,23 @@
                 reasoningEffort = cfgResult.value.reasoningEffort;
                 hasPerConversationReasoningOverride = cfgResult.value.reasoningEffort !== 'automatic';
             }
-            if (restoredBackend === 'nola' && selectedExecutionBackend === 'nola' && selectedModelId === initialModel) {
+            if (cfgResult.status === 'fulfilled' && cfgResult.value.executionBackend) {
+                const cfgBackend = normalizeExecutionBackendId(cfgResult.value.executionBackend);
+                if (selectedExecutionBackend === restoredBackend) {
+                    selectedExecutionBackend = cfgBackend;
+                    if (cfgBackend !== 'nola') {
+                        selectedExternalModelId = cfgResult.value.selectedModelId || selectedExternalModelId;
+                    }
+                    if (active?.conversationId === conv.conversationId) {
+                        active = { ...active, executionBackend: cfgBackend, selectedModelId: cfgResult.value.selectedModelId ?? active.selectedModelId };
+                    }
+                    conversationManager?.patchConversation(conv.conversationId, {
+                        executionBackend: cfgBackend,
+                        selectedModelId: cfgResult.value.selectedModelId ?? conv.selectedModelId,
+                    });
+                }
+            }
+            if (selectedExecutionBackend === 'nola' && selectedModelId === initialModel) {
                 selectedModelId = (runtimeResult.status === 'fulfilled' ? runtimeResult.value.control.model_override : null)
                     ?? (cfgResult.status === 'fulfilled' ? cfgResult.value.selectedModelId : null) ?? initialModel;
             }
@@ -3018,6 +3119,9 @@
         if (key === conversationTabKey && prevTab?.kind === 'page' && isModelsTabPath(prevTab.path)) {
             void refreshHostIdentity();
             void refreshModelChoices();
+        }
+        if (key === conversationTabKey && prevTab?.kind === 'page' && (prevTab.path === '/bots' || prevTab.path.startsWith('/bots?'))) {
+            void conversationManager?.refresh();
         }
     }
 
@@ -3446,7 +3550,7 @@
                                 void scrollToBottom(false);
                             }
                         },
-                        onError: msg => {
+                        onError: (msg, canonical) => {
                             if (serial !== generation) return;
                             sawTerminalEvent = true;
                             streamErrored = true;
@@ -3454,7 +3558,10 @@
                             hostCancelled = false;
                             liveStream.finishDeltas();
                             updateAssistant(interruptedReply);
-                            if (msg.includes('model_not_configured') || msg.includes('no_model_configured')) {
+                            canonicalError = canonical ?? null;
+                            if (canonical?.recovery_action === 'configure_model'
+                                || msg.includes('model_not_configured')
+                                || msg.includes('no_model_configured')) {
                                 needsModelConfig = true;
                             } else {
                                 rememberFailedPrompt();
@@ -3872,6 +3979,8 @@
     }
 
     async function regenerateFrom(index: number) {
+        if (streaming || sending || !active) return;
+        const convId = active.conversationId, serial = generation;
         const msg = messages.slice(0, index).reverse().find(item => item.role === 'user');
         if (!msg) return;
         let lastAssistantIndex = -1;
@@ -3884,6 +3993,7 @@
             title: t($locale, 'chatInspector.regenerate'), description: t($locale, 'chatInspector.regenerateTruncateConfirm'),
             confirmLabel: t($locale, 'chatInspector.regenerate'), destructive: true,
         })) return;
+        if (!isCurrentConversation(convId, serial) || streaming || sending) return;
         await replaceMessage(msg, msg.content);
     }
 
@@ -4003,6 +4113,50 @@
                 if (target.pathname !== '/chat') { event.preventDefault(); openManagementTab(target.pathname + target.search + target.hash); }
             }],
             ['nola:models-updated', () => { void refreshHostIdentity(); void refreshModelChoices(); }],
+            ['nola:bots-updated', event => {
+                void conversationManager?.refresh();
+                const detail = event instanceof CustomEvent ? (event.detail as {
+                    deletedBotId?: string;
+                    bot?: {
+                        id: string; name: string; avatar_color?: string | null; avatar_image?: string | null;
+                        execution_backend?: string | null; model_override?: string | null;
+                        reasoning_effort?: string | null; permission_profile?: string | null;
+                        enabled?: boolean;
+                    };
+                } | undefined) : undefined;
+                if (detail?.deletedBotId && active?.botId === detail.deletedBotId) {
+                    active = { ...active, botId: undefined, botName: undefined, botAvatarColor: undefined, botAvatarImage: undefined, botModelOverride: undefined };
+                    return;
+                }
+                if (detail?.bot && active?.botId === detail.bot.id) {
+                    const nextBackend = detail.bot.execution_backend ? normalizeExecutionBackendId(detail.bot.execution_backend) : 'nola';
+                    const nextModel = detail.bot.model_override?.trim() || '';
+                    const nextEffort = detail.bot.reasoning_effort?.trim() || 'automatic';
+                    active = {
+                        ...active,
+                        botName: detail.bot.name,
+                        botAvatarColor: detail.bot.avatar_color ?? undefined,
+                        botAvatarImage: detail.bot.avatar_image ?? undefined,
+                        executionBackend: nextBackend,
+                        botModelOverride: nextModel || undefined,
+                        selectedModelId: nextModel,
+                    };
+                    selectedExecutionBackend = nextBackend;
+                    if (nextBackend !== 'nola') {
+                        selectedExternalModelId = nextModel;
+                    } else {
+                        selectedModelId = nextModel;
+                    }
+                    const validEfforts = new Set<V2ReasoningEffort>(['automatic', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+                    reasoningEffort = validEfforts.has(nextEffort as V2ReasoningEffort)
+                        ? (nextEffort as V2ReasoningEffort)
+                        : 'automatic';
+                    const botPerm = detail.bot.permission_profile;
+                    if (botPerm === 'workspace_auto' || botPerm === 'cautious' || botPerm === 'allow_all') {
+                        permissionProfile = botPerm;
+                    }
+                }
+            }],
             ['nola:preferences-changed', () => { cachedSendShortcut = readWebPreferences().sendShortcut; enabledExternalModelIds = readEnabledExternalModelIds(); if (!active) applyBackendPrefs(undefined, true); }],
             [openChatWithPromptEvent, event => {
                 if (!(event instanceof CustomEvent) || !event.detail || typeof event.detail !== 'object') return;
@@ -4117,7 +4271,7 @@
         const target = event.target;
         if (!(target instanceof Node)) return;
         if (accessOpen && !accessPanel?.contains(target) && !accessButton?.contains(target)) accessOpen = false;
-        if (slashPickerOpen && !slashPopupEl?.contains(target) && !composerEl?.contains(target)) closeSlashPicker();
+        if (slashPickerOpen && !slashPopupEl?.contains(target) && !composerEl?.contains(target) && !(target instanceof Element && target.closest('.composer-slash-btn'))) closeSlashPicker();
         if (expertPickerOpen && !expertPopupEl?.contains(target) && !expertToggleBtnEl?.contains(target) && !composerEl?.contains(target)) closeExpertPicker();
     }}
     onkeydown={event => {
@@ -4147,7 +4301,29 @@
 {/if}
 {#if active && !shielded && sideQuestion !== null}
     {#key active.conversationId}
-        <ChatSideQuestion id={active.conversationId} question={sideQuestion} onclose={() => { sideQuestion = null; }} />
+        <ChatSideQuestion
+            id={active.conversationId}
+            question={sideQuestion}
+            onclose={() => { sideQuestion = null; }}
+            onpromote={async (promotedId, title) => {
+                const nowIso = new Date().toISOString();
+                const promotedConv: ChatConversation = {
+                    conversationId: promotedId,
+                    title: title || '',
+                    createdAt: nowIso,
+                    updatedAt: nowIso,
+                    selectedModelSource: active?.selectedModelSource ?? '',
+                    selectedModelId: active?.selectedModelId ?? '',
+                    executionBackend: active?.executionBackend ?? 'nola',
+                    workspaceRoot: active?.workspaceRoot,
+                    isPinned: false,
+                    revision: 1,
+                    configurationRevision: 1,
+                };
+                void conversationManager?.refresh();
+                await openConversation(promotedConv, false, false, true);
+            }}
+        />
     {/key}
 {/if}
 {#if expertManagerOpen && ExpertRoomManagerView}
@@ -4214,26 +4390,27 @@
                         <path d="m8.5 12 2.5 2.5 4.5-5" />
                     {/if}
                 </svg>
-                <span class="permission-name">{accessLabel} ·</span>
-                <span class="set-name">{selectedSetNames[0] ?? toolsetSummary}</span>
-                {#if selectedSetNames.length > 1}<span class="permission-extra">+{selectedSetNames.length - 1}</span>{/if}
+                <span class="permission-name">{accessLabel}{#if selectedExecutionBackend === 'nola'} ·{/if}</span>
+                {#if selectedExecutionBackend === 'nola'}
+                    <span class="set-name">{selectedSetNames[0] ?? toolsetSummary}</span>
+                    {#if selectedSetNames.length > 1}<span class="permission-extra">+{selectedSetNames.length - 1}</span>{/if}
+                {/if}
             </button>
             {#if accessOpen}
-                <div class="toolset-popover" bind:this={accessPanel}>
+                <div class="toolset-popover" bind:this={accessPanel} transition:fly={{ y: 6, duration: 150 }}>
+                    <label class="access-mode">
+                        {t($locale, 'chatSession.permission')}
+                        <select class="toolbar-select" aria-label={t($locale, 'chatSession.permission')}
+                            value={permissionChange?.profile ?? permissionProfile ?? ''}
+                            disabled={permissionSaving || permissionReadFailed || loading || hydratingControls || slashExecuting || (sending && !streaming) || (!active && conversationWriting)}
+                            onchange={e => void handlePermissionModeChange(e.currentTarget.value as V2PermissionProfile)}>
+                            {#if !permissionProfile}<option value="" disabled>{t($locale, 'chatSession.permission')}</option>{/if}
+                            <option value="workspace_auto">{t($locale, 'chatSession.workspaceAuto')}</option>
+                            <option value="cautious">{t($locale, 'chatSession.cautious')}</option>
+                            <option value="allow_all">{t($locale, 'chatSession.allowAll')}</option>
+                        </select>
+                    </label>
                     {#if selectedExecutionBackend === 'nola'}
-                        <label class="access-mode">
-                            {t($locale, 'chatSession.permission')}
-                            <select class="toolbar-select" aria-label={t($locale, 'chatSession.permission')}
-                                value={permissionChange?.profile ?? permissionProfile ?? ''}
-                                disabled={permissionSaving || permissionReadFailed || loading || hydratingControls || slashExecuting || (sending && !streaming) || (!active && conversationWriting)}
-                                onchange={e => void handlePermissionModeChange(e.currentTarget.value as V2PermissionProfile)}>
-                                {#if !permissionProfile}<option value="" disabled>{t($locale, 'chatSession.permission')}</option>{/if}
-                                <option value="workspace_auto">{t($locale, 'chatSession.workspaceAuto')}</option>
-                                <option value="cautious">{t($locale, 'chatSession.cautious')}</option>
-                                <option value="allow_all">{t($locale, 'chatSession.allowAll')}</option>
-                            </select>
-                        </label>
-                    {/if}
                     <details bind:open={setsExpanded}>
                         <summary class="disclosure-toggle">
                             <span>
@@ -4276,6 +4453,7 @@
                             </button>
                         </div>
                     </details>
+                    {/if}
                 </div>
             {/if}
         </div>
@@ -4410,13 +4588,13 @@
             {/if}
             <ConversationContentTabsView
                 bind:this={contentTitle}
-                modelPicker={viewportWidth <= 760 && !shielded && isConversationTabActive && !active?.botId ? modelPicker : undefined}
+                modelPicker={viewportWidth <= 760 && !shielded && isConversationTabActive ? modelPicker : undefined}
                 state={contentTabs}
                 title={activeTabTitle}
                 pageTitles={pluginPageTitles}
                 {ownerKey}
                 conversationId={active?.conversationId ?? null}
-                conversationActive={streaming || !!runtimeSnapshot?.active_run_id}
+                conversationActive={false}
                 canRename={!!active && !shielded}
                 onselect={handleSelectContentTab}
                 onclose={handleCloseContentTab}
@@ -4460,7 +4638,7 @@
                     {#if viewportWidth > 600}{@render secondaryActions()}{/if}
                     {#if active?.botId}
                         {@const topBotName = active.botName || 'Bot'}
-                        {@const topBotColor = ({ blue: '#2563eb', indigo: '#4f46e5', teal: '#0d9488', emerald: '#059669', amber: '#d97706', rose: '#e11d48', violet: '#7c3aed', slate: '#475569' } as Record<string, string>)[(active.botAvatarColor ?? 'teal').toLowerCase()] ?? '#0d9488'}
+                        {@const topBotColor = botAccentColor(active.botAvatarColor)}
                         <button
                             type="button"
                             class="topbar-pill topbar-icon-pill"
@@ -4486,7 +4664,7 @@
                                 {#if active.botAvatarImage}
                                     <img src={active.botAvatarImage} alt="" style:width="100%" style:height="100%" style:object-fit="cover" style:display="block" />
                                 {:else}
-                                    {topBotName.slice(0, 1).toUpperCase()}
+                                    {botAvatarInitial(topBotName)}
                                 {/if}
                             </span>
                             <span>{topBotName}</span>
@@ -4500,12 +4678,11 @@
                     {/if}
                     <LocalModelStatusIndicator />
                     {#snippet searchAction(compact: boolean)}
-                        {#if active}
-                            <button type="button" class={compact ? "topbar-pill topbar-icon-pill" : "topbar-icon-btn"}
+                        {#if active && !compact}
+                            <button type="button" class="topbar-icon-btn"
                                 data-testid="open-side-question" title={t($locale, 'chatConversations.sideTitle') + ' · /btw'}
                                 aria-label={t($locale, 'chatConversations.sideTitle')} onclick={() => openSideQuestion()}>
                                 <svg class="topbar-svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18l-2 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H5Z"/><path d="M10 8a2 2 0 1 1 3 1.8c-.7.4-1 1-1 1.7M12 14h.01"/></svg>
-                                {#if compact}<span class="topbar-btn-label">{t($locale, 'chatConversations.sideTitle')}</span>{/if}
                             </button>
                         {/if}
                         <button type="button" class={compact ? "topbar-pill topbar-icon-pill" : "topbar-icon-btn"} class:active={transcriptSearchOpen} data-testid="transcript-search-toggle" title={t($locale, 'chatPage.searchConversation')} aria-label={t($locale, 'chatPage.searchConversation')} aria-pressed={transcriptSearchOpen} onclick={() => { if (compact) moreActions?.close(); if (transcriptSearchOpen) closeTranscriptSearch(); else openTranscriptSearch(); }}>
@@ -4609,7 +4786,7 @@
                 inert={shielded || handoff.checking || handoff.transferring} aria-hidden={shielded || handoff.checking}>
                 <div class="chat-conversation-column" class:terminal-visible={externalTerminalVisible}>
                     {#if transcriptSearchOpen}
-                        <div class="transcript-search-bar" role="search" data-testid="transcript-search-bar">
+                        <div class="transcript-search-bar" role="search" data-testid="transcript-search-bar" transition:slide={{ duration: 160 }}>
                             <input bind:this={transcriptSearchInputEl} type="search" class="transcript-search-input"
                                 bind:value={transcriptSearchQuery} placeholder={t($locale, 'chatPage.searchConversationPlaceholder')}
                                 aria-label={t($locale, 'chatPage.searchConversation')} oninput={() => { transcriptSearchIndex = 0; }}
@@ -4674,7 +4851,7 @@
                                 {#if interactionLabel}
                                     {#key prompts[0].requestId}
                                         {@const requestId = prompts[0].requestId}
-                                        <div class="pending-interaction" bind:this={interactionCard} tabindex="-1" role="group" aria-label={interactionLabel}>
+                                        <div class="pending-interaction" bind:this={interactionCard} tabindex="-1" role="group" aria-label={interactionLabel} transition:fly={{ y: 8, duration: 180 }}>
                                             {#if pendingPermission && permissionSummary}
                                                 <ChatPermissionCard prompt={pendingPermission} summary={permissionSummary} queueCount={prompts.length} submitting={permissionSubmitting || questionSubmitting} ondecision={decision => void handlePermissionDecision(requestId, decision)} />
                                             {:else if pendingQuestion}
@@ -4688,7 +4865,7 @@
                     </div>
 
                     {#if showJump && !dockJump}
-                        <div class="scroll-anchor-bar">{@render latestButton()}</div>
+                        <div class="scroll-anchor-bar" transition:fade={{ duration: 140 }}>{@render latestButton()}</div>
                     {/if}
                     </div>
 
@@ -4711,7 +4888,9 @@
                             <div class="notice" role="status"><a href="/models" onclick={e => { e.preventDefault(); openManagementTab('/models'); }}>{t($locale, 'chatSession.configureModel')}</a></div>
                         {/if}
                         {#if showPlanBanner}
-                            <ChatPlanBanner plan={conversationPlan} busy={planBusy} ondecision={action => void handlePlanDecision(action)} />
+                            <div transition:slide={{ duration: 180 }}>
+                                <ChatPlanBanner plan={conversationPlan} busy={planBusy} ondecision={action => void handlePlanDecision(action)} />
+                            </div>
                         {/if}
                         {#if queueHint && !$hostDisconnected}
                             <p class="notice queue-hint" role="status">{t($locale, queueHint)}</p>
@@ -4730,28 +4909,71 @@
                                 <button type="button" onclick={() => void retryPermission()}>{t($locale, 'chatOverview.retry')}</button>
                             </div>
                         {:else if formattedError}
-                            <InlineError {formattedError} canRetry={canRetryError && !permissionBlocked} onretry={() => void retryFailedTurn()} ondismiss={() => { error = ''; lastFailedPrompt = null; }} />
+                            {@const recovery = canonicalError?.recovery_action}
+                            {@const secondaryRecovery = recovery === 'compact_and_retry' && active
+                                ? { label: t($locale, 'chatInspector.compactContext'), action: () => void handleCompactAndRetry() }
+                                : (recovery === 'configure_model' || recovery === 'switch_model' || recovery === 'reauthenticate')
+                                    ? { label: t($locale, 'models.title'), action: () => openManagementTab('/models') }
+                                    : null}
+                            <InlineError
+                                {formattedError}
+                                canRetry={canRetryError && !permissionBlocked}
+                                busy={recoveringError}
+                                secondaryLabel={secondaryRecovery?.label ?? ''}
+                                onsecondary={secondaryRecovery?.action}
+                                onretry={() => void retryFailedTurn()}
+                                ondismiss={() => { error = ''; canonicalError = null; lastFailedPrompt = null; }}
+                            />
                         {/if}
 
                         <div class="composer-anchor">
                             {#if slashCommandResult}
-                                <div class="slash-result-card" role="status">
+                                <div class="slash-result-card" role="status" transition:fly={{ y: 6, duration: 160 }}>
                                     <div class="slash-result-head">
                                         <code>{slashCommandResult.title}</code>
-                                        <button type="button" class="slash-result-close" aria-label={t($locale, 'chatInspector.close')} onclick={() => (slashCommandResult = null)}>×</button>
+                                        <div class="slash-result-actions">
+                                            <button type="button" class="slash-result-copy"
+                                                aria-label={t($locale, 'chatConversations.copyAnswer')}
+                                                onclick={() => {
+                                                    if (!slashCommandResult) return;
+                                                    void copyTextToClipboard(slashCommandResult.output).then(ok => {
+                                                        if (ok) pushToast(t($locale, 'chatConversations.copied'), 'success', 1800, 'slash-copy');
+                                                        else pushToast(t($locale, 'chatPage.copyFailed'), 'error');
+                                                    });
+                                                }}>
+                                                <PrototypeIcon name="copy" size={13} />
+                                            </button>
+                                            <button type="button" class="slash-result-close" aria-label={t($locale, 'chatInspector.close')} onclick={() => (slashCommandResult = null)}>×</button>
+                                        </div>
                                     </div>
                                     <pre class="slash-result-body">{slashCommandResult.output}</pre>
                                 </div>
                             {/if}
                             {#if slashPickerOpen && filteredSlashCommands.length > 0}
-                                <div bind:this={slashPopupEl} class="slash-picker-popup" role="listbox" aria-label={t($locale, 'chatPage.slashCommands')}>
-                                    {#each filteredSlashCommands as cmd, idx (cmd.command)}
-                                        {@const disabled = cmd.requiresActiveConversation && !active}
-                                        <button type="button" role="option" class="slash-option" class:highlighted={idx === slashHighlightIdx} aria-selected={idx === slashHighlightIdx} {disabled} onmouseenter={() => (slashHighlightIdx = idx)} onmousedown={e => e.preventDefault()} onclick={() => void selectSlashCommand(cmd)}>
-                                            <code class="slash-command-name">{cmd.usage || cmd.command}</code>
-                                            <span class="slash-command-desc">{cmd.description || (cmd.descriptionKey ? t($locale, cmd.descriptionKey) : '')}</span>
-                                        </button>
-                                    {/each}
+                                <div bind:this={slashPopupEl} class="slash-picker-popup" role="listbox" aria-label={t($locale, 'chatPage.slashCommands')} transition:fly={{ y: 6, duration: 150 }}>
+                                    <div class="slash-picker-header">
+                                        <span class="slash-header-badge" aria-hidden="true">/</span>
+                                        <span class="slash-header-title">{t($locale, 'chatPage.slashCommands')}</span>
+                                        <span class="slash-header-count">{filteredSlashCommands.length}</span>
+                                    </div>
+                                    <div class="slash-picker-list">
+                                        {#each filteredSlashCommands as cmd, idx (cmd.command)}
+                                            {@const disabled = cmd.requiresActiveConversation && !active}
+                                            {@const actionHint = cmd.command === '/btw'
+                                                ? t($locale, 'chatConversations.slashActionOpen')
+                                                : (cmd.acceptsArgument ? t($locale, 'chatConversations.slashActionTab') : t($locale, 'chatConversations.slashActionRun'))}
+                                            <button type="button" role="option" class="slash-option" class:highlighted={idx === slashHighlightIdx} aria-selected={idx === slashHighlightIdx} {disabled} onmouseenter={() => (slashHighlightIdx = idx)} onmousedown={e => e.preventDefault()} onclick={() => void selectSlashCommand(cmd)}>
+                                                <code class="slash-command-name">{cmd.usage || cmd.command}</code>
+                                                <span class="slash-command-desc">{cmd.description || (cmd.descriptionKey ? t($locale, cmd.descriptionKey) : '')}</span>
+                                                {#if idx === slashHighlightIdx}
+                                                    <span class="slash-key-hint" aria-hidden="true">{actionHint}</span>
+                                                {/if}
+                                            </button>
+                                        {/each}
+                                    </div>
+                                    {#if viewportWidth > 760}
+                                        <div class="slash-picker-footer">{t($locale, 'chatConversations.slashHint')}</div>
+                                    {/if}
                                 </div>
                             {/if}
                             {#if expertPickerOpen}
@@ -4779,7 +5001,7 @@
                                                     {#if att.dataUrl}<img class="attachment-thumb" src={att.dataUrl} alt={att.name} />{/if}
                                                     <span>{att.name}</span>
                                                 </button>
-                                                <button type="button" class="chip-remove" aria-label={t($locale, 'shell.cancel')} onclick={() => removeAttachment(idx)}>×</button>
+                                                <button type="button" class="chip-remove" aria-label={t($locale, 'chatTextAttachment.remove', { name: att.name })} title={t($locale, 'chatTextAttachment.remove', { name: att.name })} onclick={() => removeAttachment(idx)}>×</button>
                                             </span>
                                         {/each}
                                     </div>
@@ -4792,7 +5014,7 @@
                                 {/if}
                                 {/key}
                                 {#if quotedMessage}
-                                    <div class="composer-quote-bar" data-testid="composer-quote-bar">
+                                    <div class="composer-quote-bar" data-testid="composer-quote-bar" transition:slide={{ duration: 150 }}>
                                         <span class="composer-quote-accent" aria-hidden="true"></span>
                                         <div class="composer-quote-copy">
                                             <span class="composer-quote-label">{t($locale, 'chatPage.quotingReply')}</span>
@@ -4807,6 +5029,22 @@
                                     <button type="button" class="toolbar-btn composer-plus-btn" title={t($locale, 'chatInspector.attach')} aria-label={t($locale, 'chatInspector.attach')} disabled={draftToolsDisabled} onclick={() => fileInputEl?.click()}>
                                         <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
                                     </button>
+                                    <button type="button" class="toolbar-btn composer-plus-btn composer-slash-btn" class:active={slashPickerOpen}
+                                        data-testid="composer-slash-btn"
+                                        title={t($locale, 'chatPage.slashCommands') + ' (/)'}
+                                        aria-label={t($locale, 'chatPage.slashCommands')}
+                                        aria-pressed={slashPickerOpen}
+                                        disabled={loading || shielded}
+                                        onclick={() => {
+                                            if (slashPickerOpen) {
+                                                closeSlashPicker();
+                                            } else {
+                                                slashQuery = '';
+                                                slashHighlightIdx = 0;
+                                                slashPickerOpen = true;
+                                                composerEl?.focus();
+                                            }
+                                        }}>/</button>
                                     {#if viewportWidth <= 760}{@render composerContext()}{/if}
                                     <div class="composer-footer-spacer" bind:clientWidth={composerGapWidth}>
                                         {#if showJump && dockJump}{@render latestButton()}{/if}
@@ -4860,7 +5098,7 @@
                 </div>
 
                 {#if inspectorOpen}
-                    <div class="inspector-split-wrap">
+                    <div class="inspector-split-wrap" transition:fade={{ duration: 150 }}>
                         {#if !inspectorOverlay}
                             <PanelResizeHandle label={t($locale, 'shell.resizeInspector')} controls="conversation-inspector-panel" value={panelLayout.inspector} min={320} max={panelLayout.inspectorMax} defaultValue={layoutDefaults.inspector} reverse={true} onchange={next => setWorkspaceWidth('inspector', next)} />
                         {/if}
@@ -5017,14 +5255,27 @@
     .composer-permission-anchor { position: relative; display: inline-flex; align-items: center; flex: none; }
 
     /* Shared floating popover surface */
-    .toolset-popover,
-    .slash-picker-popup { position: absolute; overflow-y: auto; padding: 6px; border-radius: 14px; border: 1px solid var(--glass-rim); box-shadow: var(--shadow-float); display: flex; flex-direction: column; }
+    .toolset-popover { position: absolute; overflow-y: auto; padding: 6px; border-radius: 14px; border: 1px solid var(--glass-rim); box-shadow: var(--shadow-float); display: flex; flex-direction: column; }
+    .slash-picker-popup { position: absolute; overflow: hidden; border-radius: 16px; border: 1px solid var(--border); box-shadow: var(--shadow-float); display: flex; flex-direction: column; }
     .toolset-popover { bottom: calc(100% + 8px); top: auto; left: 0; right: auto; z-index: 45; width: min(320px, calc(100vw - 24px)); max-height: min(380px, 56dvh); overscroll-behavior: contain; background: var(--surface); gap: 4px; }
-    .slash-picker-popup { left: 0; right: 0; bottom: calc(100% + 8px); z-index: 30; gap: 2px; max-height: min(260px, 40dvh); background: var(--dialog-bg, var(--surface)); backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter); }
-    .slash-result-card { margin-bottom: 8px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--border); background: var(--surface); box-shadow: var(--shadow-float); display: flex; flex-direction: column; gap: 6px; }
-    .slash-result-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.8125rem; color: var(--muted); }
+    .slash-picker-popup { left: 0; right: 0; bottom: calc(100% + 8px); z-index: 30; background: var(--dialog-bg, var(--surface)); backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter); animation: slashPopIn 180ms cubic-bezier(0.22, 1, 0.36, 1); transform-origin: bottom center; }
+    @keyframes slashPopIn { from { opacity: 0; transform: translateY(8px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+    .slash-picker-header { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--hairline); }
+    .slash-header-badge { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; font-family: var(--font-code); font-size: 11px; font-weight: 700; color: var(--accent, var(--content)); background: color-mix(in srgb, var(--accent, var(--content)) 14%, transparent); }
+    .slash-header-title { font-size: 12px; font-weight: 600; color: var(--content); }
+    .slash-header-count { margin-inline-start: auto; font-size: 11px; font-weight: 550; font-variant-numeric: tabular-nums; color: var(--muted); padding: 1px 7px; border-radius: 999px; background: var(--surface-subtle, var(--control-bg)); }
+    .slash-picker-list { overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; max-height: min(296px, 42dvh); }
+    .slash-picker-footer { padding: 7px 12px; border-top: 1px solid var(--hairline); font-size: 11px; color: var(--muted); background: color-mix(in srgb, var(--surface-subtle, var(--control-bg)) 55%, transparent); }
+    .slash-key-hint { margin-inline-start: auto; flex: none; padding: 2px 7px; border-radius: 6px; font-size: 10.5px; font-weight: 550; color: var(--accent, var(--content)); background: color-mix(in srgb, var(--accent, var(--content)) 12%, transparent); }
+    .composer-slash-btn { font-family: var(--font-code); font-size: 14px; font-weight: 650; transition: background-color 140ms ease, color 140ms ease, transform 120ms ease; }
+    .composer-slash-btn.active { color: var(--accent, var(--content)); background: color-mix(in srgb, var(--accent, var(--content)) 16%, transparent); }
+    .slash-result-card { margin-bottom: 8px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--border); background: var(--surface); box-shadow: var(--shadow-float); display: flex; flex-direction: column; gap: 8px; animation: slashPopIn 180ms cubic-bezier(0.22, 1, 0.36, 1); transform-origin: bottom center; }
+    .slash-result-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--hairline); font-size: 0.8125rem; color: var(--muted); }
     .slash-result-head code { font-family: var(--font-code); color: var(--content); font-weight: 600; }
-    .slash-result-close { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 1rem; line-height: 1; padding: 2px 6px; border-radius: 6px; }
+    .slash-result-actions { display: inline-flex; align-items: center; gap: 4px; }
+    .slash-result-copy,
+    .slash-result-close { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 1rem; line-height: 1; padding: 3px 6px; border-radius: 6px; display: inline-grid; place-items: center; transition: background-color 120ms ease, color 120ms ease; }
+    .slash-result-copy:hover,
     .slash-result-close:hover { background: var(--surface-subtle); color: var(--content); }
     .slash-result-body { margin: 0; max-height: min(240px, 34dvh); overflow: auto; white-space: pre-wrap; word-break: break-word; font-family: var(--font-reading, var(--font-interface)); font-size: 0.875rem; line-height: 1.55; color: var(--content); }
     .toolset-popover-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: 8px 10px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--content); text-align: left; cursor: pointer; }
@@ -5101,8 +5352,8 @@
     .handoff-action { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 0 10px; color: var(--content); background: var(--control-bg); border-radius: 99px; border: 0; font-size: 13px; font-weight: 550; }
     .handoff-action.owned { background: var(--content); color: var(--canvas); }
     @media (max-width: 480px) {
-        .handoff-action { min-height: 44px; min-width: 44px; justify-content: center; padding-inline: 6px; }
-        .handoff-action :global(svg) { display: none; }
+        .handoff-action { min-height: 44px; min-width: 44px; justify-content: center; padding-inline: 10px; gap: 0; }
+        .handoff-action :global(.prototype-icon) { display: none; }
     }
     .handoff-note { animation: reveal-handoff var(--motion-base) ease-out; }
     .handoff-mask[aria-busy=true] .handoff-note { animation-delay: var(--motion-fast); animation-fill-mode: backwards; }
@@ -5215,11 +5466,15 @@
     .workspace-sandbox-banner { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent); background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); font-size: 0.84rem; line-height: 1.45; }
 
     .slash-option {
-        display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 10px; border: 0; border-radius: 9px;
+        display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 6px 10px; border: 1px solid transparent; border-radius: 10px;
         background: transparent; color: var(--content); text-align: left; cursor: pointer; font: inherit; font-size: 13px;
+        transition: background-color 120ms ease, border-color 120ms ease;
     }
-    .slash-option:hover:not(:disabled),
-    .slash-option.highlighted:not(:disabled) { background: var(--composer-pill-hover-bg); }
+    .slash-option:hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
+    .slash-option.highlighted:not(:disabled) {
+        background: color-mix(in srgb, var(--accent, var(--content)) 10%, var(--composer-pill-hover-bg));
+        border-color: color-mix(in srgb, var(--accent, var(--content)) 24%, transparent);
+    }
     .slash-option:disabled { opacity: 0.5; cursor: not-allowed; }
     .slash-command-name { font-weight: 600; color: var(--content); flex: none; }
     .slash-command-desc { color: var(--muted); font-size: 12.5px; }

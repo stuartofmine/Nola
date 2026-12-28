@@ -62,13 +62,19 @@ final class MacAttachmentPasteTextView: NSTextView {
         )
     }
 
+    private var appliedIsDark: Bool?
+
     func applyComposerColors(isDark: Bool) {
+        let targetAppearanceName: NSAppearance.Name = isDark ? .darkAqua : .aqua
+        if appliedIsDark == isDark && appearance?.name == targetAppearanceName {
+            return
+        }
+        appliedIsDark = isDark
         usesAdaptiveColorMappingForDarkAppearance = false
         let fg = isDark ? NSColor(srgbRed: 0.96, green: 0.97, blue: 0.99, alpha: 1.0) : NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: 1.0)
         let ph = isDark ? NSColor(srgbRed: 0.96, green: 0.97, blue: 0.99, alpha: 0.45) : NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: 0.42)
         resolvedTextColor = fg
         resolvedPlaceholderColor = ph
-        let targetAppearanceName: NSAppearance.Name = isDark ? .darkAqua : .aqua
         if appearance?.name != targetAppearanceName { appearance = NSAppearance(named: targetAppearanceName) }
         drawsBackground = false
         backgroundColor = .clear
@@ -583,6 +589,8 @@ struct MacComposerView: View {
     var queueCompletion: () -> (runID: String, accepted: Bool, successful: Bool)? = { nil }
     var quotedMessage: MacComposerQuotedMessage? = nil
     var onDismissQuote: ((MacComposerQuotedMessage) -> Void)? = nil
+    var showsSlashCommands: Bool = false
+    var onToggleSlashCommands: (() -> Void)? = nil
     @State private var fileImporterPresented = false
     @State private var fileImporterConversationID: String?
     @State private var fileImportFailure: (conversationID: String, message: String)?
@@ -1096,6 +1104,8 @@ struct MacComposerView: View {
         .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 8)
     }
 
+    @Environment(\.locale) private var locale
+
     private var bottomToolbar: some View {
         HStack(alignment: .center, spacing: 6) {
             Button {
@@ -1107,6 +1117,24 @@ struct MacComposerView: View {
                 baseFill: colorScheme == .dark ? Color.white.opacity(0.08) : Color.primary.opacity(0.06), isLightFill: colorScheme != .dark
             ))
             .help(String(localized: "Attach Files")).accessibilityLabel(String(localized: "Attach Files")).layoutPriority(2)
+            if let onToggleSlashCommands {
+                let slashTitle = AppleContinuityText(locale)("slashCommands")
+                Button(action: onToggleSlashCommands) {
+                    Text(verbatim: "/")
+                        .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(showsSlashCommands ? MacDesignColor.brand : Color.secondary)
+                }
+                .buttonStyle(MacCircularComposerButtonStyle(
+                    baseFill: showsSlashCommands
+                        ? MacDesignColor.brand.opacity(colorScheme == .dark ? 0.22 : 0.14)
+                        : (colorScheme == .dark ? Color.white.opacity(0.08) : Color.primary.opacity(0.06)),
+                    isLightFill: colorScheme != .dark
+                ))
+                .help(slashTitle + " (/)")
+                .accessibilityLabel(slashTitle)
+                .accessibilityIdentifier("mac-composer-slash-commands")
+                .layoutPriority(2)
+            }
             Spacer(minLength: 8)
             HStack(alignment: .center, spacing: 6) {
                 trailingControls.fixedSize(horizontal: true, vertical: false)
@@ -1164,6 +1192,7 @@ struct MacComposerView: View {
             }
         }
         .animation(.spring(response: 0.24, dampingFraction: 0.84), value: showSend)
+        .animation(.spring(response: 0.24, dampingFraction: 0.84), value: running)
     }
 
     @ViewBuilder

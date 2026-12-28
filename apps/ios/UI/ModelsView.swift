@@ -73,6 +73,7 @@ struct ModelsView: View {
     var onConfigured: ((ModelInfo) -> Void)? = nil
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var apiDraft = IOSModelSetupDraft()
     @State private var addingProvider = false
@@ -312,15 +313,14 @@ struct ModelsView: View {
             savedProviders
             if let statusMessage, !statusMessage.isEmpty { statusBanner(statusMessage) }
             providerChoices
-            if !models.isEmpty {
+            let providerModelsEmpty = localModels.isEmpty && cloudModels.isEmpty
+            if !providerModelsEmpty {
                 DisclosureGroup(isExpanded: $showsConfiguredModels) {
                     let local = localModels
                     let cloud = cloudModels
-                    let hosts = hostModels
-                    let grouped = [local, cloud, hosts].filter { !$0.isEmpty }.count > 1
+                    let grouped = !local.isEmpty && !cloud.isEmpty
                     modelListSection(title: grouped ? mLoc("model.center.local_models", "Local models") : nil, items: local)
                     modelListSection(title: grouped ? mLoc("model.center.cloud_models", "Cloud models") : nil, items: cloud)
-                    modelListSection(title: grouped ? mLoc("model.center.host_models", "Computer") : nil, items: hosts)
                 } label: {
                     Text(mLoc("model.setup.configured", "Configured models")).font(.headline).frame(minHeight: 44)
                 }
@@ -365,40 +365,99 @@ struct ModelsView: View {
     /// Keep the two ways to connect in place as the catalog loads. The form's
     /// draft belongs to ModelsView so folding it never throws away typed data.
     private var providerChoices: some View {
-        VStack(spacing: DesignTokens.spacing_lg) {
-            VStack(spacing: 0) {
-                IOSChatGPTAccountCard(runtime: container.applicationRuntime, selectedModelID: selectedModel?.id, onSelectModel: select)
-                Divider().padding(.horizontal, DesignTokens.spacing_lg)
+        VStack(spacing: DesignTokens.spacing_md) {
+            VStack(alignment: .leading, spacing: DesignTokens.spacing_md) {
+                HStack(alignment: .top, spacing: DesignTokens.spacing_md) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(DesignTokens.primaryColor.opacity(colorScheme == .dark ? 0.22 : 0.12))
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(DesignTokens.primaryColor)
+                    }
+                    .frame(width: 40, height: 40)
+                    .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(String(localized: "model.connections.api_title"))
+                                .font(.headline)
+                                .foregroundStyle(DesignTokens.contentColor)
+                            if apiDraft.hasChanges, !addingProvider {
+                                Text("chat.history.draft")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DesignTokens.warningColor)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(DesignTokens.warningColor.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        Text(String(localized: "model.connections.api_detail"))
+                            .font(.subheadline)
+                            .foregroundStyle(DesignTokens.contentColor)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                if !addingProvider {
+                    Text(String(localized: "model.connections.api_steps_hint"))
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
                 Button {
                     withAnimation(DesignTokens.disclosureAnimation) {
                         addingProvider.toggle()
                         if addingProvider { statusMessage = nil }
                     }
                 } label: {
-                    NolaSetupLabel(
-                        icon: "key",
-                        title: String(localized: "model.connections.api_title"),
-                        detail: String(localized: "model.connections.api_detail")
-                    ) {
-                        if apiDraft.hasChanges, !addingProvider {
-                            Text("chat.history.draft").foregroundStyle(DesignTokens.warningColor)
-                        }
-                        Image(systemName: "chevron.down")
-                            .rotationEffect(.degrees(addingProvider ? 180 : 0))
-                            .accessibilityHidden(true)
+                    HStack(spacing: 8) {
+                        Image(systemName: addingProvider ? "chevron.up" : "plus.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                        Text(addingProvider
+                             ? String(localized: "model.connections.api_hide")
+                             : String(localized: "model.connections.api_cta"))
+                            .font(.subheadline.weight(.semibold))
                     }
-                    .padding(DesignTokens.spacing_lg)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.nolaTactileCard)
+                .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 16))
                 .accessibilityIdentifier("model.connection.add")
                 .accessibilityValue(addingProvider ? Text("Expanded") : Text("Collapsed"))
+
+                if addingProvider {
+                    Divider()
+                    providerForm.nolaDisclosureTransition()
+                }
             }
+            .padding(DesignTokens.spacing_lg)
             .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card))
-            if addingProvider {
-                providerForm.nolaDisclosureTransition()
-            }
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignTokens.radius_card)
+                    .strokeBorder(DesignTokens.primaryColor.opacity(colorScheme == .dark ? 0.34 : 0.22), lineWidth: 1)
+            )
+
+            IOSChatGPTAccountCard(
+                runtime: container.applicationRuntime,
+                selectedModelID: selectedModel?.id,
+                onSelectModel: { model in
+                    select(model)
+                    reloadModels()
+                },
+                onDisconnected: {
+                    if selectedModel?.id.hasPrefix("chatgpt-plan:") == true {
+                        clearSelectedModelState(stopLocal: false, clearDefault: false)
+                    }
+                    reloadModels()
+                }
+            )
+            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card))
         }
     }
 
@@ -2169,15 +2228,17 @@ struct IOSChatGPTAccountCard: View {
     let runtime: IOSApplicationRuntime
     let selectedModelID: String?
     let onSelectModel: (ModelInfo) -> Void
+    var onDisconnected: () -> Void = {}
 
     @State private var status: IOSChatGPTPlanStatus?
     @State private var isBusy = false
     @State private var errorMessage: String?
     @State private var revision = 0
     @State private var browser: IOSChatGPTPlanStatus.AuthorizationPage?
+    @State private var showsPlanModels = false
 
-    init(runtime: IOSApplicationRuntime, selectedModelID: String?, onSelectModel: @escaping (ModelInfo) -> Void) {
-        self.runtime = runtime; self.selectedModelID = selectedModelID; self.onSelectModel = onSelectModel
+    init(runtime: IOSApplicationRuntime, selectedModelID: String?, onSelectModel: @escaping (ModelInfo) -> Void, onDisconnected: @escaping () -> Void = {}) {
+        self.runtime = runtime; self.selectedModelID = selectedModelID; self.onSelectModel = onSelectModel; self.onDisconnected = onDisconnected
         _status = State(initialValue: IOSModelsViewCache.chatGPTStatus)
     }
 
@@ -2226,36 +2287,79 @@ struct IOSChatGPTAccountCard: View {
                 .disabled(isBusy)
             case "connected":
                 let planModels = status?.models ?? []
-                if !planModels.isEmpty {
-                    VStack(spacing: 6) {
-                        ForEach(planModels) { item in
-                            let isCurrent = selectedModelID == item.id
-                            Button {
-                                guard let model = item.modelInfo else {
-                                    errorMessage = IOSChatGPTPlanError.unavailable.localizedDescription
-                                    return
+                let activePlanModel = planModels.first(where: { $0.id == selectedModelID })
+                Button {
+                    withAnimation(DesignTokens.disclosureAnimation) {
+                        showsPlanModels.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Text(String.localizedStringWithFormat(
+                            NSLocalizedString("model.chatgpt.models_count", value: "Models (%lld)", comment: "Collapsible ChatGPT account models count"),
+                            Int64(planModels.count)
+                        ))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DesignTokens.contentColor)
+                        if let activePlanModel, !showsPlanModels {
+                            Text(verbatim: activePlanModel.name)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DesignTokens.primaryColor)
+                                .lineLimit(1)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(DesignTokens.primaryColor.opacity(0.12), in: Capsule())
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DesignTokens.secondaryContentColor)
+                            .rotationEffect(.degrees(showsPlanModels ? 180 : 0))
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("models.chatgpt.models.toggle")
+                .accessibilityValue(showsPlanModels ? Text("Expanded") : Text("Collapsed"))
+
+                if showsPlanModels {
+                    VStack(alignment: .leading, spacing: DesignTokens.spacing_md) {
+                        if !planModels.isEmpty {
+                            VStack(spacing: 6) {
+                                ForEach(planModels) { item in
+                                    let isCurrent = selectedModelID == item.id
+                                    Button {
+                                        guard let model = item.modelInfo else {
+                                            errorMessage = IOSChatGPTPlanError.unavailable.localizedDescription
+                                            return
+                                        }
+                                        onSelectModel(model)
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Text(verbatim: item.name).font(.subheadline.weight(isCurrent ? .semibold : .medium)).foregroundStyle(DesignTokens.contentColor).multilineTextAlignment(.leading)
+                                            Spacer()
+                                            if isCurrent { Image(systemName: "checkmark.circle.fill").foregroundStyle(DesignTokens.contentColor) }
+                                            else { Text(mLoc("model.center.use", "Use")).font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor) }
+                                        }
+                                        .padding(.horizontal, 12).padding(.vertical, 9)
+                                        .frame(minHeight: DesignTokens.rowHeightCompact).contentShape(Rectangle())
+                                        .background(isCurrent ? DesignTokens.accentSubtleColor : DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                onSelectModel(model)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Text(verbatim: item.name).font(.subheadline.weight(isCurrent ? .semibold : .medium)).foregroundStyle(DesignTokens.contentColor).multilineTextAlignment(.leading)
-                                    Spacer()
-                                    if isCurrent { Image(systemName: "checkmark.circle.fill").foregroundStyle(DesignTokens.contentColor) }
-                                    else { Text(mLoc("model.center.use", "Use")).font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor) }
-                                }
-                                .padding(.horizontal, 12).padding(.vertical, 9)
-                                .frame(minHeight: DesignTokens.rowHeightCompact).contentShape(Rectangle())
-                                .background(isCurrent ? DesignTokens.choiceFillColor : DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                             }
-                            .buttonStyle(.plain)
+                        }
+                        HStack(spacing: 10) {
+                            Button { runPlanAction("refresh-models") } label: { Text(mLoc("model.chatgpt.refresh", "Refresh models")).font(.subheadline.weight(.medium)).frame(maxWidth: .infinity) }
+                                .buttonStyle(NolaSecondaryButtonStyle()).disabled(isBusy)
+                            Button(role: .destructive) { runPlanAction("disconnect") } label: { Text(mLoc("model.chatgpt.sign_out", "Sign Out")).font(.subheadline.weight(.medium)).frame(maxWidth: .infinity) }
+                                .buttonStyle(NolaSecondaryButtonStyle()).disabled(isBusy)
                         }
                     }
-                }
-                HStack(spacing: 10) {
-                    Button { runPlanAction("refresh-models") } label: { Text(mLoc("model.chatgpt.refresh", "Refresh models")).font(.subheadline.weight(.medium)).frame(maxWidth: .infinity) }
-                        .buttonStyle(NolaSecondaryButtonStyle()).disabled(isBusy)
-                    Button(role: .destructive) { runPlanAction("disconnect") } label: { Text(mLoc("model.chatgpt.sign_out", "Sign Out")).font(.subheadline.weight(.medium)).frame(maxWidth: .infinity) }
-                        .buttonStyle(NolaSecondaryButtonStyle()).disabled(isBusy)
+                    .nolaDisclosureTransition()
                 }
             default:
                 Button { runPlanAction("start") } label: {
@@ -2294,11 +2398,15 @@ struct IOSChatGPTAccountCard: View {
     }
 
     private func apply(_ response: IOSChatGPTPlanStatus) {
+        let wasPending = status?.state == "pending"
         let next = response.preservingAuthorization(from: status)
         if browser?.id != next.attemptId { browser = nil }
         status = next
         IOSModelsViewCache.chatGPTStatus = next
         errorMessage = next.failureMessage
+        if wasPending && next.state == "connected" {
+            showsPlanModels = true
+        }
     }
 
     private func observeStatus(_ expected: Int) async {
@@ -2339,6 +2447,7 @@ struct IOSChatGPTAccountCard: View {
                     try rt.chatgptPlanAction(action, attemptId: id)
                 }.value
                 apply(next)
+                if action == "disconnect" { onDisconnected() }
                 if action == "start" { browser = next.authorizationPage }
                 if next.state == "pending" { revision &+= 1 }
             } catch {

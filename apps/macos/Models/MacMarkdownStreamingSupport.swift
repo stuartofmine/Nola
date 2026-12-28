@@ -52,14 +52,18 @@ nonisolated enum MacMarkdownTableSyntax {
 }
 
 enum MacMarkdownInlinePreprocessor {
+    private static let unparsedStrongRegex = try! NSRegularExpression(pattern: #"(?<!\\)\*\*(\S(?:[^\n]*?\S)?)\*\*"#)
+    private static let autolinkProtectedRegex = try! NSRegularExpression(pattern: #"(`+)[\s\S]*?\1|\[[^\]\n]*\]\([^\n]*?\)|<[^>\n]*>"#)
+    private static let autolinkURLRegex = try! NSRegularExpression(pattern: #"(?<!\]\()https?://[^\s<>`\[\]。，；：！？）》」』]+"#)
+
     /// Foundation leaves some CJK-adjacent strong spans literal when their
     /// closing punctuation is followed immediately by a Han character. Repair
     /// only unparsed text runs; code examples and existing attributes survive.
     static func repairUnparsedStrongEmphasis(_ parsed: AttributedString, source: String) -> AttributedString {
         // Parsing removes escape provenance. Leave explicitly escaped stars
         // alone rather than guessing whether their literal glyphs are markup.
-        guard !source.contains(#"\*"#) else { return parsed }
-        let expression = try! NSRegularExpression(pattern: #"(?<!\\)\*\*(\S(?:[^\n]*?\S)?)\*\*"#)
+        guard source.contains("**"), !source.contains(#"\*"#) else { return parsed }
+        let expression = unparsedStrongRegex
         var output = AttributedString()
         for run in parsed.runs {
             let text = String(parsed[run.range].characters)
@@ -274,16 +278,15 @@ enum MacMarkdownInlinePreprocessor {
     }
 
     private static func autolink(_ source: String) -> String {
+        guard source.contains("http://") || source.contains("https://") else { return source }
         // Never rewrite Markdown-owned syntax. In particular a URL inside a
         // code span is literal, not a destination with a trailing backtick.
-        let protectedExpression = try! NSRegularExpression(pattern: #"(`+)[\s\S]*?\1|\[[^\]\n]*\]\([^\n]*?\)|<[^>\n]*>"#)
-        let protected = protectedExpression.matches(in: source,
+        let protected = autolinkProtectedRegex.matches(in: source,
             range: NSRange(source.startIndex..., in: source)).map(\.range)
         // CJK punctuation is not whitespace, so a generic URL matcher would
         // swallow the following Chinese clause. Stop at ideographic sentence
         // punctuation, then trim ordinary trailing ASCII punctuation below.
-        let pattern = #"(?<!\]\()https?://[^\s<>`\[\]。，；：！？）》」』]+"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return source }
+        let regex = autolinkURLRegex
         var result = source
         let matches = regex.matches(
             in: source,

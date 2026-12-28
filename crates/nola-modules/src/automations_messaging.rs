@@ -735,7 +735,7 @@ where
         .name("nola-messaging-worker".into())
         .spawn(move || {
             let mut polls: u64 = 0;
-            let messages_processed: u64 = 0;
+            let mut messages_processed: u64 = 0;
             let mut outbound_sent: u64 = 0;
             let mut last_error: Option<String> = None;
             let mut supervisor = crate::im_gateway::ImGatewaySupervisor::new();
@@ -790,6 +790,7 @@ where
                         },
                     );
                     outbound_sent = outbound_sent.saturating_add(sent_now);
+                    messages_processed = messages_processed.saturating_add(sent_now);
                     if let Some(e) = err_now {
                         last_error = Some(e);
                     }
@@ -1229,7 +1230,10 @@ impl ToolHandler for MessagingManageTool {
                 let Ok(Some(ch)) = self.suite.get_record::<MessagingChannel>(KIND_MESSAGING, id) else {
                     return err_tool("not_found", format!("channel '{id}' not found"));
                 };
-                match send_channel_message(&ch, a.str_or("text", ""), a.str("chat_id"), a.str("secret")) {
+                let resolved_secret = a.str("secret")
+                    .map(ToString::to_string)
+                    .or_else(|| resolve_channel_secret(&self.suite.store, None, &ch.id));
+                match send_channel_message(&ch, a.str_or("text", ""), a.str("chat_id"), resolved_secret.as_deref()) {
                     Ok(res) => ok_json(res, format!("Delivered message to '{}'", ch.name)),
                     Err(e) => {
                         let code = if e.contains("disabled") {
@@ -1248,6 +1252,11 @@ impl ToolHandler for MessagingManageTool {
                     Ok(v) => v,
                     Err(e) => return e,
                 };
+                let _ = self.suite.store.delete_kv(&format!("im_channel_config:{id}"));
+                let _ = self.suite.store.delete_kv(&format!("im_pairing_codes:{id}"));
+                for key in channel_secret_vault_keys(id) {
+                    let _ = self.suite.store.delete_kv(&key);
+                }
                 delete_record_res(&self.suite, KIND_MESSAGING, id, "channel", "messaging_error")
             }
             other => unsupported_action("messaging", other),

@@ -102,7 +102,11 @@ struct AppleSoftwareUpdateSection: View {
             Text("softwareUpdate.title").font(.headline)
             if let snapshot {
                 Text("Nola \(snapshot.current_version) (\(snapshot.current_build))").font(.subheadline)
-                let normalizedStatus = snapshot.status == "unconfigured" ? "disabled" : snapshot.status
+                let normalizedStatus = switch snapshot.status {
+                case "unconfigured": "disabled"
+                case "downgrade_rejected": "ahead"
+                default: snapshot.status
+                }
                 Text(String(localized: String.LocalizationValue("softwareUpdate.status." + normalizedStatus))).foregroundStyle(.secondary)
                 if let release = snapshot.release {
                     Text("\(release.version) (\(release.build))").font(.subheadline.weight(.medium))

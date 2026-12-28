@@ -47,6 +47,7 @@ fun CustomToolsAndToolsetsPanel(
     var original by remember { mutableStateOf<ToolsetDef?>(null) }
     var showCreateToolsetDialog by remember { mutableStateOf(false) }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
+    var editingTool by remember { mutableStateOf<CustomToolDef?>(null) }
     var showCreateToolDialog by rememberSaveable { mutableStateOf(false) }
     var testingTool by remember { mutableStateOf<CustomToolDef?>(null) }
     var pendingDeleteToolset by remember { mutableStateOf<ToolsetDef?>(null) }
@@ -87,22 +88,24 @@ fun CustomToolsAndToolsetsPanel(
             )
             CustomToolsSubTab.CUSTOM_TOOLS -> CustomToolsSection(
                 tools = state.customTools, isBusy = state.isBusy,
-                onCreate = { showCreateToolDialog = true }, onToggleEnabled = viewModel::toggleCustomToolEnabled,
+                onCreate = { editingTool = null; viewModel.clearError(); showCreateToolDialog = true },
+                onEdit = { editingTool = it; viewModel.clearError(); showCreateToolDialog = true },
+                onToggleEnabled = viewModel::toggleCustomToolEnabled,
                 onTest = { viewModel.clearTestResult(); testingTool = it }, onDelete = { pendingDeleteTool = it },
             )
         }
     }
 
     if (showCreateToolsetDialog) CreateToolsetDialog(
-        original, state.builtins, state.servers, state.customTools, state.isBusy,
-        onDismiss = { showCreateToolsetDialog = false },
+        original, state.builtins, state.servers, state.customTools, state.isBusy, state.errorMessage,
+        onDismiss = { showCreateToolsetDialog = false; viewModel.clearError() },
         onCreate = { def -> viewModel.createToolset(def) { showCreateToolsetDialog = false } },
     )
-    if (showImportDialog) ImportToolsetDialog(state.isBusy, { showImportDialog = false }) { json ->
+    if (showImportDialog) ImportToolsetDialog(state.isBusy, state.errorMessage, { showImportDialog = false; viewModel.clearError() }) { json ->
         viewModel.importToolset(json) { showImportDialog = false }
     }
-    if (showCreateToolDialog) CreateCustomToolDialog(state.isBusy, { showCreateToolDialog = false }) { def, secret ->
-        viewModel.createCustomTool(def, secret) { showCreateToolDialog = false }
+    if (showCreateToolDialog) CreateCustomToolDialog(editingTool, state.isBusy, state.errorMessage, { showCreateToolDialog = false; editingTool = null; viewModel.clearError() }) { def, secret ->
+        viewModel.createCustomTool(def, secret) { showCreateToolDialog = false; editingTool = null }
     }
     testingTool?.let { tool ->
         TestCustomToolDialog(tool, state.isTesting, state.testResult, { testingTool = null; viewModel.clearTestResult() }) {
@@ -180,7 +183,7 @@ private fun ToolsetCard(toolset: ToolsetDef, isBusy: Boolean, onEdit: (ToolsetDe
 
 @Composable
 private fun CustomToolsSection(
-    tools: List<CustomToolDef>, isBusy: Boolean, onCreate: () -> Unit,
+    tools: List<CustomToolDef>, isBusy: Boolean, onCreate: () -> Unit, onEdit: (CustomToolDef) -> Unit,
     onToggleEnabled: (CustomToolDef, Boolean) -> Unit, onTest: (CustomToolDef) -> Unit, onDelete: (CustomToolDef) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -190,13 +193,13 @@ private fun CustomToolsSection(
         }
         if (tools.isEmpty()) NolaEmptyState(Icons.Filled.Build, stringResource(R.string.custom_tools_empty_title), stringResource(R.string.custom_tools_empty_message))
         else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            tools.forEach { t -> CustomToolCard(t, isBusy, { onToggleEnabled(t, it) }, { onTest(t) }, { onDelete(t) }) }
+            tools.forEach { t -> CustomToolCard(t, isBusy, { onEdit(t) }, { onToggleEnabled(t, it) }, { onTest(t) }, { onDelete(t) }) }
         }
     }
 }
 
 @Composable
-private fun CustomToolCard(tool: CustomToolDef, isBusy: Boolean, onToggleEnabled: (Boolean) -> Unit, onTest: () -> Unit, onDelete: () -> Unit) {
+private fun CustomToolCard(tool: CustomToolDef, isBusy: Boolean, onEdit: () -> Unit, onToggleEnabled: (Boolean) -> Unit, onTest: () -> Unit, onDelete: () -> Unit) {
     val title = tool.displayName.ifBlank { tool.name }
     val driverLabel = stringResource(when (tool.driver) {
         is CustomToolDriver.Http -> R.string.custom_tools_driver_http
@@ -219,6 +222,9 @@ private fun CustomToolCard(tool: CustomToolDef, isBusy: Boolean, onToggleEnabled
         }
         if (tool.description.isNotBlank()) Text(tool.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         ScrollableRow {
+            TextButton(onClick = onEdit, enabled = !isBusy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                Text(stringResource(R.string.toolset_ui_edit))
+            }
             TextButton(onClick = onTest, enabled = !isBusy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
                 Icon(Icons.Filled.PlayArrow, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(stringResource(R.string.custom_tools_test_action))
             }
@@ -241,7 +247,7 @@ internal fun ToolsetDef.localizedTitle(): String = when (id) {
 @Composable
 private fun CreateToolsetDialog(
     original: ToolsetDef?, builtinOptions: List<String>, serverOptions: List<String>,
-    availableCustomTools: List<CustomToolDef>, isBusy: Boolean, onDismiss: () -> Unit, onCreate: (ToolsetDef) -> Unit,
+    availableCustomTools: List<CustomToolDef>, isBusy: Boolean, errorMessage: String?, onDismiss: () -> Unit, onCreate: (ToolsetDef) -> Unit,
 ) {
     val base = original ?: ToolsetDef(name = "")
     var name by remember { mutableStateOf(base.name) }
@@ -278,12 +284,21 @@ private fun CreateToolsetDialog(
                         val selected = if (server) mcps else builtins
                         ((if (server) serverOptions else builtinOptions) + selected).distinct().sorted().forEach { id ->
                             val label = if (server) "MCP · $id" else BuiltinToolNames.label(id, null, locale) ?: id
-                            if (id.contains(search, true) || label.contains(search, true)) Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(id in selected, { checked ->
-                                    val updated = if (checked) selected + id else selected - id
-                                    if (server) mcps = updated else builtins = updated
-                                })
-                                Text(label)
+                            if (id.contains(search, true) || label.contains(search, true)) {
+                                val isChecked = id in selected
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        val updated = if (!isChecked) selected + id else selected - id
+                                        if (server) mcps = updated else builtins = updated
+                                    },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(isChecked, { checked ->
+                                        val updated = if (checked) selected + id else selected - id
+                                        if (server) mcps = updated else builtins = updated
+                                    })
+                                    Text(label)
+                                }
                             }
                         }
                     }
@@ -300,6 +315,7 @@ private fun CreateToolsetDialog(
                         }
                     }
                 }
+                errorMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
@@ -317,7 +333,7 @@ private fun CreateToolsetDialog(
 }
 
 @Composable
-private fun ImportToolsetDialog(isBusy: Boolean, onDismiss: () -> Unit, onImport: (String) -> Unit) {
+private fun ImportToolsetDialog(isBusy: Boolean, errorMessage: String?, onDismiss: () -> Unit, onImport: (String) -> Unit) {
     var bundleJson by rememberSaveable { mutableStateOf("") }
     NolaAlertDialog(
         onDismissRequest = onDismiss,
@@ -326,6 +342,7 @@ private fun ImportToolsetDialog(isBusy: Boolean, onDismiss: () -> Unit, onImport
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.custom_tools_import_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FormField(bundleJson, { bundleJson = it }, R.string.custom_tools_field_bundle_json, minLines = 5, maxLines = 10)
+                errorMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = { DialogPrimaryButton(R.string.custom_tools_import_action, enabled = !isBusy && bundleJson.trim().isNotEmpty()) { onImport(bundleJson) } },
@@ -334,25 +351,37 @@ private fun ImportToolsetDialog(isBusy: Boolean, onDismiss: () -> Unit, onImport
 }
 
 @Composable
-private fun CreateCustomToolDialog(isBusy: Boolean, onDismiss: () -> Unit, onCreate: (CustomToolDef, String?) -> Unit) {
-    var toolName by rememberSaveable { mutableStateOf("") }
-    var displayName by rememberSaveable { mutableStateOf("") }
-    var description by rememberSaveable { mutableStateOf("") }
-    var driverKind by rememberSaveable { mutableStateOf(DriverKindOption.HTTP) }
-    var readOnly by rememberSaveable { mutableStateOf(true) }
-    var paramsSchemaText by rememberSaveable { mutableStateOf("""{"type":"object","properties":{},"required":[]}""") }
-    var secret by rememberSaveable { mutableStateOf("") }
-    var httpMethod by rememberSaveable { mutableStateOf("GET") }
-    var httpUrlTemplate by rememberSaveable { mutableStateOf("") }
-    var httpBodyTemplate by rememberSaveable { mutableStateOf("") }
-    var httpAuthHeader by rememberSaveable { mutableStateOf("") }
-    var httpAuthPrefix by rememberSaveable { mutableStateOf("Bearer ") }
-    var shellCommandTemplate by rememberSaveable { mutableStateOf("") }
-    var quickJsScript by rememberSaveable { mutableStateOf("") }
-    var sqliteDbPath by rememberSaveable { mutableStateOf("") }
-    var sqliteQueryTemplate by rememberSaveable { mutableStateOf("") }
-    var sqliteParamOrderCsv by rememberSaveable { mutableStateOf("") }
-    var localError by remember { mutableStateOf<String?>(null) }
+private fun CreateCustomToolDialog(original: CustomToolDef?, isBusy: Boolean, errorMessage: String?, onDismiss: () -> Unit, onCreate: (CustomToolDef, String?) -> Unit) {
+    val initDriver = original?.driver
+    var toolName by remember(original?.id) { mutableStateOf(original?.name ?: "") }
+    var displayName by remember(original?.id) { mutableStateOf(original?.displayName ?: "") }
+    var description by remember(original?.id) { mutableStateOf(original?.description ?: "") }
+    var driverKind by remember(original?.id) {
+        mutableStateOf(
+            when (initDriver) {
+                is CustomToolDriver.Shell -> DriverKindOption.SHELL
+                is CustomToolDriver.QuickJs -> DriverKindOption.QUICK_JS
+                is CustomToolDriver.Sqlite -> DriverKindOption.SQLITE
+                else -> DriverKindOption.HTTP
+            }
+        )
+    }
+    var readOnly by remember(original?.id) { mutableStateOf(original?.readOnly ?: true) }
+    var paramsSchemaText by remember(original?.id) {
+        mutableStateOf(original?.parametersSchema?.toString() ?: """{"type":"object","properties":{},"required":[]}""")
+    }
+    var secret by remember(original?.id) { mutableStateOf("") }
+    var httpMethod by remember(original?.id) { mutableStateOf((initDriver as? CustomToolDriver.Http)?.method ?: "GET") }
+    var httpUrlTemplate by remember(original?.id) { mutableStateOf((initDriver as? CustomToolDriver.Http)?.urlTemplate ?: "") }
+    var httpBodyTemplate by remember(original?.id) { mutableStateOf((initDriver as? CustomToolDriver.Http)?.bodyTemplate ?: "") }
+    var httpAuthHeader by remember(original?.id) { mutableStateOf((initDriver as? CustomToolDriver.Http)?.authHeader ?: "") }
+    var httpAuthPrefix by remember(original?.id) { mutableStateOf((initDriver as? CustomToolDriver.Http)?.authPrefix ?: "Bearer ") }
+    var shellCommandTemplate by remember(original?.id) { mutableStateOf((initDriver as? CustomToolDriver.Shell)?.commandTemplate ?: "") }
+    var quickJsScript by remember(original?.id) { mutableStateOf((initDriver as? CustomToolDriver.QuickJs)?.script ?: "") }
+    var sqliteDbPath by remember(original?.id) { mutableStateOf((initDriver as? CustomToolDriver.Sqlite)?.dbPath ?: "") }
+    var sqliteQueryTemplate by remember(original?.id) { mutableStateOf((initDriver as? CustomToolDriver.Sqlite)?.queryTemplate ?: "") }
+    var sqliteParamOrderCsv by remember(original?.id) { mutableStateOf((initDriver as? CustomToolDriver.Sqlite)?.paramOrder?.joinToString(", ") ?: "") }
+    var localError by remember(original?.id) { mutableStateOf<String?>(null) }
 
     val canSubmit = !isBusy && toolName.trim().isNotEmpty() && when (driverKind) {
         DriverKindOption.HTTP -> httpUrlTemplate.trim().isNotEmpty()
@@ -363,7 +392,7 @@ private fun CreateCustomToolDialog(isBusy: Boolean, onDismiss: () -> Unit, onCre
 
     NolaAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.custom_tools_new_tool)) },
+        title = { Text(stringResource(if (original == null) R.string.custom_tools_new_tool else R.string.toolset_ui_edit)) },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FormField(toolName, { toolName = it; localError = null }, R.string.custom_tools_field_tool_id, placeholder = "weather_lookup", singleLine = true)
@@ -380,7 +409,7 @@ private fun CreateCustomToolDialog(isBusy: Boolean, onDismiss: () -> Unit, onCre
                         FormField(httpAuthPrefix, { httpAuthPrefix = it }, R.string.custom_tools_field_auth_prefix, singleLine = true)
                     }
                     DriverKindOption.SHELL -> FormField(shellCommandTemplate, { shellCommandTemplate = it }, R.string.custom_tools_field_command_template, placeholder = "echo {{message}}", minLines = 2, maxLines = 5)
-                    DriverKindOption.QUICK_JS -> FormField(quickJsScript, { quickJsScript = it }, R.string.custom_tools_field_script, placeholder = "({ sum: (args.a || 0) + (args.b || 0) })", minLines = 3, maxLines = 8)
+                    DriverKindOption.QUICK_JS -> FormField(quickJsScript, { quickJsScript = it }, R.string.custom_tools_field_script, placeholder = "({ sum: (ARGS.a || 0) + (ARGS.b || 0) })", minLines = 3, maxLines = 8)
                     DriverKindOption.SQLITE -> {
                         FormField(sqliteDbPath, { sqliteDbPath = it }, R.string.custom_tools_field_db_path, singleLine = true)
                         FormField(sqliteQueryTemplate, { sqliteQueryTemplate = it }, R.string.custom_tools_field_query_template, placeholder = "SELECT * FROM items WHERE id = ?", minLines = 2, maxLines = 5)
@@ -390,7 +419,7 @@ private fun CreateCustomToolDialog(isBusy: Boolean, onDismiss: () -> Unit, onCre
                 FormField(paramsSchemaText, { paramsSchemaText = it; localError = null }, R.string.custom_tools_field_parameters_schema, minLines = 2, maxLines = 5)
                 FormField(secret, { secret = it }, R.string.custom_tools_field_vault_secret, singleLine = true, visualTransformation = PasswordVisualTransformation())
                 SwitchRow(R.string.custom_tools_badge_read_only, readOnly) { readOnly = it }
-                localError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                (localError ?: errorMessage)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
@@ -401,20 +430,42 @@ private fun CreateCustomToolDialog(isBusy: Boolean, onDismiss: () -> Unit, onCre
                         localError = err.localizedMessage ?: invalidJsonSchemaMessage; return@DialogPrimaryButton
                     }
                 }
+                val origHttp = original?.driver as? CustomToolDriver.Http
+                val origShell = original?.driver as? CustomToolDriver.Shell
+                val origJs = original?.driver as? CustomToolDriver.QuickJs
+                val origSqlite = original?.driver as? CustomToolDriver.Sqlite
                 val driver: CustomToolDriver = when (driverKind) {
                     DriverKindOption.HTTP -> CustomToolDriver.Http(
                         method = httpMethod, urlTemplate = httpUrlTemplate.trim(),
+                        headers = origHttp?.headers ?: emptyMap(),
                         bodyTemplate = httpBodyTemplate.trim().takeIf { it.isNotEmpty() },
                         authHeader = httpAuthHeader.trim().takeIf { it.isNotEmpty() }, authPrefix = httpAuthPrefix,
+                        timeoutSecs = origHttp?.timeoutSecs ?: 30L,
                     )
-                    DriverKindOption.SHELL -> CustomToolDriver.Shell(shellCommandTemplate.trim())
-                    DriverKindOption.QUICK_JS -> CustomToolDriver.QuickJs(quickJsScript)
+                    DriverKindOption.SHELL -> CustomToolDriver.Shell(
+                        commandTemplate = shellCommandTemplate.trim(),
+                        timeoutSecs = origShell?.timeoutSecs ?: 30L,
+                        expectedDurationSecs = origShell?.expectedDurationSecs,
+                    )
+                    DriverKindOption.QUICK_JS -> CustomToolDriver.QuickJs(
+                        script = quickJsScript,
+                        timeoutSecs = origJs?.timeoutSecs ?: 5L,
+                    )
                     DriverKindOption.SQLITE -> CustomToolDriver.Sqlite(
-                        sqliteDbPath.trim(), sqliteQueryTemplate.trim(),
-                        sqliteParamOrderCsv.split(",").map(String::trim).filter(String::isNotEmpty),
+                        dbPath = sqliteDbPath.trim(), queryTemplate = sqliteQueryTemplate.trim(),
+                        paramOrder = sqliteParamOrderCsv.split(",").map(String::trim).filter(String::isNotEmpty),
+                        maxRows = origSqlite?.maxRows ?: 100,
                     )
                 }
-                onCreate(CustomToolDef(toolName.trim(), displayName.trim(), description.trim(), parametersSchema = schema, driver = driver, readOnly = readOnly), secret.takeIf { it.isNotBlank() })
+                val nextTool = original?.copy(
+                    name = toolName.trim(),
+                    displayName = displayName.trim(),
+                    description = description.trim(),
+                    parametersSchema = schema,
+                    driver = driver,
+                    readOnly = readOnly,
+                ) ?: CustomToolDef(toolName.trim(), displayName.trim(), description.trim(), parametersSchema = schema, driver = driver, readOnly = readOnly)
+                onCreate(nextTool, secret.takeIf { it.isNotBlank() })
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },

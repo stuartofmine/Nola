@@ -184,11 +184,12 @@ struct AppleHostConnectionNotice: View {
 struct AppleFullRowDisclosureStyle: DisclosureGroupStyle {
     var isCard: Bool = false
     @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
 
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                withAnimation(.easeOut(duration: 0.16)) {
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
                     configuration.isExpanded.toggle()
                 }
             } label: {
@@ -198,8 +199,9 @@ struct AppleFullRowDisclosureStyle: DisclosureGroupStyle {
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.down")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.65) : Color.secondary)
+                        .foregroundStyle(colorScheme == .dark ? Color.white.opacity(isHovered ? 0.90 : 0.65) : (isHovered ? Color.primary : Color.secondary))
                         .rotationEffect(.degrees(configuration.isExpanded ? 180 : 0))
+                        .animation(.spring(response: 0.26, dampingFraction: 0.82), value: configuration.isExpanded)
                         .accessibilityHidden(true)
                 }
                 .padding(.horizontal, isCard ? 12 : 4)
@@ -210,16 +212,20 @@ struct AppleFullRowDisclosureStyle: DisclosureGroupStyle {
                 .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
                 #endif
                 .background {
-                    if isCard {
+                    if isCard || isHovered {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.primary.opacity(0.045))
+                            .fill(
+                                colorScheme == .dark
+                                    ? Color.white.opacity(isHovered ? 0.09 : 0.06)
+                                    : Color.primary.opacity(isHovered ? 0.07 : 0.045)
+                            )
                     }
                 }
                 .overlay {
                     if isCard {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .strokeBorder(
-                                colorScheme == .dark ? Color.white.opacity(0.11) : Color.primary.opacity(0.10),
+                                colorScheme == .dark ? Color.white.opacity(isHovered ? 0.16 : 0.11) : Color.primary.opacity(isHovered ? 0.15 : 0.10),
                                 lineWidth: 1
                             )
                     }
@@ -227,11 +233,18 @@ struct AppleFullRowDisclosureStyle: DisclosureGroupStyle {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            #if os(macOS)
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.14)) { isHovered = hovering }
+            }
+            #endif
 
             if configuration.isExpanded {
                 configuration.content
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .animation(.spring(response: 0.26, dampingFraction: 0.86), value: configuration.isExpanded)
     }
 }
 #endif

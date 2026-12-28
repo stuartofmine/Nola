@@ -3,6 +3,7 @@
 // - Purpose: Renders one macOS chat message and its deferred/history content presentation.
 
 import AppKit
+import ImageIO
 import SwiftUI
 
 enum MacAssistantFailurePresentationPolicy {
@@ -203,26 +204,14 @@ struct MacMessageView: View {
                     onSendGuidance: onSendTaskGuidance, onRequestCancellation: onRequestTaskCancellation,
                     onOpenAttachment: { openAttachmentURI($0) })
                     .id(MacCanonicalReadingOwner(conversationID: conversationID, messageID: canonical.message.messageID, source: canonical.source))
-            } else if !assistantOutputIsComplete,
-                      let presentation = message.presentation,
-                      !presentation.renderedTextNodes.isEmpty {
-                MacAssistantPresentationView(
-                    nodes: presentation.renderedTextNodes,
-                    // Transport can finish before queued semantic
-                    // phrases have finished arriving at the view.
-                    animateNewNodes: !presentation.isComplete,
-                    contentIsFinal: presentation.isComplete,
-                    animatesInitialContent: !MacTranscriptScrollActivity.isScrolling(in: conversationID),
-                    mutableNodeID: presentation.mutableTextNode?.id
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
             } else if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                // Keep one MacMarkdownView identity across streaming -> completed
-                // so finishing a reply settles in place without tearing down the subtree.
+                // Keep one unified MacMarkdownView identity across streaming -> completed
+                // so headings, lists, code blocks and prose settle in place with 0pt jump.
                 MacMarkdownView(
                     markdown: message.text,
                     isStreaming: !assistantOutputIsComplete && isStreaming,
-                    animatesAppends: !assistantOutputIsComplete && isStreaming
+                    animatesAppends: !assistantOutputIsComplete && isStreaming,
+                    animatesInitialContent: !MacTranscriptScrollActivity.isScrolling(in: conversationID)
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -331,10 +320,30 @@ struct MacMessageView: View {
                 if message.role == .assistant {
                     AppleReplyAttributionAccentContainer(attribution: message.replyAttribution) {
                     VStack(alignment: .leading, spacing: 10) {
-                        if let attribution = message.replyAttribution, !attribution.isDefaultNola {
-                            AppleReplyAttributionHeader(attribution: attribution, botIdentity: botIdentity)
-                        } else if showsRoleAvatar && assistantBubbleFill == nil {
-                            AppleConversationSignature(botIdentity: botIdentity)
+                        let hasHeaderIdentity = (message.replyAttribution != nil && message.replyAttribution?.isDefaultNola == false)
+                            || (showsRoleAvatar && assistantBubbleFill == nil)
+                        let showsHeaderActivity = isActivelyResponding && activityWait == nil
+                        if hasHeaderIdentity || showsHeaderActivity {
+                            HStack(alignment: .center, spacing: 8) {
+                                if let attribution = message.replyAttribution, !attribution.isDefaultNola {
+                                    AppleReplyAttributionHeader(attribution: attribution, botIdentity: botIdentity)
+                                } else if showsRoleAvatar && assistantBubbleFill == nil {
+                                    AppleConversationSignature(botIdentity: botIdentity)
+                                }
+                                if showsHeaderActivity {
+                                    let hasVisibleProse = hasAssistantResponse && !showsInitialProgress
+                                    let hasActiveProcessBelow = !hasVisibleProse
+                                        && !MacAssistantArtifactPresentationPolicy.visibleProcessTraces(uncoveredTraceItems).isEmpty
+                                    MacAssistantHeaderActivityBadge(
+                                        activities: liveActivities,
+                                        hasResponseText: hasVisibleProse,
+                                        compactDotOnly: hasActiveProcessBelow,
+                                        showsAnimatedStatusLight: showsAnimatedStatusLight
+                                    )
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .animation(.easeOut(duration: 0.16), value: showsHeaderActivity)
                         }
                         // Retire only exact Parts successfully adopted by the
                         // committed reader, not all traces of a broad kind.
@@ -800,6 +809,17 @@ private struct MacMessageImageThumbnail<Fallback: View>: View {
             let loaded: NSImage? = await Task.detached(priority: .utility) {
                 let accessed = targetURL.startAccessingSecurityScopedResource()
                 defer { if accessed { targetURL.stopAccessingSecurityScopedResource() } }
+                if let source = CGImageSourceCreateWithURL(targetURL as CFURL, nil) {
+                    let options: [CFString: Any] = [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceShouldCacheImmediately: true,
+                        kCGImageSourceThumbnailMaxPixelSize: 840,
+                    ]
+                    if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                    }
+                }
                 return NSImage(contentsOf: targetURL)
             }.value
             guard !Task.isCancelled else { return }
@@ -1106,7 +1126,11 @@ private struct MacAssistantSourcesView: View {
         }.padding(.top, 2)
     }
     private func open(_ source: MacAssistantSourceReference) {
-        switch source.destination { case .web(let url): openURL(url); case .memory: openWindow(id: "memory-center"); case nil: break }
+        switch source.destination {
+        case .web(let url): openURL(url)
+        case .memory: MacMainChatNavigationHandoff.openSectionInMainWorkspace("memory", openWindow: openWindow)
+        case nil: break
+        }
     }
     private func locationText(_ source: MacAssistantSourceReference) -> String? {
         var parts: [String] = []
@@ -1185,8 +1209,23 @@ private struct MacCanonicalPartFlowView: View {
                     MacJournalProcessView(partIDs: segment.parts.map(\.partID),
                                           summary: .init(canonical: segment.parts, answerFollows: answerFollows), delivery: delivery) { previewOnly in
                         if previewOnly {
-                            if let part = segment.parts.last(where: { MacCanonicalPartFlow.activityKind($0) == .reasoning }) {
-                                partView(part)
+                            let recentTools = segment.parts.filter { MacCanonicalPartFlow.activityKind($0) == .tool }.suffix(5)
+                            ForEach(Array(recentTools), id: \.partID) { part in
+                                if case .tool(let tool) = part {
+                                    MacCompactLiveToolRow(
+                                        title: MacExecutionStage.concreteToolHeading(title: tool.title, capabilityID: tool.capabilityID)
+                                            .map { AppleToolDisplayName.localizedActionTitle($0, capabilityID: tool.capabilityID) }
+                                            ?? MacExecutionStage.from(capabilityID: tool.capabilityID, executionStage: tool.executionStage).runningNarrative,
+                                        target: MacExecutionStage.conciseTarget(from: tool.affectedResources.first?.uri),
+                                        state: tool.state.rawValue
+                                    )
+                                }
+                            }
+                            if let part = segment.parts.last(where: { MacCanonicalPartFlow.activityKind($0) == .reasoning }),
+                               case .reasoning(let value) = part,
+                               let summary = value.summary, !summary.isEmpty {
+                                MacLiveStreamingReasoningText(text: summary, isStreaming: value.state == .running)
+                                    .accessibilityIdentifier("chat.canonical.reasoning." + part.partID)
                             }
                         } else {
                             ForEach(segment.parts, id: \.partID) { part in partView(part) }

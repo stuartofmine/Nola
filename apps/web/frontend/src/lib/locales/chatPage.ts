@@ -117,6 +117,7 @@ const entries: Record<string, readonly [string, string, string, string, string, 
     quotingReply: ['引用回复', 'Quoting reply', 'Antwort zitieren', 'Citando respuesta', 'Citation', '返信を引用', 'Цитирование ответа', '引用回覆', '답장 인용'],
     removeQuote: ['取消引用', 'Remove quote', 'Zitat entfernen', 'Quitar cita', 'Retirer la citation', '引用を解除', 'Убрать цитату', '取消引用', '인용 취소'],
     errorGeneric: ['操作失败，请重试。', 'Something went wrong. Please try again.', 'Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut.', 'Algo salió mal. Inténtalo de nuevo.', 'Une erreur s’est produite. Veuillez réessayer.', 'エラーが発生しました。もう一度お試しください。', 'Произошла ошибка. Попробуйте ещё раз.', '操作失敗，請重試。', '오류가 발생했습니다. 다시 시도해 주세요.'],
+    planApprovedProceed: ['已批准该计划，请按计划开始执行。', 'Plan approved. Please proceed with execution.', 'Plan genehmigt. Bitte fahren Sie mit der Ausführung fort.', 'Plan aprobado. Por favor, procede con la ejecución.', 'Plan approuvé. Veuillez procéder à l’exécution.', '計画を承認しました。実行を進めてください。', 'План утверждён. Пожалуйста, приступайте к выполнению.', '已核准此計畫，請依計畫開始執行。', '계획이 승인되었습니다. 실행을 진행해 주세요.'],
 };
 
 export const chatPageMessages: Record<Locale, Record<string, string>> = Object.fromEntries(languages.map((language, index) => [language,

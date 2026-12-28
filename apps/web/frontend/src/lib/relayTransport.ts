@@ -447,8 +447,11 @@ class WebRelayClient {
         clearTimeout(entry.timer);
         entry.detach();
         if (error) {
-            if (entry.controller) entry.controller.error(error);
-            else entry.reject(error);
+            if (entry.controller) {
+                try { entry.controller.error(error); } catch { /* stream already closed/errored */ }
+            } else {
+                entry.reject(error);
+            }
         }
     }
 
@@ -460,14 +463,22 @@ class WebRelayClient {
         }
     }
 
+    private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
     private onWsClosed(ws: WebSocket) {
         if (this.ws !== ws) return;
         this.ws = undefined;
         this.connected = false;
         this.emitStatus();
-        for (const id of this.pending.keys()) this.finishRequest(id, new RelayUnavailableError('Relay connection interrupted'));
+        for (const id of [...this.pending.keys()]) {
+            this.finishRequest(id, new RelayUnavailableError('Relay connection interrupted'));
+        }
         if (!this.disposed) {
-            setTimeout(() => { void this.ensureConnected().catch(() => {}); }, 250);
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = setTimeout(() => {
+                this.reconnectTimer = undefined;
+                if (!this.disposed) void this.ensureConnected().catch(() => {});
+            }, 250);
         }
     }
 
@@ -536,7 +547,7 @@ class WebRelayClient {
 
     private async onWsMessage(raw: unknown) {
         const chunk = raw instanceof ArrayBuffer ? new Uint8Array(raw) : te.encode(String(raw));
-        this.natsBuf = concatBytes(this.natsBuf, chunk);
+        this.natsBuf = this.natsBuf.byteLength === 0 ? chunk : concatBytes(this.natsBuf, chunk);
         while (true) {
             const crlf = findCrlf(this.natsBuf);
             if (crlf < 0) break;
@@ -747,11 +758,13 @@ class WebRelayClient {
     dispose() {
         this.disposed = true;
         this.bases.clear();
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = undefined;
         this.cancelHandshake?.();
         this.cancelHandshake = undefined;
         const socket = this.ws;
         if (socket) this.onWsClosed(socket);
-        else for (const id of this.pending.keys()) this.finishRequest(id, new Error('Relay client disconnected'));
+        else for (const id of [...this.pending.keys()]) this.finishRequest(id, new Error('Relay client disconnected'));
         clearInterval(this.pingTimer);
         clearInterval(this.probeTimer);
         if (typeof document !== 'undefined') {

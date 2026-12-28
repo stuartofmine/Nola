@@ -13,7 +13,7 @@
 "This removes the custom template from this Mac. This action cannot be undone." = "这会从本机删除该自定义模板，且无法撤销。";
 "Any language" = "任意语言";
 "Prompt" = "提示词";
-"%d tokens" = "%d tokens";
+"%d tokens" = "%d 词元";
 "Default" = "默认";
 "Use as Default" = "设为默认";
 "Duplicate" = "创建副本";

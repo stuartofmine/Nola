@@ -163,11 +163,17 @@ fn drain_head_tail(reader: &mut dyn Read, target: &Mutex<HeadTailCapture>) {
     }
 }
 
+const MAX_ARTIFACT_READ_BYTES: u64 = 4 * 1024 * 1024;
+
 fn kill_shell_group(child: &mut Child) { kill_process_group(child, SHELL_KILL_GRACE); }
 
 fn read_workspace_regular_artifact(workspace_root: &Path, path: &Path) -> Option<Vec<u8>> {
     if !path_within_workspace(workspace_root, path) { return None; }
-    fs::symlink_metadata(path).ok()?.is_file().then(|| fs::read(path).ok()).flatten()
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_ARTIFACT_READ_BYTES {
+        return None;
+    }
+    fs::read(path).ok()
 }
 
 fn looks_like_interactive_prompt(chunk: &[u8]) -> Option<String> {
@@ -301,6 +307,22 @@ impl BackgroundJob {
     fn observed_exit_code(&self) -> Option<i32> { *self.exit_code.lock().unwrap_or_else(|e| e.into_inner()) }
     fn is_awaiting_input(&self) -> bool { self.awaiting_input.load(Ordering::SeqCst) }
 
+    fn stop_if_running(&self) {
+        if self.observed_exit_code().is_some() {
+            return;
+        }
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(Some(status)) = child.try_wait() {
+            let code = status.code().unwrap_or(-1);
+            let mut ex = self.exit_code.lock().unwrap_or_else(|e| e.into_inner());
+            ex.get_or_insert(code);
+            return;
+        }
+        kill_shell_group(&mut child);
+        let mut ex = self.exit_code.lock().unwrap_or_else(|e| e.into_inner());
+        ex.get_or_insert(-1);
+    }
+
     fn try_reap(&self) -> Option<i32> {
         if let Some(code) = self.observed_exit_code() { return Some(code); }
         let reaped = {
@@ -392,22 +414,19 @@ impl Drop for ShellExecutionPipeline {
     fn drop(&mut self) {
         let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         for job in jobs.values() {
-            kill_shell_group(&mut job.child.lock().unwrap_or_else(|e| e.into_inner()));
+            job.stop_if_running();
         }
     }
 }
 
 impl ShellExecutionPipeline {
     pub fn close_for_conversation(&self, owner: &str) {
-        let jobs: Vec<_> = self.jobs.lock().unwrap()
+        let jobs: Vec<_> = self.jobs.lock().unwrap_or_else(|e| e.into_inner())
             .extract_if(.., |_, job| job.owner == owner).map(|(_, j)| j).collect();
         for job in jobs {
-            kill_shell_group(&mut job.child.lock().unwrap());
-            let mut exit = job.exit_code.lock().unwrap();
-            exit.get_or_insert(-1);
-            drop(exit);
+            job.stop_if_running();
             let (lock, cvar) = &*job.done_signal;
-            *lock.lock().unwrap() = true;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
             cvar.notify_all();
         }
         if let Ok(mut notices) = self.completed_notices.lock() {
@@ -537,8 +556,7 @@ impl ShellExecutionPipeline {
 
         let mut cancelled = false;
         if stop {
-            kill_shell_group(&mut job.child.lock().unwrap_or_else(|e| e.into_inner()));
-            *job.exit_code.lock().unwrap_or_else(|e| e.into_inner()) = Some(-1);
+            job.stop_if_running();
             let (lock, cvar) = &*job.done_signal;
             *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
             cvar.notify_all();
@@ -752,8 +770,27 @@ impl ToolHandler for BashTool {
                 cmd.env_remove(key);
             }
             for (key, val) in &prepared.env_set {
-                // Keep PATH merged with any workspace plugin bins already prepended by sandbox.rs
-                if key == "PATH" { continue; }
+                if key == "PATH" {
+                    // Preserve any workspace plugin bin directories already prepended by sandbox.rs
+                    // while still applying RuntimeManager's augmented PATH (critical for macOS GUI apps).
+                    let existing_path = cmd
+                        .get_envs()
+                        .find_map(|(k, v)| (k == std::ffi::OsStr::new("PATH")).then_some(v).flatten())
+                        .map(|v| v.to_string_lossy().into_owned());
+                    let merged = match existing_path {
+                        Some(existing) if !existing.is_empty() => {
+                            let sep = if cfg!(windows) { ";" } else { ":" };
+                            let mut parts: Vec<&str> = existing.split(sep).filter(|s| !s.is_empty()).collect();
+                            for seg in val.split(sep).filter(|s| !s.is_empty()) {
+                                if !parts.contains(&seg) { parts.push(seg); }
+                            }
+                            parts.join(sep)
+                        }
+                        _ => val.clone(),
+                    };
+                    cmd.env("PATH", merged);
+                    continue;
+                }
                 cmd.env(key, val);
             }
         }

@@ -5,6 +5,8 @@
         formattedError,
         canRetry,
         onretry,
+        secondaryLabel = '',
+        onsecondary,
         ondismiss,
         reload = false,
         reconnect = false,
@@ -13,6 +15,8 @@
         formattedError: string;
         canRetry: boolean;
         onretry: () => void;
+        secondaryLabel?: string;
+        onsecondary?: () => void;
         ondismiss?: () => void;
         reload?: boolean;
         reconnect?: boolean;
@@ -26,6 +30,16 @@
         <path d="M12 8v4M12 16h.01" />
     </svg>
     <span class="chat-error-text" title={formattedError}>{formattedError}</span>
+    {#if secondaryLabel && onsecondary}
+        <button
+            type="button"
+            class="chat-error-retry chat-error-action"
+            onclick={onsecondary}
+            disabled={busy}
+        >
+            {secondaryLabel}
+        </button>
+    {/if}
     {#if canRetry}
         <button
             type="button"

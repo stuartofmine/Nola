@@ -66,7 +66,11 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -257,12 +261,13 @@ private fun MarkdownTextSegments(
             }
             if (topGap > 0.dp) Spacer(Modifier.height(topGap))
             key(segment.id) {
+                val isMutableTail = streamInProgress && index == segments.lastIndex
                 val appended = remember {
-                    revealAppendedText && streamInProgress && index > 0 && index >= initialBlocks &&
-                        index == segments.lastIndex && android.os.SystemClock.uptimeMillis() - mountedAt >= NolaReplyMotion.handoffMs
+                    revealAppendedText && isMutableTail && index > 0 && index >= initialBlocks &&
+                        android.os.SystemClock.uptimeMillis() - mountedAt >= NolaReplyMotion.handoffMs
                 }
                 val entrance = if (appended) rememberReplyEntrance(
-                    visible = true, live = streamInProgress, owner = segment.id, appended = true,
+                    visible = true, live = isMutableTail, owner = segment.id, appended = true,
                 ) else Modifier
                 val structured = remember(segment.markdown) {
                     val source = segment.markdown.trimStart()
@@ -280,18 +285,21 @@ private fun MarkdownTextSegments(
                         MarkdownTable(structured)
                     }
                     else -> {
-                        val segmentModifier = if (streamInProgress) {
+                        val segmentModifier = if (isMutableTail) {
                             Modifier.fillMaxWidth()
                         } else {
                             Modifier.fillMaxWidth().clearAndSetSemantics {
                                 this.text = AnnotatedString(segment.markdown)
                             }
                         }
+                        // Committed blocks inside a streaming reply are immutable: pass
+                        // streamInProgress=false so they hit StaticMarkdownSpannedCache and
+                        // never re-run Markwon or Knuth-Plass layout on subsequent deltas.
                         RichMarkdownRenderer(
                             text = segment.markdown,
                             textStyle = proseTextStyle,
-                            revealAppendedText = revealAppendedText,
-                            streamInProgress = streamInProgress,
+                            revealAppendedText = revealAppendedText && isMutableTail,
+                            streamInProgress = isMutableTail,
                             modifier = segmentModifier.then(entrance),
                         )
                     }
@@ -417,7 +425,6 @@ private fun MarkdownImageBlock(alt: String, url: String, modifier: Modifier = Mo
     var retryNonce by remember(url) { mutableIntStateOf(0) }
     val cachedBitmap = remember(cacheKey, retryNonce) { if (retryNonce == 0) NolaBitmapLruCache.get(cacheKey) else null }
     var loading by remember(url, imageLoader, retryNonce) { mutableStateOf(cachedBitmap == null) }
-    var rawBytes by remember(url, imageLoader, retryNonce) { mutableStateOf<ByteArray?>(null) }
     var bitmap by remember(url, imageLoader, retryNonce) { mutableStateOf<Bitmap?>(cachedBitmap) }
     var showLightbox by remember(url) { mutableStateOf(false) }
 
@@ -427,7 +434,6 @@ private fun MarkdownImageBlock(alt: String, url: String, modifier: Modifier = Mo
         }
         loading = true
         val bytes = loadArtifactImageBytes(context, url, imageLoader, artifactId = null)
-        rawBytes = bytes
         val decoded = bytes?.let { withContext(Dispatchers.IO) { decodeDownsampledBitmap(it) } }
         if (decoded != null) NolaBitmapLruCache.put(cacheKey, decoded)
         bitmap = decoded
@@ -437,7 +443,7 @@ private fun MarkdownImageBlock(alt: String, url: String, modifier: Modifier = Mo
     if (showLightbox) {
         bitmap?.let { bmp ->
             NolaFullscreenImageLightbox(
-                bitmap = bmp, rawBytes = rawBytes,
+                bitmap = bmp, rawBytes = null,
                 title = alt.ifBlank { url.substringAfterLast('/').substringBefore('?') },
                 onDismiss = { showLightbox = false },
             )
@@ -447,15 +453,16 @@ private fun MarkdownImageBlock(alt: String, url: String, modifier: Modifier = Mo
     val shape = RoundedCornerShape(10.dp)
     val borderCol = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val loadedBitmap = bitmap
         when {
             loading -> Box(
                 Modifier.fillMaxWidth().height(140.dp).clip(shape)
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)).border(0.75.dp, borderCol, shape),
                 contentAlignment = Alignment.Center,
             ) { CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) }
-            bitmap != null -> {
+            loadedBitmap != null -> {
                 Image(
-                    bitmap = bitmap!!.asImageBitmap(), contentDescription = alt.ifBlank { null }, contentScale = ContentScale.Fit,
+                    bitmap = loadedBitmap.asImageBitmap(), contentDescription = alt.ifBlank { null }, contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).clip(shape).border(0.75.dp, borderCol, shape)
                         .clickable(role = Role.Button) { showLightbox = true },
                 )
@@ -471,8 +478,9 @@ private fun MarkdownImageBlock(alt: String, url: String, modifier: Modifier = Mo
             ) {
                 Icon(Icons.Filled.BrokenImage, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(alt.ifBlank { nolaImageActionLabel("load_failed") }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (alt.isNotBlank()) Text(nolaImageActionLabel("load_failed"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f))
+                    val imgLoc = androidx.compose.ui.platform.LocalConfiguration.current.locales[0] ?: java.util.Locale.getDefault()
+                    Text(alt.ifBlank { nolaImageActionLabel("load_failed", imgLoc) }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (alt.isNotBlank()) Text(nolaImageActionLabel("load_failed", imgLoc), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f))
                 }
             }
         }
@@ -1338,10 +1346,11 @@ private fun RichMarkdownRenderer(
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val textColor = cs.onSurface.toArgb()
-    val linkColor = (if (cs.background.luminance() < 0.5f) Color(0xFF7BB3F0) else Color(0xFF2F639D)).toArgb()
+    val isDarkCanvas = cs.background.luminance() < 0.5f
+    val linkColor = (if (isDarkCanvas) Color(0xFF7BB3F0) else Color(0xFF2F639D)).toArgb()
     val secondaryTextColor = cs.onSurfaceVariant.toArgb()
     val outlineColor = cs.outline.copy(alpha = 0.62f).toArgb()
-    val codeBackgroundColor = cs.surfaceVariant.copy(alpha = 0.48f).toArgb()
+    val codeBackgroundColor = (if (isDarkCanvas) Color.White.copy(alpha = 0.12f) else cs.surfaceVariant.copy(alpha = 0.56f)).toArgb()
     val tableOddRowColor = cs.surfaceVariant.copy(alpha = 0.12f).toArgb()
     val tableEvenRowColor = cs.surfaceVariant.copy(alpha = 0.04f).toArgb()
     val tableHeaderColor = cs.primary.copy(alpha = 0.10f).toArgb()
@@ -1378,7 +1387,9 @@ private fun RichMarkdownRenderer(
         )
     }
     val bodyLineHeightPx = with(density) { textStyle.lineHeight.toPx() }
-    val measuredHeightModifier = if (measuredContentHeightPx > 0) Modifier.heightIn(min = with(density) { measuredContentHeightPx.toDp() }) else Modifier
+    val measuredHeightModifier = if (!streamInProgress && measuredContentHeightPx > 0) {
+        Modifier.heightIn(min = with(density) { measuredContentHeightPx.toDp() })
+    } else Modifier
     AndroidView(
         modifier = modifier.fillMaxWidth().then(measuredHeightModifier),
         factory = { viewContext ->
@@ -1391,7 +1402,11 @@ private fun RichMarkdownRenderer(
                 setTextColor(textColor)
                 setLinkTextColor(linkColor)
                 includeFontPadding = false
-                breakStrategy = android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY
+                breakStrategy = if (streamInProgress) {
+                    android.text.Layout.BREAK_STRATEGY_SIMPLE
+                } else {
+                    android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY
+                }
                 hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
                 if (textStyle.letterSpacing.isSp && textStyle.fontSize.value > 0f) {
                     letterSpacing = textStyle.letterSpacing.value / textStyle.fontSize.value
@@ -1406,7 +1421,16 @@ private fun RichMarkdownRenderer(
         },
         onReset = { it.resetForReuse() },
         update = { textView ->
-            textView.onContentHeightChanged = { h -> if (h > 0 && h != measuredContentHeightPx) measuredContentHeightPx = h }
+            // During active streaming, avoid triggering a second Compose layout pass on every wrapped line.
+            textView.onContentHeightChanged = if (streamInProgress) null else { h ->
+                if (h > 0 && h != measuredContentHeightPx) measuredContentHeightPx = h
+            }
+            val desiredBreakStrategy = if (streamInProgress) {
+                android.text.Layout.BREAK_STRATEGY_SIMPLE
+            } else {
+                android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY
+            }
+            if (textView.breakStrategy != desiredBreakStrategy) textView.breakStrategy = desiredBreakStrategy
             if (textView.isTextSelectable != !streamInProgress) textView.setTextIsSelectable(!streamInProgress)
             textView.onFormulaClick = { enlarged = it }
             // Recycled rich cells can move between a numeric column and normal prose.
@@ -1969,12 +1993,74 @@ fun SmoothStreamingMarkdownRenderer(
     revealOnFirstComposition: Boolean = false,
 ) {
     val hasStreamed = remember { isStreaming || revealOnFirstComposition }
+    val latestText by rememberUpdatedState(text)
+    var displayedText by remember { mutableStateOf(if (isStreaming && !revealOnFirstComposition) text else text) }
+
+    // Display-synced adaptive velocity cursor driven by Choreographer (60/90/120Hz):
+    // decouples bursty SSE/JNI arrivals from smooth visual reveal without dropping frames.
+    LaunchedEffect(isStreaming) {
+        if (!isStreaming) {
+            displayedText = latestText
+            return@LaunchedEffect
+        }
+        var lastFrameNanos = 0L
+        var carry = 0.0
+        while (true) {
+            val target = latestText
+            if (target.isEmpty() || !target.startsWith(displayedText)) {
+                displayedText = if (target.isEmpty()) "" else target.take(minOf(2, target.length))
+                carry = 0.0
+                lastFrameNanos = 0L
+            } else if (displayedText.length < target.length) {
+                val frameNanos = withFrameNanos { it }
+                val currentTarget = latestText
+                if (!currentTarget.startsWith(displayedText)) {
+                    displayedText = currentTarget.take(minOf(2, currentTarget.length))
+                    carry = 0.0
+                    lastFrameNanos = frameNanos
+                    continue
+                }
+                val backlog = currentTarget.length - displayedText.length
+                if (backlog > 0) {
+                    val step = if (displayedText.isEmpty()) {
+                        minOf(2, backlog)
+                    } else {
+                        val dt = if (lastFrameNanos > 0L) {
+                            ((frameNanos - lastFrameNanos) / 1_000_000_000.0).coerceIn(0.004, 0.050)
+                        } else {
+                            1.0 / 60.0
+                        }
+                        val rate = maxOf(60.0, backlog * 7.5)
+                        val exact = rate * dt + carry
+                        val count = minOf(backlog, exact.toInt())
+                        carry = exact - count
+                        count
+                    }
+                    lastFrameNanos = frameNanos
+                    if (step > 0) {
+                        var nextEnd = (displayedText.length + step).coerceAtMost(currentTarget.length)
+                        if (nextEnd < currentTarget.length && Character.isHighSurrogate(currentTarget[nextEnd - 1])) {
+                            nextEnd += 1
+                        }
+                        displayedText = currentTarget.substring(0, nextEnd)
+                    }
+                }
+            } else {
+                carry = 0.0
+                lastFrameNanos = 0L
+                snapshotFlow { latestText }.first { it != displayedText }
+            }
+        }
+    }
+
+    val presented = if (isStreaming) displayedText else text
+
     // Keep the same TextView, paragraph grouping and keys through the last frame.
     // Closed-fence Mermaid/SVG blocks render during streaming while unclosed fences
     // remain markdown code text until closed.
     MarkdownRenderer(
-        text = text,
-        modifier = modifier.semantics { streamingMarkdownPresentedText = text },
+        text = presented,
+        modifier = modifier.semantics { streamingMarkdownPresentedText = presented },
         replyProse = true,
         revealAppendedText = hasStreamed || isStreaming,
         streamInProgress = isStreaming,
@@ -1983,6 +2069,7 @@ fun SmoothStreamingMarkdownRenderer(
 }
 
 private val TRAILING_BARE_HEADING_REGEX = Regex("""(?:\r?\n|^)[ \t]{0,3}#{1,6}[ \t]*$""")
+private val TRAILING_BARE_LIST_MARKER_REGEX = Regex("""(?:\r?\n|^)[ \t]{0,3}(?:[-*+]|[0-9]{1,9}[.)])[ \t]*$""")
 private val INCOMPLETE_TRAILING_LINK_REGEX = Regex("""(?<!!)\[([^\]\n]+)\]\([^)\n]*$""")
 private val HORIZONTAL_RULE_LINE_REGEX = Regex("""^[ \t]*(?:\*{3,}|_{3,}|-{3,})[ \t]*$""")
 
@@ -2032,10 +2119,15 @@ internal fun stabilizeStreamingMarkdownTail(source: String): String {
     var tail = source.substring(tailStart)
     if (tail.isEmpty()) return source
 
-    // 2. Strip trailing bare heading openers with no content yet (e.g. "\n###" or "## ").
+    // 2. Strip trailing bare heading or list marker openers with no content yet (e.g. "\n###", "\n- ", "\n1. ").
     val bareHeadingMatch = TRAILING_BARE_HEADING_REGEX.find(tail)
     if (bareHeadingMatch != null) {
         tail = tail.substring(0, bareHeadingMatch.range.first)
+        if (tail.isEmpty()) return prefix
+    }
+    val bareListMatch = TRAILING_BARE_LIST_MARKER_REGEX.find(tail)
+    if (bareListMatch != null) {
+        tail = tail.substring(0, bareListMatch.range.first)
         if (tail.isEmpty()) return prefix
     }
 
@@ -2325,16 +2417,20 @@ private fun parseSingleStructuredMarkdownBlock(text: String): MarkdownBlock? {
 
 @Composable
 fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val bodyFill = if (isDark) Color(0xFF151518) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+    val headerFill = if (isDark) Color(0xFF1E1E22) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
+    val borderStroke = if (isDark) Color.White.copy(alpha = 0.12f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
     BoxWithConstraints(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f))
-            .border(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f), RoundedCornerShape(12.dp)),
+            .background(bodyFill)
+            .border(0.5.dp, borderStroke, RoundedCornerShape(12.dp)),
     ) {
         val narrow = maxWidth < 600.dp
         var wrap by remember(narrow) { mutableStateOf(narrow) }
         val horizontal = rememberScrollState()
         Column {
-            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)).padding(horizontal = 12.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().background(headerFill).padding(horizontal = 12.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(block.language ?: stringResource(R.string.markdown_code_block_default_label), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                 IconToggleButton(
                     checked = wrap, onCheckedChange = { wrap = it }, modifier = Modifier.size(48.dp).testTag("chat.code.wrap"),

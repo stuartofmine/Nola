@@ -87,7 +87,9 @@ struct IOSVerifyPanel: View {
         return String.localizedStringWithFormat(String(localized: "verify.online_count"), host.online_nodes, host.total_nodes)
     }
 
-    private var active: Bool { !nodeFailed && (conversationActive || status?.host.hasActivity == true) }
+    // Collaboration icon reflects cross-device host/worker activity only,
+    // never ordinary local or single-host conversation generation.
+    private var active: Bool { !nodeFailed && status?.host.hasActivity == true }
 
     private var summary: String {
         if nodeFailed { return String(localized: "verify.unavailable") }

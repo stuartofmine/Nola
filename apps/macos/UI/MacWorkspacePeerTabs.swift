@@ -106,6 +106,7 @@ struct MacWorkspacePeerTabStrip<ConversationTitle: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var hoveredTabID: String?
     @State private var isConversationTabHovered = false
+    @Namespace private var peerTabNamespace
 
     private var workerLabel: AppleWorkerText { AppleWorkerText(locale) }
 
@@ -171,6 +172,8 @@ struct MacWorkspacePeerTabStrip<ConversationTitle: View>: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: activeTab?.id)
+        .animation(.spring(response: 0.26, dampingFraction: 0.86), value: openTabs.map(\.id))
     }
 
     private func peerTabPill(_ tab: MacWorkspacePeerTab) -> some View {
@@ -230,6 +233,7 @@ struct MacWorkspacePeerTabStrip<ConversationTitle: View>: View {
                             .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.12), lineWidth: 0.75)
                     )
                     .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.06), radius: 3, y: 1)
+                    .matchedGeometryEffect(id: "active-peer-tab-pill", in: peerTabNamespace)
             } else {
                 Capsule(style: .continuous)
                     .fill(isHovered ? Color.primary.opacity(0.08) : Color.primary.opacity(0.04))

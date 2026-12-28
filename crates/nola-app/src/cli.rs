@@ -287,7 +287,12 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             "config" => handle_config_cmd(&store, &workspace, rest, opts.lang.as_deref()),
             "sessions" | "session" => handle_sessions_cmd(&store, &suite, rest, opts.json_mode),
             "web" => crate::web_server::run_web_server(store, suite, rest, opts.json_mode),
-            "tui" => crate::tui::run_tui(store, suite, &workspace, tui_launch_opts(&db_path, &opts)),
+            "tui" => {
+                if !rest.is_empty() {
+                    return Err(format!("unknown tui argument '{}'. Run 'nola tui --help' for usage.", rest[0]));
+                }
+                crate::tui::run_tui(store, suite, &workspace, tui_launch_opts(&db_path, &opts))
+            }
             "model" => handle_model_cmd(&store, &workspace, rest, TuiLocale::from_env_or_override(opts.lang.as_deref(), None)),
             "channel" | "channels" => channel_cmd::handle_channel_cmd(&store, &suite, &db_path, &workspace, rest),
             "model-import-bridge" => handle_model_import_bridge_cmd(&store, &suite, rest),
@@ -302,7 +307,15 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             "plugin" => handle_plugin_cmd(&store, &suite, &db_path, rest),
             "scheduler" => handle_scheduler_cmd(&store, &suite, &opts, rest),
             "run" => handle_run_subcommand(&store, &suite, &db_path, &workspace, &home, &opts, rest),
-            "server" | "daemon" => {
+            "server" => {
+                let wants_uds = rest.iter().any(|a| {
+                    a == "--socket" || a.starts_with("--socket=")
+                        || a == "--parent-pid" || a.starts_with("--parent-pid=")
+                });
+                if wants_uds { crate::daemon::run_daemon(store, suite, &db_path, rest) }
+                else { crate::web_server::run_web_server(store, suite, rest, opts.json_mode) }
+            }
+            "daemon" => {
                 let wants_http = rest.iter().any(|a| a == "--host" || a == "--port" || a.starts_with("--host=") || a.starts_with("--port="));
                 if wants_http { crate::web_server::run_web_server(store, suite, rest, opts.json_mode) }
                 else { crate::daemon::run_daemon(store, suite, &db_path, rest) }
@@ -327,8 +340,8 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
 
 fn resolve_explicit_cli_profile(opts: &CliOptions) -> Option<PermissionProfile> {
     opts.permission_profile
-        .or_else(|| opts.profile.as_deref().and_then(PermissionProfile::parse))
-        .or_else(|| std::env::var("NOLA_PERMISSION_PROFILE").ok().and_then(|s| PermissionProfile::parse(&s)))
+        .or_else(|| opts.profile.as_deref().and_then(|s| PermissionProfile::parse_strict(s).ok()))
+        .or_else(|| std::env::var("NOLA_PERMISSION_PROFILE").ok().and_then(|s| PermissionProfile::parse_strict(&s).ok()))
         .or_else(|| opts.yes.then_some(PermissionProfile::AllowAll))
 }
 
@@ -363,67 +376,78 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
         if prev_takes_subcmd_value { opts.positional.push(a.to_string()); i += 1; continue; }
         if a == "--" { end_of_options = true; opts.double_dash_pos = Some(opts.positional.len()); i += 1; continue; }
         if in_non_agent_subcmd {
-            match a {
-                "--project" | "-C" => opts.project = Some(PathBuf::from(next_arg(&mut i, "--project requires a directory")?)),
-                "--db" | "--database" => opts.db_path = Some(PathBuf::from(next_arg(&mut i, "--db requires a path")?)),
-                "--json" => opts.json_mode = true,
-                "--output" | "-o" => opts.output_file = Some(PathBuf::from(next_arg(&mut i, "--output requires a file path")?)),
-                "--debug" => opts.debug = true,
+            let (flag, inline_val) = a.split_once('=').map_or((a, None), |(f, v)| (f, Some(v)));
+            match flag {
+                "--project" | "-C" => opts.project = Some(PathBuf::from(match inline_val { Some(v) => v.to_string(), None => next_arg(&mut i, "--project requires a directory")? })),
+                "--db" | "--database" => opts.db_path = Some(PathBuf::from(match inline_val { Some(v) => v.to_string(), None => next_arg(&mut i, "--db requires a path")? })),
+                "--lang" => opts.lang = Some(match inline_val { Some(v) => v.trim().to_string(), None => next_arg(&mut i, "--lang requires a locale")?.trim().to_string() }),
+                "--json" if inline_val.is_none() => opts.json_mode = true,
+                "--output" | "-o" => opts.output_file = Some(PathBuf::from(match inline_val { Some(v) => v.to_string(), None => next_arg(&mut i, "--output requires a file path")? })),
+                "--debug" if inline_val.is_none() => opts.debug = true,
                 _ => opts.positional.push(a.to_string()),
             }
             i += 1;
             continue;
         }
-        match a {
-            "--project" | "-C" => opts.project = Some(PathBuf::from(next_arg(&mut i, "--project requires a directory")?)),
-            "--config" => opts.config_file = Some(PathBuf::from(next_arg(&mut i, "--config requires a file path")?)),
-            "--atif-trajectory" => opts.atif_trajectory = Some(PathBuf::from(next_arg(&mut i, "--atif-trajectory requires a file path")?)),
-            "--db" | "--database" => opts.db_path = Some(PathBuf::from(next_arg(&mut i, "--db requires a path")?)),
-            "--json" => opts.json_mode = true,
+        let (flag, inline_val) = if a.starts_with("--") {
+            a.split_once('=').map_or((a, None), |(f, v)| (f, Some(v)))
+        } else { (a, None) };
+        let take_val = |i: &mut usize, msg: &str| -> Result<String, String> {
+            match inline_val {
+                Some(v) => Ok(v.to_string()),
+                None => next_arg(i, msg),
+            }
+        };
+        match flag {
+            "--project" | "-C" => opts.project = Some(PathBuf::from(take_val(&mut i, "--project requires a directory")?)),
+            "--config" => opts.config_file = Some(PathBuf::from(take_val(&mut i, "--config requires a file path")?)),
+            "--atif-trajectory" => opts.atif_trajectory = Some(PathBuf::from(take_val(&mut i, "--atif-trajectory requires a file path")?)),
+            "--db" | "--database" => opts.db_path = Some(PathBuf::from(take_val(&mut i, "--db requires a path")?)),
+            "--json" if inline_val.is_none() => opts.json_mode = true,
             "--output-format" => {
-                let fmt = next_arg(&mut i, "--output-format requires a value")?;
+                let fmt = take_val(&mut i, "--output-format requires a value")?;
                 opts.json_mode = fmt == "json" || fmt == "stream-json";
             }
-            "--json-schema" => opts.json_schema = Some(next_arg(&mut i, "--json-schema requires JSON or file path")?),
-            "--lang" => opts.lang = Some(next_arg(&mut i, "--lang requires a locale")?.trim().to_string()),
+            "--json-schema" => opts.json_schema = Some(take_val(&mut i, "--json-schema requires JSON or file path")?),
+            "--lang" => opts.lang = Some(take_val(&mut i, "--lang requires a locale")?.trim().to_string()),
             "--profile" => {
-                let raw = next_arg(&mut i, "--profile requires a profile name")?.trim().to_string();
+                let raw = take_val(&mut i, "--profile requires a profile name")?.trim().to_string();
                 if raw.eq_ignore_ascii_case("accept_edits") || raw.eq_ignore_ascii_case("accept-edits") {
                     return Err(PermissionProfile::parse_strict(&raw).unwrap_err());
                 }
                 opts.profile = Some(raw);
             }
-            "--yes" | "-y" => opts.yes = true,
+            "--yes" | "-y" if inline_val.is_none() => opts.yes = true,
             "--permission-profile" => {
-                let raw = next_arg(&mut i, "--permission-profile requires a value")?;
-                opts.permission_profile = Some(PermissionProfile::parse(&raw).ok_or_else(|| format!("unknown permission profile '{raw}'"))?);
+                let raw = take_val(&mut i, "--permission-profile requires a value")?;
+                opts.permission_profile = Some(PermissionProfile::parse_strict(&raw)?);
             }
-            "--network-policy" => opts.network_policy = Some(next_arg(&mut i, "--network-policy requires allow|ask|deny")?),
+            "--network-policy" => opts.network_policy = Some(take_val(&mut i, "--network-policy requires allow|ask|deny")?),
             "--force-tool-set" => {
-                let raw = next_arg(&mut i, "--force-tool-set requires auto|all|write")?.to_ascii_lowercase();
+                let raw = take_val(&mut i, "--force-tool-set requires auto|all|write")?.to_ascii_lowercase();
                 opts.force_tool_set = match raw.as_str() {
                     "auto" => ForceToolSet::Auto, "write" => ForceToolSet::Write, "all" => ForceToolSet::All,
                     other => return Err(format!("invalid --force-tool-set '{other}' (expected auto|write|all)")),
                 };
             }
-            "--session" => opts.session_id = Some(next_arg(&mut i, "--session requires an id")?),
-            "--resume" | "-r" => opts.resume = true,
-            "--continue" | "-c" => { opts.continue_last = true; opts.resume = true; }
-            "--reasoning-effort" => opts.reasoning_effort = Some(next_arg(&mut i, "--reasoning-effort requires a level (e.g. none|low|medium|high)")?.trim().to_string()),
-            "--no-tools" => opts.no_tools = true,
-            "--output" | "-o" => opts.output_file = Some(PathBuf::from(next_arg(&mut i, "--output requires a file path")?)),
-            "--debug" => opts.debug = true,
+            "--session" => opts.session_id = Some(take_val(&mut i, "--session requires an id")?),
+            "--resume" | "-r" if inline_val.is_none() => opts.resume = true,
+            "--continue" | "-c" if inline_val.is_none() => { opts.continue_last = true; opts.resume = true; }
+            "--reasoning-effort" => opts.reasoning_effort = Some(take_val(&mut i, "--reasoning-effort requires a level (e.g. none|low|medium|high)")?.trim().to_string()),
+            "--no-tools" if inline_val.is_none() => opts.no_tools = true,
+            "--output" | "-o" => opts.output_file = Some(PathBuf::from(take_val(&mut i, "--output requires a file path")?)),
+            "--debug" if inline_val.is_none() => opts.debug = true,
             "--max-steps" | "--max-iterations" => {
-                opts.max_steps = Some(next_arg(&mut i, "--max-steps requires an integer")?.parse().map_err(|_| "--max-steps must be an integer")?);
+                opts.max_steps = Some(take_val(&mut i, "--max-steps requires an integer")?.parse().map_err(|_| "--max-steps must be an integer")?);
             }
-            "--prompt" | "-p" => opts.prompt = Some(next_arg(&mut i, "--prompt requires text")?),
-            "--model" | "-m" => opts.model = Some(next_arg(&mut i, "--model requires a model id")?),
-            "--endpoint" => opts.endpoint = Some(next_arg(&mut i, "--endpoint requires a URL")?),
-            "--host-request-stdin" => opts.host_request_stdin = true,
-            "--allowed-dir" | "--allow-dir" => opts.allowed_dirs.push(PathBuf::from(next_arg(&mut i, "--allowed-dir requires a path")?)),
-            "--skill-dir" => opts.skill_dirs.push(PathBuf::from(next_arg(&mut i, "--skill-dir requires a path")?)),
-            "--no-skills" => opts.no_skills = true,
-            "--github-skill" => opts.github_skills.push(next_arg(&mut i, "--github-skill requires an id")?),
+            "--prompt" | "-p" => opts.prompt = Some(take_val(&mut i, "--prompt requires text")?),
+            "--model" | "-m" => opts.model = Some(take_val(&mut i, "--model requires a model id")?),
+            "--endpoint" => opts.endpoint = Some(take_val(&mut i, "--endpoint requires a URL")?),
+            "--host-request-stdin" if inline_val.is_none() => opts.host_request_stdin = true,
+            "--allowed-dir" | "--allow-dir" => opts.allowed_dirs.push(PathBuf::from(take_val(&mut i, "--allowed-dir requires a path")?)),
+            "--skill-dir" => opts.skill_dirs.push(PathBuf::from(take_val(&mut i, "--skill-dir requires a path")?)),
+            "--no-skills" if inline_val.is_none() => opts.no_skills = true,
+            "--github-skill" => opts.github_skills.push(take_val(&mut i, "--github-skill requires an id")?),
             _ => opts.positional.push(a.to_string()),
         }
         i += 1;
@@ -606,13 +630,25 @@ fn run_interactive_config_wizard(store: &Store, locale: TuiLocale) -> Result<u8,
     if model_id.trim().is_empty() { return Err("model id must not be empty".into()); }
 
     let default_auth = format!("env:{}", preset.env_var);
-    let auth_input = prompt_wizard_line(&mut reader, locale.pick([
-        "API Key or env var (prefix with env: or $)", "API Key 或环境变量（请以 env: 或 $ 开头）",
-        "API Key 或環境變數（請以 env: 或 $ 開頭）", "API キーまたは環境変数（env: または $ で開始）",
-        "API 키 또는 환경 변수(env: 또는 $ 접두사 사용)", "API-Schlüssel oder Umgebungsvariable (mit env: oder $)",
-        "Clave API o variable de entorno (con prefijo env: o $)", "Clé API ou variable d'environnement (préfixe env: ou $)",
-        "API-ключ или переменная окружения (с префиксом env: или $)",
-    ]), Some(&default_auth), locale)?;
+    let auth_prompt = locale.pick([
+        "API Key or env var (prefix with env: or $; hidden on TTY)",
+        "API Key 或环境变量（请以 env: 或 $ 开头；终端输入隐藏）",
+        "API Key 或環境變數（請以 env: 或 $ 開頭；終端輸入隱藏）",
+        "API キーまたは環境変数（env: または $ で開始；入力非表示）",
+        "API 키 또는 환경 변수(env: 또는 $ 접두사 사용; 입력 숨김)",
+        "API-Schlüssel oder Umgebungsvariable (mit env: oder $; Eingabe verdeckt)",
+        "Clave API o variable de entorno (con prefijo env: o $; entrada oculta)",
+        "Clé API ou variable d'environnement (préfixe env: ou $; saisie masquée)",
+        "API-ключ или переменная окружения (с префиксом env: или $; ввод скрыт)",
+    ]);
+    let auth_input = if io::stdin().is_terminal() {
+        let prompt_str = format!("{auth_prompt} [{default_auth}]: ");
+        let raw = rpassword::prompt_password(&prompt_str).map_err(|e| e.to_string())?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() { default_auth.clone() } else { trimmed.to_string() }
+    } else {
+        prompt_wizard_line(&mut reader, auth_prompt, Some(&default_auth), locale)?
+    };
 
     let (api_key_env, api_key) = if let Some(raw_var) = auth_input.strip_prefix("env:").or_else(|| auth_input.strip_prefix('$')) {
         let var = raw_var.trim();
@@ -788,7 +824,7 @@ const CLI_USAGE: &str = "Nola v2 — Local-First Personal AI Assistant\n\n\
            nola [--resume] [--session <id>] [-m <model>] [--permission-profile <profile>] [--lang <locale>] [--project <dir>] [--db <path>]\n  \
            nola tui [--resume] [--session <id>] [-m <model>] [--lang <locale>]\n  \
            nola run --prompt <text> [--session <id>] [-m <model>] [--json]\n  \
-           nola sessions [list | show <id> | delete <id> | backup <dest>]\n\n\
+           nola sessions [list [--limit N] [-q query] [-w [dir]] [--all] | show <id> | delete <id> | backup <dest>]\n\n\
          Multi-Agent & Orchestration:\n  \
            nola agent [status | bots | experts | templates | rooms | room-show <id> | room-create --name <name> | orch | orch-diff <id> | orch-cancel <id>] [--json]\n  \
            nola room [show <id> | create --name <name>] [--json]\n  \
@@ -800,11 +836,11 @@ const CLI_USAGE: &str = "Nola v2 — Local-First Personal AI Assistant\n\n\
            nola verify [nodes | runs | show <run_id> | cancel <run_id> | pair [--relay|--lan] [--os auto|windows|macos|linux] [--cap default|gui|headless]] [--json]\n  \
            nola worker [--relay-stdin | --pair <ip:port> | --host <url> --token <nola_wrk_...>] [--cap <cap>] [--slots <n>] [--model-source host|worker|delegated] [--share-bot <id>]...\n\n\
          Platform & Extensions:\n  \
-           nola model [list | add | default | test | remove]\n  \
-           nola memory [list | search <query> | save | delete]\n  \
+           nola model [list | connections | discover | configure | import | probe | apply-config | stop | local | acquire]\n  \
+           nola memory [list | create | add | revise | delete]\n  \
            nola plugin [list | install | enable | disable | remove]\n  \
            nola channel [list | add <telegram|feishu|weixin> ... | approve <id> <code> | remove <id> | run]\n  \
-           nola scheduler [list | add | run | remove]\n  \
+           nola scheduler [list | tick | run]\n  \
            nola mcp-serve\n  \
            nola config [init [--force] | check [path] | apply [path] [--dry-run] | example | edit [path]]\n  \
            nola update [check [manifest_url] | download <dest_dir>]\n  \

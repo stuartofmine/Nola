@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { fly } from 'svelte/transition';
     import { locale, t } from '../../lib/i18n';
     import { expertDisplay, type V2Expert, type ExpertLabels } from '../../lib/v2Chat';
 
@@ -33,7 +34,7 @@
     } = $props();
 </script>
 
-<div bind:this={popupEl} class="expert-popup" role="listbox" aria-label={t($locale, 'rooms.experts')} aria-busy={loading}>
+<div bind:this={popupEl} class="expert-popup" role="listbox" aria-label={t($locale, 'rooms.experts')} aria-busy={loading} transition:fly={{ y: 6, duration: 150 }}>
     {#if loading && (!experts.length || !labels.size)}
         <p class="expert-popup-empty">{t($locale, 'rooms.loading')}</p>
     {:else if failed}

@@ -381,7 +381,7 @@ export interface V2WorkspaceCheckpoint { id: string; label: string; summary?: st
 export interface V2DataSourceItem { id: string; name: string; kind: string; location: string; enabled: boolean; blocked: boolean; }
 export interface V2ConversationConfiguration {
     permissionProfile: V2PermissionProfile; reasoningEffort: V2ReasoningEffort; knowledge: string; keyPointsMarkdown: string;
-    wikiMarkdown: string; selectedModelId?: string; configurationRevision?: number; memoryEnabledOverride?: boolean | null; useRetrieval?: boolean;
+    wikiMarkdown: string; executionBackend?: string; selectedModelId?: string; configurationRevision?: number; memoryEnabledOverride?: boolean | null; useRetrieval?: boolean;
 }
 interface V2TurnOutcome { status: 'failed' | 'cancelled' | 'incomplete'; stopReason?: string; error?: string; }
 
@@ -555,7 +555,7 @@ export interface V2StreamCallbacks {
     onExpertReply?: (reply: V2ExpertReply) => void;
     onCompacted?: (summary: string, before?: number, after?: number) => void;
     onTurnCompleted?: (finalText?: string, usage?: V2TokenUsage, outcome?: V2TurnOutcome, attachments?: V2Attachment[], replyProgress?: V2ReplyProgress) => void;
-    onError?: (message: string) => void;
+    onError?: (message: string, canonical?: CanonicalError) => void;
 }
 
 export function formatPermissionSummary(prompt: V2PermissionPrompt): {
@@ -745,6 +745,7 @@ export async function getV2ConversationConfiguration(
         ? res.knowledge
         : kObj ? (pickStr(kObj, 'keyPointsMarkdown', 'summary', 'points') ?? '') : '';
     const wikiMarkdown = kObj ? (pickStr(kObj, 'wikiMarkdown', 'wiki') ?? '') : '';
+    const rawBackend = pickStr(res, 'executionBackend', 'execution_backend');
     const rawModelId = pickStr(res, 'selectedModelId', 'selected_model_id');
     return {
         permissionProfile: parsePermissionProfile(res.permissionProfile ?? res.permission_profile),
@@ -752,6 +753,7 @@ export async function getV2ConversationConfiguration(
         knowledge: keyPointsMarkdown,
         keyPointsMarkdown,
         wikiMarkdown,
+        executionBackend: rawBackend || undefined,
         selectedModelId: rawModelId || undefined,
         configurationRevision: pickNum(res, 'configurationRevision'),
         memoryEnabledOverride: pickBool(res, 'memoryEnabledOverride', 'memory_enabled_override') ?? null,
@@ -796,6 +798,17 @@ export async function listV2WorkspaceCheckpoints(conversationId: string, signal?
             createdAt: pickStr(o, 'createdAt', 'created_at') ?? (createdMs !== undefined ? new Date(createdMs).toLocaleString() : undefined),
         };
     });
+}
+
+export async function restoreV2WorkspaceCheckpoint(
+    conversationId: string,
+    checkpointId: string,
+    signal?: AbortSignal,
+): Promise<{ ok: boolean; checkpoint_id: string; restored_count: number }> {
+    return api<{ ok: boolean; checkpoint_id: string; restored_count: number }>(
+        `${conversationUrl(conversationId)}/workspace/checkpoints/restore`,
+        { method: 'POST', body: JSON.stringify({ checkpoint_id: checkpointId }), signal },
+    );
 }
 
 async function postWorkspaceHistory(conversationId: string, action: 'undo' | 'redo', signal?: AbortSignal, root?: string) {
@@ -1017,7 +1030,7 @@ export function dispatchV2StreamFrame(
         }
         case 'turn_failed': case 'error': {
             const canonical = parseCanonicalError(ev.error_detail) ?? parseCanonicalError(ev);
-            callbacks.onError?.(canonical?.user_message ?? extractErrorText(ev.message ?? ev.error));
+            callbacks.onError?.(canonical?.user_message ?? extractErrorText(ev.message ?? ev.error), canonical);
             break;
         }
     }
@@ -1727,8 +1740,10 @@ export interface V2ConversationControlState {
 export type V2ConversationControlPatch = Partial<Omit<V2ConversationControlState, 'updated_at_ms'>>;
 export interface V2RuntimePendingInteraction {
     kind: 'approval' | 'user_question' | 'device_tool'; request_id: string; conversation_id: string;
+    run_id?: string | null; target_key?: string | null; capability?: string | null; client_id?: string | null;
     tool_name?: string; reason?: string; risk_level?: 'normal' | 'high'; allow_session_grant?: boolean;
-    target_preview?: string; suggested_prefix?: string | null; arguments?: unknown; question?: string; options?: string[]; expires_at_ms?: number;
+    target_preview?: string; suggested_prefix?: string | null; arguments?: unknown; question?: string; options?: string[];
+    created_at_ms?: number; expires_at_ms?: number;
 }
 export interface V2LiveTurnSnapshot {
     run_id: string; model: string; text: string; reasoning: string;
@@ -1777,6 +1792,7 @@ export interface V2ExecutionBackendUsageBucket { id: string; group: string; wind
 export interface V2ExecutionBackendUsageQuota {
     available: boolean; source?: string; plan_type?: string | null; allowed?: boolean; limit_reached?: boolean;
     used_percent?: number | null; remaining_percent?: number | null; window_seconds?: number | null; reset_after_seconds?: number | null;
+    reset_at?: string | number | null; queried_at_ms?: number | null;
     has_credits?: boolean; unlimited?: boolean; credits_balance?: string | null; summary?: string | null;
     buckets?: V2ExecutionBackendUsageBucket[]; error?: string | null;
 }
@@ -1824,11 +1840,13 @@ function parseRuntimeInteractions(raw: Obj, fallbackConversationId: string): V2R
         if (!request_id || (o.kind !== 'approval' && o.kind !== 'user_question' && o.kind !== 'device_tool')) return null;
         return {
             kind: o.kind, request_id, conversation_id: String(o.conversation_id ?? fallbackConversationId),
+            run_id: pickStr(o, 'run_id') ?? null, target_key: pickStr(o, 'target_key') ?? null,
+            capability: pickStr(o, 'capability') ?? null, client_id: pickStr(o, 'client_id') ?? null,
             tool_name: pickStr(o, 'tool_name'), reason: pickStr(o, 'reason'), risk_level: parseRiskLevel(o.risk_level),
             allow_session_grant: pickBool(o, 'allow_session_grant'), target_preview: pickNonBlank(o, 'target_preview'),
             suggested_prefix: parseSuggestedPrefix(o.suggested_prefix ?? o.suggestedPrefix), arguments: o.arguments,
             question: pickStr(o, 'question'), options: Array.isArray(o.options) ? o.options.map(String) : undefined,
-            expires_at_ms: pickNum(o, 'expires_at_ms'),
+            created_at_ms: pickNum(o, 'created_at_ms'), expires_at_ms: pickNum(o, 'expires_at_ms'),
         };
     });
 }
@@ -1864,7 +1882,11 @@ export function parseRuntimeSnapshot(fallbackConversationId: string, raw: Obj): 
         live_turn, pending_interactions,
         control: {
             draft_text: pickStr(ctrlRaw, 'draft_text') ?? '',
-            draft_attachments: Array.isArray(ctrlRaw.draft_attachments) ? ctrlRaw.draft_attachments.filter(x => typeof x?.name === 'string' && typeof x?.mimeType === 'string') : [],
+            draft_attachments: Array.isArray(ctrlRaw.draft_attachments)
+                ? ctrlRaw.draft_attachments
+                    .filter(x => typeof x?.name === 'string' && (typeof x?.mimeType === 'string' || typeof x?.mime_type === 'string'))
+                    .map(x => (typeof x.mimeType === 'string' ? x : { ...x, mimeType: x.mime_type }))
+                : [],
             draft_experts: Array.isArray(ctrlRaw.draft_experts) ? ctrlRaw.draft_experts.map(parseExpertItem).filter((x): x is V2Expert => x !== null) : [],
             permission_profile: parsePermissionProfile(ctrlRaw.permission_profile), plan_mode: ctrlRaw.plan_mode === true,
             projection_cursor: Number(ctrlRaw.projection_cursor ?? 0), model_override: pickStr(ctrlRaw, 'model_override') ?? null,

@@ -327,6 +327,7 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
                 throw IOSApplicationRuntimeError.invalidResponse
             }
             configuration["name"] = item.name
+            configuration["url"] = item.endpoint
             configuration["endpoint"] = item.endpoint
             configuration["description"] = item.description
             configuration["enabled"] = expected.enabled

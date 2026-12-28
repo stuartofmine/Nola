@@ -91,7 +91,7 @@ internal fun ReplyActivityLine(
     // Restoring history must not allocate animation clocks on every row.
     val liveOnEntry = remember { label.active || label.attention }
     if (!liveOnEntry && !label.active && !label.attention) {
-        ActivityText(label, line)
+        ActivityText(label, line, expandable = onToggle != null, expanded = expanded)
         return
     }
     // Keep one line and one accessibility target. AnimatedContent can retain
@@ -104,11 +104,16 @@ internal fun ReplyActivityLine(
     LaunchedEffect(opacity) {
         if (opacity.value < 1f) opacity.animateTo(1f, replyFadeIn())
     }
-    ActivityText(label, line.graphicsLayer { alpha = opacity.value })
+    ActivityText(label, line.graphicsLayer { alpha = opacity.value }, expandable = onToggle != null, expanded = expanded)
 }
 
 @Composable
-private fun ActivityText(label: ReplyActivityLabel, modifier: Modifier) {
+private fun ActivityText(
+    label: ReplyActivityLabel,
+    modifier: Modifier,
+    expandable: Boolean = false,
+    expanded: Boolean = false,
+) {
     val colors = MaterialTheme.colorScheme
     val style = replyProseStyle()
     val ink = when {
@@ -135,6 +140,9 @@ private fun ActivityText(label: ReplyActivityLabel, modifier: Modifier) {
         if (label.secondary != null) {
             Text(label.secondary, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium,
                 color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (expandable) {
+            NolaDisclosureChevron(expanded = expanded)
         }
     }
 }

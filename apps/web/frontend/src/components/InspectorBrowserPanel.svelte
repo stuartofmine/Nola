@@ -127,7 +127,7 @@
         {#if !browserState.nativeConnected}
             <div class="bp-item">
                 <strong>{t($locale, 'chatBrowser.extensionTitle')}</strong>
-                <p class="bp-muted">{t($locale, 'chatBrowser.extensionHint')}</p>
+                <p class="bp-guidance">{t($locale, 'chatBrowser.extensionHint')}</p>
                 <div class="bp-actions">
                     <a class="bp-link-btn" href={CHROME_WEB_STORE_EXTENSION_URL} target="_blank" rel="noopener noreferrer">{t($locale, 'chatBrowser.installExtension')}</a>
                 </div>
@@ -185,6 +185,7 @@
     .bp-btn, .bp-link-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 28px; padding: 4px 12px; font-size: 11.5px; font-weight: 500; border-radius: 999px; border: 1px solid var(--control-border); background: var(--surface); color: var(--content); text-decoration: none; cursor: pointer; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
     .bp-btn:hover:not(:disabled), .bp-link-btn:hover { background: var(--control-hover-bg); border-color: var(--control-hover-border); }
     .bp-muted { margin: 0; font-size: 12px; color: var(--muted); }
+    .bp-guidance { margin: 0; font-size: 13px; line-height: 1.55; color: var(--content); }
     .bp-error { margin: 0; padding: 10px 12px; border: 1px solid var(--danger-border); background: var(--danger-bg); border-radius: 14px; color: var(--danger); font-size: 12px; }
     @media (pointer: coarse), (max-width: 760px) { .bp-btn, .bp-link-btn { min-height: 44px; } }
 </style>

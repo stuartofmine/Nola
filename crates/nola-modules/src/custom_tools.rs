@@ -575,7 +575,7 @@ pub fn execute_custom_tool(
         } => {
             let effective_timeout = (*timeout_secs).clamp(1, 30);
             let args_json = serde_json::to_string(&args).unwrap_or_else(|_| "{}".into());
-            let wrapped = format!("const ARGS = {args_json};\n{script}");
+            let wrapped = format!("const ARGS = {args_json};\nconst args = ARGS;\n{script}");
             let local_cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let parent_cancel = ctx.cancel.clone();
             let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();

@@ -1442,7 +1442,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
 
     func fetchExtensions() async throws -> [MacExtensionItem] {
         guard let configuration = configurationStore.load() else { throw MacRemoteHostError.notConfigured }
-        let object = try await fetchSettingsObject(configuration: configuration, timeoutInterval: 45)
+        let object = try await fetchSettingsObject(configuration: configuration, view: "capabilities", timeoutInterval: 15)
         var items: [MacExtensionItem] = []
 
         let managed = String(localized: "mac.extensions.context.managed_host")
@@ -1481,7 +1481,11 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             }
         }
 
-        appendItems("uploaded_skills", kind: .skill)
+        if object["skills"] is [[String: Any]] {
+            appendItems("skills", kind: .skill)
+        } else {
+            appendItems("uploaded_skills", kind: .skill)
+        }
         appendItems("uploaded_documents", kind: .document)
         appendItems("mcp_servers", kind: .mcp)
 
@@ -1581,10 +1585,11 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     private func fetchSettingsObject(
         configuration: MacRemoteHostConfiguration,
         modelsOnly: Bool = false,
+        view: String? = nil,
         timeoutInterval: TimeInterval = 20
     ) async throws -> [String: Any] {
         try await mapClientError {
-            try await AppleRemoteHostAPI.fetchSettingsObject(endpoint: endpoint(for: configuration), modelsOnly: modelsOnly, timeout: timeoutInterval)
+            try await AppleRemoteHostAPI.fetchSettingsObject(endpoint: endpoint(for: configuration), modelsOnly: modelsOnly, view: view, timeout: timeoutInterval)
         }
     }
 

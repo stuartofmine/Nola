@@ -542,7 +542,7 @@
     <string name="data_sources_kind_document">Документ</string>
     <string name="data_sources_kind_mcp">Подключение MCP</string>
     <string name="data_sources_kind_file">Файл</string>
-    <string name="data_sources_kind_host">Web Host</string>
+    <string name="data_sources_kind_host">Веб-хост</string>
     <string name="data_sources_kind_external">Внешний источник</string>
     <string name="models_endpoint_saved">Сохранено и выбрано по умолчанию · не проверено</string>
     <string name="models_invalid_endpoint_url">Введите URL HTTP(S) без имени пользователя, пароля и фрагмента.</string>
@@ -1881,4 +1881,17 @@
     <string name="chat_queue_to_first">В начало</string>
     <string name="chat_queue_to_last">В конец</string>
     <string name="host_model_inherited">Как на компьютере</string>
+    <string name="chat_btw_promote">Вынести в отдельный чат</string>
+    <string name="chat_btw_promoting">Создание чата…</string>
+    <string name="chat_btw_promote_hint">Не сохраняется здесь — можно вынести в отдельный чат после ответа</string>
+    <string name="chat_btw_promote_failed">Не удалось создать беседу. Повторите попытку.</string>
+    <string name="chat_btw_copy_answer">Копировать ответ</string>
+    <string name="chat_btw_copied">Скопировано</string>
+    <string name="chat_slash_commands">Слэш-команды</string>
+    <string name="host_sheet_readonly_preview">Обзор хоста (только чтение). Откройте чат, чтобы сменить рабочую папку или модель для беседы.</string>
+    <string name="scheduled_run_now">Запустить сейчас</string>
+    <string name="models_chatgpt_models_count">Модели (%1$d)</string>
+    <string name="models_connections_api_cta">Добавить API-модель</string>
+    <string name="models_connections_api_hide">Скрыть настройку</string>
+    <string name="models_connections_api_steps_hint">1. Выберите провайдера или URL  →  2. Введите API-ключ  →  3. Найдите и сохраните модель</string>
 </resources>

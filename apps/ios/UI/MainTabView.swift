@@ -300,6 +300,7 @@ struct ChatNavigationView: View {
     private enum Destination: Hashable {
         case compose
         case conversation(UUID)
+        case handoff(IOSHostHandoffTarget)
     }
     @State private var path: [Destination] = []
     @State private var readingPositions = ChatReadingPositions()
@@ -327,18 +328,41 @@ struct ChatNavigationView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ChatConversationsList(search: $search, onSelect: selectConversation, onContinueExpert: { request in
-                expertContinuation = request
-                container.chatManager.currentConversationId = request.parentID
-                path = [.conversation(request.parentID)]
-            })
-            .navigationDestination(for: Destination.self) { destination in
-                ChatView(readingPositions: readingPositions, openingRequest: openingRequest,
-                         expertHistoryContinuation: expertContinuation) {
-                    guard path.last == destination else { return }
-                    path.removeLast()
+            ChatConversationsList(
+                search: $search,
+                onSelect: selectConversation,
+                onContinueExpert: { request in
+                    expertContinuation = request
+                    container.chatManager.currentConversationId = request.parentID
+                    path = [.conversation(request.parentID)]
+                },
+                onOpenHostConversation: { target in
+                    guard path.isEmpty else { return }
+                    path.append(.handoff(target))
                 }
-                .id(destination)
+            )
+            .navigationDestination(for: Destination.self) { destination in
+                switch destination {
+                case .handoff(let target):
+                    IOSHostHandoffView(
+                        host: target.host,
+                        hostName: target.hostName,
+                        storeEpoch: target.storeEpoch,
+                        row: target.row,
+                        autoAcquire: true
+                    ) {
+                        guard path.last == destination else { return }
+                        path.removeLast()
+                    }
+                    .id(destination)
+                case .compose, .conversation:
+                    ChatView(readingPositions: readingPositions, openingRequest: openingRequest,
+                             expertHistoryContinuation: expertContinuation) {
+                        guard path.last == destination else { return }
+                        path.removeLast()
+                    }
+                    .id(destination)
+                }
             }
         }
         // Apply the tab bar preference as the route changes. Waiting for the

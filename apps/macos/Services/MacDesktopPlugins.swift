@@ -22,16 +22,47 @@ nonisolated struct MacDesktopPluginLibrary: Decodable, Sendable {
     struct ExternalLink: Decodable { let title: String; let url: URL }
     struct Package: Decodable, Identifiable {
         let source: String
+        let name: String?
+        let version: String?
         let pages: [Page]
         let links: [ExternalLink]?
         let pluginID: String?
         let configurable: Bool?
         let enabled: Bool?
+        let needsConfiguration: Bool?
+        let mcpPausedForConfig: Bool?
+        let skillsCount: Int?
+        let mcpCount: Int?
+        let providersCount: Int?
+        let pagesCount: Int?
+        let hooksCount: Int?
+        let hooksActive: Bool?
         enum CodingKeys: String, CodingKey {
-            case source, pages, links, enabled, configurable
+            case source, name, version, pages, links, enabled, configurable
             case pluginID = "id"
+            case needsConfiguration = "needs_configuration"
+            case mcpPausedForConfig = "mcp_paused_for_config"
+            case skillsCount = "skills_count"
+            case mcpCount = "mcp_count"
+            case providersCount = "providers_count"
+            case pagesCount = "pages_count"
+            case hooksCount = "hooks_count"
+            case hooksActive = "hooks_active"
         }
         var id: String { pluginID ?? source }
+        var displayName: String {
+            let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? source : trimmed
+        }
+        var capabilityBadges: [String] {
+            var chips: [String] = []
+            if let s = skillsCount, s > 0 { chips.append("\(s) Skills") }
+            if let m = mcpCount, m > 0 { chips.append("\(m) MCP") }
+            if let h = hooksCount, h > 0 { chips.append("\(h) Hooks") }
+            let p = pagesCount ?? pages.count
+            if p > 0 { chips.append("\(p) UI") }
+            return chips
+        }
     }
     struct Profile: Decodable, Identifiable {
         let runtime: String
@@ -49,6 +80,7 @@ nonisolated struct MacDesktopPluginLibrary: Decodable, Sendable {
         var id: String { runtime + "/" + profile }
         var title: String {
             switch runtime.lowercased() {
+            case "nola": "Nola"
             case "pi": "Pi"
             case "dsh": "DeepSeek Harness"
             default: runtime

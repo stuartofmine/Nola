@@ -445,9 +445,8 @@ struct ChatCanonicalExecutionProcess: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if activity == .waiting {
-                IOSReplyWaitingDot()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .transition(ReasoningMotion.answer)
+                // Initial wait activity badge is shown on the assistant header row directly above the bubble.
+                EmptyView()
             } else if let activityTitle, parts.isEmpty && events.isEmpty && additionalReasoning.isEmpty && progressText.isEmpty {
                 AppleReplyActivityTitle(activityTitle, active: true)
                     .font(.subheadline.weight(.medium))
@@ -457,10 +456,7 @@ struct ChatCanonicalExecutionProcess: View {
             } else {
                 DisclosureGroup(isExpanded: $expanded) {
                     if previewOnly {
-                        // During the closing animation keep the last summary on
-                        // screen. Never auto-open tool inputs or prior steps.
-                        let summary = activeReasoning ?? latestReasoning?.summary ?? additionalReasoning
-                        if !summary.isEmpty { reasoningText(summary, live: activity == .thinking) }
+                        liveCompactPreview
                     } else {
                         expandedActivity
                     }
@@ -470,7 +466,7 @@ struct ChatCanonicalExecutionProcess: View {
                         isLive: isLive, activity: activity, activityTitle: activityTitle)
                 }
                 .disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true, toggleIdentifier: "chat.execution.process.toggle",
-                                                             showsChevron: false, horizontalInset: 0))
+                                                             showsChevron: true, horizontalInset: 0))
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("chat.execution.process")
                 .transition(ReasoningMotion.answer)
@@ -484,6 +480,26 @@ struct ChatCanonicalExecutionProcess: View {
                 toolExpanded(singleID).wrappedValue = true
             }
         }
+    }
+
+    @ViewBuilder
+    private var liveCompactPreview: some View {
+        let recentEvents = Array(events.suffix(6))
+        let summary = activeReasoning ?? latestReasoning?.summary ?? additionalReasoning
+        let showReasoning = !summary.isEmpty && (activity == .thinking || recentEvents.isEmpty)
+        VStack(alignment: .leading, spacing: 6) {
+            if !recentEvents.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(recentEvents) { event in
+                        IOSCompactLiveToolRow(event: event)
+                    }
+                }
+            }
+            if showReasoning {
+                reasoningText(summary, live: activity == .thinking)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
@@ -653,5 +669,132 @@ private extension String {
     var nonEmpty: String? {
         let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+/// Compact fixed-height LLM activity badge placed directly on the assistant
+/// header row above the reply bubble (matching macOS `MacAssistantHeaderActivityBadge`).
+struct IOSAssistantHeaderActivityBadge: View {
+    let hasResponseText: Bool
+    var compactDotOnly = false
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var statusTitle: String {
+        hasResponseText
+            ? NSLocalizedString("chat.activity.responding", value: "Responding", comment: "Assistant streaming reply")
+            : NSLocalizedString("chat.activity.thinking", value: "Thinking", comment: "Assistant thinking")
+    }
+
+    private var breathingDot: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: scenePhase != .active)) { context in
+            let phase = scenePhase == .active
+                ? (sin(context.date.timeIntervalSinceReferenceDate * .pi / 1.2) + 1) / 2
+                : 1.0
+            Circle()
+                .fill(Color.accentColor)
+                .opacity(0.65 + 0.35 * phase)
+                .frame(width: 6, height: 6)
+        }
+        .frame(width: 12, height: 12)
+        .accessibilityHidden(true)
+    }
+
+    var body: some View {
+        Group {
+            if compactDotOnly {
+                breathingDot
+                    .frame(height: 20)
+            } else {
+                HStack(spacing: 5) {
+                    breathingDot
+                    AppleReplyActivityText(text: Text(verbatim: statusTitle), active: true)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .frame(height: 20)
+                .background(Color.accentColor.opacity(0.08), in: Capsule())
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(statusTitle)
+        .accessibilityIdentifier("chat.assistant.processing")
+        .transition(.opacity)
+    }
+}
+
+/// Compact single-line live tool status row shown inside the pre-answer process
+/// drawer so parallel and sequential tool runs stay steadily visible.
+struct IOSCompactLiveToolRow: View {
+    let event: HostAgentToolEvent
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var isRunning: Bool { event.status == .running }
+
+    private var displayTitle: String {
+        let trimmedDisplay = event.display.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedDisplay.isEmpty { return trimmedDisplay }
+        return event.name
+    }
+
+    private var targetText: String? {
+        let trimmed = event.argsPreview.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !displayTitle.localizedCaseInsensitiveContains(trimmed) else { return nil }
+        return trimmed
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Group {
+                if isRunning {
+                    TimelineView(.animation(minimumInterval: 1.0 / 20, paused: scenePhase != .active)) { context in
+                        let phase = scenePhase == .active
+                            ? (sin(context.date.timeIntervalSinceReferenceDate * .pi / 1.2) + 1) / 2
+                            : 1.0
+                        Circle()
+                            .fill(Color.accentColor)
+                            .opacity(0.65 + 0.35 * phase)
+                            .frame(width: 6, height: 6)
+                    }
+                } else if event.status == .failed {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.red)
+                } else if event.status == .cancelled {
+                    Image(systemName: "stop.circle")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                } else if event.status == .permissionRequired {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.orange)
+                } else {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.green.opacity(0.85))
+                }
+            }
+            .frame(width: 14, height: 14)
+            .accessibilityHidden(true)
+
+            Text(verbatim: displayTitle)
+                .font(.caption.weight(isRunning ? .medium : .regular))
+                .foregroundStyle(isRunning ? .primary : .secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            if let targetText {
+                Text(verbatim: targetText)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: 20, alignment: .leading)
+        .transition(.opacity)
     }
 }

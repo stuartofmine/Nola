@@ -1881,4 +1881,17 @@
     <string name="chat_queue_to_first">回到首条</string>
     <string name="chat_queue_to_last">查看末条</string>
     <string name="host_model_inherited">跟随电脑设置</string>
+    <string name="chat_btw_promote">提升为正式会话</string>
+    <string name="chat_btw_promoting">正在创建正式会话…</string>
+    <string name="chat_btw_promote_hint">问答不写入当前会话，回答后可一键提升为正式会话</string>
+    <string name="chat_btw_promote_failed">无法创建正式会话，请稍后重试。</string>
+    <string name="chat_btw_copy_answer">复制回答</string>
+    <string name="chat_btw_copied">已复制</string>
+    <string name="chat_slash_commands">斜杠指令</string>
+    <string name="host_sheet_readonly_preview">当前为宿主机概览（只读）。请打开具体会话以切换该会话的工作区或模型。</string>
+    <string name="scheduled_run_now">立即运行</string>
+    <string name="models_chatgpt_models_count">可用模型 (%1$d)</string>
+    <string name="models_connections_api_cta">新增 API 模型</string>
+    <string name="models_connections_api_hide">收起配置</string>
+    <string name="models_connections_api_steps_hint">1. 选择服务商或填写地址  →  2. 填写 API Key  →  3. 获取并启用模型</string>
 </resources>

@@ -1892,4 +1892,17 @@
     <string name="chat_queue_to_first">Go to first</string>
     <string name="chat_queue_to_last">Go to last</string>
     <string name="host_model_inherited">Use computer settings</string>
+    <string name="chat_btw_promote">Promote to chat</string>
+    <string name="chat_btw_promoting">Creating chat…</string>
+    <string name="chat_btw_promote_hint">Not saved here — promote to a formal chat after answering</string>
+    <string name="chat_btw_promote_failed">Could not create a formal conversation. Please try again.</string>
+    <string name="chat_btw_copy_answer">Copy answer</string>
+    <string name="chat_btw_copied">Copied</string>
+    <string name="chat_slash_commands">Slash commands</string>
+    <string name="host_sheet_readonly_preview">Viewing host overview. Open a chat to switch workspace or model for that conversation.</string>
+    <string name="scheduled_run_now">Run now</string>
+    <string name="models_chatgpt_models_count">Models (%1$d)</string>
+    <string name="models_connections_api_cta">Add API Model</string>
+    <string name="models_connections_api_hide">Hide Setup</string>
+    <string name="models_connections_api_steps_hint">1. Pick a provider or paste Base URL  →  2. Enter API Key  →  3. Discover &amp; save</string>
 </resources>

@@ -426,7 +426,7 @@ struct MacChatWorkspaceView: View {
     private var canReadLocalConversationFiles: Bool {
         localPreviewSourceConfirmed && localPreviewOwner == model.selectedConversationID && model.executionHost == .local
     }
-    private var isManagementContent: Bool { selectedSection != .chat }
+    private var isManagementContent: Bool { selectedSection != .chat || activePeerTab != nil }
     private var handoffCovered: Bool {
         selectedSection == .chat && activePeerTab == nil && model.selectedHandoffLocked
     }
@@ -692,7 +692,7 @@ struct MacChatWorkspaceView: View {
         })
         .environment(\.macMessageRegenerateAction, MacMessageRegenerateAction(
             sourceAllowsRegenerating: canReadLocalConversationFiles,
-            latestAssistantMessageID: model.selectedMessages.last(where: { $0.role == .assistant })?.id,
+            latestAssistantMessageID: model.selectedLatestAssistantMessageID,
             enabled: !model.inspectorSelectedConversationIsRunning && !roomWorkspace.hasUnsettledExpertWork(conversationID: model.selectedConversationID)
         ) { conversation, assistantMessage in
             Task { @MainActor in
@@ -825,6 +825,12 @@ struct MacChatWorkspaceView: View {
                     let pendingSection = MacMainChatNavigationHandoff.consumePendingConnectionsSection()
                     handleIncomingPeerTab(pendingTab, section: pendingSection)
                 }
+                if let pendingSectionRaw = MacMainChatNavigationHandoff.pendingWorkspaceSection,
+                   let section = MacWorkspaceSection(rawValue: pendingSectionRaw) {
+                    MacMainChatNavigationHandoff.pendingWorkspaceSection = nil
+                    activePeerTab = nil
+                    selectedSection = section
+                }
             }
             await refreshRemoteHostConnection()
             if !executionBackendCatalog.hasExternalBackends {
@@ -841,6 +847,15 @@ struct MacChatWorkspaceView: View {
             guard isMainChatWindow else { return }
             openPendingMainChatSessionIfNeeded(fallback: notification.userInfo?["sessionId"] as? String)
         }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("NolaMacOpenWorkspaceSection"))) { notification in
+            guard isMainChatWindow else { return }
+            let raw = (notification.userInfo?["section"] as? String) ?? MacMainChatNavigationHandoff.pendingWorkspaceSection
+            MacMainChatNavigationHandoff.pendingWorkspaceSection = nil
+            if let raw, let section = MacWorkspaceSection(rawValue: raw) {
+                activePeerTab = nil
+                selectedSection = section
+            }
+        }
         .onChange(of: model.remoteObservationNeedsAttention) { _, needsAttention in
             if needsAttention, case .connected = remoteHostConnectionState { checkComposerHost() }
         }
@@ -852,7 +867,11 @@ struct MacChatWorkspaceView: View {
             model.refreshModelConfiguration()
             Task { await refreshRemoteHostConnection() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in pluginRefresh += 1 }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if selectedSection == .extensions || selectedPluginPage != nil {
+                pluginRefresh += 1
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .macDesktopPluginsChanged)) { _ in pluginRefresh += 1 }
         .task(id: pluginRefresh) {
             let daemonPages: [MacPluginPageSummary] = (try? await Task.detached(priority: .utility) {
@@ -934,7 +953,12 @@ struct MacChatWorkspaceView: View {
             if owner == nil || model.selectedConversation?.isPersisted == false {
                 localPreviewSourceConfirmed = true
             } else if let owner {
-                localPreviewSourceConfirmed = (try? previewRepository.conversationSourceOwner(conversationID: owner)) == .local
+                let repo = previewRepository
+                let isLocal = await Task.detached(priority: .userInitiated) {
+                    (try? repo.conversationSourceOwner(conversationID: owner)) == .local
+                }.value
+                guard !Task.isCancelled, localPreviewOwner == owner else { return }
+                localPreviewSourceConfirmed = isLocal
             }
         }
         .task(id: "\(model.selectedConversationID ?? "")/\(model.executionHost)/\(roomWorkspace.mainSourceReady)/\(!expertSelection.isEmpty)") {
@@ -966,7 +990,7 @@ struct MacChatWorkspaceView: View {
             if let session = verifyTabSession, !workerSessionMatches(session) {
                 verifyTabSession = nil
                 lastWorkerPanel = nil
-                if activePeerTab == .connections {
+                if activePeerTab == .connections || activePeerTab == .deviceTasks {
                     ensureVerifyTabSession()
                 }
             }
@@ -1386,67 +1410,76 @@ struct MacChatWorkspaceView: View {
                     .padding(.vertical, 10)
                     .accessibilityIdentifier("chat.workspace-save-failed")
                 }
-                if showsExternalTerminal, let cid = model.selectedConversationID, model.executionBackend.id != "nola" {
-                    MacExternalTerminalPanel(
-                        conversationID: cid,
-                        backendID: model.executionBackend.id,
-                        workspacePath: model.workspaceURL?.path,
-                        onClose: { showsExternalTerminal = false }
-                    ).id(cid + ":" + model.executionBackend.id)
-                } else {
-                MacConversationCanvas(model: model, composerFocused: $composerFocused,
-                    composerFocusRequest: composerFocusRequest,
-                    sendToExperts: {
-                        do {
-                            guard let owner = model.selectedConversationID else { return }
-                            let spans = model.draftMentions(owner)
-                            guard let wire = AppleDraftMention.segments(spans, in: model.draft),
-                                  !model.attachments.isEmpty || wire.segments.contains(where: { $0.agentID == nil && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
-                                roomWorkspace.directoryError = String(localized: "Write what you want the expert to do.")
-                                return
+                let terminalVisible = showsExternalTerminal && model.selectedConversationID != nil && model.executionBackend.id != "nola"
+                ZStack {
+                    MacConversationCanvas(model: model, composerFocused: $composerFocused,
+                        composerFocusRequest: composerFocusRequest,
+                        sendToExperts: {
+                            do {
+                                guard let owner = model.selectedConversationID else { return }
+                                let spans = model.draftMentions(owner)
+                                guard let wire = AppleDraftMention.segments(spans, in: model.draft),
+                                      !model.attachments.isEmpty || wire.segments.contains(where: { $0.agentID == nil && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+                                    roomWorkspace.directoryError = String(localized: "Write what you want the expert to do.")
+                                    return
+                                }
+                                let epoch = roomWorkspace.mainSourceEpoch?(owner)
+                                let source = model.mainExpertDraftSource(owner)
+                                guard model.executionHost == .local || (source != nil && epoch != nil) else { throw MacApplicationPortError.serviceUnavailable }
+                                let selected = try AppleDraftMention.selected(spans, sourceID: source, epoch: epoch)
+                                model.send(selectedExperts: selected, expertSelectionSourceEpoch: epoch)
+                            } catch { roomWorkspace.directoryError = String(localized: "The expert selection changed. Remove the mention and select the expert again.") }
+                        },
+                        expertWorkspace: roomWorkspace, modelSetupRequired: modelSetupRequired,
+                        hostNotice: remoteConnectionNotice, checkHost: checkComposerHost,
+                        leadingComposerControls: AnyView(composerLeadingControls),
+                        trailingComposerControls: AnyView(composerTrailingControls),
+                        modelControls: AnyView(composerModelControls),
+                        quotedMessage: model.selectedConversationID.flatMap { quotesByConversation[$0] },
+                        onDismissQuote: { quote in
+                            if quotesByConversation[quote.conversationID] == quote { quotesByConversation[quote.conversationID] = nil }
+                        },
+                        consumeQuoteForSend: { quotesByConversation.removeValue(forKey: $0)?.markdownBlock },
+                        onCommand: { command, argument in
+                            let trimmedArgument = argument.trimmingCharacters(in: .whitespacesAndNewlines)
+                            switch command {
+                            case .command: showsCommandPalette = true
+                            case .experts: showsAgentRooms = true
+                            case .resources:
+                                inspectorNavigation.selectedTab = .artifacts
+                                showsInspector = true
+                                activeOverlay = layoutMode == .threeColumn ? nil : .inspector
+                            case .permissions:
+                                inspectorNavigation.selectedTab = .context
+                                showsInspector = true
+                                activeOverlay = layoutMode == .threeColumn ? nil : .inspector
+                            case .plan, .goal:
+                                if !trimmedArgument.isEmpty {
+                                    inspectorNavigation.goalDrafts.draft(for: model.selectedConversationID ?? "").objective = trimmedArgument
+                                }
+                                inspectorNavigation.selectedTab = .task
+                                showsInspector = true
+                                activeOverlay = layoutMode == .threeColumn ? nil : .inspector
+                            default: break
                             }
-                            let epoch = roomWorkspace.mainSourceEpoch?(owner)
-                            let source = model.mainExpertDraftSource(owner)
-                            guard model.executionHost == .local || (source != nil && epoch != nil) else { throw MacApplicationPortError.serviceUnavailable }
-                            let selected = try AppleDraftMention.selected(spans, sourceID: source, epoch: epoch)
-                            model.send(selectedExperts: selected, expertSelectionSourceEpoch: epoch)
-                        } catch { roomWorkspace.directoryError = String(localized: "The expert selection changed. Remove the mention and select the expert again.") }
-                    },
-                    expertWorkspace: roomWorkspace, modelSetupRequired: modelSetupRequired,
-                    hostNotice: remoteConnectionNotice, checkHost: checkComposerHost,
-                    leadingComposerControls: AnyView(composerLeadingControls),
-                    trailingComposerControls: AnyView(composerTrailingControls),
-                    modelControls: AnyView(composerModelControls),
-                    quotedMessage: model.selectedConversationID.flatMap { quotesByConversation[$0] },
-                    onDismissQuote: { quote in
-                        if quotesByConversation[quote.conversationID] == quote { quotesByConversation[quote.conversationID] = nil }
-                    },
-                    consumeQuoteForSend: { quotesByConversation.removeValue(forKey: $0)?.markdownBlock },
-                    onCommand: { command, argument in
-                        let trimmedArgument = argument.trimmingCharacters(in: .whitespacesAndNewlines)
-                        switch command {
-                        case .command: showsCommandPalette = true
-                        case .experts: showsAgentRooms = true
-                        case .resources:
-                            inspectorNavigation.selectedTab = .artifacts
-                            showsInspector = true
-                            activeOverlay = layoutMode == .threeColumn ? nil : .inspector
-                        case .permissions:
-                            inspectorNavigation.selectedTab = .context
-                            showsInspector = true
-                            activeOverlay = layoutMode == .threeColumn ? nil : .inspector
-                        case .plan, .goal:
-                            if !trimmedArgument.isEmpty {
-                                inspectorNavigation.goalDrafts.draft(for: model.selectedConversationID ?? "").objective = trimmedArgument
-                            }
-                            inspectorNavigation.selectedTab = .task
-                            showsInspector = true
-                            activeOverlay = layoutMode == .threeColumn ? nil : .inspector
-                        default: break
                         }
+                    )
+                    .opacity(terminalVisible ? 0 : 1)
+                    .allowsHitTesting(!terminalVisible)
+                    .accessibilityHidden(terminalVisible)
+
+                    if terminalVisible, let cid = model.selectedConversationID {
+                        MacExternalTerminalPanel(
+                            conversationID: cid,
+                            backendID: model.executionBackend.id,
+                            workspacePath: model.workspaceURL?.path,
+                            onClose: { showsExternalTerminal = false }
+                        )
+                        .id(cid + ":" + model.executionBackend.id)
+                        .transition(.opacity)
                     }
-                )
                 }
+                .animation(.easeOut(duration: 0.18), value: terminalVisible)
                 }
             }
     }
@@ -1507,6 +1540,12 @@ struct MacChatWorkspaceView: View {
                 onBackToAutomations: {
                     activePeerTab = nil
                     navigationActions.navigate(to: .automations)
+                },
+                onContinueInChat: { branchedID in
+                    activePeerTab = nil
+                    navigationActions.navigate(to: .chat)
+                    model.reloadPersistentData()
+                    model.selectedConversationID = branchedID
                 }
             )
             .id(cid)
@@ -1775,8 +1814,7 @@ struct MacChatWorkspaceView: View {
         MacDeviceActivityButton(
             server: MacManagedNolaServer.shared,
             session: activePeerTab == .deviceTasks ? verifyTabSession : nil,
-            selected: activePeerTab == .deviceTasks,
-            conversationActive: model.isVisiblyRunning
+            selected: activePeerTab == .deviceTasks
         ) { receiving in
             if model.executionHost != .remote, model.selectedConversationID != nil,
                case .ready = MacManagedNolaServer.shared.state {
@@ -1926,7 +1964,7 @@ struct MacChatWorkspaceView: View {
             pluginPages: mergedPluginPages, selectedPluginID: selectedPluginPage?.id, pluginBadges: pluginPageBadges,
             openPluginPage: openPluginPageSummary, togglePluginPagePinned: togglePluginPagePinned,
             refreshPluginPages: { pluginRefresh += 1 },
-            isConnectionsSelected: activePeerTab == .connections,
+            isConnectionsSelected: selectedSection == .chat && activePeerTab == .connections,
             onOpenConnections: { openConnectionsPeerTab(section: connectionsSection) },
             onOpenHostChats: { openHostChats() },
             onOpenSettings: { openSettings() }
@@ -3050,11 +3088,13 @@ struct MacRunningLocalModelIndicator: View {
 
 /// Isolate device polling and animation from the message list. The open
 /// workspace already reads this snapshot and takes over while visible.
+/// Strictly reflects cross-device collaboration status — ordinary local
+/// conversations never activate or spin this indicator.
 struct MacDeviceActivityButton: View {
     let server: MacManagedNolaServer
     let session: AppleVerifySession?
     let selected: Bool
-    let conversationActive: Bool
+    var conversationActive: Bool = false
     let open: (Bool) -> Void
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scene
@@ -3077,7 +3117,7 @@ struct MacDeviceActivityButton: View {
         let host = session == nil ? lastHost : session?.nodesFailed == false ? session?.nodes?.host : nil
         let receiving = info == nil && worker?.connected == true
         let shared = receiving || (info != nil && (host?.isSharing == true || info?.canConnectDirectly == true || info?.tailcatIngressActive == true))
-        let busy = conversationActive || (info != nil && (host?.hasActivity == true || session?.active == true))
+        let busy = (info != nil && (host?.hasActivity == true || session?.active == true))
             || (receiving && (worker?.busy ?? 0) > 0)
         let text = AppleWorkerText(locale)
         let status = text(busy ? "activity" : shared ? "sharing" : "hostIdle")

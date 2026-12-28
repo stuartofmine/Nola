@@ -341,6 +341,11 @@ nonisolated final class AppleModelConnectionService: Sendable {
                 secret, connectionID: connection.id, endpoint: connection.base_url, protocols: connection.protocols
             )
             input.account_id = prior?.id ?? UUID().uuidString.lowercased()
+            #if os(macOS)
+            // Mirror manual provider secrets into Core's encrypted vault so `nola server`
+            // (mobile handoff, Web, CLI, and automations) can authenticate without Keychain IPC.
+            request["api_key"] = .string(secret)
+            #endif
         }
         if clearSecret {
             input.account_id = nil
@@ -384,6 +389,36 @@ nonisolated final class AppleModelConnectionService: Sendable {
         notifyConfigurationDidChange()
         return saved
     }
+
+    #if os(macOS)
+    /// Idempotently mirrors existing macOS Keychain manual API keys into Core's encrypted vault
+    /// before launching `nola server`, so mobile/Web/remote handoff can authenticate with every
+    /// provider configured on this Mac without bumping account revisions.
+    func syncManualKeychainSecretsToCoreVault() {
+        guard let snapshots = try? connections() else { return }
+        let store = MacAppleChatConfigurationStore(applicationPort: application)
+        for snapshot in snapshots {
+            let conn = snapshot.document.connection
+            guard conn.enabled, let accountID = conn.account_id, !accountID.isEmpty,
+                  let wire = conn.protocols.first, wire != "siwc_responses" else { continue }
+            guard let acct = try? account(accountID),
+                  acct.account.state == "ready",
+                  let ref = acct.account.credential_ref, ref.hasPrefix("account:"),
+                  let secret = try? store.resolveAccountSecret(
+                      ref, connectionID: conn.id, endpoint: conn.base_url, wireProtocol: wire
+                  ), !secret.isEmpty else { continue }
+            let _: AppleCoreJSONValue? = try? command([
+                "type": .string("save_account"),
+                "mirror_secret_only": .bool(true),
+                "expected_revision": .signedInteger(acct.revision),
+                "input": .object([
+                    "id": .string(accountID),
+                    "api_key": .string(secret),
+                ]),
+            ])
+        }
+    }
+    #endif
 
     @discardableResult
     fileprivate func saveAccount(id: String, displayName: String, source: String, credentialRef: String?, state: String, expectedRevision: Int64?) throws -> AppleModelAccountSnapshot {

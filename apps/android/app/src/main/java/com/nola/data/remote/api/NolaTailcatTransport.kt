@@ -81,7 +81,8 @@ private class ReflectiveTailcatNativeRuntime(private val classLoader: ClassLoade
     private val nativeClass by lazy { runCatching { Class.forName("nolatailcat.Nolatailcat", false, classLoader) }.getOrNull() }
     override val available: Boolean get() = nativeClass != null && (classLoader as? dalvik.system.BaseDexClassLoader)?.findLibrary("gojni") != null
     override fun setAndroidNetworkInterfaces(snapshot: String) {
-        nativeClass!!.getMethod("setAndroidNetworkInterfaces", String::class.java).invoke(null, snapshot)
+        val cls = nativeClass ?: return
+        runCatching { cls.getMethod("setAndroidNetworkInterfaces", String::class.java).invoke(null, snapshot) }
     }
     override fun newSession(): TailcatNativeSession {
         val raw = runCatching { requireNotNull(nativeClass!!.getMethod("newSession").invoke(null)) }.getOrElse { throw IOException("Tailcat SDK unavailable") }

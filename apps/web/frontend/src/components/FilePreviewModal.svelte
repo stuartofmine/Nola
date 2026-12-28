@@ -1,6 +1,9 @@
 <script lang="ts">
+    import { fade, scale } from 'svelte/transition';
+    import { copyTextToClipboard } from '../lib/clipboard';
     import { locale, t } from '../lib/i18n';
     import type { InspectorPreviewItem } from '../lib/inspectorPreview';
+    import { pushToast } from '../lib/toast';
     import PrototypeIcon from './PrototypeIcon.svelte';
 
     let {
@@ -14,39 +17,28 @@
     let copied = $state(false);
     let imageDims = $state<{ width: number; height: number } | null>(null);
     let copyTimer: ReturnType<typeof setTimeout> | undefined;
+    let closeBtnEl = $state<HTMLButtonElement>();
 
     $effect(() => {
         item;
         imageDims = null;
         copied = false;
+        if (copyTimer !== undefined) {
+            clearTimeout(copyTimer);
+            copyTimer = undefined;
+        }
+        return () => {
+            if (copyTimer !== undefined) {
+                clearTimeout(copyTimer);
+                copyTimer = undefined;
+            }
+        };
     });
 
     async function copyContent(target: InspectorPreviewItem) {
         const text = target.text ?? target.path ?? '';
         if (!text) return;
-        let ok = false;
-        try {
-            if (navigator.clipboard?.writeText) {
-                await navigator.clipboard.writeText(text);
-                ok = true;
-            }
-        } catch {
-            ok = false;
-        }
-        if (!ok) {
-            try {
-                const ta = document.createElement('textarea');
-                ta.value = text;
-                ta.style.position = 'fixed';
-                ta.style.opacity = '0';
-                document.body.appendChild(ta);
-                ta.select();
-                ok = document.execCommand('copy');
-                ta.remove();
-            } catch {
-                ok = false;
-            }
-        }
+        const ok = await copyTextToClipboard(text);
         if (ok) {
             copied = true;
             if (copyTimer !== undefined) clearTimeout(copyTimer);
@@ -54,11 +46,15 @@
                 copied = false;
                 copyTimer = undefined;
             }, 1500);
+        } else {
+            pushToast(t($locale, 'chatPage.copyFailed'), 'error');
         }
     }
 
     $effect(() => {
         if (!item) return;
+        const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        queueMicrotask(() => closeBtnEl?.focus({ preventScroll: true }));
         const onKeydown = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
                 event.preventDefault();
@@ -68,7 +64,10 @@
             }
         };
         window.addEventListener('keydown', onKeydown, true);
-        return () => window.removeEventListener('keydown', onKeydown, true);
+        return () => {
+            window.removeEventListener('keydown', onKeydown, true);
+            if (opener?.isConnected) opener.focus({ preventScroll: true });
+        };
     });
 </script>
 
@@ -77,6 +76,7 @@
         class="file-preview-backdrop"
         role="presentation"
         data-testid="file-preview-modal"
+        transition:fade={{ duration: 150 }}
         onclick={event => {
             if (event.target === event.currentTarget) onclose();
         }}
@@ -88,6 +88,7 @@
             role="dialog"
             aria-modal="true"
             aria-label={item.title}
+            transition:scale={{ start: 0.96, duration: 170 }}
         >
             <header class="file-preview-header">
                 <div class="file-preview-title-stack">
@@ -145,6 +146,7 @@
                     {/if}
                     <button
                         type="button"
+                        bind:this={closeBtnEl}
                         class="file-preview-close-btn"
                         title={t($locale, 'chatInspector.close')}
                         aria-label={t($locale, 'chatInspector.close')}

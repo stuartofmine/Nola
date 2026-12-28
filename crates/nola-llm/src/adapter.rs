@@ -180,7 +180,7 @@ impl From<&LlmError> for nola_types::CanonicalError {
         use nola_types::{CanonicalError, ErrorCategory, RecoveryAction};
         let (code, category, http_status, retryable, action, with_debug) = match err {
             LlmError::Status { status, body } if matches!(*status, 400 | 413 | 422) && is_context_overflow_body(body) =>
-                ("context_overflow", ErrorCategory::Validation, Some(*status), false, RecoveryAction::SwitchModel, true),
+                ("context_overflow", ErrorCategory::Validation, Some(*status), false, RecoveryAction::CompactAndRetry, true),
             LlmError::Status { status, .. } => match *status {
                 401 => ("unauthorized", ErrorCategory::Auth, Some(401), false, RecoveryAction::Reauthenticate, true),
                 403 => ("forbidden", ErrorCategory::Auth, Some(403), false, RecoveryAction::Reauthenticate, true),

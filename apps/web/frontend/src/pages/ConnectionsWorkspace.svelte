@@ -186,7 +186,7 @@
     let workerOptionsOpen = $state(false);
     const unsupportedModel = $derived(!supportsWorkerModel(network, source));
     let customName = $state('');
-    let capability = $state('');
+    let capability = $state('default');
     let customRelays = $state('');
     let custom = $state(false);
     let now = $state(Date.now());
@@ -614,8 +614,11 @@
                     </label>
                     <label class="field">
                         <span>{t($locale, 'verifyRuntime.capLabel')}</span>
-                        <input type="text" bind:value={capability} placeholder={t($locale, 'verifyRuntime.defaultCap')}
-                            autocomplete="off" autocapitalize="off"/>
+                        <select bind:value={capability}>
+                            <option value="default">{t($locale, 'verifyRuntime.defaultCap')}</option>
+                            <option value="gui">{t($locale, 'verifyRuntime.guiCap')}</option>
+                            <option value="headless">{t($locale, 'verifyRuntime.headlessCap')}</option>
+                        </select>
                     </label>
                 </div>
             </details>

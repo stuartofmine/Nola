@@ -15,28 +15,42 @@ struct MacMessageEditSession: Identifiable {
     var id: UUID { draft.operationID }
 }
 
-struct MacMessageEditAction {
+struct MacMessageEditAction: Equatable {
     var sourceAllowsEditing = true
     let enabled: Bool
     let open: (String, MacChatMessage) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.sourceAllowsEditing == rhs.sourceAllowsEditing && lhs.enabled == rhs.enabled
+    }
 }
 private struct MacMessageEditActionKey: EnvironmentKey {
     static let defaultValue = MacMessageEditAction(enabled: false, open: { _, _ in })
 }
 
-struct MacMessageRegenerateAction {
+struct MacMessageRegenerateAction: Equatable {
     var sourceAllowsRegenerating = true
     let latestAssistantMessageID: UUID?
     let enabled: Bool
     let regenerate: (String, MacChatMessage) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.sourceAllowsRegenerating == rhs.sourceAllowsRegenerating
+            && lhs.latestAssistantMessageID == rhs.latestAssistantMessageID
+            && lhs.enabled == rhs.enabled
+    }
 }
 private struct MacMessageRegenerateActionKey: EnvironmentKey {
     static let defaultValue = MacMessageRegenerateAction(latestAssistantMessageID: nil, enabled: false, regenerate: { _, _ in })
 }
 
-struct MacMessageQuoteAction {
+struct MacMessageQuoteAction: Equatable {
     let enabled: Bool
     let quote: (String, MacChatMessage) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.enabled == rhs.enabled
+    }
 }
 private struct MacMessageQuoteActionKey: EnvironmentKey {
     static let defaultValue = MacMessageQuoteAction(enabled: false, quote: { _, _ in })

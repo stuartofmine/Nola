@@ -48,11 +48,45 @@ struct MacThinkingProcessRow: View {
         MacJournalProcessView(partIDs: traces.map { $0.externalID ?? $0.id.uuidString },
                               summary: .init(traces: traces, answerFollows: answerFollows), delivery: delivery) { previewOnly in
             if previewOnly {
-                if let latest = traces.last(where: { $0.kind == .thinking }) {
-                    Text(verbatim: latest.detail).font(.callout).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                }
+                liveCompactPreview
             } else { history }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var liveCompactPreview: some View {
+        let toolTraces = traces.filter { $0.kind == .tool }
+        let latestThinking = traces.last(where: { $0.kind == .thinking && !$0.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        let hasActiveThinking = latestThinking?.state.isTerminal == false
+
+        VStack(alignment: .leading, spacing: 6) {
+            if !toolTraces.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(toolTraces.suffix(6))) { trace in
+                        let stage = MacExecutionStage.from(capabilityID: trace.capabilityID)
+                        let specific = AppleToolDisplayName.isCommand(trace.capabilityID)
+                            ? nil
+                            : MacExecutionStage.concreteToolHeading(title: trace.title, capabilityID: trace.capabilityID)
+                        let label = specific.map { AppleToolDisplayName.localizedActionTitle($0, capabilityID: trace.capabilityID) }
+                            ?? (trace.state == .running ? stage.runningNarrative : stage.groupTitle)
+                        let target: String? = if AppleToolDisplayName.isCommand(trace.capabilityID) {
+                            AppleToolDisplayName.commandPreview(capabilityID: trace.capabilityID, arguments: trace.arguments)
+                        } else {
+                            MacExecutionStage.conciseTarget(from: trace.affectedFiles?.first).flatMap {
+                                label.localizedCaseInsensitiveContains($0) ? nil : $0
+                            }
+                        }
+                        MacCompactLiveToolRow(title: label, target: target, state: trace.state.rawValue)
+                    }
+                }
+            }
+            if let latestThinking, (hasActiveThinking || toolTraces.isEmpty) {
+                MacLiveStreamingReasoningText(
+                    text: latestThinking.detail,
+                    isStreaming: !latestThinking.state.isTerminal && delivery == .running
+                )
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -185,5 +219,141 @@ struct MacThinkingPhaseRow: View {
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.leading, 24).padding(.top, 4)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Compact single-line live tool status row shown inside the pre-answer process
+/// drawer so parallel and sequential tool executions stay visible without yo-yoing.
+struct MacCompactLiveToolRow: View {
+    let title: String
+    let target: String?
+    let state: String
+
+    private var isRunning: Bool {
+        state == "running" || state == "pending" || state == "waiting"
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Group {
+                if isRunning {
+                    MacBreathingStatusLight(diameter: 12, dotScale: 1.2)
+                } else if state == "failed" || state == "incomplete" {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(MacDesignColor.danger)
+                } else if state == "cancelled" {
+                    Image(systemName: "stop.circle")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(MacDesignColor.success.opacity(0.85))
+                }
+            }
+            .frame(width: 14, height: 14)
+            .accessibilityHidden(true)
+
+            Text(verbatim: title)
+                .font(.system(size: 12, weight: isRunning ? .medium : .regular))
+                .foregroundStyle(isRunning ? .primary : .secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            if let target, !target.isEmpty {
+                Text(verbatim: target)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: 19, alignment: .leading)
+        .transition(.opacity)
+    }
+}
+
+/// Display-synced adaptive streaming renderer for live reasoning previews inside
+/// the process drawer so thinking text glides at 60/120Hz just like main prose.
+struct MacLiveStreamingReasoningText: View {
+    let text: String
+    let isStreaming: Bool
+    @StateObject private var presentation: AppleMarkdownPresentationScheduler
+
+    init(text: String, isStreaming: Bool) {
+        self.text = text
+        self.isStreaming = isStreaming
+        _presentation = StateObject(wrappedValue: AppleMarkdownPresentationScheduler(
+            .init(content: text, isStreaming: isStreaming)
+        ))
+    }
+
+    private func attributedText(_ source: String, reveals: [AppleInlineAppendRevealState.Segment]) -> Text {
+        guard !reveals.isEmpty else { return Text(verbatim: source) }
+        var output = Text(verbatim: "")
+        var cursor = 0
+        let count = source.count
+        var index = source.startIndex
+        for reveal in reveals {
+            let lower = max(cursor, min(count, reveal.range.lowerBound))
+            let upper = max(lower, min(count, reveal.range.upperBound))
+            if cursor < lower {
+                let next = source.index(index, offsetBy: lower - cursor)
+                output = output + Text(verbatim: String(source[index..<next]))
+                index = next
+                cursor = lower
+            }
+            if lower < upper {
+                let next = source.index(index, offsetBy: upper - lower)
+                output = output + Text(verbatim: String(source[index..<next]))
+                    .customAttribute(ApplePhraseRevealAttribute(id: reveal.id))
+                index = next
+                cursor = upper
+            }
+        }
+        if cursor < count {
+            output = output + Text(verbatim: String(source[index...]))
+        }
+        return output
+    }
+
+    var body: some View {
+        let displayed = presentation.snapshot.content
+        Group {
+            if isStreaming || presentation.hasStreamed {
+                AppleStreamingInlineText(
+                    renderedText: displayed,
+                    streaming: presentation.snapshot.isStreaming,
+                    visiblePrefixCount: 0
+                ) { reveals in
+                    attributedText(displayed, reveals: reveals)
+                }
+            } else {
+                Text(verbatim: displayed)
+            }
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .lineSpacing(2)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if presentation.needsFrameTick {
+                TimelineView(.animation) { timeline in
+                    Color.clear
+                        .onChange(of: timeline.date) { _, now in
+                            presentation.tick(at: now)
+                        }
+                }
+                .frame(width: 0, height: 0)
+            }
+        }
+        .onChange(of: AppleMarkdownRenderSnapshot(content: text, isStreaming: isStreaming), initial: true) { _, next in
+            presentation.submit(next)
+        }
+        .onDisappear { presentation.cancel() }
+        .transaction { $0.animation = nil }
     }
 }

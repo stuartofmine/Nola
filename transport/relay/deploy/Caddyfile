@@ -13,13 +13,15 @@
     # 2. Companion encrypted ephemeral Blob store (lazy P2P fallback only)
     handle /blobs/* {
         request_body {
-            max_size 64MB
+            max_size 65MiB
         }
         reverse_proxy auth-callout:8081
     }
 
-    # 3. Lightweight health probe
+    # 3. Lightweight health probe (CORS enabled for Web PWA failback probes)
     handle /healthz {
+        header Access-Control-Allow-Origin *
+        header Cache-Control no-store
         respond "ok" 200
     }
 

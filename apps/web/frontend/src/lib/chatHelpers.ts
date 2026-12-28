@@ -258,7 +258,8 @@ export function shouldShowMessageBody(msg: V2Message): boolean {
 export function isEmptyAssistantMessage(msg: V2Message): boolean {
     return (
         msg.role === 'assistant' && !msg.outcome && !msg.content.trim() && !(msg.reasoning ?? '').trim() &&
-        !(msg.toolCalls?.length) && !(msg.uiSurfaces?.length) && !(msg.expertReplies?.length)
+        !(msg.toolCalls?.length) && !(msg.uiSurfaces?.length) && !(msg.expertReplies?.length) &&
+        !(msg.attachments?.length)
     );
 }
 

@@ -567,9 +567,20 @@ const SYMBOL_S_COLS: &str = "s.id, s.workspace_root, s.rel_path, s.name, s.quali
 const SESSION_FILTER: &str = "(NOT ?3 OR instr(sessions.id, ':') = 0) AND (?4 OR (
     sessions.id NOT LIKE 'automation:%'
     AND sessions.id NOT LIKE 'auto-%'
+    AND sessions.id NOT LIKE 'auto\\_%' ESCAPE '\\'
     AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conv_meta:' || sessions.id AND json_extract(value_json, '$.origin') = 'automation' COLLATE NOCASE)
 )) AND (NOT ?2 OR (
-    NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conversation_access_parent:' || sessions.id)
+    sessions.id NOT LIKE 'goal\\_%' ESCAPE '\\'
+    AND sessions.id NOT LIKE 'orch\\_work\\_%' ESCAPE '\\'
+    AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conversation_access_parent:' || sessions.id)
+    AND NOT EXISTS (
+        SELECT 1 FROM kv
+        WHERE key = 'conv_settings:' || sessions.id
+          AND (
+              json_type(value_json, '$.agentRoomOwner') = 'object'
+              OR (json_type(value_json) = 'text' AND json_type(json_extract(value_json, '$'), '$.agentRoomOwner') = 'object')
+          )
+    )
     AND NOT EXISTS (
         SELECT 1 FROM module_records
         WHERE kind='durable_task' AND id=substr(sessions.id,5)
@@ -1059,12 +1070,17 @@ impl StoreTx<'_> {
         &self, scope: &str, kind: &str, payload: Value, max_events_per_scope: i64,
     ) -> Result<SessionEvent, StoreError> {
         let payload_json = serde_json::to_string(&payload)?;
-        let searchable_text = extract_searchable_event_text(&payload);
         let ts = now_ms();
+        // High-frequency internal lifecycle events (tool_started/tool_finished/session_started)
+        // never appear in sidebar titles/previews or transcript text search; skipping FTS5 indexing
+        // and global conversation-list projection bumps eliminates write amplification during tool bursts.
+        let is_internal_lifecycle = matches!(kind, "tool_started" | "tool_finished" | "session_started");
+        let searchable_text = if is_internal_lifecycle { None } else { Some(extract_searchable_event_text(&payload)) };
         let seq = insert_event_with_watermark_tx(
-            self.tx, scope, kind, &payload_json, Some(&searchable_text), ts, max_events_per_scope.max(1), true,
+            self.tx, scope, kind, &payload_json, searchable_text.as_deref(), ts, max_events_per_scope.max(1), !is_internal_lifecycle,
         )?;
-        if self.tx.execute("UPDATE sessions SET updated_at_ms = ?1 WHERE id = ?2", params![ts, scope])? > 0
+        if !is_internal_lifecycle
+            && self.tx.execute("UPDATE sessions SET updated_at_ms = ?1 WHERE id = ?2", params![ts, scope])? > 0
             && !scope.starts_with("__proj__:")
         {
             Store::bump_conversations_projection_tx(self.tx, "session_event", scope, ts)?;
@@ -1650,7 +1666,7 @@ impl Store {
     pub fn get_session(&self, id: &str) -> Result<Option<Session>, StoreError> { self.with_read_conn(|conn| get_session_conn(conn, id)) }
     pub fn list_sessions(&self, limit: usize) -> Result<Vec<Session>, StoreError> { self.list_session_page(limit, 0, false) }
     /// Directory and resume views exclude owned expert conversations before applying their page limit.
-    pub fn list_root_sessions(&self, limit: usize) -> Result<Vec<Session>, StoreError> { self.list_session_rows(limit, 0, true, false, false) }
+    pub fn list_root_sessions(&self, limit: usize) -> Result<Vec<Session>, StoreError> { self.list_session_rows(limit, 0, true, true, false) }
     pub fn list_session_page(&self, limit: usize, offset: usize, roots_only: bool) -> Result<Vec<Session>, StoreError> {
         self.conversation_page(limit.max(1), offset, roots_only, true)
     }
@@ -2309,12 +2325,18 @@ impl Store {
         let raw = serde_json::to_string(value)?;
         let ts = now_ms();
         self.run_write_tx(|tx| {
-            let existing: Option<String> = query_one_opt(tx, "SELECT value_json FROM kv WHERE key = ?1", params![key], |r| r.get(0))?;
+            // Use SQLite json_extract directly to avoid reading and deserializing multi-MB
+            // conversation history JSON on every 2-second streaming checkpoint.
+            let existing: Option<Option<i64>> = query_one_opt(
+                tx,
+                "SELECT CAST(json_extract(value_json, '$.revision') AS INTEGER) FROM kv WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )?;
             let allowed = match (existing, expected_revision) {
                 (None, None) | (None, Some(0)) => true,
                 (None, Some(_)) | (Some(_), None) => false,
-                (Some(cur_raw), Some(exp)) => serde_json::from_str::<Value>(&cur_raw).ok()
-                    .and_then(|v| v.get("revision").and_then(Value::as_u64)).unwrap_or(0) == exp,
+                (Some(rev_opt), Some(exp)) => rev_opt.and_then(|v| u64::try_from(v).ok()).unwrap_or(0) == exp,
             };
             if !allowed { return Ok(false); }
             upsert_kv_raw(tx, key, &raw, ts)?;

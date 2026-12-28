@@ -45,7 +45,7 @@ struct MacActivityCenterView: View {
                     try await Task.detached { try client.activityDetail(entry) }.value
                 }, openAutomations: {
                     if automationOnly, let navigationAction { navigationAction() }
-                    else { openWindow(id: "automation-center") }
+                    else { MacMainChatNavigationHandoff.openSectionInMainWorkspace("automations", openWindow: openWindow) }
                 }, openSource: { source in
                     MacMainChatNavigationHandoff.openConversationInMainWorkspace(
                         conversationID: source, openWindow: openWindow

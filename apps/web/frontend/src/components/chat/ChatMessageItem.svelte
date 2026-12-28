@@ -43,6 +43,7 @@
     import { attachmentItemKey } from '../../lib/interactionQueue';
     import { extractMessageSources } from '../../lib/messageSources';
     import { resolveReplyAttribution } from '../../lib/replyAttribution';
+    import { botAccentColor, botAvatarInitial } from '../../lib/expertBubbleColors';
     import type { V2Attachment, V2LiveTurnSnapshot, V2Message } from '../../lib/v2Chat';
     import Markdown from '../Markdown.svelte';
     import ChatExpertReplies from './ChatExpertReplies.svelte';
@@ -61,12 +62,8 @@
         onsurfaceInteraction: (input: UiInteraction, requestId: string, submittedAtMs: number) => Promise<UiSubmissionOutcome>; onsurfaceRefresh: () => Promise<void>;
     } = $props();
 
-    const botColorHex: Record<string, string> = {
-        blue: '#2563eb', indigo: '#4f46e5', teal: '#0d9488', emerald: '#059669',
-        amber: '#d97706', rose: '#e11d48', violet: '#7c3aed', slate: '#475569',
-    };
-    const resolvedBotColor = $derived(botIdentity ? (botColorHex[(botIdentity.avatarColor ?? 'teal').toLowerCase()] ?? '#0d9488') : '');
-    const resolvedBotInitial = $derived(botIdentity ? ((botIdentity.name.trim()[0] ?? 'B').toUpperCase()) : '');
+    const resolvedBotColor = $derived(botIdentity ? botAccentColor(botIdentity.avatarColor) : '');
+    const resolvedBotInitial = $derived(botIdentity ? botAvatarInitial(botIdentity.name) : '');
     const attribution = $derived(msg.role === 'assistant' ? resolveReplyAttribution(msg) : null);
     const isAttributed = $derived(Boolean(attribution && (attribution.kind === 'expert' || attribution.kind === 'expert_via_external')));
     const msgExpertPalette = $derived(isAttributed && attribution ? resolveAccent(attribution.expert_id ?? msg.expertId, attribution.expert_name ?? msg.expertName ?? undefined, msg.expertColor) : null);
@@ -121,9 +118,12 @@
         thinking: hasLiveReasoning || !!backendStage,
         history: hasProcess,
     }));
-    const reasoningOpen = $derived(hasProcess && replyDetailsOpen(activity, hasLiveReasoning, reasoningChoice));
-    const visibleReasoning = $derived(reasoningChoice ? msg.reasoning ?? '' : liveReasoning);
     const isProcessLive = $derived(activity !== 'settled' && activity !== 'answer');
+    const isLivePreAnswerReasoning = $derived(isProcessLive && !showBody && hasReasoning && !cancelled);
+    const reasoningOpen = $derived(
+        hasProcess && (reasoningChoice ?? (isLivePreAnswerReasoning || replyDetailsOpen(activity, hasLiveReasoning, undefined)))
+    );
+    const visibleReasoning = $derived(reasoningChoice ? msg.reasoning ?? '' : liveReasoning);
     const anchor = $derived(running.at(-1));
     // Keep one row in place. Only the transient caption waits for a sustained call.
     const captionTarget = $derived(isProcessLive ? anchor?.callId : undefined);
@@ -148,6 +148,14 @@
     const allCommands = $derived(completed.length > 0 && completed.every(tc => !!toolCommand(tc) || classifyToolCallStage(tc) === 'command'));
     // Hold the preceding receipt during the brief debounce of a new call.
     const showResult = $derived(!isProcessLive || (activity === 'executing' && !currentCall && completed.length > 0));
+    const preparing = $derived(!compacted && (activity === 'waiting' || (activity === 'executing' && !showResult && !currentCall)));
+    const showsHeaderActivity = $derived(msg.role === 'assistant' && isStreamingMessage && !msg.outcome && activity !== 'input');
+    const headerActivityCompactDot = $derived(showsHeaderActivity && isProcessLive && !preparing && !showBody);
+    const headerActivityTitle = $derived(
+        showBody
+            ? t($locale, 'chatPage.working')
+            : t($locale, 'chatPage.thinkingLive')
+    );
     const activityTitle = $derived.by(() => {
         if (activity === 'input') return interactionLabel;
         if (cancelled && !stoppedAfterWork) return t($locale, 'chatPage.toolCancelled');
@@ -177,7 +185,6 @@
         return t($locale, hasReply ? 'chatPage.working' : 'chatPage.preparingReply');
     });
     const activeInk = $derived(activity === 'thinking' || (activity === 'executing' && !!currentCall));
-    const preparing = $derived(!compacted && (activity === 'waiting' || (activity === 'executing' && !showResult && !currentCall)));
     const activityDetail = $derived.by(() => {
         if (currentCall) return formatToolInlinePreview(currentCall);
         if (compacted && isProcessLive && !anchor && !interactionLabel) {
@@ -252,6 +259,16 @@
             {:else if attribution?.kind === 'expert_via_external'}
                 <div class="attribution-header attribution-hybrid">{@render expertPill()}{#if attribution.backend_name || attribution.backend_id}<span class="attribution-via-pill">{t($locale, 'chatInspector.attributionViaBackend', { backend: attribution.backend_name ?? attribution.backend_id ?? '' })}</span>{/if}{#if attribution.model_id}<code class="attribution-model-mono">{attribution.model_id}</code>{/if}</div>
             {:else}{@render nolaRoleMark()}{/if}
+            {#if showsHeaderActivity}
+                {#if headerActivityCompactDot}
+                    <span class="assistant-header-dot" aria-hidden="true"></span>
+                {:else}
+                    <span class="assistant-header-badge" role="status" aria-live="polite">
+                        <span class="assistant-header-dot" aria-hidden="true"></span>
+                        <span class="assistant-header-text">{headerActivityTitle}</span>
+                    </span>
+                {/if}
+            {/if}
         </div></div>
     {/if}
 
@@ -316,6 +333,18 @@
                                 {#if reasoningChoice}
                                     {#if beforeTools}<div class="process-preface"><Markdown prose source={beforeTools} /></div>{/if}
                                     <ChatMessageToolCalls toolCalls={records} {singleCall} onreveal={trigger => ontoggleReasoning(msg.id, true, trigger)} />
+                                {:else if toolCalls.length > 0 && isProcessLive && !showBody}
+                                    <div class="live-tool-rows">
+                                        {#each toolCalls.slice(-6) as tc (tc.callId)}
+                                            <div class="live-tool-row" data-status={tc.status}>
+                                                <span class="live-tool-status" aria-hidden="true"></span>
+                                                <span class="live-tool-name">{localizedToolName($locale, tc.name)}</span>
+                                                {#if formatToolInlinePreview(tc)}
+                                                    <span class="live-tool-target">{formatToolInlinePreview(tc)}</span>
+                                                {/if}
+                                            </div>
+                                        {/each}
+                                    </div>
                                 {/if}
                                 {#if visibleReasoning}
                                     <div class="reasoning-prose" use:stickReasoningToBottom={activity === 'thinking' ? visibleReasoning : ''}>
@@ -375,8 +404,7 @@
 
 <style>
     .message { --message-gap: 10px; position: relative; display: flex; flex-direction: column; gap: var(--message-gap); min-width: 0; }
-    .message.settled { contain: layout style paint; content-visibility: auto; contain-intrinsic-size: auto 280px; }
-    .message.user.settled { contain-intrinsic-size: auto 72px; }
+    .message.settled { contain: layout style; }
     .reply-references { animation: statusLabelEnter 180ms cubic-bezier(0.22, 1, 0.36, 1) both; }
     .message.user { align-self: flex-end; max-width: min(76%, 760px); width: fit-content; align-items: flex-end; gap: 4px; }
     .message.user .message-body { max-width: 100%; min-width: 0; padding: 12px 16px; border-radius: 20px 20px 6px 20px; border: 1px solid var(--user-bubble-border); background: var(--user-bubble); color: var(--user-bubble-ink); box-shadow: var(--user-bubble-shadow); }
@@ -402,7 +430,19 @@
     .attribution-via-pill { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--attr-external-accent); background: var(--attr-external-bg); border: 1px solid var(--attr-external-border); box-shadow: inset 0 1px 0 var(--glass-specular-top); }
     .attribution-model { font-size: 11.5px; font-weight: 500; color: var(--muted); }
     .attribution-model-mono { font-family: var(--font-code); font-size: 11px; font-weight: 500; color: var(--muted); padding: 2px 7px; border-radius: 999px; background: var(--composer-pill-bg); border: 1px solid var(--hairline); }
-    .message-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; } .message-role { font-size: 12px; font-weight: 600; color: var(--muted); }
+    .message-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; } .message-role { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; font-weight: 600; color: var(--muted); }
+    .assistant-header-badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent, var(--info)) 10%, transparent); color: var(--muted); font-size: 11.5px; font-weight: 500; line-height: 1; }
+    .assistant-header-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent, var(--info)); flex: none; animation: reply-pulse 1.56s ease-in-out infinite; }
+    .assistant-header-text { white-space: nowrap; }
+    .live-tool-rows { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 6px 4px; padding-left: 10px; border-left: 2px solid var(--hairline); }
+    .live-tool-row { display: flex; align-items: center; gap: 6px; min-height: 20px; font-size: 12px; color: var(--muted); }
+    .live-tool-row[data-status='running'] { color: var(--content); font-weight: 500; }
+    .live-tool-status { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--success, #22c55e); }
+    .live-tool-row[data-status='running'] .live-tool-status { background: var(--accent, var(--info)); animation: reply-pulse 1.56s ease-in-out infinite; }
+    .live-tool-row[data-status='failed'] .live-tool-status { background: var(--danger, #ef4444); }
+    .live-tool-row[data-status='cancelled'] .live-tool-status { background: var(--muted); }
+    .live-tool-name { flex: none; white-space: nowrap; }
+    .live-tool-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-code, monospace); font-size: 11.5px; color: var(--muted); opacity: 0.85; }
     .nola-role-mark { display: inline-flex; align-items: center; gap: 7px; color: var(--content); font-size: 14px; font-weight: 600; line-height: 1.25; }
     .nola-role-glyph { display: inline-grid; place-items: center; width: 21px; height: 21px; border-radius: 50%; background: color-mix(in srgb, var(--content) 7%, transparent); border: 1px solid color-mix(in srgb, var(--content) 20%, transparent); color: var(--content); font-family: var(--font-display); font-size: 12.5px; font-weight: 600; line-height: 1; flex: none; }
     .nola-role-glyph.bot-role-glyph { color: #ffffff; border-color: color-mix(in srgb, #ffffff 28%, transparent); font-weight: 700; font-size: 11.5px; overflow: hidden; }

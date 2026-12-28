@@ -153,8 +153,22 @@ struct IOSModelSetupForm: View {
         focusedField = preset.isCustom ? .endpoint : preset.requiresAPIKey ? .key : .model
     }
 
+    private func stepHeader(_ number: Int, title: String) -> some View {
+        HStack(spacing: 8) {
+            Text("\(number)")
+                .font(.caption.weight(.bold).monospacedDigit())
+                .foregroundStyle(DesignTokens.onActionColor)
+                .frame(width: 22, height: 22)
+                .background(DesignTokens.primaryColor, in: Circle())
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DesignTokens.contentColor)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
+            stepHeader(1, title: String(localized: "model.setup.step_provider"))
             providerPicker
             field(NSLocalizedString("model.connections.name", comment: "Connection name"), focused: focusedField == .name) {
                 TextField("model.connections.name", text: $draft.name,
@@ -171,6 +185,7 @@ struct IOSModelSetupForm: View {
                     .submitLabel(.next).onSubmit { focusedField = .key }
                     .accessibilityIdentifier("model.setup.endpoint")
             }
+            stepHeader(2, title: NSLocalizedString("model.setup.api_key", value: "API key", comment: "API key"))
             field(NSLocalizedString("model.setup.api_key", value: "API key", comment: "API key"), focused: focusedField == .key) {
                 HStack(spacing: 8) {
                     if showSecret {
@@ -207,12 +222,10 @@ struct IOSModelSetupForm: View {
                     .font(.subheadline).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 10) {
-                Text("model.setup.pick_model")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
+                stepHeader(3, title: String(localized: "model.setup.pick_model"))
                 Text(needsKey ? LocalizedStringKey("model.setup.key_needed") : LocalizedStringKey("model.setup.discovery_choice"))
                     .font(.subheadline)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(DesignTokens.contentColor)
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 10) {

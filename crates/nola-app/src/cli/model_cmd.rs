@@ -129,8 +129,15 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String],
                 i += 1;
             }
             if conn_id.is_none() && endpoint.is_none() && !io::stdin().is_terminal() {
+                const MAX_STDIN_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
                 let mut raw = String::new();
-                io::stdin().read_to_string(&mut raw).map_err(|e| format!("failed to read stdin: {e}"))?;
+                io::stdin()
+                    .take(MAX_STDIN_CONFIG_BYTES + 1)
+                    .read_to_string(&mut raw)
+                    .map_err(|e| format!("failed to read stdin: {e}"))?;
+                if raw.len() as u64 > MAX_STDIN_CONFIG_BYTES {
+                    return Err(format!("model configure JSON from stdin exceeds {} MiB limit", MAX_STDIN_CONFIG_BYTES / (1024 * 1024)));
+                }
                 if !raw.trim().is_empty() {
                     let v: Value = serde_json::from_str(&strip_jsonc(&raw)).map_err(|e| format!("invalid configure JSON: {e}"))?;
                     conn_id = v.str_any(&["id"]).map(ToString::to_string);

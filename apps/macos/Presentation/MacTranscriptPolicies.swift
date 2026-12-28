@@ -79,6 +79,7 @@ final class MacTranscriptScrollController {
     @ObservationIgnored private var lastObservedDocumentHeight: CGFloat = 0
     @ObservationIgnored private var followLockUntil: TimeInterval = 0
     @ObservationIgnored private var animatesNextReconcile = false
+    @ObservationIgnored private var settlesWithoutAnimation = true
     @ObservationIgnored private var isProgrammaticScroll = false
     @ObservationIgnored private var programmaticAnimationGeneration: UInt64?
     @ObservationIgnored private var isRunActive = false
@@ -119,6 +120,7 @@ final class MacTranscriptScrollController {
         isRunActive = false
         activeAssistantMessageID = nil
         animatesNextReconcile = false
+        settlesWithoutAnimation = true
         programmaticAnimationGeneration = nil
         readingAnchor = snapshot.flatMap { value in value.messageID.map { Anchor(messageID: $0, offset: value.offset) } }
         invalidateLayout()
@@ -126,6 +128,10 @@ final class MacTranscriptScrollController {
             reconcileLayout()
         }
         contentChanged()
+    }
+
+    func markInitialViewportRevealed() {
+        settlesWithoutAnimation = false
     }
 
     func saveViewport() {
@@ -308,6 +314,17 @@ final class MacTranscriptScrollController {
         if latestAnchor === view { latestAnchor = nil }
     }
 
+    var currentDocumentHeight: CGFloat {
+        scrollView?.documentView?.bounds.height ?? 0
+    }
+
+    func hasLaidOutMarker(for messageID: UUID?) -> Bool {
+        guard let messageID else { return true }
+        guard let document = scrollView?.documentView,
+              let view = markers[messageID]?.view else { return false }
+        return view.isDescendant(of: document) && view.bounds.height > 0
+    }
+
     var initialViewportReady: Bool {
         guard let scrollView, scrollView.contentView.bounds.height > 0,
               let document = scrollView.documentView, document.bounds.height > 0 else { return false }
@@ -350,6 +367,11 @@ final class MacTranscriptScrollController {
 
     func contentChanged() {
         guard scrollView != nil, !userInteracting, programmaticAnimationGeneration == nil else { return }
+        if settlesWithoutAnimation {
+            invalidateLayout()
+            reconcileLayout()
+            return
+        }
         guard pendingLayout == nil else { return }
         let generation = generation
         let work = DispatchWorkItem { [weak self] in
@@ -374,6 +396,12 @@ final class MacTranscriptScrollController {
         viewportSize = bounds.size
         lastObservedOrigin = bounds.origin
         lastObservedDocumentHeight = currentDocumentHeight
+        if settlesWithoutAnimation {
+            if sizeChanged || documentHeightChanged || originChanged {
+                contentChanged()
+            }
+            return
+        }
         if isProgrammaticScroll || programmaticAnimationGeneration == generation {
             if sizeChanged || documentHeightChanged { contentChanged() }
             return
@@ -391,12 +419,6 @@ final class MacTranscriptScrollController {
         guard distance.isFinite else { return }
         switch intent {
         case .latest:
-            if ProcessInfo.processInfo.systemUptime < followLockUntil || documentHeightChanged {
-                if documentHeightChanged {
-                    contentChanged()
-                }
-                break
-            }
             let isFlipped = scrollView?.documentView?.isFlipped ?? true
             let movedAwayFromLatest = isFlipped
                 ? (bounds.origin.y < previousOrigin.y - 0.5)
@@ -409,6 +431,13 @@ final class MacTranscriptScrollController {
                 setIntent(.reading)
                 invalidateLayout()
                 scheduleViewportSave()
+                break
+            }
+            if ProcessInfo.processInfo.systemUptime < followLockUntil || documentHeightChanged {
+                if documentHeightChanged {
+                    contentChanged()
+                }
+                break
             }
         case .reading:
             if distance <= 2 {
@@ -505,6 +534,7 @@ final class MacTranscriptScrollController {
             return
         }
         let shouldAnimate = animatesNextReconcile
+            && !settlesWithoutAnimation
             && intent == .latest
             && scrollView.window != nil
         animatesNextReconcile = false

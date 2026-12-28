@@ -67,26 +67,81 @@ private struct MacPressFeedbackButtonBody<Label: View>: View {
     }
 }
 
-/// Keep the waiting dot at the origin where the first command or prose
-/// will appear. Never animate layout changes on subsequent text deltas.
+/// LLM processing activity is shown directly above the LLM bubble on the
+/// assistant header row (`MacAssistantHeaderActivityBadge`). Keep this
+/// modifier as a zero-shift layout passthrough while waiting for the first
+/// token so no duplicate dot appears inside the prose area.
 struct MacReplyLeadIn: ViewModifier {
     let waiting: Bool
     @Environment(\.macActivityWait) private var wait
 
     func body(content: Content) -> some View {
-        let visible = waiting && wait == nil
-        ZStack(alignment: .topLeading) {
-            // The incoming activity has its own reveal. Retiring the waiting
-            // indicator in the same frame keeps the two labels from overlapping.
-            content.opacity(visible ? 0 : 1)
-                .accessibilityHidden(visible)
-            if visible {
-                AppleReplyWaitingDots(label: Text("Thinking"))
-                    .font(MacMarkdownTypography.bodyFont(""))
-                    .allowsHitTesting(false)
-                    .transition(.identity)
+        let _ = (waiting, wait)
+        content
+    }
+}
+
+/// Compact, fixed-height LLM activity indicator positioned directly above
+/// the assistant reply bubble (on the signature / attribution header row).
+/// Fades cleanly in/out without shifting reply prose vertically.
+struct MacAssistantHeaderActivityBadge: View {
+    let activities: [MacAgentActivity]
+    let hasResponseText: Bool
+    var compactDotOnly = false
+    var showsAnimatedStatusLight = true
+
+    private var statusTitle: String {
+        if hasResponseText {
+            return String(localized: "Responding", table: "Chat")
+        }
+        if let active = activities.last(where: { $0.state == .running }) ?? activities.last {
+            let trimmed = active.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return String(localized: "Thinking")
+    }
+
+    var body: some View {
+        Group {
+            if compactDotOnly {
+                Group {
+                    if showsAnimatedStatusLight {
+                        MacBreathingStatusLight(diameter: 12, dotScale: 1.45)
+                            .frame(width: 12, height: 12)
+                    } else {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .frame(width: 12, height: 12)
+                    }
+                }
+                .padding(.horizontal, 2)
+                .frame(height: 20)
+            } else {
+                HStack(spacing: 5) {
+                    if showsAnimatedStatusLight {
+                        MacBreathingStatusLight(diameter: 12, dotScale: 1.35)
+                            .frame(width: 12, height: 12)
+                    } else {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .frame(width: 12, height: 12)
+                    }
+                    MacFlowingStatusText(text: Text(verbatim: statusTitle), isRunning: true)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .frame(height: 20)
+                .background(Color.accentColor.opacity(0.08), in: Capsule())
             }
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(statusTitle)
+        .accessibilityIdentifier("chat.assistant.processing")
+        .transition(.opacity)
     }
 }
 

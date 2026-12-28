@@ -302,8 +302,8 @@ pub(super) fn handle_plugin_cmd(
                         .map(|s| s.to_ascii_lowercase())
                         .unwrap_or_else(|| "list".to_string());
                     (
-                        "dsh".to_string(),
-                        "web".to_string(),
+                        "nola".to_string(),
+                        "native".to_string(),
                         act,
                         sub_args.get(1).cloned(),
                     )
@@ -312,21 +312,30 @@ pub(super) fn handle_plugin_cmd(
             let find_matching_plugin = |target: &str| -> Option<PluginRecord> {
                 let target_trimmed = target.trim();
                 let local_source = Path::new(target_trimmed).canonicalize().ok();
-                suite
+                let all = suite
                     .list_records::<PluginRecord>(KIND_PLUGIN)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|r| r.capabilities.contains(&format!("runtime:{runtime}")) && r.capabilities.contains(&format!("profile:{profile}")))
+                    .unwrap_or_default();
+                let matches_target = |r: &PluginRecord| {
+                    r.id == target_trimmed
+                        || r.name == target_trimmed
+                        || r.capabilities.iter().any(|cap| {
+                            cap.strip_prefix("harness_remove:") == Some(target_trimmed)
+                                || cap.strip_prefix("source:") == Some(target_trimmed)
+                        })
+                        || local_source.as_deref() == Some(Path::new(&r.name))
+                        || format!("{}@{}", r.name, r.version) == target_trimmed
+                };
+                // Prefer exact runtime+profile match, then exact ID/target fallback across profiles
+                // so plugins installed via `dsh/terminal` or `plugin_manage(register)` remain manageable.
+                all.iter()
                     .find(|r| {
-                        r.id == target_trimmed
-                            || r.name == target_trimmed
-                            || r.capabilities.iter().any(|cap| {
-                                cap.strip_prefix("harness_remove:") == Some(target_trimmed)
-                                    || cap.strip_prefix("source:") == Some(target_trimmed)
-                            })
-                            || local_source.as_deref() == Some(Path::new(&r.name))
-                            || format!("{}@{}", r.name, r.version) == target_trimmed
+                        r.capabilities.contains(&format!("runtime:{runtime}"))
+                            && r.capabilities.contains(&format!("profile:{profile}"))
+                            && matches_target(r)
                     })
+                    .or_else(|| all.iter().find(|r| r.id == target_trimmed))
+                    .or_else(|| all.iter().find(|r| matches_target(r)))
+                    .cloned()
             };
 
             match action.as_str() {
@@ -466,7 +475,7 @@ pub(super) fn handle_plugin_cmd(
                 .get(1)
                 .ok_or("usage: nola plugin install <package_or_repo_or_path> [--id <id>] [--version <ver>] [--entry <path>]")?;
             if args.len() == 2 && !name_or_path.starts_with('-') {
-                let rec = install_plugin_package(store, &suite.workspace_root, "dsh", "web", name_or_path)?;
+                let rec = install_plugin_package(store, &suite.workspace_root, "auto", "", name_or_path)?;
                 println!("{}", json!({"ok": true, "plugin": rec}));
                 return Ok(0);
             }

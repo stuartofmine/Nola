@@ -193,8 +193,11 @@ nonisolated enum IOSCoreAgentTurnRunner {
             "conversation_id": conversationID, "run_id": runID, "user_message_id": userMessageID,
             "assistant_message_id": assistantMessageID, "prompt": prompt, "resume": true,
             "mobile_safe_builtins": true, "publish_live_journal": true, "persist_user_message": true,
-            "permission_profile": permissionProfile, "stream": true, "route": route, "device_tools": tools,
+            "stream": true, "route": route, "device_tools": tools,
         ]
+        // Do NOT stamp `"permission_profile"` onto normal interactive turns; Core resolves
+        // live conversation / Bot permission policy authoritatively (matching Android).
+        _ = permissionProfile
         if let userContentJSON { req["user_content_json"] = userContentJSON }
         if let goalInstruction { req["goal_instruction"] = try goalInstruction.foundationValue() }
         if let queuedMessageID { req["queued_message_id"] = queuedMessageID }

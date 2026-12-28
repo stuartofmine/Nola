@@ -912,12 +912,47 @@ pub async fn worker_service(window: WebviewWindow, action: String, payload: Opti
         if input.as_ref().is_some_and(|s|s.len()>16384){return Err("worker_invalid_input".into());}
         if input.is_some(){command.arg("--stdin").stdin(Stdio::piped());}
         let mut child=command.spawn().map_err(|_|"worker_runtime")?;
+        let stdout_pipe=child.stdout.take().ok_or("worker_runtime")?;
+        let stdout_reader=std::thread::spawn(move ||{
+            let mut buf=Vec::new();
+            let mut r=stdout_pipe;
+            let _=std::io::Read::read_to_end(&mut r,&mut buf);
+            buf
+        });
         if let Some(data)=input{
             let mut pipe=child.stdin.take().ok_or("worker_pipe")?;
-            if pipe.write_all(data.as_bytes()).is_err(){drop(pipe);let _=child.wait();return Err("worker_pipe".into());}
+            if pipe.write_all(data.as_bytes()).is_err(){
+                drop(pipe);
+                let _=child.kill();
+                let _=child.wait();
+                let _=stdout_reader.join();
+                return Err("worker_pipe".into());
+            }
+            drop(pipe);
         }
-        let result=child.wait_with_output().map_err(|_|"worker_runtime")?;
-        if !result.status.success(){return Err("worker_action_failed".into());}
-        serde_json::from_slice(&result.stdout).map_err(|_|"worker_response".to_owned())
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        let status=loop{
+            match child.try_wait(){
+                Ok(Some(status))=>break status,
+                Ok(None)=>{
+                    if std::time::Instant::now()>=deadline{
+                        let _=child.kill();
+                        let _=child.wait();
+                        let _=stdout_reader.join();
+                        return Err("worker_timeout".into());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(_)=>{
+                    let _=child.kill();
+                    let _=child.wait();
+                    let _=stdout_reader.join();
+                    return Err("worker_runtime".into());
+                }
+            }
+        };
+        let stdout=stdout_reader.join().map_err(|_|"worker_runtime")?;
+        if !status.success(){return Err("worker_action_failed".into());}
+        serde_json::from_slice(&stdout).map_err(|_|"worker_response".to_owned())
     }).await.map_err(|_|"worker_runtime".to_owned())?
 }

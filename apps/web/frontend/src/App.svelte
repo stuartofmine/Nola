@@ -6,6 +6,7 @@
     import ToastHost from './components/ToastHost.svelte';
     import type { ConfirmationHandle } from './lib/confirmation';
     import { onMount, setContext, tick } from 'svelte';
+    import { slide } from 'svelte/transition';
     import { loadWorkspaceWidths } from './lib/workspaceLayout';
     let viewportWidth = $state(window.innerWidth);
     let confirmation: ConfirmationHandle;
@@ -467,7 +468,7 @@
 <a class="skip-content" href="#page-main" onclick={event => { event.preventDefault(); (document.getElementById('page-main') ?? content)?.focus(); }}>{t($locale, 'shell.skipContent')}</a>
 <div bind:this={content} tabindex="-1" class="workspace-content" class:chat-route={path === '/chat'} class:with-mobile-navigation={path !== '/chat' && path !== '/login'}>
 {#if showUpdateBanner && availableUpdate}
-<div class="software-update-banner" role="status" aria-live="polite">
+<div class="software-update-banner" role="status" aria-live="polite" transition:slide={{ duration: 180 }}>
     <span class="software-update-banner-text">{t($locale, 'softwareUpdate.bannerAvailable', { version: availableUpdate.version })}</span>
     <div class="software-update-banner-actions">
         <button type="button" class="software-update-banner-link" onclick={openUpdateSettings}>{t($locale, 'softwareUpdate.bannerView')}</button>
@@ -476,7 +477,7 @@
 </div>
 {/if}
 {#if path !== '/login' && inAppBanner}
-<div class="in-app-notification-banner" data-testid="in-app-notification-banner" data-tier={inAppBanner.tier} role="status" aria-live="polite">
+<div class="in-app-notification-banner" data-testid="in-app-notification-banner" data-tier={inAppBanner.tier} role="status" aria-live="polite" transition:slide={{ duration: 180 }}>
     <div class="in-app-notification-copy">
         {#if $unreadNotificationCount > 0}
             <span class="notif-unread-badge" data-testid="notification-unread-badge" aria-label={t($locale, 'settings.notifications.inboxTitle')}>{$unreadNotificationCount}</span>
@@ -782,18 +783,24 @@
         padding: 0 6px;
         border-radius: 999px;
         background: var(--accent);
-        color: #ffffff !important;
+        color: var(--on-accent) !important;
         font-size: 11.5px !important;
         font-weight: 700;
         line-height: 1;
         text-decoration: none;
     }
     @media (pointer: coarse) {
-        .software-update-banner-dismiss {
+        .software-update-banner-dismiss,
+        .in-app-notification-dismiss {
             width: 44px;
             height: 44px;
             min-width: 44px;
             min-height: 44px;
+        }
+        .software-update-banner-link,
+        .in-app-notification-open {
+            min-height: 44px;
+            padding-inline: 14px;
         }
     }
     .management-shell { display: flex; flex-direction: column; min-height: 100dvh; }

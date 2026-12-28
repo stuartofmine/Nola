@@ -152,9 +152,10 @@ data class ModelsUiState(
     val activeHostOnline: Boolean get() = activeHostReachable == true
 }
 
-// Routing belongs to the configured Host even when a chat uses a device model.
+// Routing belongs to the Host when the active chat model runs on the Host,
+// so Direct API / Local users can still configure on-device subagent routing when their Host is offline.
 internal val ModelsUiState.subagentRoutingUsesHost: Boolean
-    get() = activeWebHostId != null || webHostModel != null
+    get() = selectedModelSource == ModelInfo.ModelSource.WebHost || (selectedModelSource == null && (activeWebHostId != null || webHostModel != null))
 
 internal fun ModelsUiState.acceptParameterReload(
     baseline: ModelParametersStore.ParameterSnapshot,
@@ -379,7 +380,16 @@ class ModelsViewModel @Inject constructor(
     fun cancelChatGptSignIn() = runChatGptPlanAction("cancel", _uiState.value.chatGptPlan?.attemptId)
 
     fun refreshChatGptModels() = runChatGptPlanAction("refresh-models")
-    fun disconnectChatGptAccount() = runChatGptPlanAction("disconnect")
+    fun disconnectChatGptAccount() = runChatGptPlanAction("disconnect") {
+        val currentSelected = _uiState.value.selectedModelId
+        if (currentSelected?.startsWith("chatgpt-plan:") == true) {
+            viewModelScope.launch {
+                prefs.clearDefaultModelSelection()
+                _uiState.update { it.copy(selectedModelId = null, selectedModelSource = null) }
+            }
+        }
+        loadModels(silent = true)
+    }
     fun selectChatGptModel(modelId: String, modelName: String) =
         selectModel(ModelInfo(id = modelId, name = modelName, source = ModelInfo.ModelSource.Cloud, profileId = modelId))
 
@@ -745,6 +755,7 @@ class ModelsViewModel @Inject constructor(
                     connectionTestSucceeded = true,
                 )
             }
+            ModelsSwrCache.store(_uiState.value)
         }
     }
 

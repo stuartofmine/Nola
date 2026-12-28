@@ -125,8 +125,8 @@ struct MacInspectorBrowserView: View {
                     status: browserStatusTitle
                 )
                 Text(browserStatusDetail)
-                    .font(.system(size: MacDesignTokens.Typography.inspectorCaption))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.primary.opacity(0.86))
                     .fixedSize(horizontal: false, vertical: true)
                 if !chrome.snapshot.isExtensionConnected || chrome.snapshot.errorMessage != nil {
                     ViewThatFits(in: .horizontal) {
@@ -135,8 +135,8 @@ struct MacInspectorBrowserView: View {
                     }
                 }
                 if let error = chrome.actionError {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .font(.callout).foregroundStyle(.secondary)
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout).foregroundStyle(MacDesignColor.danger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -161,7 +161,14 @@ struct MacInspectorBrowserView: View {
                 Button {
                     chrome.checkConnection()
                 } label: {
-                    Label(String(localized: "Check Connection", table: "Chat"), systemImage: "arrow.clockwise")
+                    HStack(spacing: 6) {
+                        if chrome.isCheckingConnection {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        Text(String(localized: "Check Connection", table: "Chat"))
+                    }
                 }
                 .disabled(chrome.isCheckingConnection)
                 Button {

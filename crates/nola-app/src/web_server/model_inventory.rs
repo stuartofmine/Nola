@@ -5,7 +5,6 @@ use crate::model_control::remote::load_enabled_selection_set;
 use crate::json_args::{JsonValueExt};
 use std::collections::{BTreeMap, HashSet};
 
-use nola_llm::is_loopback_url;
 use nola_modules::ModulesSuite;
 use nola_store::{Store, Vault};
 use nola_types::now_ms;
@@ -69,7 +68,7 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
             .filter_map(Value::as_str).filter(|p| !p.is_empty()).collect();
         if protocols.is_empty() { protocols.push("chat_completions"); }
         let mut bindings = serde_json::Map::new();
-        if configured || is_loopback_url(endpoint) {
+        if configured || crate::model_control::endpoint::is_local_or_lan_url(endpoint) {
             for &protocol in &protocols {
                 bindings.insert(protocol.to_owned(), json!(binding(store, id, endpoint, protocol, configured)));
             }

@@ -18,12 +18,13 @@ func toolsText(_ key: String, _ fallback: String) -> String {
 struct AppleCustomToolsAndToolsetsView: View {
     enum Section: String, CaseIterable, Identifiable { case toolsets, customTools; var id: String { rawValue } }
     enum ActiveSheet: Identifiable {
-        case createToolset(AppleToolsetDef?), importToolset, createCustomTool, testCustomTool(AppleCustomToolDef)
+        case createToolset(AppleToolsetDef?), importToolset, createCustomTool, editCustomTool(AppleCustomToolDef), testCustomTool(AppleCustomToolDef)
         var id: String {
             switch self {
             case .createToolset: return "create-toolset"
             case .importToolset: return "import-toolset"
             case .createCustomTool: return "create-custom-tool"
+            case .editCustomTool(let tool): return "edit-custom-tool-\(tool.id)"
             case .testCustomTool(let tool): return "test-tool-\(tool.id)"
             }
         }
@@ -45,11 +46,17 @@ struct AppleCustomToolsAndToolsetsView: View {
 
     var body: some View {
         platformContent.disabled(isMutating).task { await reloadAll() }
+            #if os(macOS)
+            .onReceive(NotificationCenter.default.publisher(for: Notification.Name("macDesktopPluginsChanged"))) { _ in
+                Task { @MainActor in await reloadAll() }
+            }
+            #endif
             .sheet(item: $activeSheet) { sheet in
                 switch sheet {
                 case .createToolset(let orig): AppleCreateToolsetSheet(original: orig, directory: directory, customTools: customTools) { try await createToolset($0) }
                 case .importToolset: AppleImportToolsetSheet { try await importToolset($0) }
-                case .createCustomTool: AppleCreateCustomToolSheet { try await createCustomTool($0, secret: $1) }
+                case .createCustomTool: AppleCreateCustomToolSheet { try await saveCustomTool($0, secret: $1) }
+                case .editCustomTool(let tool): AppleCreateCustomToolSheet(original: tool) { try await saveCustomTool($0, secret: $1) }
                 case .testCustomTool(let tool): AppleTestCustomToolSheet(tool: tool)
                 }
             }
@@ -87,7 +94,13 @@ struct AppleCustomToolsAndToolsetsView: View {
         }
     }
     private func importToolset(_ b: AppleToolsetExportBundle) async throws { try await save(toolsText("tools.notice.toolset_imported", "Toolset imported.")) { _ = try $0.importToolset(bundle: b) } }
-    private func createCustomTool(_ t: AppleCustomToolDef, secret: String?) async throws { try await save(toolsText("tools.notice.tool_created", "Custom tool created.")) { _ = try $0.createCustomTool(t, secret: secret) } }
+    private func saveCustomTool(_ t: AppleCustomToolDef, secret: String?) async throws {
+        if t.id.isEmpty {
+            try await save(toolsText("tools.notice.tool_created", "Custom tool created.")) { _ = try $0.createCustomTool(t, secret: secret) }
+        } else {
+            try await save(toolsText("tools.notice.tool_updated", "Custom tool updated.")) { _ = try $0.updateCustomTool(id: t.id, tool: t, secret: secret) }
+        }
+    }
     private func change(_ notice: String?, operation: @escaping @Sendable (AppleToolRuntime) throws -> Void) async {
         isMutating = true; defer { isMutating = false }
         do { try await save(notice, operation: operation) } catch { noticeMessage = nil; errorMessage = error.localizedDescription }
@@ -158,24 +171,39 @@ extension AppleCustomToolsAndToolsetsView {
 
     private var sectionPills: some View {
         HStack(spacing: 6) {
-            sectionPill(title: "\(toolsText("tools.section.toolsets", "Toolsets")) (\(toolsets.count))", symbol: "square.stack.3d.up", isSelected: selectedSection == .toolsets, accessibilityID: "\(Self.platformIDPrefix).tools.section.toolsets") { selectedSection = .toolsets }
-            sectionPill(title: "\(toolsText("tools.section.custom_tools", "Custom Tools")) (\(customTools.count))", symbol: "wrench.and.screwdriver", isSelected: selectedSection == .customTools, accessibilityID: "\(Self.platformIDPrefix).tools.section.custom_tools") { selectedSection = .customTools }
+            sectionPill(title: "\(toolsText("tools.section.toolsets", "Toolsets")) (\(toolsets.count))", symbol: "square.stack.3d.up", isSelected: selectedSection == .toolsets, accessibilityID: "\(Self.platformIDPrefix).tools.section.toolsets") {
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) { selectedSection = .toolsets }
+            }
+            sectionPill(title: "\(toolsText("tools.section.custom_tools", "Custom Tools")) (\(customTools.count))", symbol: "wrench.and.screwdriver", isSelected: selectedSection == .customTools, accessibilityID: "\(Self.platformIDPrefix).tools.section.custom_tools") {
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) { selectedSection = .customTools }
+            }
         }
+        .animation(.spring(response: 0.26, dampingFraction: 0.84), value: selectedSection)
     }
 
     private var refreshButton: some View {
         Button { Task { await reloadAll() } } label: {
-            Image(systemName: "arrow.clockwise")
-                #if os(iOS)
-                .font(.subheadline.weight(.medium)).foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.82) : DesignTokens.primaryColor)
-                .frame(width: 34, height: 34).background(DesignTokens.rowFillColor, in: Circle())
-                #endif
+            if isLoading {
+                ProgressView()
+                    #if os(macOS)
+                    .controlSize(.small)
+                    #else
+                    .frame(width: 34, height: 34).background(DesignTokens.rowFillColor, in: Circle())
+                    #endif
+            } else {
+                Image(systemName: "arrow.clockwise")
+                    #if os(iOS)
+                    .font(.subheadline.weight(.medium)).foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.82) : DesignTokens.primaryColor)
+                    .frame(width: 34, height: 34).background(DesignTokens.rowFillColor, in: Circle())
+                    #endif
+            }
         }
         #if os(macOS)
         .macToolbarIcon().help(toolsText("tools.action.refresh", "Refresh"))
         #else
         .buttonStyle(.plain)
         #endif
+        .disabled(isLoading)
         .accessibilityLabel(toolsText("tools.action.refresh", "Refresh"))
     }
 
@@ -376,6 +404,12 @@ extension AppleCustomToolsAndToolsetsView {
     }
 
     @ViewBuilder private func customToolActionButtons(_ tool: AppleCustomToolDef) -> some View {
+        Button { activeSheet = .editCustomTool(tool) } label: { Label(toolsText("tools.action.edit", "Edit"), systemImage: "pencil").font(.caption.weight(.medium)) }
+            #if os(macOS)
+            .buttonStyle(MacActionButtonStyle()).controlSize(.small)
+            #else
+            .buttonStyle(.bordered).controlSize(.small)
+            #endif
         Button { activeSheet = .testCustomTool(tool) } label: { Label(toolsText("tools.action.test", "Test"), systemImage: "play.fill").font(.caption.weight(.medium)) }
             #if os(macOS)
             .buttonStyle(MacActionButtonStyle()).controlSize(.small)

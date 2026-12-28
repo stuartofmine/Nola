@@ -358,17 +358,18 @@ struct MacExecutionReadinessBanner: View {
                         .background(MacDesignColor.warning.opacity(0.10), in: Circle())
                     VStack(alignment: .leading, spacing: 2) {
                         Text(issue.title)
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.primary)
                         Text(issue.detail)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.primary.opacity(0.84))
+                            .lineLimit(2)
                     }
                     Spacer(minLength: 12)
                     Button(issue.actionTitle) {
                         switch issue.action {
                         case .diagnostics: openWindow(id: "diagnostics-center")
-                        case .models: openWindow(id: "model-center")
+                        case .models: MacMainChatNavigationHandoff.openSectionInMainWorkspace("models", openWindow: openWindow)
                         case .settings: openSettings()
                         }
                     }
@@ -478,10 +479,11 @@ struct MacCommandOutputPanel: View {
     @State private var copyFailed = false
 
     var body: some View {
-        let availableHeight = viewport.height * 0.23
-        VStack(alignment: .leading, spacing: 6) {
+        let availableHeight = viewport.height * 0.25
+        VStack(alignment: .leading, spacing: 8) {
             actions(expanded: false)
             if copyFailed { copyError }
+            Rectangle().fill(MacDesignColor.hairline).frame(height: 1)
             ViewThatFits(in: .vertical) {
                 preview.fixedSize(horizontal: false, vertical: true)
                 ScrollView { preview }.frame(height: availableHeight)
@@ -490,8 +492,13 @@ struct MacCommandOutputPanel: View {
             .frame(maxHeight: availableHeight, alignment: .top)
             .accessibilityIdentifier("chat.command.output")
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 14).padding(.vertical, 11)
+        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(MacDesignColor.hairline, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.06), radius: 8, y: 2)
         .onChange(of: output) { copied = false; copyFailed = false }
         .task(id: copied) {
             guard copied else { return }
@@ -735,6 +742,8 @@ private struct MacEmptySuggestionCard: View {
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(isHovering ? Color.primary : Color.secondary.opacity(0.65))
+                        .offset(x: isHovering ? 2 : 0, y: isHovering ? -2 : 0)
+                        .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isHovering)
                         .accessibilityHidden(true)
                 }
 

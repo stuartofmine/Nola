@@ -852,27 +852,25 @@ private struct NolaProminentButtonBody<Label: View>: View {
     }
 }
 
-/// Translucent obsidian-glass segmented tab bar that avoids neon accent-colored native picker blocks.
+/// Translucent obsidian-glass segmented tab bar with a sliding spring pill indicator.
 struct MacSegmentedTabBar<Option: Hashable>: View {
     let options: [Option]
     @Binding var selection: Option
     let title: (Option) -> String
     @Environment(\.colorScheme) private var colorScheme
+    @Namespace private var indicatorNamespace
+    @State private var hoveredOption: Option?
 
     private var pillFill: Color {
-        colorScheme == .dark ? Color.white.opacity(0.13) : Color.white
+        colorScheme == .dark ? Color.white.opacity(0.14) : Color.white
     }
 
-    private var pillBorder: Color {
-        colorScheme == .dark ? Color.white.opacity(0.16) : MacDesignColor.borderSubtle
+    private var hoverFill: Color {
+        colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04)
     }
 
     private var trackFill: Color {
         colorScheme == .dark ? Color.white.opacity(0.045) : MacDesignColor.subtleFill
-    }
-
-    private var trackBorder: Color {
-        colorScheme == .dark ? Color.white.opacity(0.08) : MacDesignColor.borderSubtle
     }
 
     private var trackBackground: some View {
@@ -885,9 +883,10 @@ struct MacSegmentedTabBar<Option: Hashable>: View {
     @ViewBuilder
     private func segmentButton(for option: Option) -> some View {
         let isSelected = selection == option
+        let isHovered = hoveredOption == option && !isSelected
         let pillShape = Capsule(style: .continuous)
         Button {
-            withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
                 selection = option
             }
         } label: {
@@ -898,8 +897,8 @@ struct MacSegmentedTabBar<Option: Hashable>: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(
                     colorScheme == .dark
-                        ? (isSelected ? Color.white : Color.white.opacity(0.62))
-                        : (isSelected ? Color.black.opacity(0.88) : Color.black.opacity(0.55))
+                        ? (isSelected ? Color.white : Color.white.opacity(isHovered ? 0.84 : 0.62))
+                        : (isSelected ? Color.black.opacity(0.88) : Color.black.opacity(isHovered ? 0.78 : 0.55))
                 )
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
@@ -908,11 +907,20 @@ struct MacSegmentedTabBar<Option: Hashable>: View {
                         pillShape
                             .fill(pillFill)
                             .overlay(pillShape.strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
+                            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.06), radius: 3, y: 1)
+                            .matchedGeometryEffect(id: "segmentIndicator", in: indicatorNamespace)
+                    } else if isHovered {
+                        pillShape.fill(hoverFill)
                     }
                 }
                 .contentShape(pillShape)
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.14)) {
+                hoveredOption = hovering ? option : (hoveredOption == option ? nil : hoveredOption)
+            }
+        }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
