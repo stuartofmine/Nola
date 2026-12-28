@@ -47,7 +47,7 @@ impl<'a> Target<'a> {
         -> Result<Option<Value>, (&'static str, Option<u16>)>
     {
         let binding = binding(store, self.id, self.endpoint, self.protocol, !secret.is_empty());
-        if secret.is_empty() && !nola_llm::is_loopback_url(self.endpoint) {
+        if secret.is_empty() && !crate::model_control::endpoint::is_local_or_lan_url(self.endpoint) {
             return Err(("missing_credential", None));
         }
         let request = body.str_non_empty(&["request_id"]).ok_or(("missing_probe_target", None))?;

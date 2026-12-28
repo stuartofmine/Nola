@@ -69,16 +69,39 @@ nonisolated enum AppleMobileBridgeCrypto {
 }
 
 public nonisolated struct AppleExecutionBackendUsageBucket: Hashable, Sendable, Decodable {
+    public let id: String?
+    public let group: String?
+    public let window: String?
     public let label: String
     public let remainingPercent: Int?
     public let usedPercent: Int?
     public let resetAt: String?
 
     private enum CodingKeys: String, CodingKey {
-        case label
+        case id, group, window, label
         case remainingPercent = "remaining_percent"
         case usedPercent = "used_percent"
         case resetAt = "reset_at"
+        case resetTime = "reset_time"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try? c.decodeIfPresent(String.self, forKey: .id)
+        group = try? c.decodeIfPresent(String.self, forKey: .group)
+        window = try? c.decodeIfPresent(String.self, forKey: .window)
+        let explicitLabel = try? c.decodeIfPresent(String.self, forKey: .label)
+        let fallbackParts = [group, window].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        label = explicitLabel?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? explicitLabel!
+            : (!fallbackParts.isEmpty ? fallbackParts.joined(separator: " · ") : (id ?? ""))
+        remainingPercent = (try? c.decodeIfPresent(Int.self, forKey: .remainingPercent))
+            ?? (try? c.decodeIfPresent(Double.self, forKey: .remainingPercent)).map { Int($0.rounded()) }
+        usedPercent = (try? c.decodeIfPresent(Int.self, forKey: .usedPercent))
+            ?? (try? c.decodeIfPresent(Double.self, forKey: .usedPercent)).map { Int($0.rounded()) }
+        resetAt = (try? c.decodeIfPresent(String.self, forKey: .resetAt))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .resetTime))
+            ?? (try? c.decodeIfPresent(Int64.self, forKey: .resetAt)).map { String($0) }
     }
 }
 
@@ -104,11 +127,19 @@ public nonisolated struct AppleExecutionBackendUsageQuota: Hashable, Sendable, D
         planType = try? c.decodeIfPresent(String.self, forKey: .planType)
         allowed = try? c.decodeIfPresent(Bool.self, forKey: .allowed)
         limitReached = try? c.decodeIfPresent(Bool.self, forKey: .limitReached)
-        usedPercent = try? c.decodeIfPresent(Int.self, forKey: .usedPercent)
-        remainingPercent = try? c.decodeIfPresent(Int.self, forKey: .remainingPercent)
+        usedPercent = (try? c.decodeIfPresent(Int.self, forKey: .usedPercent))
+            ?? (try? c.decodeIfPresent(Double.self, forKey: .usedPercent)).map { Int($0.rounded()) }
+        remainingPercent = (try? c.decodeIfPresent(Int.self, forKey: .remainingPercent))
+            ?? (try? c.decodeIfPresent(Double.self, forKey: .remainingPercent)).map { Int($0.rounded()) }
         windowSeconds = try? c.decodeIfPresent(Int.self, forKey: .windowSeconds)
         resetAfterSeconds = try? c.decodeIfPresent(Int.self, forKey: .resetAfterSeconds)
-        resetAt = try? c.decodeIfPresent(String.self, forKey: .resetAt)
+        if let str = try? c.decodeIfPresent(String.self, forKey: .resetAt) {
+            resetAt = str
+        } else if let ts = try? c.decodeIfPresent(Int64.self, forKey: .resetAt) {
+            resetAt = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
+        } else {
+            resetAt = nil
+        }
         hasCredits = try? c.decodeIfPresent(Bool.self, forKey: .hasCredits)
         unlimited = try? c.decodeIfPresent(Bool.self, forKey: .unlimited)
         creditsBalance = try? c.decodeIfPresent(String.self, forKey: .creditsBalance)

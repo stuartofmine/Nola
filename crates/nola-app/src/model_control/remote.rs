@@ -212,7 +212,10 @@ pub fn replace_remote_catalog(
     }
     let removed = previous.into_keys().collect::<Vec<_>>();
     for id in &removed { cfg.connection_extras.remove(id); }
-    let preserved_default = cfg.llm.default_model.take().filter(|d| preserved.iter().any(|c| c.id == d.connection));
+    let preserved_default = cfg.llm.default_model.take().filter(|d| {
+        preserved.iter().any(|c| c.id == d.connection)
+            || cfg.llm.connections.iter().any(|c| c.id == d.connection && c.models.iter().any(|m| m.id == d.model))
+    });
     cfg.llm.default_model = preserved_default.or_else(|| best.map(|(_, sel)| sel));
     cfg.llm.connections.append(&mut preserved);
     // Materialize native selections only for endpoints already managed by the picker.

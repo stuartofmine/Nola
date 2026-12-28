@@ -94,6 +94,7 @@ struct MacTranscriptView: View {
     @State private var journalResidency = MacJournalPresentationResidency()
     @State private var trackedConversationID = ""
     @State private var revealedConversationID = ""
+    @State private var showsSwitchLoadingIndicator = false
     @State private var visibleMessageLimit = 20
     @State private var compactionSourceNotice: String?
     @State private var compactionNavigationID: UUID?
@@ -127,17 +128,20 @@ struct MacTranscriptView: View {
         let lastMessageID = messages.last?.id
 
         VStack(spacing: 0) {
-            if let compactionSourceNotice {
-                MacInlineNotice(
-                    title: String(localized: "Original context", table: "Chat"),
-                    message: compactionSourceNotice,
-                    kind: .failure,
-                    dismiss: { self.compactionSourceNotice = nil }
-                )
-                .padding(.horizontal, MacDesignTokens.Layout.chatTranscriptHorizontalPadding)
-                .padding(.top, MacDesignTokens.Spacing.sm)
-                .transition(.opacity.combined(with: .move(edge: .top)))
+            VStack(spacing: 0) {
+                if let compactionSourceNotice {
+                    MacInlineNotice(
+                        title: String(localized: "Original context", table: "Chat"),
+                        message: compactionSourceNotice,
+                        kind: .failure,
+                        dismiss: { self.compactionSourceNotice = nil }
+                    )
+                    .padding(.horizontal, MacDesignTokens.Layout.chatTranscriptHorizontalPadding)
+                    .padding(.top, MacDesignTokens.Spacing.sm)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
+            .animation(.spring(response: 0.24, dampingFraction: 0.86), value: compactionSourceNotice != nil)
 
             GeometryReader { availableSpace in
             let transcriptWidth = MacChatBubbleLayout.transcriptWidth(
@@ -217,8 +221,13 @@ struct MacTranscriptView: View {
                 }
             }
             .allowsHitTesting(revealedConversationID == conversationID)
-            .animation(revealedConversationID == conversationID ? .easeOut(duration: 0.16) : nil) { view in
-                view.opacity(revealedConversationID == conversationID ? 1 : 0)
+            .opacity(revealedConversationID == conversationID ? 1 : 0)
+            .animation(revealedConversationID == conversationID ? .easeOut(duration: 0.12) : nil, value: revealedConversationID == conversationID)
+            .overlay {
+                if revealedConversationID != conversationID && showsSwitchLoadingIndicator {
+                    MacConversationLoadingView()
+                        .transition(.opacity)
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .macCompactionSourceRequested)) {
                 notification in
@@ -259,25 +268,63 @@ struct MacTranscriptView: View {
                 }
             }
             .task(id: conversationID) {
-                if trackedConversationID != conversationID {
+                let isSwitching = trackedConversationID != conversationID
+                if isSwitching {
                     trackedConversationID = conversationID
                     compactionNavigationID = nil
                     compactionSourceNotice = nil
+                    showsSwitchLoadingIndicator = false
                     visibleMessageLimit = windowLimit
                     scrollController.reset(conversationID: conversationID, viewportStore: viewportStore)
                     scrollController.validateReadingAnchor(in: transcriptWindow.messages.map(\.id))
                 }
                 if revealedConversationID != conversationID {
-                    // Wait for the actual AppKit viewport, not a fixed reveal delay.
-                    // Bound the wait for hidden windows and missing anchors.
-                    for _ in 0..<8 {
+                    // Wait for AppKit layout of the target conversation's tail row,
+                    // stable document height, and initial visible journal body hydration
+                    // to settle, snapping directly to the latest position while hidden so
+                    // switching conversations never shows visible scrolling.
+                    let targetTailMessageID = transcriptWindow.messages.last?.id
+                    let tailJournalKeys = transcriptWindow.messages.suffix(6).compactMap { $0.journalReference?.ownerKey }
+                    let deadline = ContinuousClock.now + .milliseconds(600)
+                    let showLoaderAt = ContinuousClock.now + .milliseconds(120)
+                    var settledPasses = 0
+                    var previousHeight: CGFloat = -1
+                    while ContinuousClock.now < deadline {
                         guard !Task.isCancelled else { return }
                         scrollController.reconcileLayout()
-                        if scrollController.initialViewportReady { break }
+                        let currentHeight = scrollController.currentDocumentHeight
+                        let heightStable = currentHeight > 0 && abs(currentHeight - previousHeight) < 0.5
+                        previousHeight = currentHeight
+                        let tailLaidOut = scrollController.hasLaidOutMarker(for: targetTailMessageID)
+                        let hydrated = tailJournalKeys.isEmpty || !journalResidency.hasHydratingEntries(for: tailJournalKeys)
+                        if scrollController.initialViewportReady && tailLaidOut && heightStable && hydrated {
+                            settledPasses += 1
+                            // Require two consecutive stable frames after hydration so
+                            // late document-height expansion cannot shift after reveal.
+                            if settledPasses >= 2 { break }
+                        } else {
+                            settledPasses = 0
+                            if ContinuousClock.now >= showLoaderAt && !showsSwitchLoadingIndicator {
+                                showsSwitchLoadingIndicator = true
+                            }
+                        }
                         do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
                     }
                     guard !Task.isCancelled, trackedConversationID == conversationID else { return }
+                    scrollController.reconcileLayout()
+                    await Task.yield()
+                    guard !Task.isCancelled, trackedConversationID == conversationID else { return }
+                    scrollController.reconcileLayout()
+                    scrollController.markInitialViewportRevealed()
+                    showsSwitchLoadingIndicator = false
                     revealedConversationID = conversationID
+                } else {
+                    // Rapid A -> B -> A switch while B was still unrevealed resets
+                    // `scrollController.settlesWithoutAnimation = true` even though
+                    // `revealedConversationID` is still A; always clear settle mode.
+                    scrollController.reconcileLayout()
+                    scrollController.markInitialViewportRevealed()
+                    showsSwitchLoadingIndicator = false
                 }
             }
             .onChange(of: transcriptWindow.messages.map(\.id)) { _, ids in
@@ -322,8 +369,11 @@ struct MacTranscriptView: View {
             }
             .onChange(of: conversationID, initial: true) { _, id in
                 // New history is a replacement, never a live append animation.
+                // Reset scrollController synchronously before AppKit resizes the
+                // reused NSScrollView so height clamping cannot corrupt follow intent.
                 knownMessageIDs = nil
                 knownMessageConversationID = id
+                scrollController.reset(conversationID: id, viewportStore: viewportStore)
             }
             .onChange(of: isRunning, initial: true) { _, running in
                 scrollController.updateRunContext(
@@ -350,7 +400,9 @@ struct MacTranscriptView: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                MacTranscriptFollowControl(controller: scrollController, bottomClearance: bottomClearance)
+                if revealedConversationID == conversationID {
+                    MacTranscriptFollowControl(controller: scrollController, bottomClearance: bottomClearance)
+                }
             }
                 // Follow is viewport intent, not an animation of the document.
                 // Animating this ancestor also animates simultaneous text reflow.

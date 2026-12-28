@@ -68,7 +68,7 @@ enum ChatSubmissionPresentationPolicy {
 
 extension Publisher {
     func coalescingChatFrames() -> AnyPublisher<Output, Failure> {
-        collect(.byTime(DispatchQueue.main, .milliseconds(16))).compactMap(\.last).eraseToAnyPublisher()
+        collect(.byTime(DispatchQueue.main, .milliseconds(8))).compactMap(\.last).eraseToAnyPublisher()
     }
 }
 
@@ -1528,6 +1528,9 @@ struct ChatView: View {
                 activeSheetContent(sheet)
             }
             .task(id: container.chatManager.currentConversationId) { reloadActiveBotIdentity() }
+            .onReceive(NotificationCenter.default.publisher(for: Notification.Name("NolaIOSBotDidChange")).receive(on: RunLoop.main)) { _ in
+                reloadActiveBotIdentity()
+            }
             .sheet(isPresented: $showsBotSettingsSheet, onDismiss: { reloadActiveBotIdentity() }) {
                 if let bot = activeBotIdentity {
                     IOSBotSettingsEditorSheet(botID: bot.id) {
@@ -2113,7 +2116,13 @@ struct ChatView: View {
                 selectedExternalModelID = ""
                 selectedReasoningEffort = ""
                 currentHostModelOverride = nil
-                persistRuntimeControlState(clearModelOverride: true, clearReasoningEffort: true)
+                persistRuntimeControlState(
+                    clearModelOverride: true,
+                    clearReasoningEffort: true,
+                    executionBackend: backendID
+                )
+            } else {
+                persistRuntimeControlState(executionBackend: backendID)
             }
         } catch {
             container.logger.log(.error, "ChatView", "Failed to save execution unit", metadata: ["error": error.localizedDescription])
@@ -2125,13 +2134,15 @@ struct ChatView: View {
         modelOverride: String? = nil,
         clearModelOverride: Bool = false,
         reasoningEffort: String? = nil,
-        clearReasoningEffort: Bool = false
+        clearReasoningEffort: Bool = false,
+        executionBackend: String? = nil
     ) {
         let patch = AppleConversationControlPatch(
             modelOverride: modelOverride,
             clearModelOverride: clearModelOverride,
             reasoningEffort: reasoningEffort,
-            clearReasoningEffort: clearReasoningEffort
+            clearReasoningEffort: clearReasoningEffort,
+            executionBackend: executionBackend
         )
         guard let convID = container.chatManager.currentConversationId?.uuidString, !convID.isEmpty else {
             return
@@ -2245,7 +2256,7 @@ struct ChatView: View {
             onSelectReasoning: selectComposerReasoning,
             onShowHostModels: { openHostWorkspacePicker(.models) },
             verifyHostEndpoint: selectedModel?.isWebBackend == true ? currentVerifyHostEndpoint : nil,
-            verifyConversationActive: processingState.blocksInput || isRetryingAssistantMessage,
+            verifyConversationActive: false,
             verifyConversationID: currentHostOwner,
             onChooseHostProject: { openHostWorkspacePicker(.workspace) },
             botIdentity: activeBotIdentity,
@@ -2767,11 +2778,16 @@ struct ChatView: View {
                 commandResult(result, compact: true)
             }
             if commandsVisible {
-                let commands = availableCommands
-                ExpertMentionPanel(candidates: commands.map {
-                    ExpertMentionCandidate(id: $0.rawValue, name: "/" + $0.rawValue, detail: $0.title)
-                }, highlightedID: highlightedCommandID ?? commands.first?.rawValue,
-                error: nil, select: { completeCommand($0) }, accessibilityTitle: "composer.command.help", identifierPrefix: "chat.command.", showsAvatar: false)
+                let rawCommands = availableCommands
+                let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let commands = trimmed == "/" ? rawCommands.filter { $0 != .command } : rawCommands
+                AppleSlashCommandPanel(
+                    commands: commands,
+                    highlightedID: highlightedCommandID ?? commands.first?.rawValue,
+                    select: { completeCommand($0) },
+                    accessibilityTitle: "composer.command.help",
+                    identifierPrefix: "chat.command."
+                )
                 .padding(.horizontal, DesignTokens.spacing_md)
                 .padding(.bottom, 6)
             }
@@ -3131,11 +3147,10 @@ struct ChatView: View {
     }
 
     private func enqueueCurrentDraft() {
-        if executeComposerCommand() { return }
         guard canQueueDraft else { return }
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        mutateQueue(.enqueue(trimmed.hasPrefix("//") ? String(trimmed.dropFirst()) : trimmed),
+        mutateQueue(.enqueue(trimmed),
                     ticket: composerDrafts.textSubmissionTicket())
     }
 
@@ -3196,7 +3211,7 @@ struct ChatView: View {
             attachmentMessage: composerDrafts.persistenceError ?? attachmentImportMessage,
             isImportingAttachments: isImportingAttachments,
             isEditable: isEditable,
-            isGenerating: processingState.blocksInput && ComposerCommand.parseIOSInput(inputText) == nil,
+            isGenerating: processingState.blocksInput,
             focus: $composerFocused,
             onBeginAttachFiles: beginAttachmentImport,
             onRemoveAttachment: { id in
@@ -3280,16 +3295,25 @@ struct ChatView: View {
         } catch { composerReasoningError = error.localizedDescription }
     }
 
-    private var availableCommands: [ComposerCommand] {
-        ComposerCommand.candidates(inputText, running: processingState.blocksInput,
-                                   hasConversation: container.chatManager.currentConversationId != nil)
+    private var availableCommands: [ComposerCommand] { [] }
+
+    private var commandsVisible: Bool { false }
+    private func openPromotedSideConversation(_ promotedID: String) {
+        if let uuid = UUID(uuidString: promotedID) {
+            container.chatManager.currentConversationId = uuid
+            loadConversationState(for: uuid, reloadEditor: true, opening: true)
+        }
     }
 
-    private var commandsVisible: Bool {
-        composerFocused && dismissedCommand != inputText && !availableCommands.isEmpty
-    }
     private func completeCommand(_ id: String, executeIfNoArg: Bool = true) {
         let cmd = ComposerCommand(rawValue: id)
+        if cmd == .btw, conversationActions.source != nil {
+            inputText = ""
+            composerFocused = false
+            commandError = nil
+            conversationActions.ask("", onPromote: openPromotedSideConversation)
+            return
+        }
         if executeIfNoArg, cmd?.acceptsArgument == false {
             inputText = "/" + id
             _ = executeComposerCommand()
@@ -3336,11 +3360,15 @@ struct ChatView: View {
         if command == .btw {
             let copy = AppleContinuityText(conversationLocale)
             guard conversationActions.source != nil else { commandError = copy("connectHost"); return true }
-            guard !parsed.argument.isEmpty else { commandError = copy("sideEmpty"); return true }
             composerFocused = false
             commandError = nil
-            conversationActions.ask(parsed.argument) {
-                composerDrafts.acknowledgeSubmittedText(draftTicket)
+            if parsed.argument.isEmpty {
+                inputText = ""
+                conversationActions.ask("", onPromote: openPromotedSideConversation)
+            } else {
+                conversationActions.ask(parsed.argument, onPromote: openPromotedSideConversation) {
+                    composerDrafts.acknowledgeSubmittedText(draftTicket)
+                }
             }
             return true
         }
@@ -3417,11 +3445,21 @@ struct ChatView: View {
                         inputText = result.prompt ?? ""
                         if !inputText.isEmpty { sendMessage(skipSlashCommands: true) }
                     } else if result.action == "open_model_picker" {
+                        composerDrafts.acknowledgeSubmittedText(draftTicket)
                         openModelTab()
                     } else if result.action == "open_experts" {
+                        composerDrafts.acknowledgeSubmittedText(draftTicket)
                         openExpertPicker()
                     } else if result.action == "toggle_plan" {
-                        NotificationCenter.default.post(name: .nolaOpenWorkspace, object: 2)
+                        composerDrafts.acknowledgeSubmittedText(draftTicket)
+                        activeSheet = .inspector(.goals)
+                    } else if result.action == "steer_now" {
+                        composerDrafts.acknowledgeSubmittedText(draftTicket)
+                        let steerText = (result.prompt ?? parsed.argument).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !steerText.isEmpty {
+                            inputText = steerText
+                            sendMessage(skipSlashCommands: true)
+                        }
                     } else {
                         commandError = ComposerCommand.invalidMessage
                     }
@@ -3442,7 +3480,7 @@ struct ChatView: View {
         case .experts: openExpertPicker()
         case .resources: activeSheet = .inspector(.resources)
         case .permissions: openConversationAccess()
-        case .plan: NotificationCenter.default.post(name: .nolaOpenWorkspace, object: 2)
+        case .plan: activeSheet = .inspector(.goals)
         case .goal:
             guard bindDraftIfNeeded() != nil else { inputText = rawInput; return true }
             initialGoalObjective = parsed.argument.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3873,9 +3911,7 @@ struct ChatView: View {
 
     private func sendMessage(skipSlashCommands: Bool = false, queued: AppleQueuedMessageItem? = nil) {
         guard permissionReadyForSubmission else { return }
-        if !skipSlashCommands, executeComposerCommand() { return }
         guard !processingState.blocksInput else { return }
-        if !skipSlashCommands, inputText.hasPrefix("//") { inputText = String(inputText.dropFirst()) }
         errorPresentation.clear()
         remoteRunObservationError = nil
         container.chatManager.dismissErrorRecovery()
@@ -4701,17 +4737,14 @@ struct ChatView: View {
             currentConversationWiki = conversation.wiki
         }
         currentPromptTemplateID = conversation.selectedPromptTemplateID
-        // A persisted route belongs to this conversation, not to whichever
-        // Bot or host is currently visible in Settings.
+        // A local Bot owns its model selection via `botModelOverride` in Core;
+        // always reconcile the conversation's active model with the Bot's live preference
+        // so changing a Bot's model in Bot Settings takes effect immediately.
         let resolvedModel: ModelInfo?
-        if conversation.selectedModelInfo != nil || conversation.modelSelectionID != nil {
-            resolvedModel = conversation.selectedModelInfo
-        } else if conversation.botIdentity != nil {
+        if conversation.botIdentity != nil && conversation.selectedModelInfo?.isWebBackend != true {
             do {
                 let runtime = container.applicationRuntime
-                if availableModels.isEmpty {
-                    availableModels = try ModelSelectionManager.availableModels(using: runtime)
-                }
+                availableModels = try ModelSelectionManager.availableModels(using: runtime)
                 resolvedModel = ModelSelectionManager.initialBotModel(
                     conversation.botModelOverride, from: availableModels, using: runtime
                 )
@@ -4719,15 +4752,20 @@ struct ChatView: View {
                 modelConfigurationMessage = error.localizedDescription
                 resolvedModel = nil
             }
+        } else if conversation.selectedModelInfo != nil || conversation.modelSelectionID != nil {
+            resolvedModel = conversation.selectedModelInfo
         } else {
             resolvedModel = selectedModel ?? ModelSelectionManager.preferredNewChatModel(
                 from: availableModels.isEmpty ? nil : availableModels)
         }
         if let resolvedModel {
-            if conversation.selectedModelInfo?.id != resolvedModel.id {
+            if conversation.selectedModelInfo?.id != resolvedModel.id || selectedModel?.id != resolvedModel.id {
                 if !selectChatModel(resolvedModel) {
                     selectedModel = nil
                     container.chatManager.selectedModelInfo = nil
+                } else {
+                    container.chatManager.modelFallbackNotice = nil
+                    refreshComposerReasoning()
                 }
             } else {
                 selectedModel = resolvedModel
@@ -5352,6 +5390,25 @@ struct IOSHostWorkspacePickerSheet: View {
                     Spacer(minLength: 0)
                 }.font(.caption).padding(.horizontal, 16).padding(.vertical, 10).overlay(alignment: .bottom) { hairlineBottom }
 
+                if !canEditWorkspace && !canEditModel {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(DesignTokens.primaryColor)
+                            .padding(.top, 1)
+                        Text(NSLocalizedString("chat.host_sheet.readonly_preview", value: "Viewing host overview. Open a chat to switch workspace or model for that conversation.", comment: "Host sheet read-only preview banner"))
+                            .font(.footnote)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(DesignTokens.primaryColor.opacity(colorScheme == .dark ? 0.14 : 0.08))
+                    .overlay(alignment: .bottom) { hairlineBottom }
+                    .accessibilityIdentifier("chat.host_sheet.readonly_banner")
+                }
+
                 if let errorMessage, !errorMessage.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
@@ -5544,6 +5601,12 @@ struct IOSHostWorkspacePickerSheet: View {
         case "claude_code": return isDark ? Color(red: 232 / 255, green: 139 / 255, blue: 104 / 255) : Color(red: 0.79, green: 0.39, blue: 0.26)
         case "antigravity": return isDark ? Color(red: 129 / 255, green: 140 / 255, blue: 248 / 255) : Color(red: 0.31, green: 0.27, blue: 0.90)
         case "opencode": return isDark ? Color(red: 165 / 255, green: 180 / 255, blue: 252 / 255) : Color(red: 0.39, green: 0.40, blue: 0.95)
+        case "dsh": return isDark ? Color(red: 0.486, green: 0.580, blue: 1.000) : Color(red: 0.302, green: 0.420, blue: 0.996)
+        case "cursor_agent": return isDark ? Color(red: 0.220, green: 0.741, blue: 0.973) : Color(red: 0.008, green: 0.518, blue: 0.780)
+        case "kimi_code": return isDark ? Color(red: 0.133, green: 0.827, blue: 0.933) : Color(red: 0.031, green: 0.569, blue: 0.698)
+        case "qwen_code": return isDark ? Color(red: 0.753, green: 0.518, blue: 0.988) : Color(red: 0.486, green: 0.227, blue: 0.929)
+        case "copilot_cli": return isDark ? Color(red: 0.376, green: 0.647, blue: 0.980) : Color(red: 0.145, green: 0.388, blue: 0.922)
+        case "goose": return isDark ? Color(red: 0.984, green: 0.749, blue: 0.141) : Color(red: 0.851, green: 0.467, blue: 0.024)
         default: return DesignTokens.primaryColor
         }
     }

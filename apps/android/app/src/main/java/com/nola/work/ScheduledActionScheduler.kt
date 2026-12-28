@@ -43,6 +43,22 @@ class ScheduledActionScheduler @Inject constructor(
         prepareEnqueue(action, ExistingWorkPolicy.KEEP).invoke()
     }
 
+    suspend fun runNow(action: ScheduledActionEntity) {
+        val nowMillis = System.currentTimeMillis()
+        val occurrenceID = "${action.id}:manual:$nowMillis"
+        val inputData = workDataOf(
+            ScheduledActionWorker.KEY_ACTION_ID to action.id,
+            ScheduledActionWorker.KEY_OCCURRENCE_ID to occurrenceID,
+            ScheduledActionWorker.KEY_SCHEDULED_AT to nowMillis,
+        )
+        val request = OneTimeWorkRequestBuilder<ScheduledActionWorker>()
+            .setInputData(inputData)
+            .addTag(TAG)
+            .addTag(actionTag(action.id))
+            .build()
+        workManager.enqueueUniqueWork("scheduled_manual_$occurrenceID", ExistingWorkPolicy.KEEP, request).await()
+    }
+
     private fun prepareEnqueue(action: ScheduledActionEntity, policy: ExistingWorkPolicy): suspend () -> Unit {
         val occurrence = nextOccurrence(action)
         val occurrenceMillis = occurrence.toInstant().toEpochMilli()

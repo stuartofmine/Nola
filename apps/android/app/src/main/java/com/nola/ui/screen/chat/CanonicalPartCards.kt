@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import android.util.Base64
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
@@ -125,7 +126,8 @@ internal fun CanonicalActivityCards(
         thinking = thinking,
         history = canExpand || !allowWaiting || visible.isNotEmpty() || hostEvents.isNotEmpty(),
     )
-    val expanded = CorePresentationPolicy.replyDetailsOpen(phase, latestSummary != null, choices.choice)
+    val isLivePreAnswerPhase = isLive && !hasStreamingText && (hasReasoning || tools.isNotEmpty() || calls.isNotEmpty())
+    val expanded = choices.choice ?: (isLivePreAnswerPhase || CorePresentationPolicy.replyDetailsOpen(phase, latestSummary != null, null))
     val label = when (phase) {
         ReplyActivity.Waiting -> if (allowWaiting) pendingReplyLabel() else return
         ReplyActivity.Thinking -> reasoningReplyLabel(finished = false)
@@ -168,13 +170,46 @@ internal fun CanonicalActivityCards(
             val preview = remember { choices.choice == null } && choices.choice != true
             Column(Modifier.padding(start = 10.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) details@{
                 if (preview) {
+                    // Compact live tool status rows so parallel & sequential tools remain
+                    // clearly visible without yo-yo collapsing between thinking and tools.
+                    if (tools.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            tools.takeLast(6).forEach { part ->
+                                val title = part.title?.takeIf { it.isNotBlank() } ?: part.capabilityId
+                                val target = part.affectedResources.firstOrNull()?.uri?.substringAfterLast('/')
+                                CompactLiveToolRow(
+                                    title = title,
+                                    target = target?.takeUnless { title.contains(it, ignoreCase = true) },
+                                    running = part.state == ConversationProjectionV1.ActivityState.Running ||
+                                        part.state == ConversationProjectionV1.ActivityState.Pending,
+                                    failed = part.state == ConversationProjectionV1.ActivityState.Failed,
+                                    cancelled = part.state == ConversationProjectionV1.ActivityState.Cancelled,
+                                )
+                            }
+                        }
+                    } else if (calls.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            calls.takeLast(6).forEach { event ->
+                                val title = event.toolName
+                                val target = event.argsPreview.takeIf { it.isNotBlank() && !title.contains(it, ignoreCase = true) }
+                                val normalizedStatus = event.status.lowercase()
+                                CompactLiveToolRow(
+                                    title = title,
+                                    target = target,
+                                    running = normalizedStatus == "running" || normalizedStatus == "pending" || normalizedStatus == "waiting",
+                                    failed = event.error || normalizedStatus == "failed" || normalizedStatus == "error",
+                                    cancelled = normalizedStatus == "cancelled",
+                                )
+                            }
+                        }
+                    }
                     // The answer frame clears the live offset. Retain only the
                     // outgoing offset while closing, never a copy of its text.
                     var exiting by remember { mutableStateOf(replyProgress) }
                     if (expanded) SideEffect { exiting = replyProgress }
                     val paragraph = if (expanded || reasoning != null || exiting == null) latestSummary
                         else exiting?.activeReasoning(fallback.orEmpty())
-                    if (paragraph != null) key(reasoning?.partId) {
+                    if (paragraph != null && (phase == ReplyActivity.Thinking || (tools.isEmpty() && calls.isEmpty()))) key(reasoning?.partId) {
                         ReasoningDetail(paragraph, finished = false, preview = true)
                     }
                     return@details
@@ -662,9 +697,8 @@ private val IMAGE_ACTION_LABELS: Map<String, Array<String>> = mapOf(
     "load_failed" to arrayOf("Failed to load image. Tap to retry", "图片加载失败，点击重试", "圖片載入失敗，點擊重試", "画像を読み込めませんでした。タップして再試行", "이미지를 불러올 수 없습니다. 탭하여 다시 시도", "Bild konnte nicht geladen werden. Tippen zum Wiederholen", "Error al cargar la imagen. Toca para reintentar", "Échec du chargement de l'image. Appuyer pour réessayer", "Не удалось загрузить изображение. Нажмите для повтора"),
 )
 
-internal fun nolaImageActionLabel(key: String): String {
+internal fun nolaImageActionLabel(key: String, locale: Locale = Locale.getDefault()): String {
     val row = IMAGE_ACTION_LABELS[key] ?: return key
-    val locale = Locale.getDefault()
     val idx = when (locale.language.lowercase(Locale.ROOT)) {
         "zh" -> if (locale.script.equals("Hant", true) || locale.country.uppercase(Locale.ROOT) in setOf("TW", "HK", "MO")) 2 else 1
         "ja" -> 3; "ko" -> 4; "de" -> 5; "es" -> 6; "fr" -> 7; "ru" -> 8; else -> 0
@@ -744,7 +778,7 @@ private suspend fun shareImageViaFileProvider(context: Context, bitmap: Bitmap, 
         val contentUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val chooser = Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
             type = finalMime; putExtra(Intent.EXTRA_STREAM, contentUri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }, nolaImageActionLabel("share")).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        }, nolaImageActionLabel("share", context.resources.configuration.locales[0] ?: Locale.getDefault())).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
         withContext(Dispatchers.Main) { context.startActivity(chooser) }; true
     }.getOrDefault(false)
 }
@@ -797,12 +831,13 @@ internal fun NolaFullscreenImageLightbox(
                     saving = true
                     scope.launch {
                         val ok = saveImageToGallery(context, bitmap, rawBytes, title, mimeType); saving = false
-                        Toast.makeText(context, nolaImageActionLabel(if (ok) "saved" else "save_failed"), Toast.LENGTH_SHORT).show()
+                        val activeLoc = context.resources.configuration.locales[0] ?: Locale.getDefault()
+                        Toast.makeText(context, nolaImageActionLabel(if (ok) "saved" else "save_failed", activeLoc), Toast.LENGTH_SHORT).show()
                     }
                 }) { if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White) else Icon(Icons.Filled.Download, stringResource(R.string.common_save), tint = Color.White) }
                 LightboxCircleButton(onClick = {
-                    scope.launch { if (!shareImageViaFileProvider(context, bitmap, rawBytes, title, mimeType)) Toast.makeText(context, nolaImageActionLabel("share_failed"), Toast.LENGTH_SHORT).show() }
-                }) { Icon(Icons.Filled.Share, nolaImageActionLabel("share"), tint = Color.White) }
+                    scope.launch { if (!shareImageViaFileProvider(context, bitmap, rawBytes, title, mimeType)) Toast.makeText(context, nolaImageActionLabel("share_failed", context.resources.configuration.locales[0] ?: Locale.getDefault()), Toast.LENGTH_SHORT).show() }
+                }) { Icon(Icons.Filled.Share, nolaImageActionLabel("share", LocalConfiguration.current.locales[0] ?: Locale.getDefault()), tint = Color.White) }
                 LightboxCircleButton(onClick = onDismiss) { Icon(Icons.Filled.Close, stringResource(R.string.common_close), tint = Color.White) }
             }
         }
@@ -911,5 +946,128 @@ private fun Fact(partId: String, field: CanonicalPartReadField, onReadText: (Can
     SelectionContainer {
         Text(if (value.length > 2000) value.take(2000) + "…" else value,
             style = MaterialTheme.typography.bodySmall, fontFamily = if (code) FontFamily.Monospace else null)
+    }
+}
+
+@Composable
+internal fun AndroidAssistantHeaderActivityBadge(
+    hasResponseText: Boolean,
+    compactDotOnly: Boolean = false,
+) {
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "assistantHeaderPulse")
+    val pulse by transition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1.0f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(900),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+        ),
+        label = "dotAlpha",
+    )
+    val labelText = stringResource(if (hasResponseText) R.string.settings_generating else R.string.chat_thinking)
+    if (compactDotOnly) {
+        Box(
+            Modifier
+                .size(12.dp)
+                .testTag("chat.assistant.processing")
+                .semantics { contentDescription = labelText },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = pulse))
+            )
+        }
+    } else {
+        Row(
+            Modifier
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                .padding(horizontal = 8.dp, vertical = 2.dp)
+                .testTag("chat.assistant.processing"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = pulse))
+            )
+            Text(
+                labelText,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun CompactLiveToolRow(
+    title: String,
+    target: String?,
+    running: Boolean,
+    failed: Boolean = false,
+    cancelled: Boolean = false,
+) {
+    val dotColor = when {
+        running -> MaterialTheme.colorScheme.primary
+        failed -> MaterialTheme.colorScheme.error
+        cancelled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+        else -> NolaColors.success
+    }
+    Row(
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (running) {
+            val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "liveToolPulse")
+            val alpha by transition.animateFloat(
+                initialValue = 0.45f,
+                targetValue = 1.0f,
+                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                    animation = androidx.compose.animation.core.tween(750),
+                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+                ),
+                label = "toolAlpha",
+            )
+            Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor.copy(alpha = alpha)))
+        } else {
+            Icon(
+                imageVector = when {
+                    failed -> Icons.Filled.Warning
+                    cancelled -> Icons.Filled.Close
+                    else -> Icons.Filled.CheckCircle
+                },
+                contentDescription = null,
+                tint = dotColor,
+                modifier = Modifier.size(13.dp),
+            )
+        }
+        Text(
+            title,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (running) FontWeight.Medium else FontWeight.Normal,
+            color = if (running) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!target.isNullOrBlank()) {
+            Text(
+                target,
+                Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

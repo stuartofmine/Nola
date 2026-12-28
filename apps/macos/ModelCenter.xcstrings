@@ -7900,19 +7900,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Configured models"
+            "value" : "Konfigurierte Modelle"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Configured models"
+            "value" : "Modelos configurados"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Configured models"
+            "value" : "Modèles configurés"
           }
         },
         "ja" : {
@@ -7930,7 +7930,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Configured models"
+            "value" : "Настроенные модели"
           }
         },
         "zh-Hans" : {

@@ -338,7 +338,7 @@ final class MacCanonicalConversationRepository {
             case modelOverrides, contextLimitOverride, memoryEnabledOverride, retrievalEnabledOverride
             case executionBackendRawValue, permissionModeRawValue, externalExecutionSessionIDs
             case externalExecutionModelIDs, externalExecutionModelProviderIDs, browserSnapshot, knowledge
-            case botId, botName, botAvatarColor, botAvatarImage
+            case botId, botName, botAvatarColor, botAvatarImage, botModelOverride, botReasoningEffort, botEnabled
         }
         let version: Int
         var isPinned: Bool
@@ -362,6 +362,9 @@ final class MacCanonicalConversationRepository {
         var botName: String?
         var botAvatarColor: String?
         var botAvatarImage: String?
+        var botModelOverride: String?
+        var botReasoningEffort: String?
+        var botEnabled: Bool?
 
         init(conversation: MacConversation, knowledge: MacConversationKnowledge?) {
             version = 1
@@ -386,6 +389,9 @@ final class MacCanonicalConversationRepository {
             botName = conversation.botName
             botAvatarColor = conversation.botAvatarColor
             botAvatarImage = conversation.botAvatarImage
+            botModelOverride = conversation.botModelOverride
+            botReasoningEffort = conversation.botReasoningEffort
+            botEnabled = conversation.botEnabled
         }
 
         func applying(to canonical: MacConversation) -> MacConversation {
@@ -410,6 +416,9 @@ final class MacCanonicalConversationRepository {
             result.botName = botName
             result.botAvatarColor = botAvatarColor
             result.botAvatarImage = botAvatarImage
+            result.botModelOverride = botModelOverride
+            result.botReasoningEffort = botReasoningEffort
+            result.botEnabled = botEnabled
             return result
         }
     }
@@ -499,6 +508,8 @@ final class MacCanonicalConversationRepository {
         if object["botAvatarColor"] == nil, let v = object["bot_avatar_color"] { object["botAvatarColor"] = v }
         if object["botAvatarImage"] == nil, let v = object["bot_avatar_image"] { object["botAvatarImage"] = v }
         if object["botModelOverride"] == nil, let v = object["bot_model_override"] ?? object["model_override"] { object["botModelOverride"] = v }
+        if object["botReasoningEffort"] == nil, let v = object["bot_reasoning_effort"] { object["botReasoningEffort"] = v }
+        if object["botEnabled"] == nil, let v = object["bot_enabled"] { object["botEnabled"] = v }
         object.removeValue(forKey: "browserSnapshot")
         for (canonical, local) in Self.configurationKeyAliases {
             if canonical != "permissionProfile" {
@@ -1008,7 +1019,7 @@ final class MacCanonicalConversationRepository {
         return revision
     }
 
-    func delete(conversationID: String) throws {
+    nonisolated func delete(conversationID: String) throws {
         try metadataQueue.sync {
             _ = try store.deleteConversation(conversationID)
         }
@@ -1359,7 +1370,7 @@ final class MacCanonicalConversationRepository {
             // Presentation residency only; source/Host access remains checked
             // by the original operation port when a reader/action is used.
             let source = MacCanonicalPresentationSource(databaseURL: databaseURL,
-                sourceOwner: try sourceOwner ?? MacApplicationPort(databaseURL: databaseURL)
+                sourceOwner: try sourceOwner ?? MacApplicationPort.pooled(databaseURL: databaseURL)
                     .conversationSourceOwner(conversationID: window.projection.conversationID))
             for index in messages.indices { messages[index].canonicalPresentation?.source = source }
             var seen = Set<UUID>()

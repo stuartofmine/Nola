@@ -41,7 +41,14 @@ internal data class ConversationLock(
     val blocked: Boolean get() = !held && (requiresHandoff || status?.active == true)
 }
 
-internal data class SideQuestion(val owner: String, val question: String, val answer: String? = null, val failed: Boolean = false) {
+internal data class SideQuestion(
+    val owner: String,
+    val question: String,
+    val answer: String? = null,
+    val failed: Boolean = false,
+    val promoting: Boolean = false,
+    val promoteFailed: Boolean = false,
+) {
     val pending get() = answer == null && !failed
 }
 
@@ -240,6 +247,29 @@ internal class ChatContinuity(
                 throw cancelled
             } catch (_: Exception) {
                 if (side.value === pending) side.value = pending.copy(failed = true)
+            }
+        }
+    }
+
+    fun promote(id: String, question: String, answer: String, locale: String, onPromoted: (String) -> Unit) {
+        val current = side.value ?: return
+        if (current.owner != id || current.pending || current.promoting || question.isBlank() || answer.isBlank()) return
+        val promotingState = current.copy(promoting = true, promoteFailed = false)
+        side.value = promotingState
+        sideRequest = scope.launch {
+            try {
+                val target = route(id)
+                if (target.host != null) ensureWritable(id)
+                val promotedId = if (target.host != null) api.promoteSideQuestion(target.host, target.id, question, answer, locale)
+                    else withContext(Dispatchers.IO) { runtime.promoteSideQuestion(id, question, answer, locale) }
+                if (side.value === promotingState) {
+                    side.value = null
+                    onPromoted(promotedId)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (side.value === promotingState) side.value = promotingState.copy(promoting = false, promoteFailed = true)
             }
         }
     }

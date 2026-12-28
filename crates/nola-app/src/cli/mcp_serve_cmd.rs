@@ -140,13 +140,14 @@ pub(super) fn handle_mcp_serve_cmd(
 
     let cfg = crate::config::load_active_config(&suite.store);
     let turn_policy = crate::turn_context::resolve_turn_policy(&suite.store, &cfg, effective_conv_id, None, None);
+    let plan_mode = effective_conv_id.is_some_and(|cid| nola_engine::planning::is_plan_mode(&suite.store, cid));
     let policy = crate::turn_context::hydrate_effective_policy(
         &suite.store,
         workspace,
         suite.user_home.as_deref(),
         &turn_policy,
         turn_policy.network_allowed,
-        false,
+        plan_mode,
     );
 
     let mut registry = ToolRegistry::default();
@@ -176,7 +177,7 @@ pub(super) fn handle_mcp_serve_cmd(
             &mut registry,
             &mgr,
             Some(&startup_cancel),
-            "external_mcp_bridge",
+            effective_conv_id.unwrap_or("external_mcp_bridge"),
             false,
         );
         Some(mgr)
@@ -185,7 +186,7 @@ pub(super) fn handle_mcp_serve_cmd(
     };
 
     let mut ctx = ToolContext::new(workspace);
-    ctx.session_id = "external_mcp_bridge".to_string();
+    ctx.session_id = effective_conv_id.unwrap_or("external_mcp_bridge").to_string();
     ctx.network_allowed = turn_policy.network_allowed;
     ctx.interactive_user_input = false;
     ctx.permission_profile = turn_policy.effective_permission_profile;
@@ -308,15 +309,20 @@ pub(super) fn handle_mcp_serve_cmd(
                             }),
                             nola_types::PermissionAction::Ask => {
                                 // Under cautious profile (or plan_mode), never auto-approve Ask decisions.
-                                // Under workspace_auto / allow_all, product-level MCP bridge tools are
-                                // explicitly opted in by the user's External Agent MCP Bridge setting,
-                                // while explicit Deny rules and domain Deny policies still fail closed above.
-                                if ctx.permission_profile == nola_types::PermissionProfile::Cautious {
+                                // Under workspace_auto, still block high-impact host/plugin/outbound-messaging
+                                // Ask decisions (which require explicit interactive user confirmation),
+                                // while allowing user-opted-in product & MCP bridge tools.
+                                let block_in_workspace_auto = ctx.permission_profile == nola_types::PermissionProfile::WorkspaceAuto
+                                    && matches!(tool_name, "computer" | "plugin_manage" | "messaging_manage");
+                                if ctx.permission_profile == nola_types::PermissionProfile::Cautious
+                                    || policy.plan_mode
+                                    || block_in_workspace_auto
+                                {
                                     json!({
                                         "jsonrpc": "2.0",
                                         "id": id,
                                         "result": {
-                                            "content": [{ "type": "text", "text": format!("Approval required by Nola cautious permission policy (external MCP bridge cannot auto-approve): {}", decision.reason) }],
+                                            "content": [{ "type": "text", "text": format!("Approval required by Nola permission policy (external MCP bridge cannot auto-approve Ask actions): {}", decision.reason) }],
                                             "isError": true
                                         }
                                     })

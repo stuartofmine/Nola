@@ -205,6 +205,7 @@ struct MacChatInspector: View {
             }
             .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
             .clipped()
+            .animation(.easeOut(duration: 0.16), value: selectedTab.area)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(MacDesignColor.inspector.ignoresSafeArea())

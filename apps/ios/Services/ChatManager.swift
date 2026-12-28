@@ -449,40 +449,74 @@ public final class ChatManager: ObservableObject {
         runtimeSnapshotByConversation[rawKey.lowercased()] = snapshot
         guard let currentID = currentConversationId, currentID.uuidString.caseInsensitiveCompare(rawKey) == .orderedSame, !processingState.blocksInput else { return }
 
-        let head = snapshot.pendingInteractions.first
+        let pendingInteractions = snapshot.pendingInteractions.filter {
+            AppleRemoteHostAPI.sameOwner($0.conversationID, snapshot.conversationID)
+        }
+        let head = pendingInteractions.first
         // Restored questions must be routed through the same execution as live
-        // stream events. A Host's remote ID can differ from its local row ID.
+        // stream events. Preserve full FIFO order instead of truncating to 1.
         if let owner = isConversationExecution ? self : selectedExecution, owner.currentConversationId == currentID {
-            if let head, head.kind == "user_question",
-               AppleRemoteHostAPI.sameOwner(head.conversationID, snapshot.conversationID),
-               let question = head.question?.trimmingCharacters(in: .whitespacesAndNewlines), !question.isEmpty {
-                let prompt = V2UserQuestionPrompt(requestID: head.requestID, conversationID: head.conversationID,
-                                                  question: question, options: head.options ?? [])
-                if owner.pendingV2UserQuestion != prompt { owner.pendingV2UserQuestions = [prompt] }
+            let questions: [V2UserQuestionPrompt] = pendingInteractions.compactMap { item in
+                guard item.kind == "user_question",
+                      let question = item.question?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !question.isEmpty else { return nil }
+                return V2UserQuestionPrompt(
+                    requestID: item.requestID,
+                    conversationID: item.conversationID,
+                    question: question,
+                    options: item.options ?? []
+                )
+            }
+            if !questions.isEmpty {
+                if owner.pendingV2UserQuestions != questions { owner.pendingV2UserQuestions = questions }
             } else if !owner.pendingV2UserQuestions.isEmpty {
                 owner.clearPendingV2UserQuestions()
             }
         }
-        if pendingHostPermissionConversationId == currentID && pendingHostPermissionRequest?.id != head?.requestID {
-            pendingHostPermissionRequest = nil
-            pendingHostPermissionConversationId = nil
+        let targetOwner = (isConversationExecution ? self : selectedExecution) ?? self
+        let headApproval = pendingInteractions.first(where: { $0.kind == "approval" })
+        if pendingHostPermissionConversationId == currentID && pendingHostPermissionRequest?.id != headApproval?.requestID {
+            cancelHostPermissionInteraction()
         }
-        if let interaction = head {
-            if pendingHostPermissionRequest == nil, interaction.kind == "approval" {
-                let approval = interaction
+        if let approval = headApproval {
+            if targetOwner.pendingHostPermissionRequest?.id != approval.requestID {
                 let tool = approval.toolName ?? ""
                 let command = AppleToolDisplayName.isCommand(tool)
                 let review = approval.approvalArgumentsText
-                pendingHostPermissionRequest = HostAgentPermissionRequest(
+                let restoredRequest = HostAgentPermissionRequest(
                     id: approval.requestID, allowConversation: approval.allowSessionGrant == true,
                     toolName: tool, argsPreview: command ? (review ?? "") : (approval.targetPreview ?? review ?? ""),
                     reason: approval.reason ?? "", sessionId: approval.conversationID,
                     canonicalRunID: approval.runId, expiresAt: approval.expiresAtMs, requiresHostReview: true,
                     suggestedPrefix: approval.suggestedPrefix
                 )
-                pendingHostPermissionConversationId = currentID
+                let remoteID = approval.conversationID
+                let activeModel = targetOwner.selectedModelInfo ?? selectedModelInfo
+                Task { @MainActor [weak targetOwner] in
+                    guard let targetOwner, targetOwner.currentConversationId == currentID,
+                          let model = activeModel, model.isWebBackend,
+                          let connection = model.pairedHostConnection else { return }
+                    let config = WebAgentProvider.Config(
+                        baseURL: connection.baseURL,
+                        token: connection.token,
+                        model: model.effectiveUpstreamModelId,
+                        pinnedCertificateSHA256: model.tlsCertificateSHA256,
+                        expectedHostId: connection.hostID
+                    )
+                    let provider = WebAgentProvider(config: config)
+                    _ = targetOwner.startHostPermissionInteraction(
+                        restoredRequest,
+                        conversationId: currentID,
+                        isCurrent: { [weak targetOwner] in targetOwner?.currentConversationId == currentID },
+                        send: { payload in
+                            var body = payload
+                            if body["session_id"] == nil { body["session_id"] = remoteID }
+                            try await provider.submitHostPermissionDecision(body)
+                        }
+                    )
+                }
             }
-        } else if snapshot.phase == .running {
+        } else if head == nil && snapshot.phase == .running {
             if selectedModelInfo?.isWebBackend == true { remoteRunNeedsResume = true }
         }
     }
@@ -534,6 +568,13 @@ public final class ChatManager: ObservableObject {
         guard generation == backgroundLifecycleGeneration else { endTrackedBackgroundTask(); return }
         backgroundGraceTask?.cancel(); backgroundGraceTask = nil
         remoteObservationForeground = false
+        for session in conversationExecutions.values {
+            session.remoteObservationForeground = false
+            session.remoteRunObserver.cancel()
+            session.remoteTaskObservation.cancel()
+            session.remoteResumeTask?.cancel()
+            session.remoteRecoveryGeneration &+= 1
+        }
         await pauseLocalGoalForLifecycle()
         guard generation == backgroundLifecycleGeneration else { return }
         remoteRunObserver.cancel(); remoteTaskObservation.cancel(); remoteResumeTask?.cancel()
@@ -556,6 +597,7 @@ public final class ChatManager: ObservableObject {
 
     func retireForConversationDeletion() {
         activeGenerationId &+= 1
+        cancelCoreAgentInteractions()
         bridgeScopedResourceContinuation?.resume(returning: nil); bridgeScopedResourceContinuation = nil
         cancelHostPermissionInteraction(); clearPendingV2UserQuestions()
         v2CompactionSummary = nil; localAgentPermissionRequest = nil; localAgentScopedResourceRequest = nil
@@ -947,12 +989,19 @@ public final class ChatManager: ObservableObject {
         guard let store = container.conversationStore else { currentConversationId = nil; return }
         guard let convId = conversationId ?? currentConversationId else { return }
         do {
-            try store.deleteConversation(conversationId: convId)
-            inspectorDisplayCache[convId.uuidString] = nil
+            // Cancel and retire active execution BEFORE deleting SQLite rows so no in-flight turn
+            // or pending interaction holds locks or writes orphaned journal events.
             submissionUseCase.cancel(conversationID: convId)
             editedResendJobs.removeValue(forKey: convId)?.cancel()
             conversationExecutions.removeValue(forKey: convId)?.retireForConversationDeletion()
+            conversationExecutionAccessOrder.removeAll { $0 == convId }
+            permissionPolicyObservationTasks.removeValue(forKey: convId)?.cancel()
+            permissionConfigurationRevisions.removeValue(forKey: convId)
+            permissionCommittedModes.removeValue(forKey: convId)
+            runtimeSnapshotByConversation.removeValue(forKey: convId.uuidString.lowercased())
+            inspectorDisplayCache[convId.uuidString] = nil
             hostPinnedSHA256Cache.removeValue(forKey: convId)
+            try store.deleteConversation(conversationId: convId)
             if currentConversationId == convId { currentConversationId = nil }
             logger.log(.info, "ChatManager", "Cleared conversation", metadata: ["conversationId": convId.uuidString])
         } catch {

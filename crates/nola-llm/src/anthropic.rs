@@ -353,28 +353,36 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                 );
                 explicit_thinking_enabled = true;
             }
-        } else if let Some(effort) = effort_norm.as_deref() {
-            if route.capabilities.reasoning
-                && matches!(effort, "low" | "medium" | "high" | "max")
-            {
-                if supports_output_effort {
-                    body.insert("output_config".into(), json!({"effort": effort}));
-                } else if !forces_tool_use {
-                    let budget = match effort {
-                        "low" => 4096usize,
-                        "medium" => 10240usize,
-                        _ => 24576usize,
-                    };
-                    let clamped_budget = budget.min(effective_max_tokens.saturating_sub(1024).max(1024));
-                    if effective_max_tokens <= clamped_budget {
-                        effective_max_tokens = clamped_budget.saturating_add(1024);
+        } else if let Some(raw_effort) = effort_norm.as_deref() {
+            let mapped_effort = match raw_effort {
+                "minimal" => Some("low"),
+                "low" => Some("low"),
+                "medium" => Some("medium"),
+                "high" => Some("high"),
+                "xhigh" | "max" => Some("max"),
+                _ => None,
+            };
+            if route.capabilities.reasoning {
+                if let Some(effort) = mapped_effort {
+                    if supports_output_effort {
+                        body.insert("output_config".into(), json!({"effort": effort}));
+                    } else if !forces_tool_use {
+                        let budget = match effort {
+                            "low" => 4096usize,
+                            "medium" => 10240usize,
+                            _ => 24576usize,
+                        };
+                        let clamped_budget = budget.min(effective_max_tokens.saturating_sub(1024).max(1024));
+                        if effective_max_tokens <= clamped_budget {
+                            effective_max_tokens = clamped_budget.saturating_add(1024);
+                        }
+                        body.insert("max_tokens".into(), json!(effective_max_tokens));
+                        body.insert(
+                            "thinking".into(),
+                            json!({"type": "enabled", "budget_tokens": clamped_budget}),
+                        );
+                        explicit_thinking_enabled = true;
                     }
-                    body.insert("max_tokens".into(), json!(effective_max_tokens));
-                    body.insert(
-                        "thinking".into(),
-                        json!({"type": "enabled", "budget_tokens": clamped_budget}),
-                    );
-                    explicit_thinking_enabled = true;
                 }
             }
         }

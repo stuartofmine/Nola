@@ -3,6 +3,7 @@
     import { sourceKindLabel } from '../lib/sourceKindLabel';
     import { onDestroy, tick, untrack } from 'svelte';
     import { locale, localizedToolName, t, type Locale } from '../lib/i18n';
+    import { slideTabs } from '../lib/slideTabs';
     import { api, errorMessage, isAbortError } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { pushToast } from '../lib/toast';
@@ -16,6 +17,7 @@
         isActiveBackgroundTask,
         listV2ConversationDataSources,
         listV2WorkspaceCheckpoints,
+        restoreV2WorkspaceCheckpoint,
         patchV2ConversationConfiguration,
         changeWorkspaceHistory,
         setV2ConversationDataSource,
@@ -1325,7 +1327,7 @@
                 </div>
             </header>
             <div class="inspector-tabs-wrap">
-                <div class="inspector-tabs" role="tablist" aria-label={t($locale, 'chatInspector.panel')}>
+                <div class="inspector-tabs" use:slideTabs={activeTab} role="tablist" aria-label={t($locale, 'chatInspector.panel')}>
                     {#each inspectorTabs as tab (tab.id)}
                         {@const fullLabel = t($locale, tab.labelKey)}
                         <button
@@ -1379,36 +1381,13 @@
             {#if focusedTask || activePlanStep || streaming}
                 {@render focusSpotlight(false)}
             {/if}
-            {#key conversationId}
-                <ConversationGoalPanel owner={conversationId} {goalInput} {ongoalinput} visible={activeTab === 'tasks'} {refreshToken} />
-            {/key}
             {#if taskFeedOffline}
                 <div class="section-row" role="alert">
                     <span class="inspector-error">{t($locale, 'chatInspector.tasksOffline')}</span>
                     <button class="compact-btn" type="button" onclick={refreshCurrentTab}>{t($locale, 'shell.retry')}</button>
                 </div>
             {/if}
-            {#if checklist.length}
-                <section class="inspector-section" data-testid="inspector-checklist">
-                    <div class="section-row">
-                        <h3>{t($locale, 'chatInspector.checklist')}</h3>
-                        <span class="status-pill">{checklist.filter(item => item.status === 'completed').length} / {checklist.length}</span>
-                    </div>
-                    <ol class="task-checklist">
-                        {#each checklist as item (item.id)}
-                            <li>
-                                <span>{item.title}</span>
-                                <span class="status-pill" data-status={item.status}>{localizeTaskStatus(item.status, $locale)}</span>
-                            </li>
-                        {/each}
-                    </ol>
-                </section>
-            {/if}
-            {#if taskRows.length > 0 || streaming || taskError}
-                {@render delegationTree(false)}
-            {/if}
-
-            <!-- 3. Proposed Plan (only shown when agent proposes a plan; no Plan/Build mode split) -->
+            <!-- 1. Active Plan Proposal (highest priority when pending approval or active) -->
             {#if effectivePlan.summary || effectivePlan.markdown || effectivePlan.steps.length || effectivePlan.status === 'proposed' || effectivePlan.status === 'pending' || effectivePlan.status === 'awaiting_approval'}
             <section class="inspector-section">
                 <div class="plan-card" data-status={effectivePlan.status}>
@@ -1442,6 +1421,28 @@
                     </div>
             </section>
             {/if}
+            {#if checklist.length}
+                <section class="inspector-section" data-testid="inspector-checklist">
+                    <div class="section-row">
+                        <h3>{t($locale, 'chatInspector.checklist')}</h3>
+                        <span class="status-pill">{checklist.filter(item => item.status === 'completed').length} / {checklist.length}</span>
+                    </div>
+                    <ol class="task-checklist">
+                        {#each checklist as item (item.id)}
+                            <li>
+                                <span>{item.title}</span>
+                                <span class="status-pill" data-status={item.status}>{localizeTaskStatus(item.status, $locale)}</span>
+                            </li>
+                        {/each}
+                    </ol>
+                </section>
+            {/if}
+            {#if taskRows.length > 0 || streaming || taskError}
+                {@render delegationTree(false)}
+            {/if}
+            {#key conversationId}
+                <ConversationGoalPanel owner={conversationId} {goalInput} {ongoalinput} visible={activeTab === 'tasks'} {refreshToken} />
+            {/key}
 
             {#if planError}<p class="inspector-error" role="alert">{planError}</p>{/if}
 
@@ -1607,7 +1608,21 @@
                     <ul class="checkpoint-list">
                         {#each checkpoints as cp (cp.id)}
                             <li class="checkpoint-item">
-                                <strong>{cp.label}</strong>
+                                <div class="section-row">
+                                    <strong>{cp.label}</strong>
+                                    {#if conversationId && !streaming}
+                                        <button type="button" class="compact-btn" onclick={async () => {
+                                            if (!conversationId) return;
+                                            try {
+                                                await restoreV2WorkspaceCheckpoint(conversationId, cp.id);
+                                                pushToast(t($locale, 'chatInspector.restored'), 'success');
+                                                refreshCurrentTab();
+                                            } catch (err) {
+                                                pushToast(errorMessage(err) || t($locale, 'chatInspector.checkpointsFailed'), 'error');
+                                            }
+                                        }}>{t($locale, 'chatInspector.restore')}</button>
+                                    {/if}
+                                </div>
                                 {#if cp.createdAt}<small class="inspector-muted">{cp.createdAt}</small>{/if}
                                 {#if cp.summary}<small class="inspector-muted">{cp.summary}</small>{/if}
                             </li>

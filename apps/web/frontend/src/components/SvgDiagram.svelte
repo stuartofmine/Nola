@@ -22,10 +22,15 @@
         sanitized ? Math.min(640, Math.max(180, Math.round(sanitized.height + 40))) : 240
     );
 
+    let copyTimer: ReturnType<typeof setTimeout> | undefined;
+    $effect(() => () => {
+        if (copyTimer !== undefined) { clearTimeout(copyTimer); copyTimer = undefined; }
+    });
     async function copySource() {
         if (await copyTextToClipboard(source)) {
             copied = true;
-            setTimeout(() => { copied = false; }, 1500);
+            if (copyTimer !== undefined) clearTimeout(copyTimer);
+            copyTimer = setTimeout(() => { copied = false; copyTimer = undefined; }, 1500);
         }
     }
 

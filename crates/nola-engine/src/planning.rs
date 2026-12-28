@@ -321,6 +321,32 @@ pub fn commit_session_plan(
                     plan["status"] = json!("approved");
                     plan["approved_at_ms"] = json!(ts);
                     plan["updated_at_ms"] = json!(ts);
+                    let existing_has_todos = tx
+                        .get_kv(&format!("todos:{id}"))?
+                        .as_ref()
+                        .and_then(|v| v.get("todos").unwrap_or(v).as_array())
+                        .is_some_and(|arr| !arr.is_empty());
+                    if !existing_has_todos {
+                        let md = plan["markdown"]
+                            .as_str()
+                            .or_else(|| plan["content"].as_str())
+                            .unwrap_or_default();
+                        let seeded = extract_plan_steps_from_markdown(md);
+                        if !seeded.is_empty() {
+                            plan["steps"] = json!(seeded);
+                            if let Some(obj) = plan.as_object_mut() {
+                                obj.remove("todos");
+                            }
+                            tx.set_kv(
+                                &format!("todos:{id}"),
+                                &json!({
+                                    "session_id": id,
+                                    "updated_at_ms": ts.saturating_add(1),
+                                    "todos": seeded,
+                                }),
+                            )?;
+                        }
+                    }
                     tx.append_event(id, "plan_approved", json!({"plan":plan}), 50_000)?;
                     Some(false)
                 }
@@ -660,4 +686,56 @@ impl ToolHandler for RequestUserInputTool {
             ),
         }
     }
+}
+
+/// Extract ordered checklist items from a Markdown plan proposal (`1. ...`, `- ...`, `- [ ] ...`)
+/// so approving a plan automatically populates the session's live todo checklist when empty.
+fn extract_plan_steps_from_markdown(markdown: &str) -> Vec<Value> {
+    let mut steps = Vec::new();
+    let mut in_fence = false;
+    for raw_line in markdown.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || trimmed.is_empty() {
+            continue;
+        }
+        let candidate = if let Some(rest) = trimmed
+            .strip_prefix("- [ ] ")
+            .or_else(|| trimmed.strip_prefix("- [x] "))
+            .or_else(|| trimmed.strip_prefix("- [X] "))
+            .or_else(|| trimmed.strip_prefix("* [ ] "))
+            .or_else(|| trimmed.strip_prefix("- "))
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
+            Some(rest.trim())
+        } else {
+            let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if digits > 0 && digits <= 3 {
+                let after = &trimmed[digits..];
+                after
+                    .strip_prefix(". ")
+                    .or_else(|| after.strip_prefix(") "))
+                    .map(str::trim)
+            } else {
+                None
+            }
+        };
+        if let Some(title) = candidate.filter(|t| t.len() >= 3) {
+            let idx = steps.len() + 1;
+            let clean = title.chars().take(160).collect::<String>();
+            steps.push(json!({
+                "id": format!("plan-step-{idx}"),
+                "title": clean,
+                "content": clean,
+                "status": "pending",
+            }));
+            if steps.len() >= 20 {
+                break;
+            }
+        }
+    }
+    steps
 }

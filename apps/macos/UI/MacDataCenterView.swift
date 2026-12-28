@@ -39,6 +39,7 @@ struct MacDataCenterView: View {
     @State private var webSources: MacWebSourceStore
     @State private var editingWebSource: MacWebSource?
     @State private var editingCanonicalSource: MacCanonicalDataSource?
+    @State private var pendingDeleteCanonicalSource: MacCanonicalDataSource?
     @State private var presentsCanonicalEditor = false
     private var section: MacDataCenterSection {
         get { navigation.section }
@@ -71,11 +72,12 @@ struct MacDataCenterView: View {
     var body: some View {
         VStack(spacing: 0) {
             switch navigation.route {
-            case .overview: center
-            case .webSources: MacWebSourcesView(store: webSources, navigationAction: navigation.showOverview)
-            case .health: MacHealthSummaryView(navigationAction: navigation.showOverview)
+            case .overview: center.transition(.opacity)
+            case .webSources: MacWebSourcesView(store: webSources, navigationAction: navigation.showOverview).transition(.opacity)
+            case .health: MacHealthSummaryView(navigationAction: navigation.showOverview).transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: 0.18), value: navigation.route)
         .sheet(item: $editingWebSource) { source in
             MacWebSourceEditor(source: source) { updated in
                 try await webSources.validateAndUpsert(updated)
@@ -84,16 +86,31 @@ struct MacDataCenterView: View {
         }
         .sheet(isPresented: $presentsCanonicalEditor) {
             MacCanonicalDataSourceEditor(existing: editingCanonicalSource) { name, kind, location, policy, maximumAgeMinutes, imapUsername, imapMailbox, imapPassword in
-                _ = registry.upsertCanonicalSource(
+                if registry.upsertCanonicalSource(
                     id: editingCanonicalSource?.id, name: name, kind: kind, location: location, policy: policy,
                     maximumAgeMinutes: maximumAgeMinutes, imapUsername: imapUsername, imapMailbox: imapMailbox, imapPassword: imapPassword
-                )
-                editingCanonicalSource = nil
-                presentsCanonicalEditor = false
+                ) != nil {
+                    editingCanonicalSource = nil
+                    presentsCanonicalEditor = false
+                }
             } cancel: {
                 editingCanonicalSource = nil
                 presentsCanonicalEditor = false
             }
+        }
+        .confirmationDialog(
+            macDataCenterText("mac.data_center.delete_source.title", "Delete Data Source?"),
+            isPresented: Binding(get: { pendingDeleteCanonicalSource != nil }, set: { if !$0 { pendingDeleteCanonicalSource = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingDeleteCanonicalSource
+        ) { source in
+            Button(macDataCenterText("Cancel", "Cancel"), role: .cancel) { pendingDeleteCanonicalSource = nil }
+            Button(macDataCenterText("Delete", "Delete"), role: .destructive) {
+                _ = registry.removeSource(source.id)
+                pendingDeleteCanonicalSource = nil
+            }
+        } message: { source in
+            Text(source.name)
         }
         .task {
             async let platformRefresh: Void = service.refresh()
@@ -136,6 +153,7 @@ struct MacDataCenterView: View {
                 }
                 .padding(.horizontal, MacDesignTokens.Spacing.xxl).padding(.vertical, MacDesignTokens.Spacing.xl)
                 .frame(maxWidth: MacDesignTokens.Layout.contentWidth).frame(maxWidth: .infinity)
+                .animation(.easeOut(duration: 0.16), value: navigation.section)
             }
         }
         .background(MacPageBackground())
@@ -158,7 +176,9 @@ struct MacDataCenterView: View {
             LocalizedStringKey(macDataCenterText("mac.data_center.no_sources", "No data sources configured")),
             description: LocalizedStringKey(macDataCenterText("mac.data_center.no_sources_detail", "Connect a source, then run a real read test before using it in a conversation.")),
             symbol: "square.stack.3d.up.slash"
-        ) {}
+        ) {
+            addDataSourceButton(compact: false)
+        }
         .frame(minHeight: minHeight)
     }
 
@@ -299,14 +319,17 @@ struct MacDataCenterView: View {
             policy: canonicalSourcePolicy(for: source),
             setPolicy: { registry.setPolicy($0, for: source.id) },
             openEditor: { editingCanonicalSource = source; presentsCanonicalEditor = true },
-            deleteSource: { _ = registry.removeSource(source.id) }
+            deleteSource: { pendingDeleteCanonicalSource = source }
         )
     }
 
     private var customCanonicalSources: [MacCanonicalDataSource] { registry.customCanonicalSources }
     private var sourceSnapshots: [MacDataSourceSnapshot] { service.snapshots.filter { $0.kind != .notifications } }
     private var totalSourceCount: Int { sourceSnapshots.count + webSources.sources.count + customCanonicalSources.count }
-    private var attentionCount: Int { attentionSnapshots.count + attentionWebSources.count }
+    private var attentionCustomCanonicalSources: [MacCanonicalDataSource] {
+        customCanonicalSources.filter { $0.lifecycle != .ready && (registry.contract(for: $0.id) ?? $0.validation.contract)?.isUsable != true }
+    }
+    private var attentionCount: Int { attentionSnapshots.count + attentionWebSources.count + attentionCustomCanonicalSources.count }
     private var isRefreshing: Bool { service.isRefreshing || !webSources.refreshingIDs.isEmpty }
 
     private func canonicalSourcePolicy(for source: MacCanonicalDataSource) -> MacDataSourceAccessPolicy {

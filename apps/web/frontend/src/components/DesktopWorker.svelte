@@ -384,7 +384,7 @@
             </div>
             {#if tasks !== 'models'}<p>{t($locale, 'verifyRuntime.sandboxNote')}</p>{/if}
             {#if tasks !== 'commands'}
-                <p class:warning={info.source === 'delegated'}>{t($locale, 'verifyRuntime.' + info.source + 'Note')}</p>
+                <p class:warning={info.source === 'delegated'}>{t($locale, info.source === 'worker' ? 'verifyRuntime.workerNoteWindows' : 'verifyRuntime.' + info.source + 'Note')}</p>
             {/if}
             {@render botSharing()}
             <p>{t($locale, 'verifyRuntime.workerAuto')}</p>

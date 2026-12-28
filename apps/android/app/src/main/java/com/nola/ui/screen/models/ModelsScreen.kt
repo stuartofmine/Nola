@@ -422,6 +422,101 @@ fun ModelsScreen(
                             }
                             val accountModels = remember(accounts) { accounts.associateBy { it.selectionId } }
                             var showAddApiForm by rememberSaveable { mutableStateOf(false) }
+                            val draft = viewModel.connectionDraft
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(NolaRadius.lg),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (NolaColors.isDark) 0.34f else 0.22f)),
+                            ) {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(NolaSpacing.lg),
+                                    verticalArrangement = Arrangement.spacedBy(NolaSpacing.md),
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md),
+                                    ) {
+                                        Box(
+                                            Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = if (NolaColors.isDark) 0.22f else 0.12f)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(Icons.Filled.Key, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                        }
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Text(
+                                                    stringResource(R.string.models_connections_api_title),
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                                if (!showAddApiForm && draft.hasChanges) {
+                                                    NolaBadge(stringResource(R.string.chat_draft), tint = NolaColors.warning)
+                                                }
+                                            }
+                                            Text(
+                                                stringResource(R.string.models_connections_api_detail),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                    }
+                                    if (!showAddApiForm) {
+                                        Surface(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = NolaColors.rowFill,
+                                        ) {
+                                            Text(
+                                                stringResource(R.string.models_connections_api_steps_hint),
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                            )
+                                        }
+                                    }
+                                    NolaActionButton(
+                                        onClick = {
+                                            if (showAddApiForm) {
+                                                focus.clearFocus()
+                                                keyboard?.hide()
+                                            }
+                                            showAddApiForm = !showAddApiForm
+                                        },
+                                        enabled = !state.savingEndpoint,
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag(MODEL_API_CONNECTION_TEST_TAG),
+                                    ) {
+                                        Icon(
+                                            if (showAddApiForm) Icons.Filled.ExpandLess else Icons.Filled.Add,
+                                            null,
+                                            Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            stringResource(if (showAddApiForm) R.string.models_connections_api_hide else R.string.models_connections_api_cta),
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        )
+                                    }
+                                    AnimatedVisibility(visible = showAddApiForm, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
+                                        Column(
+                                            Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(NolaSpacing.md),
+                                        ) {
+                                            HorizontalDivider(color = NolaColors.hairlineBorder)
+                                            EndpointConfigFields(
+                                                loadPresets = viewModel::providerPresets,
+                                                initialEndpoint = "", initialApiKey = "", initialModel = "",
+                                                initialWireProtocol = ModelWireProtocol.ChatCompletions,
+                                                saving = state.savingEndpoint || state.activatingModelId != null,
+                                                error = if (state.editingApiConfig == null) state.endpointSaveError else null, draft = viewModel.connectionDraft,
+                                                onSave = { endpoint, key, model, protocol -> viewModel.saveApiEndpoint(endpoint, key, model, protocol) { showAddApiForm = false } },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             ConnectionGroup {
                                 ChatGptAccountSection(
                                     status = state.chatGptPlan, busy = state.chatGptPlanBusy, error = state.chatGptPlanError,
@@ -439,37 +534,6 @@ fun ModelsScreen(
                                         }
                                     },
                                 )
-                                HorizontalDivider(Modifier.padding(horizontal = NolaSpacing.lg), color = NolaColors.hairlineBorder)
-                                val draft = viewModel.connectionDraft
-                                NolaSetupRow(
-                                    icon = Icons.Filled.Key,
-                                    title = stringResource(R.string.models_connections_api_title),
-                                    detail = stringResource(R.string.models_connections_api_detail),
-                                    modifier = Modifier.testTag(MODEL_API_CONNECTION_TEST_TAG).clickable(
-                                        role = Role.Button, enabled = !state.savingEndpoint,
-                                        onClickLabel = stringResource(if (showAddApiForm) R.string.common_collapse else R.string.common_expand),
-                                    ) { showAddApiForm = !showAddApiForm },
-                                ) {
-                                    if (!showAddApiForm && draft.hasChanges) {
-                                        Text(stringResource(R.string.chat_draft), style = MaterialTheme.typography.labelMedium)
-                                    }
-                                    NolaDisclosureChevron(expanded = showAddApiForm)
-                                }
-                                AnimatedVisibility(visible = showAddApiForm, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
-                                    Column(
-                                        Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg).padding(bottom = NolaSpacing.lg),
-                                        verticalArrangement = Arrangement.spacedBy(NolaSpacing.md),
-                                    ) {
-                                        EndpointConfigFields(
-                                            loadPresets = viewModel::providerPresets,
-                                            initialEndpoint = "", initialApiKey = "", initialModel = "",
-                                            initialWireProtocol = ModelWireProtocol.ChatCompletions,
-                                            saving = state.savingEndpoint || state.activatingModelId != null,
-                                            error = if (state.editingApiConfig == null) state.endpointSaveError else null, draft = viewModel.connectionDraft,
-                                            onSave = { endpoint, key, model, protocol -> viewModel.saveApiEndpoint(endpoint, key, model, protocol) { showAddApiForm = false } },
-                                        )
-                                    }
-                                }
                             }
                             if (!state.hasLoaded && state.isLoading) return@NolaPage
                             if (endpoints.isNotEmpty()) {
@@ -1237,7 +1301,28 @@ private fun EndpointConfigFields(
     LaunchedEffect(draft.endpoint, draft.key, draft.model, draft.protocol) {
         onDirtyChange(draft.endpoint != initialEndpoint || draft.key != initialApiKey || draft.model != initialModel || draft.protocol != initialWireProtocol)
     }
+    @Composable
+    fun SetupStepHeader(number: Int, title: String) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                Modifier.size(22.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "$number",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+            }
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+    }
     Column(fieldsModifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        SetupStepHeader(1, stringResource(R.string.models_provider_presets))
         var showProviders by remember { mutableStateOf(false) }
         if (presetsUnavailable) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1313,6 +1398,8 @@ private fun EndpointConfigFields(
                     modifier = Modifier.testTag("model.setup.keyCleared"),
                 )
             }
+            Spacer(Modifier.height(4.dp))
+            SetupStepHeader(2, stringResource(R.string.models_api_key))
             OutlinedTextField(
                 draft.key, {
                     if (draft.key != it) invalidateDiscovery()
@@ -1327,7 +1414,7 @@ private fun EndpointConfigFields(
                 modifier = Modifier.fillMaxWidth().testTag("model.setup.key"),
             )
         }
-        Text(stringResource(R.string.models_setup_pick_model), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+        SetupStepHeader(3, stringResource(R.string.models_setup_pick_model))
         Text(
             stringResource(if (needsKey) R.string.models_key_needed else R.string.models_setup_discovery_hint),
             style = MaterialTheme.typography.bodyMedium,
@@ -1367,7 +1454,7 @@ private fun EndpointConfigFields(
             }
             if (discovering) TextButton(onClick = ::invalidateDiscovery) { Text(stringResource(R.string.common_cancel)) }
         }
-        discoveryError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        discoveryError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         val modelChoices = discoveredModels.ifEmpty { selectedPreset?.suggestedModels.orEmpty() }
         if (modelChoices.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1768,39 +1855,84 @@ private fun ChatGptAccountSection(
                 }
                 TextButton(enabled = !busy, onClick = onCancel) { Text(stringResource(R.string.common_cancel)) }
             }
-            "connected" -> Column(Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg).padding(bottom = NolaSpacing.md),
-                verticalArrangement = Arrangement.spacedBy(NolaSpacing.md)) {
+            "connected" -> {
+                var showPlanModels by rememberSaveable { mutableStateOf(false) }
+                var previousState by rememberSaveable { mutableStateOf(stateName) }
+                LaunchedEffect(stateName) {
+                    if (previousState == "pending" && stateName == "connected") {
+                        showPlanModels = true
+                    }
+                    previousState = stateName
+                }
                 val models = status?.models.orEmpty()
-                if (models.isNotEmpty()) {
-                    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        models.forEach { item ->
-                            val isCurrent = selectedModelId == item.id
-                            val shape = RoundedCornerShape(11.dp)
-                            Row(
-                                modifier = Modifier.fillMaxWidth().clip(shape)
-                                    .background(if (isCurrent) NolaColors.segmentTrack else NolaColors.rowFill, shape)
-                                    .selectable(selected = isCurrent, role = Role.RadioButton, enabled = !busy) {
-                                        onSelectModel(item.id, item.name)
+                val activeModel = models.firstOrNull { it.id == selectedModelId }
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg).padding(bottom = NolaSpacing.md),
+                    verticalArrangement = Arrangement.spacedBy(NolaSpacing.md),
+                ) {
+                    val toggleShape = RoundedCornerShape(11.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(toggleShape)
+                            .background(NolaColors.rowFill, toggleShape)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = stringResource(if (showPlanModels) R.string.common_collapse else R.string.common_expand),
+                            ) { showPlanModels = !showPlanModels }
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("models.chatgpt.models.toggle"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.models_chatgpt_models_count, models.size),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (activeModel != null && !showPlanModels) {
+                            NolaBadge(
+                                text = activeModel.name,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        NolaDisclosureChevron(expanded = showPlanModels)
+                    }
+                    AnimatedVisibility(visible = showPlanModels, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(NolaSpacing.md)) {
+                            if (models.isNotEmpty()) {
+                                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    models.forEach { item ->
+                                        val isCurrent = selectedModelId == item.id
+                                        val shape = RoundedCornerShape(11.dp)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().clip(shape)
+                                                .background(if (isCurrent) NolaColors.segmentTrack else NolaColors.rowFill, shape)
+                                                .selectable(selected = isCurrent, role = Role.RadioButton, enabled = !busy) {
+                                                    onSelectModel(item.id, item.name)
+                                                }
+                                                .heightIn(min = 48.dp).padding(start = 12.dp, end = if (isCurrent) 0.dp else 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(item.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                            if (isCurrent) Icon(Icons.Filled.Check, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                                            else Text(stringResource(R.string.models_chatgpt_use), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
+                                            modelActions(item.id)
+                                        }
                                     }
-                                    .heightIn(min = 48.dp).padding(start = 12.dp, end = if (isCurrent) 0.dp else 12.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(item.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                if (isCurrent) Icon(Icons.Filled.Check, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
-                                else Text(stringResource(R.string.models_chatgpt_use), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
-                                modelActions(item.id)
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(onClick = onRefresh, enabled = !busy, modifier = Modifier.weight(1f).heightIn(min = 44.dp)) {
+                                    Text(stringResource(R.string.models_chatgpt_refresh), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(onClick = onSignOut, enabled = !busy, modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                                    Text(stringResource(R.string.models_chatgpt_sign_out), maxLines = 1)
+                                }
                             }
                         }
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(onClick = onRefresh, enabled = !busy, modifier = Modifier.weight(1f).heightIn(min = 44.dp)) {
-                        Text(stringResource(R.string.models_chatgpt_refresh), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(onClick = onSignOut, enabled = !busy, modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
-                        Text(stringResource(R.string.models_chatgpt_sign_out), maxLines = 1)
                     }
                 }
             }

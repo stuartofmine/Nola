@@ -185,37 +185,90 @@ struct AppleImportToolsetSheet: View {
 }
 
 struct AppleCreateCustomToolSheet: View {
+    let original: AppleCustomToolDef?
     let onCreate: @MainActor (AppleCustomToolDef, String?) async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var submission = AppleToolSubmission()
-    @State private var name = ""
-    @State private var displayName = ""
-    @State private var description = ""
-    @State private var readOnly = true
-    @State private var domain = "external"
-    @State private var parametersSchemaJSON = "{\n  \"type\": \"object\",\n  \"properties\": {},\n  \"required\": []\n}"
-    @State private var driverKind: AppleCustomToolDriverKind = .http
-    @State private var httpMethod = "GET"
-    @State private var httpURLTemplate = "https://"
-    @State private var httpBodyTemplate = ""
-    @State private var httpAuthHeader = ""
-    @State private var httpAuthPrefix = "Bearer "
+    @State private var name: String
+    @State private var displayName: String
+    @State private var description: String
+    @State private var readOnly: Bool
+    @State private var domain: String
+    @State private var parametersSchemaJSON: String
+    @State private var driverKind: AppleCustomToolDriverKind
+    @State private var httpMethod: String
+    @State private var httpURLTemplate: String
+    @State private var httpBodyTemplate: String
+    @State private var httpAuthHeader: String
+    @State private var httpAuthPrefix: String
     @State private var vaultSecret = ""
-    @State private var shellCommandTemplate = ""
-    @State private var quickJsScript = "return { ok: true, input: args };"
-    @State private var sqliteDbPath = ""
-    @State private var sqliteQueryTemplate = "SELECT 1"
-    @State private var sqliteParamOrderCSV = ""
-    @State private var sqliteMaxRows = 100
-    @State private var timeoutSecs = 30
+    @State private var shellCommandTemplate: String
+    @State private var quickJsScript: String
+    @State private var sqliteDbPath: String
+    @State private var sqliteQueryTemplate: String
+    @State private var sqliteParamOrderCSV: String
+    @State private var sqliteMaxRows: Int
+    @State private var timeoutSecs: Int
+
+    init(original: AppleCustomToolDef? = nil, onCreate: @MainActor @escaping (AppleCustomToolDef, String?) async throws -> Void) {
+        self.original = original
+        self.onCreate = onCreate
+        _name = State(initialValue: original?.name ?? "")
+        _displayName = State(initialValue: original?.displayName ?? "")
+        _description = State(initialValue: original?.description ?? "")
+        _readOnly = State(initialValue: original?.readOnly ?? true)
+        _domain = State(initialValue: original?.domain ?? "external")
+        let defaultSchema = "{\n  \"type\": \"object\",\n  \"properties\": {},\n  \"required\": []\n}"
+        let encodedSchema: String = {
+            guard let schema = original?.parametersSchema,
+                  let data = try? JSONEncoder().encode(schema),
+                  let obj = try? JSONSerialization.jsonObject(with: data),
+                  let pretty = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
+                  let str = String(data: pretty, encoding: .utf8) else { return defaultSchema }
+            return str
+        }()
+        _parametersSchemaJSON = State(initialValue: encodedSchema)
+        var dKind: AppleCustomToolDriverKind = .http
+        var hMethod = "GET", hURL = "https://", hBody = "", hAuth = "", hPrefix = "Bearer "
+        var sCmd = "", js = "return { ok: true, input: ARGS };"
+        var sqPath = "", sqQuery = "SELECT 1", sqParams = "", sqMax = 100
+        var tSecs = 30
+        if let driver = original?.driver {
+            switch driver {
+            case .http(let method, let urlTemplate, _, let bodyTemplate, let authHeader, let authPrefix, let timeout):
+                dKind = .http; hMethod = method; hURL = urlTemplate; hBody = bodyTemplate ?? ""
+                hAuth = authHeader ?? ""; hPrefix = authPrefix ?? "Bearer "; tSecs = Int(timeout)
+            case .shell(let commandTemplate, let timeout, _):
+                dKind = .shell; sCmd = commandTemplate; tSecs = Int(timeout)
+            case .quickJs(let script, let timeout):
+                dKind = .quickJs; js = script; tSecs = Int(timeout)
+            case .sqlite(let dbPath, let queryTemplate, let paramOrder, let maxRows):
+                dKind = .sqlite; sqPath = dbPath; sqQuery = queryTemplate
+                sqParams = paramOrder.joined(separator: ", "); sqMax = maxRows
+            }
+        }
+        _driverKind = State(initialValue: dKind)
+        _httpMethod = State(initialValue: hMethod)
+        _httpURLTemplate = State(initialValue: hURL)
+        _httpBodyTemplate = State(initialValue: hBody)
+        _httpAuthHeader = State(initialValue: hAuth)
+        _httpAuthPrefix = State(initialValue: hPrefix)
+        _shellCommandTemplate = State(initialValue: sCmd)
+        _quickJsScript = State(initialValue: js)
+        _sqliteDbPath = State(initialValue: sqPath)
+        _sqliteQueryTemplate = State(initialValue: sqQuery)
+        _sqliteParamOrderCSV = State(initialValue: sqParams)
+        _sqliteMaxRows = State(initialValue: sqMax)
+        _timeoutSecs = State(initialValue: tSecs)
+    }
 
     private let httpMethods = ["GET", "POST", "PUT", "PATCH", "DELETE"]
     private let domains = ["external", "network", "process", "data", "filesystem", "system"]
 
     var body: some View {
         ToolEditor(
-            title: toolsText("tools.sheet.new_tool.title", "New Custom Tool"),
-            action: toolsText("tools.action.create", "Create"),
+            title: original == nil ? toolsText("tools.sheet.new_tool.title", "New Custom Tool") : toolsText("tools.sheet.edit_tool.title", "Edit Custom Tool"),
+            action: original == nil ? toolsText("tools.action.create", "Create") : toolsText("tools.action.save", "Save"),
             size: CGSize(width: 560, height: 640), submission: submission,
             canSubmit: !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, submit: submit
         ) {
@@ -278,12 +331,20 @@ struct AppleCreateCustomToolSheet: View {
         case .http:
             let body = httpBodyTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
             let auth = httpAuthHeader.trimmingCharacters(in: .whitespacesAndNewlines)
+            let existingHeaders: [String: String] = {
+                if case .http(_, _, let hdrs, _, _, _, _)? = original?.driver { return hdrs }
+                return [:]
+            }()
             driver = .http(method: httpMethod, urlTemplate: httpURLTemplate.trimmingCharacters(in: .whitespacesAndNewlines),
-                           headers: [:], bodyTemplate: body.isEmpty ? nil : body, authHeader: auth.isEmpty ? nil : auth,
+                           headers: existingHeaders, bodyTemplate: body.isEmpty ? nil : body, authHeader: auth.isEmpty ? nil : auth,
                            authPrefix: httpAuthPrefix, timeoutSecs: UInt64(timeoutSecs))
         case .shell:
+            let existingExpected: UInt64? = {
+                if case .shell(_, _, let expected)? = original?.driver { return expected }
+                return nil
+            }()
             driver = .shell(commandTemplate: shellCommandTemplate.trimmingCharacters(in: .whitespacesAndNewlines),
-                            timeoutSecs: UInt64(timeoutSecs), expectedDurationSecs: nil)
+                            timeoutSecs: UInt64(timeoutSecs), expectedDurationSecs: existingExpected)
         case .quickJs:
             driver = .quickJs(script: quickJsScript, timeoutSecs: UInt64(timeoutSecs))
         case .sqlite:
@@ -292,9 +353,11 @@ struct AppleCreateCustomToolSheet: View {
                              paramOrder: AppleCustomToolsHelpers.parseCSVList(sqliteParamOrderCSV), maxRows: sqliteMaxRows)
         }
         let tool = AppleCustomToolDef(
+            id: original?.id ?? "",
             name: trimmedName, displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines),
             description: description.trimmingCharacters(in: .whitespacesAndNewlines),
-            parametersSchema: schema, driver: driver, readOnly: readOnly, domain: domain
+            parametersSchema: schema, driver: driver, readOnly: readOnly, domain: domain,
+            enabled: original?.enabled ?? true
         )
         let secret = driverKind == .http ? vaultSecret.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         submission.run(dismiss) { try await onCreate(tool, secret.isEmpty ? nil : secret) }

@@ -384,9 +384,16 @@ struct AppleSafeSvgDiagramView: View {
                             backdropOverride = !effectiveDark
                         } label: {
                             Image(systemName: effectiveDark ? "sun.max" : "moon")
+                                .font(.system(size: 12.5, weight: .medium))
+                                #if os(iOS)
+                                .frame(minWidth: 34, minHeight: 34)
+                                #else
+                                .frame(minWidth: 26, minHeight: 26)
+                                #endif
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.80) : Color.black.opacity(0.68))
 
                         Button {
                             copySource()

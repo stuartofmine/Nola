@@ -1177,8 +1177,10 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                 if let Some(c) = seal_reasoning_part(store, &mut run, "completed") { publications.push(c); }
                 let caps = run.pointer("/core_config/host_catalog/capabilities").and_then(Value::as_object).cloned().unwrap_or_default();
                 let rules = run.pointer("/core_config/permission_rules/rules").and_then(Value::as_array).cloned().unwrap_or_default();
-                let is_allow_all = run.ptr_str(&["/core_config/permission_profile", "/core_config/permissionProfile"])
-                    .is_some_and(|p| p.trim().eq_ignore_ascii_case("allow_all"));
+                let active_profile = run.ptr_str(&["/core_config/permission_profile", "/core_config/permissionProfile"])
+                    .and_then(|p| nola_types::PermissionProfile::parse_strict(p).ok())
+                    .unwrap_or(nola_types::PermissionProfile::WorkspaceAuto);
+                let is_allow_all = active_profile == nola_types::PermissionProfile::AllowAll;
                 let saved_grants = store.kv_opt(&format!("conv_tool_grants:{eff_conv}")).and_then(|v| v.as_object().cloned()).unwrap_or_default();
                 for tc in tool_calls {
                     let call_id = tc.str_any(&["call_id", "id"]).map(str::to_owned).unwrap_or_else(new_id);
@@ -1204,7 +1206,7 @@ fn reduce_host_response(store: &Store, args: &Value, unknown: Option<&Value>) ->
                         run["turn_status"] = json!("awaiting_permission");
                         let rationale = format!("Permission required for {name}");
                         let pd = perm_domain.unwrap_or(&name);
-                        let meta = nola_engine::classify_approval_metadata(&name, &arguments, &rationale);
+                        let meta = nola_engine::classify_approval_metadata_for_profile(&name, &arguments, &rationale, active_profile);
                         if let Some(p_arr) = run.get_mut("pending_permissions").and_then(Value::as_array_mut) {
                             p_arr.push(json!({
                                 "allow_conversation": meta.allow_session_grant, "allow_session_grant": meta.allow_session_grant,

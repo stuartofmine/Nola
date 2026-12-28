@@ -21,6 +21,8 @@ mod worker_dialogue;
 mod tool_activity;
 #[path = "real_runtime_e2e/continuity.rs"]
 mod continuity;
+#[path = "real_runtime_e2e/audit_20_round_invariants.rs"]
+mod audit_20_round_invariants;
 
 /// Billable live-model scenarios are ignored unless launched explicitly. Only
 /// the variable name may appear in the database or the worker configuration.
@@ -15034,3 +15036,1345 @@ fn real_room_roster_ssot_and_cross_os_worker_os_binding_e2e() {
     let mismatch = nola_app::verify_runtime::bind_or_verify_worker_os(&store, &mut rec_auto, Some("linux"));
     assert!(mismatch.is_err(), "windows-bound token must reject linux worker");
 }
+
+#[test]
+fn real_round2_audit_regressions_e2e() {
+    use std::collections::BTreeMap;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use nola_store::db::McpRecord;
+    use nola_store::Store;
+    use nola_types::{McpServerConfig, McpTransport, ModelCapabilities, ModelProtocol, ModelRouteConfig};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("round2-audit.db");
+    let ws_a = tmp.path().join("ws_a");
+    let ws_b = tmp.path().join("ws_b");
+    std::fs::create_dir_all(&ws_a).unwrap();
+    std::fs::create_dir_all(&ws_b).unwrap();
+
+    let store = Store::open(&db_path).expect("open store");
+    let suite_a = std::sync::Arc::new(nola_modules::ModulesSuite::new(
+        store.clone(),
+        ws_a.clone(),
+        Some(tmp.path().to_path_buf()),
+    ));
+
+    // -------------------------------------------------------------------------
+    // 1. Seed a plugin-owned MCP server + a user MCP server, then save user MCP
+    //    via real `nola web` POST /api/agent/settings -> assert 200 (no 409)
+    //    AND plugin MCP record STILL survives in SQLite!
+    // -------------------------------------------------------------------------
+    let mut plugin_mcp = McpRecord::new(McpServerConfig {
+        id: "plugin:demo-plug:srv".into(),
+        name: "Demo Plugin MCP".into(),
+        transport: McpTransport::Stdio,
+        enabled: true,
+        command: Some("node".into()),
+        args: vec!["server.js".into()],
+        env: BTreeMap::new(),
+        url: None,
+        headers: BTreeMap::new(),
+        oauth_client_id: None,
+        oauth_scopes: Vec::new(),
+    });
+    let mut user_mcp = McpRecord::new(McpServerConfig {
+        id: "user-mcp-1".into(),
+        name: "User MCP 1".into(),
+        transport: McpTransport::Stdio,
+        enabled: true,
+        command: Some("echo".into()),
+        args: vec!["ok".into()],
+        env: BTreeMap::new(),
+        url: None,
+        headers: BTreeMap::new(),
+        oauth_client_id: None,
+        oauth_scopes: Vec::new(),
+    });
+    store
+        .with_write_tx(|tx| {
+            tx.save_mcp(&mut plugin_mcp)?;
+            tx.save_mcp(&mut user_mcp)?;
+            Ok(())
+        })
+        .expect("seed plugin + user mcp records");
+
+    // -------------------------------------------------------------------------
+    // 2. Cross-workspace plugin lifecycle: install in WS-A (with nested entry
+    //    `dist/index.js` + A2UI page), discover/list/read page/remove from WS-B,
+    //    verify WS-A directory deleted, and reinstall in WS-A without conflict.
+    // -------------------------------------------------------------------------
+    let plug_src = tmp.path().join("src_nested_plugin");
+    std::fs::create_dir_all(plug_src.join("dist")).unwrap();
+    std::fs::write(plug_src.join("dist/index.js"), "console.log('nested');\n").unwrap();
+    std::fs::write(
+        plug_src.join("panel.a2ui.json"),
+        r#"{"version":"1.0","surfaceId":"nested-panel","root":{"type":"column","children":[]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        plug_src.join("nola-plugin.json"),
+        serde_json::to_string_pretty(&json!({
+            "id": "nested-cross-ws",
+            "name": "Nested Cross-WS Plugin",
+            "version": "1.0.0",
+            "entry": "dist/index.js",
+            "pages": [
+                {
+                    "id": "panel",
+                    "title": "Nested Panel",
+                    "render_mode": "a2ui",
+                    "entry": "panel.a2ui.json"
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let inst = nola_modules::install_plugin_package(
+        &store,
+        &ws_a,
+        "nola",
+        "default",
+        &plug_src.to_string_lossy(),
+    )
+    .expect("install nested plugin in ws_a");
+    assert_eq!(inst.id, "nested-cross-ws");
+    let installed_dir_a = ws_a.join(".nola/plugins/nested-cross-ws");
+    assert!(installed_dir_a.is_dir(), "expected installed plugin dir in ws_a");
+
+    // Switch to WS-B sharing the same SQLite store
+    let suite_b = std::sync::Arc::new(nola_modules::ModulesSuite::new(
+        store.clone(),
+        ws_b.clone(),
+        Some(tmp.path().to_path_buf()),
+    ));
+    let pages_from_b = nola_modules::list_plugin_pages(&store, &ws_b);
+    assert!(
+        pages_from_b
+            .iter()
+            .any(|p| p["plugin_id"] == "nested-cross-ws" && p["page_id"] == "panel"),
+        "nested entry plugin page from WS-A must resolve when queried from WS-B: {pages_from_b:?}"
+    );
+    let removed = nola_modules::local_models_plugins::remove_plugin_package(&suite_b, "nested-cross-ws")
+        .expect("remove plugin from ws_b");
+    assert!(removed, "remove_plugin_package from ws_b should return true");
+    assert!(
+        !installed_dir_a.exists(),
+        "removing plugin from WS-B must clean up WS-A plugin directory on disk"
+    );
+    let reinst = nola_modules::install_plugin_package(
+        &store,
+        &ws_a,
+        "nola",
+        "default",
+        &plug_src.to_string_lossy(),
+    )
+    .expect("reinstall plugin in ws_a after cross-ws remove");
+    assert_eq!(reinst.id, "nested-cross-ws");
+
+    // -------------------------------------------------------------------------
+    // 3. Sign in with ChatGPT `SiwcResponses` protocol acceptance in LlmClient
+    //    (must NOT fail with "Invalid ChatGPT plan protocol")
+    // -------------------------------------------------------------------------
+    let dead_port = free_local_port();
+    let siwc_route = ModelRouteConfig {
+        connection_id: "chatgpt-plan:acct-e2e".into(),
+        endpoint: format!("http://127.0.0.1:{dead_port}/backend-api/codex"),
+        protocol: ModelProtocol::SiwcResponses,
+        api_key: "test-token".into(),
+        model: "gpt-5.4".into(),
+        context_window: 128_000,
+        compact_threshold_tokens: None,
+        max_output_tokens: Some(128),
+        temperature: None,
+        top_p: None,
+        top_k: None,
+        reasoning_effort: None,
+        prompt_cache_key: None,
+        capabilities: ModelCapabilities::default(),
+        headers: BTreeMap::new(),
+    };
+    let llm_client = nola_llm::LlmClient::new(3).expect("llm client");
+    let siwc_req = nola_types::StructuredModelRequest {
+        frozen_system_prefix: Vec::new(),
+        prefix_stable_tools: Vec::new(),
+        history: vec![nola_types::HistoryMessage::User {
+            content: "ping".into(),
+            media: Vec::new(),
+        }],
+        ephemeral_tail_reminders: Vec::new(),
+        max_output_tokens: 64,
+        json_schema: None,
+    };
+    let siwc_err = llm_client
+        .complete_with_call_params(
+            &siwc_route,
+            &siwc_req,
+            &nola_llm::CallParams::default(),
+            true,
+            &mut |_| {},
+        )
+        .expect_err("unreachable local port should fail at network layer");
+    let siwc_err_msg = siwc_err.to_string();
+    assert!(
+        !siwc_err_msg.contains("Invalid ChatGPT plan protocol"),
+        "SiwcResponses must be accepted for chatgpt-plan: routes, got: {siwc_err_msg}"
+    );
+
+    // -------------------------------------------------------------------------
+    // 4. Bot `execution_backend` & `model_override` creation + live edit propagation
+    // -------------------------------------------------------------------------
+    let bot_create = nola_app::daemon::dispatch_command(
+        &store,
+        &suite_a,
+        "bot_upsert",
+        &json!({
+            "name": "Codex Specialist",
+            "execution_backend": "codex",
+            "model_override": "gpt-5.4",
+            "workspace_path": ws_a.to_string_lossy()
+        }),
+    )
+    .expect("bot_upsert create");
+    let bot_id = bot_create["bot"]["id"]
+        .as_str()
+        .or_else(|| bot_create["id"].as_str())
+        .expect("bot id")
+        .to_string();
+    let conv_create = nola_app::daemon::dispatch_command(
+        &store,
+        &suite_a,
+        "bot_conversation_create",
+        &json!({ "bot_id": bot_id }),
+    )
+    .expect("bot_conversation_create");
+    let bot_conv_id = conv_create["conversation"]["id"]
+        .as_str()
+        .or_else(|| conv_create["conversation_id"].as_str())
+        .expect("bot conv id")
+        .to_string();
+    let loaded_conv = nola_app::daemon::dispatch_command(
+        &store,
+        &suite_a,
+        "load_conversation",
+        &json!({ "conversation_id": bot_conv_id }),
+    )
+    .expect("load bot conversation");
+    assert_eq!(loaded_conv["conversation"]["executionBackend"], json!("codex"));
+    assert_eq!(loaded_conv["conversation"]["botModelOverride"], json!("gpt-5.4"));
+    assert_eq!(loaded_conv["conversation"]["selectedModelSource"], json!(""));
+    let settings_str = loaded_conv["settings_json"].as_str().unwrap_or("{}");
+    let settings_val: Value = serde_json::from_str(settings_str).expect("parse bot conv settings");
+    assert_eq!(settings_val["executionBackend"], json!("codex"));
+    assert_eq!(settings_val["externalExecutionModelIDs"]["codex"], json!("gpt-5.4"));
+    assert!(
+        settings_val.get("modelSelectionID").is_none(),
+        "bare bot model_override must never be written into modelSelectionID: {settings_val}"
+    );
+
+    // Edit Bot's execution_backend & model_override -> reload conversation -> must propagate live!
+    let _ = nola_app::daemon::dispatch_command(
+        &store,
+        &suite_a,
+        "bot_upsert",
+        &json!({
+            "id": bot_id,
+            "name": "Codex Specialist",
+            "execution_backend": "claude_code",
+            "model_override": "claude-sonnet-4-6"
+        }),
+    )
+    .expect("bot_upsert update");
+    let reloaded_conv = nola_app::daemon::dispatch_command(
+        &store,
+        &suite_a,
+        "load_conversation",
+        &json!({ "conversation_id": bot_conv_id }),
+    )
+    .expect("reload bot conversation after update");
+    assert_eq!(reloaded_conv["conversation"]["executionBackend"], json!("claude_code"));
+    assert_eq!(reloaded_conv["conversation"]["botModelOverride"], json!("claude-sonnet-4-6"));
+    let reloaded_settings: Value =
+        serde_json::from_str(reloaded_conv["settings_json"].as_str().unwrap_or("{}")).unwrap();
+    assert_eq!(reloaded_settings["executionBackend"], json!("claude_code"));
+    assert_eq!(reloaded_settings["botModelOverride"], json!("claude-sonnet-4-6"));
+
+    // -------------------------------------------------------------------------
+    // 5. `commit_archive_restore` idempotency: restoring twice must NOT double messages
+    //    and must delete consumed `content_upload:*` blobs!
+    // -------------------------------------------------------------------------
+    let restore_db = tmp.path().join("restore-idempotent.db");
+    let restore_store = Store::open(&restore_db).expect("open restore store");
+    let restore_suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(
+        restore_store.clone(),
+        ws_a.clone(),
+        Some(tmp.path().to_path_buf()),
+    ));
+    let commit_once = |restore_id: &str, uid: &str| {
+        restore_store
+            .set_kv(&format!("content_upload:{uid}"), &json!({ "content": "hello from upload" }))
+            .expect("seed staged content_upload");
+        restore_store
+            .set_kv(
+                &format!("archive_restore:{restore_id}"),
+                &json!({
+                    "entries": [
+                        {
+                            "kind": "profile",
+                            "profile": {
+                                "id": "conv-restore-idem-1",
+                                "title": "Idempotent Restore",
+                                "created_at_ms": 1_700_000_000_000i64,
+                                "updated_at_ms": 1_700_000_001_000i64
+                            }
+                        },
+                        {
+                            "kind": "message",
+                            "conversation_id": "conv-restore-idem-1",
+                            "uploads": [
+                                { "upload_id": uid, "part_id": "p-1", "field": "content_text" }
+                            ],
+                            "message": {
+                                "id": "m-user-1",
+                                "role": "user",
+                                "created_at_ms": 1_700_000_000_100i64,
+                                "parts": [{ "id": "p-1", "kind": "text", "content_text": "" }]
+                            }
+                        },
+                        {
+                            "kind": "message",
+                            "conversation_id": "conv-restore-idem-1",
+                            "message": {
+                                "id": "m-asst-1",
+                                "role": "assistant",
+                                "created_at_ms": 1_700_000_000_200i64,
+                                "parts": [{ "id": "p-2", "kind": "text", "content_text": "world" }]
+                            }
+                        }
+                    ]
+                }),
+            )
+            .expect("seed archive_restore session");
+        let out = nola_app::daemon::dispatch_command(
+            &restore_store,
+            &restore_suite,
+            "commit_archive_restore",
+            &json!({ "restore_id": restore_id }),
+        )
+        .expect("commit_archive_restore");
+        assert_eq!(out["conversation_count"], json!(1), "restore failed: {out}");
+    };
+    commit_once("restore-run-1", "restore-uid-1");
+    assert!(
+        restore_store.get_kv("content_upload:restore-uid-1").unwrap().is_none(),
+        "consumed restore upload blob must be deleted after commit"
+    );
+    commit_once("restore-run-2", "restore-uid-2");
+    assert!(
+        restore_store.get_kv("content_upload:restore-uid-2").unwrap().is_none(),
+        "second consumed restore upload blob must also be deleted after commit"
+    );
+    let restored_conv = nola_app::daemon::dispatch_command(
+        &restore_store,
+        &restore_suite,
+        "load_conversation",
+        &json!({ "conversation_id": "conv-restore-idem-1" }),
+    )
+    .expect("load restored conv");
+    let msgs = restored_conv["messages"].as_array().expect("messages array");
+    assert_eq!(
+        msgs.len(),
+        2,
+        "committing archive restore twice must NOT duplicate messages (got {}): {msgs:?}",
+        msgs.len()
+    );
+
+    // -------------------------------------------------------------------------
+    // 6. Orphaned `automation_run` startup reconciliation + zombie download cancel
+    // -------------------------------------------------------------------------
+    store
+        .put_module_record(
+            "automation_run",
+            "orphan-run-e2e-1",
+            &json!({
+                "id": "orphan-run-e2e-1",
+                "automation_id": "auto-1",
+                "status": "running",
+                "started_at_ms": 1_700_000_000_000i64
+            }),
+        )
+        .expect("seed orphaned automation_run");
+    let _ = nola_app::daemon::reconcile_orphaned_runs_on_startup(&store);
+    let rec_after: Value = store
+        .get_module_record("automation_run", "orphan-run-e2e-1")
+        .unwrap()
+        .expect("reloaded automation_run");
+    assert_eq!(
+        rec_after["status"],
+        json!("interrupted"),
+        "orphaned running automation_run must be reconciled to interrupted on startup"
+    );
+
+    store
+        .set_kv(
+            "local_model_downloads_v2",
+            &json!([
+                {
+                    "downloadId": "zombie-dl-1",
+                    "repository": "Qwen/Qwen3-0.6B-GGUF",
+                    "status": "downloading",
+                    "downloadedBytes": 1234,
+                    "totalBytes": 9999
+                }
+            ]),
+        )
+        .expect("seed zombie download");
+    let cancel_res = nola_modules::local_models_plugins::ModelDownloadManager::global()
+        .cancel_download(&store, None)
+        .expect("cancel_download");
+    assert_eq!(cancel_res["cancelRequested"], json!(true), "zombie cancel result: {cancel_res}");
+    let dls_after = store.get_kv("local_model_downloads_v2").unwrap().unwrap();
+    assert_eq!(
+        dls_after[0]["status"],
+        json!("cancelled"),
+        "stale persisted downloading entry must flip to cancelled: {dls_after}"
+    );
+
+    // -------------------------------------------------------------------------
+    // 7. Real `nola web` HTTP checks:
+    //    - POST /api/agent/settings preserves `plugin:*` MCP in SQLite
+    //    - POST /api/models/config accepts `chatgpt-plan:` default_model (no 400)
+    //    - POST /api/model-endpoints/discover strips saved headers across origins
+    //    - POST /api/native-browser/command returns 503 when disconnected
+    // -------------------------------------------------------------------------
+    let mut cfg = nola_app::config::load_active_config(&store);
+    let mut secret_headers = BTreeMap::new();
+    secret_headers.insert("X-Secret-Origin-Leak".to_string(), "should-not-leak".to_string());
+    cfg.llm.connections.push(nola_app::config::ConnectionConfig {
+        id: "origin-conn".into(),
+        endpoint: "http://127.0.0.1:19991/v1".into(),
+        protocol: Some("openai_chat".into()),
+        provider: Some("custom".into()),
+        api_key: Some("sk-origin-secret".into()),
+        api_key_env: None,
+        headers: secret_headers,
+        models: vec![nola_app::config::ModelEntry {
+            id: "test-model".into(),
+            ..Default::default()
+        }],
+    });
+    nola_app::config::save_applied_config(&store, &cfg).expect("save origin conn");
+
+    // Local TCP capture listener on a DIFFERENT port to prove cross-origin headers are NOT forwarded
+    let capture_listener = TcpListener::bind("127.0.0.1:0").expect("bind capture listener");
+    let capture_port = capture_listener.local_addr().unwrap().port();
+    let captured_req = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let captured_clone = std::sync::Arc::clone(&captured_req);
+    let capture_thread = std::thread::spawn(move || {
+        let _ = capture_listener.set_nonblocking(false);
+        if let Ok((mut stream, _)) = capture_listener.accept() {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            *captured_clone.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = r#"{"data":[{"id":"discovered-1"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let web_port = free_local_port();
+    let base_url = format!("http://127.0.0.1:{web_port}");
+    let _web_child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_nola"))
+            .args(["web", "--host", "127.0.0.1", "--port", &web_port.to_string()])
+            .current_dir(&ws_a)
+            .env("NOLA_DB_PATH", &db_path)
+            .env("NOLA_PROJECT_ROOT", &ws_a)
+            .env("NOLA_CLI_PROJECT_ROOT", &ws_a)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn nola web"),
+    );
+    let http = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("http client");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if http
+            .get(format!("{base_url}/api/health"))
+            .send()
+            .is_ok_and(|r| r.status().is_success())
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    // 7a. Save user MCP server -> must return 200 AND keep `plugin:demo-plug:srv` intact in SQLite!
+    let save_mcp_resp = http
+        .post(format!("{base_url}/api/agent/settings"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "mcp_servers": [
+                {
+                    "id": "user-mcp-1",
+                    "name": "User MCP 1 Updated",
+                    "transport": "stdio",
+                    "enabled": true,
+                    "command": "echo",
+                    "args": ["updated"]
+                }
+            ]
+        }))
+        .send()
+        .expect("POST /api/agent/settings");
+    assert_eq!(
+        save_mcp_resp.status().as_u16(),
+        200,
+        "saving user MCP must not 409 when plugin:* MCP exists: {}",
+        save_mcp_resp.text().unwrap_or_default()
+    );
+    let remaining_mcps = store.mcp_records().expect("mcp_records");
+    assert!(
+        remaining_mcps.iter().any(|r| r.config.id == "plugin:demo-plug:srv"),
+        "saving user MCP servers MUST NOT delete plugin:* MCP servers from SQLite! remaining={:?}",
+        remaining_mcps.iter().map(|r| &r.config.id).collect::<Vec<_>>()
+    );
+    assert!(
+        remaining_mcps.iter().any(|r| r.config.id == "user-mcp-1" && r.config.name == "User MCP 1 Updated"),
+        "user MCP update must persist"
+    );
+
+    // 7b. Selecting `chatgpt-plan:` as default model via POST /api/models/config must succeed (no 400 missing_endpoint)
+    let chatgpt_cfg_resp = http
+        .post(format!("{base_url}/api/models/config"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "connection_id": "chatgpt-plan:acct-e2e",
+            "model": "gpt-5.4"
+        }))
+        .send()
+        .expect("POST /api/models/config chatgpt-plan");
+    assert_eq!(
+        chatgpt_cfg_resp.status().as_u16(),
+        200,
+        "chatgpt-plan: default_model must not fail with missing_endpoint: {}",
+        chatgpt_cfg_resp.text().unwrap_or_default()
+    );
+
+    // 7c. Cross-origin /api/model-endpoints/discover must NOT leak saved custom headers from `origin-conn`
+    let _ = http
+        .post(format!("{base_url}/api/model-endpoints/discover"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "connection_id": "origin-conn",
+            "base_url": format!("http://127.0.0.1:{capture_port}/v1"),
+            "protocol": "openai_chat"
+        }))
+        .send()
+        .expect("POST /api/model-endpoints/discover");
+    let _ = capture_thread.join();
+    let raw_req = captured_req.lock().unwrap().to_ascii_lowercase();
+    assert!(
+        !raw_req.contains("x-secret-origin-leak") && !raw_req.contains("should-not-leak"),
+        "cross-origin discover leaked saved connection custom headers! req={raw_req}"
+    );
+
+    // 7d. POST /api/native-browser/command returns 503 when no native browser host is connected
+    let nb_resp = http
+        .post(format!("{base_url}/api/native-browser/command"))
+        .header("Origin", &base_url)
+        .json(&json!({ "action": "status" }))
+        .send()
+        .expect("POST /api/native-browser/command");
+    assert_eq!(
+        nb_resp.status().as_u16(),
+        503,
+        "disconnected native browser command must return 503, not fake 200 queued"
+    );
+
+    // -------------------------------------------------------------------------
+    // 8. Real `nola mcp-serve` blocks PermissionAction::Ask under `workspace_auto`
+    // -------------------------------------------------------------------------
+    let mut mcp_proc = Command::new(env!("CARGO_BIN_EXE_nola"))
+        .args(["mcp-serve"])
+        .current_dir(&ws_a)
+        .env("NOLA_DB_PATH", &db_path)
+        .env("NOLA_PROJECT_ROOT", &ws_a)
+        .env("NOLA_PERMISSION_PROFILE", "workspace_auto")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn nola mcp-serve");
+    {
+        let mut stdin = mcp_proc.stdin.take().unwrap();
+        let reqs = format!(
+            "{}\n{}\n",
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"e2e","version":"1.0"}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"computer","arguments":{"action":"click","x":10,"y":10}}})
+        );
+        stdin.write_all(reqs.as_bytes()).expect("write mcp-serve stdin");
+    }
+    let mcp_out = mcp_proc.wait_with_output().expect("wait nola mcp-serve");
+    let mcp_stdout = String::from_utf8_lossy(&mcp_out.stdout);
+    let call_resp = mcp_stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["id"] == json!(2))
+        .unwrap_or_else(|| panic!("missing id=2 JSON-RPC response from mcp-serve: stdout={mcp_stdout}"));
+    assert_eq!(
+        call_resp["result"]["isError"],
+        json!(true),
+        "Ask-gated tool must be blocked by mcp-serve under workspace_auto: {call_resp}"
+    );
+    let err_txt = call_resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        err_txt.contains("Approval required") || err_txt.contains("Denied"),
+        "expected policy approval block message, got: {err_txt}"
+    );
+}
+
+#[test]
+fn real_round3_stability_smoothness_stress_e2e() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use nola_store::Store;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("round3-stability.db");
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(&db_path).expect("open store");
+
+    // 1. SQLite json_extract CAS revision check on large JSON payload (must pass & reject stale rev)
+    let big_body = "x".repeat(256 * 1024);
+    assert!(store
+        .set_kv_cas_json_revision("cas_test_big", &json!({"revision": 1, "blob": big_body}), Some(0))
+        .expect("cas 0->1"));
+    assert!(!store
+        .set_kv_cas_json_revision("cas_test_big", &json!({"revision": 2, "blob": "stale"}), Some(0))
+        .expect("stale cas rejected"));
+    assert!(store
+        .set_kv_cas_json_revision("cas_test_big", &json!({"revision": 2, "blob": big_body}), Some(1))
+        .expect("cas 1->2"));
+
+    // 2. Lock-order stress: concurrent CONTROL_COMMITS patches + turn slot reservations must NEVER AB-BA deadlock
+    let runtime = Arc::new(nola_engine::ConversationRuntime::new());
+    let conv_id = format!("conv-lock-order-{}", nola_types::new_id());
+    let start = Instant::now();
+    for i in 0..20usize {
+        let cancel_a = Arc::new(AtomicBool::new(false));
+        assert!(runtime.try_reserve_turn_wait_if_cancelling(
+            &conv_id,
+            Arc::clone(&cancel_a),
+            Duration::from_secs(2),
+        ));
+        runtime.begin_turn(&conv_id, format!("run-a-{i}"), "gpt-5.4".into(), Arc::clone(&cancel_a));
+        // Mark Cancelling first (matching Stop -> Send), then spawn finishing thread that acquires CONTROL_COMMITS before releasing turn_slot
+        let _ = runtime.request_cancel(&conv_id);
+        let rt_clone = Arc::clone(&runtime);
+        let store_clone = store.clone();
+        let cid_clone = conv_id.clone();
+        let cancel_finish = Arc::clone(&cancel_a);
+        let finisher = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            let _ = nola_app::runtime_state::patch_conversation_control_state(
+                &store_clone,
+                &rt_clone,
+                &cid_clone,
+                &json!({"draft_text": format!("draft-{i}")}),
+            );
+            rt_clone.release_turn_slot(&cid_clone, &cancel_finish);
+        });
+        // Concurrent Turn B reserves slot BEFORE acquiring CONTROL_COMMITS (our P0-1 fix)
+        let cancel_b = Arc::new(AtomicBool::new(false));
+        assert!(
+            runtime.try_reserve_turn_wait_if_cancelling(&conv_id, Arc::clone(&cancel_b), Duration::from_secs(2)),
+            "Turn B must acquire slot without AB-BA deadlock on iteration {i}"
+        );
+        let _ = nola_app::runtime_state::patch_conversation_control_state(
+            &store,
+            &runtime,
+            &conv_id,
+            &json!({"draft_text": format!("draft-b-{i}")}),
+        );
+        runtime.release_turn_slot(&conv_id, &cancel_b);
+        finisher.join().expect("finisher join");
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "20 concurrent Stop->Send handoffs should complete well under 3s (no 3s AB-BA deadlock), took {:?}",
+        start.elapsed()
+    );
+
+    // 3. ConversationRuntime bounded idle eviction (touch 320 idle convs; active conv survives)
+    let active_cid = format!("conv-active-evict-{}", nola_types::new_id());
+    let active_cancel = Arc::new(AtomicBool::new(false));
+    assert!(runtime.try_reserve_turn_wait_if_cancelling(&active_cid, Arc::clone(&active_cancel), Duration::from_secs(1)));
+    runtime.begin_turn(&active_cid, "run-active-keep".into(), "gpt-5.4".into(), Arc::clone(&active_cancel));
+    for i in 0..320usize {
+        let idle_cid = format!("conv-idle-evict-{i}-{}", nola_types::new_id());
+        runtime.set_control_state(&idle_cid, nola_engine::ConversationControlState::default());
+    }
+    assert_eq!(
+        runtime.active_run_id(&active_cid).as_deref(),
+        Some("run-active-keep"),
+        "idle eviction must never evict an active conversation"
+    );
+    runtime.release_turn_slot(&active_cid, &active_cancel);
+
+    // 4. OutputStore bounded spill, cleanup_session, and Drop cleanup
+    let spill_root = tmp.path().join("spill-root");
+    let out_store = nola_tools::OutputStore::new(spill_root.clone());
+    let meta = out_store.save_scoped("sess-clean-1", "bash", &"line\n".repeat(100)).expect("save_scoped");
+    assert!(meta.path.is_file(), "spilled file must exist on disk");
+    out_store.cleanup_session("sess-clean-1");
+    assert!(!meta.path.exists(), "cleanup_session must delete spilled session directory");
+
+    // 5. `cmd_receipt:*` pruning on startup reconciliation (cap at 2,000 newest entries)
+    store
+        .with_write_tx(|tx| {
+            for i in 0..2_060i64 {
+                tx.set_kv(&format!("cmd_receipt:req-{i:05}"), &json!({ "updated_at_ms": 1_700_000_000_000i64 + i }))?;
+            }
+            Ok(())
+        })
+        .expect("seed 2060 cmd_receipts");
+    let _ = nola_app::daemon::reconcile_orphaned_runs_on_startup(&store);
+    let remaining_receipts = store.list_kv_prefix("cmd_receipt:").expect("list remaining receipts");
+    assert!(
+        remaining_receipts.len() <= 2_000,
+        "cmd_receipt:* must be pruned to <= 2000 rows on startup, got {}",
+        remaining_receipts.len()
+    );
+    assert!(
+        remaining_receipts.iter().any(|(k, _)| k == "cmd_receipt:req-02059"),
+        "newest receipt must be retained after pruning"
+    );
+    assert!(
+        !remaining_receipts.iter().any(|(k, _)| k == "cmd_receipt:req-00000"),
+        "oldest receipts must be pruned first"
+    );
+
+    // 6. UTF-8 multi-byte run_id must never panic when spawning CoreAgentTurn
+    let suite = Arc::new(nola_modules::ModulesSuite::new(store.clone(), ws.clone(), Some(tmp.path().to_path_buf())));
+    let utf8_req = json!({
+        "conversation_id": "conv-utf8-run-id",
+        "run_id": "模型中文运行ID-测试",
+        "prompt": "hi"
+    });
+    // Even if model config is missing, parsing/starting must return a clean Result (never panic on byte index 8!)
+    let _ = nola_app::core_agent_turn::CoreAgentTurnPump::start(store.clone(), suite, ws.clone(), &utf8_req);
+}
+
+#[test]
+fn real_round4_cli_and_capabilities_e2e() {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+    use std::process::{Command, Stdio};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("round4.db");
+    let ws = tmp.path().join("large-workspace");
+    std::fs::create_dir_all(ws.join(".nola/skills/fast-demo-skill")).expect("create skill dir");
+    std::fs::write(
+        ws.join(".nola/skills/fast-demo-skill/SKILL.md"),
+        "---\nname: fast-demo-skill\ndescription: Real E2E skill for fast capabilities check\n---\n# Fast Demo Skill\n",
+    )
+    .expect("write SKILL.md");
+    // Seed 1,200 unrelated nested files in the workspace to verify capabilities discovery never stalls.
+    for dir_idx in 0..20usize {
+        let sub = ws.join(format!("src/module_{dir_idx:02}"));
+        std::fs::create_dir_all(&sub).expect("create nested dir");
+        for file_idx in 0..60usize {
+            std::fs::write(sub.join(format!("file_{file_idx:02}.rs")), "// noise\n").expect("write noise file");
+        }
+    }
+
+    let bin = env!("CARGO_BIN_EXE_nola");
+
+    // 1. CLI SIGPIPE safety: closing stdout pipe after 1 line must NOT panic with exit 101 / backtrace.
+    #[cfg(unix)]
+    {
+        let mut child = Command::new(bin)
+            .arg("--help")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn nola --help");
+        {
+            let mut reader = BufReader::new(child.stdout.take().expect("stdout pipe"));
+            let mut first_line = String::new();
+            let n = reader.read_line(&mut first_line).expect("read first help line");
+            assert!(n > 0, "nola --help must emit output");
+            // Drop reader immediately to trigger SIGPIPE on the child.
+        }
+        let status = child.wait().expect("wait child");
+        let mut stderr_buf = String::new();
+        if let Some(mut se) = child.stderr.take() {
+            let _ = std::io::Read::read_to_string(&mut se, &mut stderr_buf);
+        }
+        assert!(
+            !stderr_buf.contains("panicked at"),
+            "SIGPIPE must never panic with Rust backtrace; stderr={stderr_buf}"
+        );
+        assert_ne!(status.code(), Some(101), "SIGPIPE must never exit 101");
+    }
+
+    // 2. CLI_USAGE accurately documents real subcommands & parse_args handles --flag=value, --lang, unknown tui args.
+    let help_out = Command::new(bin).arg("--help").output().expect("nola --help");
+    assert!(help_out.status.success());
+    let help_text = String::from_utf8_lossy(&help_out.stdout);
+    assert!(help_text.contains("nola model [list | connections | discover | configure"), "CLI_USAGE must list real model subcommands");
+    assert!(help_text.contains("nola scheduler [list | tick | run]"), "CLI_USAGE must list real scheduler subcommands");
+
+    let bad_tui = Command::new(bin)
+        .args([format!("--db={}", db_path.display()), "tui".into(), "--definitely-invalid-flag".into()])
+        .output()
+        .expect("nola tui unknown arg");
+    assert!(!bad_tui.status.success(), "nola tui with unknown arg must fail instead of silently ignoring");
+    assert!(
+        String::from_utf8_lossy(&bad_tui.stderr).contains("unknown tui argument"),
+        "stderr={}",
+        String::from_utf8_lossy(&bad_tui.stderr)
+    );
+
+    let cfg_lang = Command::new(bin)
+        .args([format!("--db={}", db_path.display()), "config".into(), "--lang=zh-Hans".into(), "example".into()])
+        .output()
+        .expect("nola config --lang=zh-Hans example");
+    assert!(
+        cfg_lang.status.success(),
+        "--lang= and --db= must work with non-agent subcommands; stderr={}",
+        String::from_utf8_lossy(&cfg_lang.stderr)
+    );
+
+    // 3. CLI sessions prefix resolution & delete non-existent accuracy (no false deleted:true!).
+    let store = nola_store::Store::open(&db_path).expect("open round4 store");
+    let full_sid = "a1b2c3d4-9999-4000-8000-111122223333";
+    store
+        .upsert_session(&nola_types::Session {
+            id: full_sid.to_string(),
+            title: "Round4 CLI Prefix Test".to_string(),
+            workspace_root: ws.display().to_string(),
+            model_connection: None,
+            model_id: None,
+            created_at_ms: 1_700_000_001_000,
+            updated_at_ms: 1_700_000_001_000,
+        })
+        .expect("seed session");
+    let show_prefix = Command::new(bin)
+        .args([format!("--db={}", db_path.display()), "sessions".into(), "show".into(), "a1b2c3d4".into()])
+        .output()
+        .expect("sessions show prefix");
+    assert!(
+        show_prefix.status.success(),
+        "sessions show must resolve 8-char prefix; stderr={}",
+        String::from_utf8_lossy(&show_prefix.stderr)
+    );
+    assert!(String::from_utf8_lossy(&show_prefix.stdout).contains(full_sid));
+
+    let del_missing = Command::new(bin)
+        .args([format!("--db={}", db_path.display()), "sessions".into(), "delete".into(), "nonexistent-session-id".into()])
+        .output()
+        .expect("sessions delete missing");
+    assert!(
+        !del_missing.status.success(),
+        "sessions delete for nonexistent id must return non-zero exit (never fake deleted:true)"
+    );
+
+    let del_prefix = Command::new(bin)
+        .args([format!("--db={}", db_path.display()), "sessions".into(), "delete".into(), "a1b2c3d4".into()])
+        .output()
+        .expect("sessions delete prefix");
+    assert!(
+        del_prefix.status.success(),
+        "sessions delete must resolve prefix and delete; stderr={}",
+        String::from_utf8_lossy(&del_prefix.stderr)
+    );
+    assert!(store.get_session(full_sid).expect("check deleted").is_none(), "session must actually be deleted from SQLite");
+
+    // 4. Capabilities Library real HTTP endpoint (?view=capabilities) speed + cache invalidation!
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let port = listener.local_addr().expect("local_addr").port();
+    drop(listener);
+    let web_root = repo_root().join("apps/web");
+    let web = Command::new(bin)
+        .args([
+            "--db", &db_path.display().to_string(),
+            "--project", &ws.display().to_string(),
+            "web", "--host", "127.0.0.1", "--port", &port.to_string(),
+            "--web-root", web_root.to_str().unwrap(),
+        ])
+        .env("HOME", tmp.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn nola web");
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _web_guard = KillOnDrop(web);
+
+    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(5)).build().expect("http client");
+    let url = format!("http://127.0.0.1:{port}/api/agent/settings?view=capabilities");
+    let mut ready = false;
+    for _ in 0..80 {
+        if client.get(format!("http://127.0.0.1:{port}/api/health")).send().is_ok_and(|r| r.status().is_success()) {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    assert!(ready, "real nola web host must come up on 127.0.0.1:{port}");
+
+    let t1 = std::time::Instant::now();
+    let r1 = client
+        .get(&url)
+        .send()
+        .expect("first capabilities GET");
+    assert!(r1.status().is_success());
+    let body1: Value = r1.json().expect("capabilities JSON 1");
+    let cold_ms = t1.elapsed().as_millis();
+    assert!(
+        body1["skills"].as_array().is_some_and(|arr| arr.iter().any(|s| s["name"] == "fast-demo-skill")),
+        "capabilities response must discover .nola/skills/fast-demo-skill/SKILL.md"
+    );
+
+    let t2 = std::time::Instant::now();
+    let r2 = client
+        .get(&url)
+        .send()
+        .expect("cached capabilities GET");
+    assert!(r2.status().is_success());
+    let body2: Value = r2.json().expect("capabilities JSON 2");
+    let warm_ms = t2.elapsed().as_millis();
+    assert_eq!(body1, body2, "cached capabilities snapshot must match cold snapshot");
+    assert!(
+        cold_ms < 2_000 && warm_ms < 500,
+        "capabilities endpoint must stay fast even with 1200 workspace files (cold={cold_ms}ms, warm={warm_ms}ms)"
+    );
+
+    // 5. `/btw` Side Question Promote to Formal Conversation (HTTP + Core SQLite persistence & source isolation)
+    let src_sid = "b2c3d4e5-1111-4000-8000-222233334444";
+    store
+        .upsert_session(&nola_types::Session {
+            id: src_sid.to_string(),
+            title: "Original Main Conversation".to_string(),
+            workspace_root: ws.display().to_string(),
+            model_connection: Some("openai".to_string()),
+            model_id: Some("gpt-5.4".to_string()),
+            created_at_ms: 1_700_000_002_000,
+            updated_at_ms: 1_700_000_002_000,
+        })
+        .expect("seed source session");
+    let promote_url = format!("http://127.0.0.1:{port}/api/chat/conversations/{src_sid}/side-question/promote");
+    let promote_resp = client
+        .post(&promote_url)
+        .header("Origin", format!("http://127.0.0.1:{port}"))
+        .json(&json!({
+            "question": "什么是 Rust 的 Pin 与 Unpin？",
+            "answer": "Pin 保证值在内存中的地址不会被移动，Unpin 表示该类型可以安全移动。",
+            "locale": "zh-Hans"
+        }))
+        .send()
+        .expect("POST side-question/promote");
+    assert!(promote_resp.status().is_success(), "promote must succeed, status={}", promote_resp.status());
+    let promote_json: Value = promote_resp.json().expect("promote json");
+    let promoted_id = promote_json["conversation_id"].as_str().expect("promoted conversation_id");
+    assert_ne!(promoted_id, src_sid, "promoted conversation must get a brand-new conversation_id");
+    assert_eq!(promote_json["source_conversation_id"].as_str(), Some(src_sid));
+    let promoted_sess = store.get_session(promoted_id).expect("read promoted session").expect("promoted session persisted");
+    assert_eq!(promoted_sess.workspace_root, ws.display().to_string());
+    assert_eq!(promoted_sess.model_id.as_deref(), Some("gpt-5.4"));
+    let (promoted_msgs, _) = nola_app::web_api::reconstruct_v2_messages(&store, promoted_id);
+    assert_eq!(promoted_msgs.len(), 2, "promoted formal conversation must contain both side question and answer");
+    let (src_msgs, _) = nola_app::web_api::reconstruct_v2_messages(&store, src_sid);
+    assert_eq!(src_msgs.len(), 0, "promoting a side question must never pollute the original conversation");
+}
+
+#[test]
+fn real_four_round_architectural_guarantees_e2e() {
+    use nola_app::daemon::dispatch_command;
+    use nola_engine::planning::{commit_session_plan, PlanChange};
+    use nola_types::error::{CanonicalError, RecoveryAction};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ws = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws).expect("create workspace");
+    let db = tmp.path().join("arch_e2e.db");
+    let store = nola_store::Store::open(&db).expect("open store");
+    let suite = nola_modules::ModulesSuite::new(store.clone(), ws.clone(), None);
+    let vault_path = tmp.path().join("arch_e2e.vault");
+    nola_app::config::bind_store_vault_path(&store, &vault_path).expect("bind vault");
+
+    // 1. CanonicalError context_overflow maps deterministically to RecoveryAction::CompactAndRetry
+    let overflow = CanonicalError::from_code("context_overflow", "maximum context length reached");
+    assert_eq!(overflow.recovery_action, RecoveryAction::CompactAndRetry);
+    assert_eq!(
+        serde_json::to_value(overflow.recovery_action).unwrap(),
+        json!("compact_and_retry")
+    );
+
+    // 2. PlanChange::Approve auto-seeds live todos checklist from markdown plan steps
+    let plan_sid = "11111111-2222-4333-8444-555555555555";
+    store
+        .upsert_session(&nola_types::Session {
+            id: plan_sid.to_string(),
+            title: "Plan Seed Session".to_string(),
+            workspace_root: ws.display().to_string(),
+            model_connection: None,
+            model_id: None,
+            created_at_ms: 1_700_000_000_000,
+            updated_at_ms: 1_700_000_000_000,
+        })
+        .expect("seed plan session");
+    commit_session_plan(
+        &store,
+        plan_sid,
+        PlanChange::Propose {
+            title: "Implementation Plan",
+            content: "## Implementation Plan\n1. Add checkpoint restore endpoint\n2. Wire plugin capability badges\n3. Verify real E2E tests\n",
+        },
+    )
+    .expect("propose plan");
+    commit_session_plan(&store, plan_sid, PlanChange::Approve).expect("approve plan");
+    let todos_val = store
+        .get_kv(&format!("todos:{plan_sid}"))
+        .expect("read seeded todos")
+        .expect("todos must be seeded on plan approve");
+    let todos_arr = todos_val
+        .get("todos")
+        .unwrap_or(&todos_val)
+        .as_array()
+        .expect("todos array");
+    assert_eq!(todos_arr.len(), 3, "approve must auto-seed all 3 numbered plan steps");
+    assert_eq!(todos_arr[0]["title"], json!("Add checkpoint restore endpoint"));
+    assert_eq!(todos_arr[0]["status"], json!("pending"));
+
+    // 3. Real `nola web` HTTP server: Checkpoint restore + runtime-state execution_backend SSOT patch
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let port = listener.local_addr().expect("local_addr").port();
+    drop(listener);
+    let bin = env!("CARGO_BIN_EXE_nola");
+    let web_root = repo_root().join("apps/web");
+    let web = Command::new(bin)
+        .args([
+            "--db", &db.display().to_string(),
+            "--project", &ws.display().to_string(),
+            "web", "--host", "127.0.0.1", "--port", &port.to_string(),
+            "--web-root", web_root.to_str().unwrap(),
+        ])
+        .env("HOME", tmp.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn nola web");
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _web_guard = KillOnDrop(web);
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("http client");
+    let mut ready = false;
+    for _ in 0..80 {
+        if client
+            .get(format!("http://127.0.0.1:{port}/api/health"))
+            .send()
+            .is_ok_and(|r| r.status().is_success())
+        {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    assert!(ready, "real nola web host must start on 127.0.0.1:{port}");
+
+    // 3a. Real file checkpoint + restore via HTTP POST /api/chat/conversations/{id}/workspace/checkpoints/restore
+    let target_file = ws.join("notes.txt");
+    std::fs::write(&target_file, "original version\n").expect("write original");
+    let cp_mgr = nola_tools::CheckpointManager::default();
+    let (cp_id, count) = cp_mgr
+        .create(&ws, "before_edit")
+        .expect("record real checkpoint");
+    assert!(count >= 1, "checkpoint must include notes.txt");
+    std::fs::write(&target_file, "corrupted edit\n").expect("mutate file");
+    assert_eq!(std::fs::read_to_string(&target_file).unwrap(), "corrupted edit\n");
+
+    let restore_resp = client
+        .post(format!(
+            "http://127.0.0.1:{port}/api/chat/conversations/{plan_sid}/workspace/checkpoints/restore"
+        ))
+        .header("Origin", format!("http://127.0.0.1:{port}"))
+        .json(&json!({ "checkpoint_id": cp_id }))
+        .send()
+        .expect("POST checkpoints/restore");
+    assert!(
+        restore_resp.status().is_success(),
+        "checkpoint restore HTTP must succeed: {}",
+        restore_resp.status()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target_file).unwrap(),
+        "original version\n",
+        "checkpoint restore must restore original file bytes on disk"
+    );
+
+    // 3b. PATCH /api/chat/conversations/{id}/runtime-state persists execution_backend atomically
+    let patch_resp = client
+        .patch(format!(
+            "http://127.0.0.1:{port}/api/chat/conversations/{plan_sid}/runtime-state"
+        ))
+        .header("Origin", format!("http://127.0.0.1:{port}"))
+        .json(&json!({ "execution_backend": "codex" }))
+        .send()
+        .expect("PATCH runtime-state");
+    assert!(patch_resp.status().is_success(), "runtime-state patch must succeed");
+    let meta_after = store
+        .get_kv(&nola_app::web_api::session_meta_key(plan_sid))
+        .expect("read conv_meta")
+        .expect("conv_meta present");
+    assert_eq!(
+        meta_after["executionBackend"].as_str(),
+        Some("codex"),
+        "runtime-state execution_backend must persist onto Host session_meta"
+    );
+
+    // 4. Plugin runtime="auto" auto-detection + needs_configuration / mcp_paused_for_config / hooks_count
+    let plug_src = tmp.path().join("auto-plugin-src");
+    std::fs::create_dir_all(plug_src.join("skills/demo-skill")).expect("create skill dir");
+    std::fs::write(
+        plug_src.join("skills/demo-skill/SKILL.md"),
+        "---\nname: demo-skill\ndescription: Demo plugin skill\n---\nInstructions.\n",
+    )
+    .expect("write skill");
+    std::fs::write(
+        plug_src.join("hooks.json"),
+        json!({ "hooks": [{ "event": "PreToolUse", "command": "echo ok" }] }).to_string(),
+    )
+    .expect("write hooks.json");
+    std::fs::write(
+        plug_src.join("nola-plugin.json"),
+        json!({
+            "id": "auto-detect-plug",
+            "name": "Auto Detect Plug",
+            "version": "1.0.0",
+            "mcp_servers": [{ "id": "srv", "name": "Demo MCP", "command": "echo", "args": ["ok"] }],
+            "settings": [{ "key": "api_key", "label": "API Key", "type": "secret", "required": true }]
+        })
+        .to_string(),
+    )
+    .expect("write nola-plugin.json");
+
+    let rec = nola_modules::install_plugin_package(
+        &store,
+        &ws,
+        "auto",
+        "",
+        plug_src.to_str().unwrap(),
+    )
+    .expect("install plugin with runtime=auto");
+    assert_eq!(rec.id, "auto-detect-plug");
+    assert!(
+        rec.capabilities.iter().any(|c| c == "runtime:nola"),
+        "runtime=auto must auto-detect nola manifest"
+    );
+
+    let catalog = nola_modules::list_harness_plugins(Some(&store), &ws);
+    let listed = catalog["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "auto-detect-plug")
+        .expect("auto-detect-plug listed");
+    assert_eq!(listed["needs_configuration"], json!(true));
+    assert_eq!(listed["mcp_paused_for_config"], json!(true));
+    assert_eq!(listed["skills_count"], json!(1));
+    assert_eq!(listed["mcp_count"], json!(1));
+    assert_eq!(listed["hooks_count"], json!(1));
+    assert_eq!(listed["hooks_active"], json!(false));
+
+    let cfg_view = dispatch_command(
+        &store,
+        &suite,
+        "plugin_configuration_get",
+        &json!({ "plugin_id": "auto-detect-plug" }),
+    )
+    .expect("plugin_configuration_get");
+    assert_eq!(cfg_view["needs_configuration"], json!(true));
+    assert_eq!(cfg_view["mcp_paused_for_config"], json!(true));
+    assert_eq!(cfg_view["hooks_count"], json!(1));
+    assert_eq!(cfg_view["hooks_active"], json!(false));
+
+    // 5. Pre-flight external_agents_denied policy gating on execution_backends_list
+    let _ = dispatch_command(
+        &store,
+        &suite,
+        "security_policy_patch",
+        &json!({ "domain_policies": { "external_agents": "deny" } }),
+    )
+    .expect("set external_agents=deny");
+    let list_res = dispatch_command(&store, &suite, "execution_backends_list", &json!({}))
+        .expect("execution_backends_list");
+    let backends = list_res["backends"].as_array().expect("backends array");
+    let nola_item = backends.iter().find(|b| b["id"] == "nola").expect("nola backend");
+    assert_eq!(nola_item["policy_denied"], json!(false));
+    let codex_item = backends.iter().find(|b| b["id"] == "codex").expect("codex backend");
+    assert_eq!(codex_item["policy_denied"], json!(true));
+    assert_eq!(codex_item["available"], json!(false));
+    assert_eq!(codex_item["availability"], json!("policy_denied"));
+
+    // 6. Manual macOS Keychain-referenced (`account:*`) provider secret mirroring into Core vault
+    //    (fixes 401 on `nola server` / mobile handoff) + idempotent `mirror_secret_only` without revision bump.
+    let conn_id = "c28f6e09-aaaa-4bbb-8ccc-111111111111";
+    let acct_id = "af068a30-aaaa-4bbb-8ccc-222222222222";
+    let _ = dispatch_command(
+        &store,
+        &suite,
+        "model",
+        &json!({
+            "command": {
+                "type": "save_connection",
+                "expected_revision": 0,
+                "expected_account_revision": 0,
+                "input": {
+                    "id": conn_id,
+                    "display_name": "opencode-mirror-test",
+                    "base_url": "https://opencode.ai/zen/go/v1",
+                    "protocols": ["responses"],
+                    "enabled": true,
+                    "source": "manual",
+                    "account_id": acct_id
+                },
+                "account": {
+                    "id": acct_id,
+                    "display_name": "opencode-mirror-test",
+                    "source": "manual",
+                    "credential_ref": "account:3b9b43ba-b74d-41d8-8696-f1092405463f",
+                    "state": "ready"
+                }
+            }
+        }),
+    )
+    .expect("save connection with keychain-only account ref");
+    // Before mirroring, active config has no vault key yet.
+    let before_cfg = nola_app::config::load_active_config(&store);
+    let before_conn = before_cfg
+        .llm
+        .connections
+        .iter()
+        .find(|c| c.id == conn_id)
+        .expect("saved connection in active config");
+    assert!(before_conn.api_key.is_none(), "unmirrored account:* connection starts without vault key");
+
+    // Mirror secret idempotently via `save_account(mirror_secret_only: true)` without bumping revision.
+    let acct_before = dispatch_command(
+        &store,
+        &suite,
+        "model",
+        &json!({ "command": { "type": "get_account", "id": acct_id } }),
+    )
+    .expect("get_account before mirror");
+    let rev_before = acct_before["revision"].as_u64().expect("account revision");
+    let mirror_res = dispatch_command(
+        &store,
+        &suite,
+        "model",
+        &json!({
+            "command": {
+                "type": "save_account",
+                "mirror_secret_only": true,
+                "expected_revision": rev_before,
+                "input": { "id": acct_id, "api_key": "sk-opencode-mirrored-secret" }
+            }
+        }),
+    )
+    .expect("mirror account secret into vault");
+    assert_eq!(mirror_res["mirrored"], json!(true));
+    assert_eq!(mirror_res["revision"].as_u64(), Some(rev_before), "mirror_secret_only must not bump revision");
+
+    let after_cfg = nola_app::config::load_active_config(&store);
+    let after_conn = after_cfg
+        .llm
+        .connections
+        .iter()
+        .find(|c| c.id == conn_id)
+        .expect("mirrored connection in active config");
+    assert_eq!(
+        after_conn.api_key.as_deref(),
+        Some("sk-opencode-mirrored-secret"),
+        "nola server / load_active_config must resolve mirrored account secret from Core vault"
+    );
+
+    // Also verify `save_connection` with BOTH `account.credential_ref = "account:..."` AND `api_key` writes directly to vault.
+    let conn_rev = store
+        .get_module_record::<Value>("model_connection", conn_id)
+        .unwrap()
+        .unwrap()["revision"]
+        .as_u64()
+        .unwrap();
+    let _ = dispatch_command(
+        &store,
+        &suite,
+        "model",
+        &json!({
+            "command": {
+                "type": "save_connection",
+                "expected_revision": conn_rev,
+                "expected_account_revision": rev_before,
+                "api_key": "sk-opencode-direct-updated",
+                "input": {
+                    "id": conn_id,
+                    "display_name": "opencode-mirror-test",
+                    "base_url": "https://opencode.ai/zen/go/v1",
+                    "protocols": ["responses"],
+                    "enabled": true,
+                    "source": "manual",
+                    "account_id": acct_id
+                },
+                "account": {
+                    "id": acct_id,
+                    "display_name": "opencode-mirror-test",
+                    "source": "manual",
+                    "credential_ref": "account:99999999-b74d-41d8-8696-f1092405463f",
+                    "state": "ready"
+                }
+            }
+        }),
+    )
+    .expect("save_connection with both account:* ref and api_key");
+    let updated_cfg = nola_app::config::load_active_config(&store);
+    let updated_conn = updated_cfg
+        .llm
+        .connections
+        .iter()
+        .find(|c| c.id == conn_id)
+        .expect("updated connection in active config");
+    assert_eq!(
+        updated_conn.api_key.as_deref(),
+        Some("sk-opencode-direct-updated"),
+        "save_connection with account:* ref + api_key must mirror updated secret into Core vault"
+    );
+}
+

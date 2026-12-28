@@ -2,7 +2,7 @@
     import { onDestroy, onMount, tick } from 'svelte';
     import { api as webApi, ApiError, errorMessage } from '../lib/api';
     import type { ConfirmationHandle } from '../lib/confirmation';
-    import { expertAccentPalette, expertBubbleColor, expertBubbleColors } from '../lib/expertBubbleColors';
+    import { botAvatarInitial, expertAccentPalette, expertBubbleColor, expertBubbleColors } from '../lib/expertBubbleColors';
     import { locale, t } from '../lib/i18n';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { navigateWorkspace } from '../lib/workspaceNavigation';
@@ -479,6 +479,7 @@
             hydrateForm(res.bot);
             bots = [res.bot, ...bots.filter(bot => bot.id !== res.bot.id)];
             notice = t($locale, 'botEditor.savedBotNotice');
+            if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('nola:bots-updated', { detail: { bot: res.bot } }));
         } catch (cause) {
             error = cause instanceof ApiError && cause.status === 409
                 ? t($locale, 'botEditor.settingsChanged') : errorMessage(cause);
@@ -593,6 +594,7 @@
             await api(`/api/bots/${encodeURIComponent(bot.id)}`, { method: 'DELETE' });
             clearEditor();
             bots = bots.filter(item => item.id !== bot.id);
+            if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('nola:bots-updated', { detail: { deletedBotId: bot.id } }));
             notice = t($locale, 'botEditor.removedBotNotice', { name: bot.name });
             saving = false;
             if (bots[0]) await selectBot(bots[0].id);
@@ -706,7 +708,7 @@
                                 disabled={loading || saving} onclick={() => void selectBot(bot.id)}
                             >
                                 <span class="bot-avatar" aria-hidden="true">
-                                    {#if bot.avatar_image}<img class="bot-avatar-img" src={bot.avatar_image} alt="" />{:else}{(bot.name.trim() || 'B').slice(0, 1).toUpperCase()}{/if}
+                                    {#if bot.avatar_image}<img class="bot-avatar-img" src={bot.avatar_image} alt="" />{:else}{botAvatarInitial(bot.name)}{/if}
                                 </span>
                                 <span class="bot-item-copy">
                                     <span class="bot-item-title-row">

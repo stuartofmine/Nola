@@ -281,7 +281,7 @@ pub(super) fn handle_verify_cmd(
                     secure_source,
                 )
                 .map_err(|(_, m)| m)?;
-                let host = host_addr.unwrap_or_else(|| "http://<HOST_IP>:5001".to_string());
+                let host = host_addr.unwrap_or_else(|| "https://<HOST_IP>:5001".to_string());
                 let cmd = format!(
                     "nola worker --host {} --token {} --model-source {}",
                     host, token, model_source

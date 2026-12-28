@@ -33,6 +33,7 @@ import com.nola.data.remote.api.HostWorkspaceDirectoryListing
 import com.nola.data.remote.dto.ExecutionBackendAvailability
 import com.nola.data.remote.dto.ExecutionBackendDto
 import com.nola.data.remote.dto.HostModelProfileDto
+import com.nola.ui.screen.chat.reasoningEffortLabel
 import kotlinx.coroutines.flow.collectLatest
 
 internal val HostOnlineGreen: Color @Composable get() = NolaColors.success
@@ -111,6 +112,22 @@ internal fun HostWorkspaceAndModelsSheet(
                     Text(hostDisplayName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, false))
                     Box(Modifier.size(8.dp).clip(CircleShape).background(if (hostOnline) HostOnlineGreen else MaterialTheme.colorScheme.outline))
                     if (isScratchWorkspace && selectedTab == 0 && onChooseConversation == null) { Spacer(Modifier.width(4.dp)); NolaBadge(text = stringResource(R.string.host_workspace_sandbox_badge), tint = MaterialTheme.colorScheme.tertiary) }
+                }
+                val isReadOnlyOverview = onSelectWorkspace == null && onSelectModel == null && onChooseConversation == null
+                if (isReadOnlyOverview) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = blueTint,
+                        border = BorderStroke(1.dp, blueBorder.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth().testTag("host.sheet.readonly_banner"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.host_sheet_readonly_preview),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
+                    }
                 }
                 error?.takeIf { it.isNotBlank() }?.let { err ->
                     Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.errorContainer, border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)), modifier = Modifier.fillMaxWidth().testTag("host.sheet.error")) {
@@ -395,7 +412,7 @@ private fun HostModelsTab(
                         color = if (isSel) runtimeAccent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         border = BorderStroke(1.dp, if (isSel) runtimeAccent.copy(alpha = 0.45f) else Color.Transparent),
                     ) {
-                        Text(level, style = MaterialTheme.typography.labelMedium, color = if (isSel) runtimeAccent else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                        Text(reasoningEffortLabel(level), style = MaterialTheme.typography.labelMedium, color = if (isSel) runtimeAccent else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                     }
                 }
             }
@@ -443,7 +460,7 @@ private fun HostModelsTab(
                         color = if (isSel) blueTint else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         border = BorderStroke(1.dp, if (isSel) blueBorder else Color.Transparent),
                     ) {
-                        Text(level, style = MaterialTheme.typography.labelMedium, color = if (isSel) HostAccentBlue else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                        Text(reasoningEffortLabel(level), style = MaterialTheme.typography.labelMedium, color = if (isSel) HostAccentBlue else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                     }
                 }
             }

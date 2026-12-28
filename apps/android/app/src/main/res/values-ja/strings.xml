@@ -1883,4 +1883,17 @@
     <string name="chat_queue_to_first">先頭へ</string>
     <string name="chat_queue_to_last">末尾へ</string>
     <string name="host_model_inherited">パソコンの設定を使用</string>
+    <string name="chat_btw_promote">正式な会話へ昇格</string>
+    <string name="chat_btw_promoting">会話を作成中…</string>
+    <string name="chat_btw_promote_hint">この会話には保存されません。回答後に正式な会話へ昇格できます</string>
+    <string name="chat_btw_promote_failed">正式な会話を作成できませんでした。再試行してください。</string>
+    <string name="chat_btw_copy_answer">回答をコピー</string>
+    <string name="chat_btw_copied">コピーしました</string>
+    <string name="chat_slash_commands">スラッシュコマンド</string>
+    <string name="host_sheet_readonly_preview">ホスト概要（閲覧専用）です。ワークスペースやモデルを切り替えるにはチャットを開いてください。</string>
+    <string name="scheduled_run_now">今すぐ実行</string>
+    <string name="models_chatgpt_models_count">利用可能なモデル (%1$d)</string>
+    <string name="models_connections_api_cta">API モデルを追加</string>
+    <string name="models_connections_api_hide">設定を閉じる</string>
+    <string name="models_connections_api_steps_hint">1. プロバイダ選択またはURL入力  →  2. APIキー入力  →  3. モデル取得して保存</string>
 </resources>

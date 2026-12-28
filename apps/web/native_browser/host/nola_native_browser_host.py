@@ -122,6 +122,16 @@ class NativeBrowserHost:
                 dropped = self.pending_results.popleft()
                 _log(f"dropped stale result due to queue overflow command_id={dropped.get('command_id')}")
 
+    def _reload_config(self) -> None:
+        try:
+            fresh = _load_config()
+            if fresh.get("token"):
+                if fresh != self.config:
+                    _log(f"reloaded native browser config server_url={fresh.get('server_url')} host_id={fresh.get('host_id')}")
+                self.config = fresh
+        except Exception as exc:  # noqa: BLE001
+            _log(f"config reload failed: {exc}")
+
     def _post_result_payload(self, payload: dict[str, Any]) -> bool:
         for attempt in range(1, _RESULT_SEND_RETRIES + 1):
             try:
@@ -133,6 +143,7 @@ class NativeBrowserHost:
                 )
                 return True
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                self._reload_config()
                 if attempt >= _RESULT_SEND_RETRIES:
                     _log(f"result submit failed command_id={payload.get('command_id')} error={exc}")
                     return False
@@ -188,6 +199,7 @@ class NativeBrowserHost:
                 backoff_sec = 1.0
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 _log(f"poll failed: {exc}")
+                self._reload_config()
                 time.sleep(backoff_sec)
                 backoff_sec = min(backoff_sec * 1.8, _POLL_BACKOFF_MAX_SEC)
             except Exception as exc:  # noqa: BLE001

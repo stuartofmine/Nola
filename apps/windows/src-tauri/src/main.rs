@@ -174,6 +174,9 @@ fn unique_download_path(dir: &Path, filename: &str) -> PathBuf {
 pub(crate) fn stop_host(app: &AppHandle) {
     let state = app.state::<Desktop>();
     state.generation.fetch_add(1, Ordering::SeqCst);
+    // Serialize with in-progress start_host/restart_host so shutdown waits for
+    // startup cancellation or prior graceful drain before exiting the process.
+    let _lifecycle = lock_unpoisoned(&state.lifecycle);
     let host = lock_unpoisoned(&state.host).take();
     if let Some(mut host) = host {
         host.stop();
@@ -183,6 +186,7 @@ pub(crate) fn stop_host(app: &AppHandle) {
 fn record_startup_failure(handle: &AppHandle, generation: u64, error: String) {
     let state = handle.state::<Desktop>();
     if state.generation.load(Ordering::SeqCst) == generation {
+        state.hide_after_notice.store(false, Ordering::SeqCst);
         state.starting.store(false, Ordering::SeqCst);
         *lock_unpoisoned(&state.failure) = Some(error);
         native::set_tray_tooltip(
@@ -203,6 +207,7 @@ fn record_startup_failure(handle: &AppHandle, generation: u64, error: String) {
 
 pub(crate) fn restart_host(app: &AppHandle) {
     let state = app.state::<Desktop>();
+    state.hide_after_notice.store(false, Ordering::SeqCst);
     let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let previous = lock_unpoisoned(&state.host).take();
     state.starting.store(true, Ordering::SeqCst);

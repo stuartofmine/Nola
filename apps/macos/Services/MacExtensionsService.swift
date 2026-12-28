@@ -145,6 +145,10 @@ nonisolated enum MacExtensionsServiceError: LocalizedError {
 nonisolated enum MacLocalSkillActivationStore {
     private static let skippedDirectories: Set<String> = [
         ".git", ".build", ".swiftpm", "node_modules", "DerivedData", "build", "dist", "target", "vendor",
+        ".venv", "venv", "Pods", ".gradle", ".next", ".nuxt", ".cache", ".cargo", "__pycache__", "Library",
+    ]
+    private static let knownSkillSubdirectories = [
+        ".nola/skills", ".agents/skills", ".claude/skills", ".codex/skills", ".opencode/skills", "skills",
     ]
 
     static func itemID(source: MacExtensionItem.Source, instructionURL: URL) -> String {
@@ -168,24 +172,74 @@ nonisolated enum MacLocalSkillActivationStore {
         }
     }
 
-    static func instructionURLs(root: URL, limit: Int) -> [URL] {
-        guard FileManager.default.fileExists(atPath: root.path),
-              let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey], options: [.skipsPackageDescendants]) else { return [] }
-        var urls: [URL] = []; var scanned = 0
-        while let url = enumerator.nextObject() as? URL, scanned < 20_000, urls.count < limit {
+    private static func scanDedicatedSkillsTree(root: URL, limit: Int, seen: inout Set<String>, urls: inout [URL]) {
+        guard urls.count < limit, FileManager.default.fileExists(atPath: root.path) else { return }
+        let directSkill = root.appendingPathComponent("SKILL.md", isDirectory: false).standardizedFileURL
+        if FileManager.default.fileExists(atPath: directSkill.path), seen.insert(directSkill.path).inserted {
+            urls.append(directSkill)
+            if urls.count >= limit { return }
+        }
+        guard let enumerator = FileManager.default.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
+            options: [.skipsPackageDescendants]
+        ) else { return }
+        var scanned = 0
+        while let url = enumerator.nextObject() as? URL, scanned < 500, urls.count < limit {
             scanned += 1
             if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                if skippedDirectories.contains(url.lastPathComponent) { enumerator.skipDescendants() }
+                if enumerator.level >= 3 || skippedDirectories.contains(url.lastPathComponent) {
+                    enumerator.skipDescendants()
+                }
                 continue
             }
-            if url.lastPathComponent == "SKILL.md" { urls.append(url.standardizedFileURL) }
+            if url.lastPathComponent == "SKILL.md" {
+                let normalized = url.standardizedFileURL
+                if seen.insert(normalized.path).inserted { urls.append(normalized) }
+            }
+        }
+    }
+
+    static func instructionURLs(root: URL, limit: Int, isDedicatedSkillsDirectory: Bool = false) -> [URL] {
+        guard limit > 0, FileManager.default.fileExists(atPath: root.path) else { return [] }
+        var seen: Set<String> = []
+        var urls: [URL] = []
+        if isDedicatedSkillsDirectory {
+            scanDedicatedSkillsTree(root: root, limit: limit, seen: &seen, urls: &urls)
+            return urls
+        }
+        let rootSkill = root.appendingPathComponent("SKILL.md", isDirectory: false).standardizedFileURL
+        if FileManager.default.fileExists(atPath: rootSkill.path), seen.insert(rootSkill.path).inserted {
+            urls.append(rootSkill)
+        }
+        for relative in knownSkillSubdirectories where urls.count < limit {
+            let candidate = root.appendingPathComponent(relative, isDirectory: true)
+            scanDedicatedSkillsTree(root: candidate, limit: limit, seen: &seen, urls: &urls)
+        }
+        if urls.count < limit,
+           let topLevel = try? FileManager.default.contentsOfDirectory(
+               at: root,
+               includingPropertiesForKeys: [.isDirectoryKey],
+               options: [.skipsPackageDescendants]
+           ) {
+            var checked = 0
+            for child in topLevel where urls.count < limit && checked < 128 {
+                let name = child.lastPathComponent
+                if skippedDirectories.contains(name) { continue }
+                guard (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                checked += 1
+                let skillFile = child.appendingPathComponent("SKILL.md", isDirectory: false).standardizedFileURL
+                if FileManager.default.fileExists(atPath: skillFile.path), seen.insert(skillFile.path).inserted {
+                    urls.append(skillFile)
+                }
+            }
         }
         return urls
     }
 
     static func activeSkillDirectories(workspaceURL: URL, globalSkillsURL: URL, store: MacApplicationPort? = .shared) -> [URL] {
-        let candidates = instructionURLs(root: workspaceURL, limit: 120).map { (MacExtensionItem.Source.workspace, $0) }
-            + instructionURLs(root: globalSkillsURL, limit: 80).map { (MacExtensionItem.Source.global, $0) }
+        let candidates = instructionURLs(root: workspaceURL, limit: 120, isDedicatedSkillsDirectory: false).map { (MacExtensionItem.Source.workspace, $0) }
+            + instructionURLs(root: globalSkillsURL, limit: 80, isDedicatedSkillsDirectory: true).map { (MacExtensionItem.Source.global, $0) }
         var seen = Set<String>()
         let canonical = Dictionary(uniqueKeysWithValues: ((try? store?.listSkills()) ?? []).map { ($0.id, $0) })
         return candidates.compactMap { source, instructionURL in
@@ -509,8 +563,16 @@ actor MacExtensionsService {
     private let maximumDocumentBytes = 2 * 1_024 * 1_024
     private let fileManager = FileManager.default
 
-    func localExtensions(workspaceURL: URL?, store: MacApplicationPort = .shared,
-                         kinds: Set<MacExtensionItem.Kind> = Set(MacExtensionItem.Kind.allCases)) throws -> [MacExtensionItem] {
+    nonisolated func localExtensions(workspaceURL: URL?, store: MacApplicationPort = .shared,
+                                     kinds: Set<MacExtensionItem.Kind> = Set(MacExtensionItem.Kind.allCases)) async throws -> [MacExtensionItem] {
+        try await Task.detached(priority: .userInitiated) {
+            try Self.loadLocalExtensionsSync(workspaceURL: workspaceURL, store: store, kinds: kinds)
+        }.value
+    }
+
+    nonisolated private static func loadLocalExtensionsSync(workspaceURL: URL?, store: MacApplicationPort,
+                                                            kinds: Set<MacExtensionItem.Kind>) throws -> [MacExtensionItem] {
+        let fileManager = FileManager.default
         let includeSkills = kinds.contains(.skill)
         let skills = includeSkills ? try store.listSkills() : []
         let mcpServers = kinds.contains(.mcp) ? try store.listMCPServers() : []
@@ -528,15 +590,15 @@ actor MacExtensionsService {
         var items = includeSkills ? try MacBuiltInSkillRegistry.extensionItems(store: store, skills: skills) : []
         if let workspaceURL {
             if includeSkills {
-                items.append(contentsOf: scanSkills(root: workspaceURL, source: .workspace, limit: 120, skillEnabledByID: skillEnabledByID))
+                items.append(contentsOf: scanSkills(root: workspaceURL, source: .workspace, limit: 120, isDedicatedSkillsDirectory: false, skillEnabledByID: skillEnabledByID))
             }
-            items.append(contentsOf: scanKnownExtensions(root: workspaceURL, source: .workspace, mcpEnabledByNormalizedID: mcpEnabledByNormalizedID, kinds: kinds))
+            items.append(contentsOf: scanKnownExtensions(root: workspaceURL, source: .workspace, mcpEnabledByNormalizedID: mcpEnabledByNormalizedID, kinds: kinds, fileManager: fileManager))
         }
         let globalSkills = MacAppEnvironment.shared.skillsDirectory
         if includeSkills, fileManager.fileExists(atPath: globalSkills.path) {
-            items.append(contentsOf: scanSkills(root: globalSkills, source: .global, limit: 80, skillEnabledByID: skillEnabledByID))
+            items.append(contentsOf: scanSkills(root: globalSkills, source: .global, limit: 80, isDedicatedSkillsDirectory: true, skillEnabledByID: skillEnabledByID))
         }
-        items.append(contentsOf: scanKnownExtensions(root: fileManager.homeDirectoryForCurrentUser, source: .global, mcpEnabledByNormalizedID: mcpEnabledByNormalizedID, kinds: kinds))
+        items.append(contentsOf: scanKnownExtensions(root: fileManager.homeDirectoryForCurrentUser, source: .global, mcpEnabledByNormalizedID: mcpEnabledByNormalizedID, kinds: kinds, fileManager: fileManager))
         items.append(contentsOf: skills.compactMap { skill in
             guard let source = skill.gitHubSourceURL else { return nil }
             return MacExtensionItem(id: "managed-skill:" + skill.id, kind: .skill, source: .global, title: skill.displayName,
@@ -695,7 +757,7 @@ actor MacExtensionsService {
         return MacExtensionDocument(content: content, url: url, format: documentFormat(for: url, kind: item.kind), isEditable: true)
     }
 
-    private func managedMCPItems(_ servers: [MacCanonicalMCPServer]) -> [MacExtensionItem] {
+    nonisolated private static func managedMCPItems(_ servers: [MacCanonicalMCPServer]) -> [MacExtensionItem] {
         servers.filter { $0.deletedAtMs == nil && !$0.id.contains(":mcp:") }.map { server in
             MacExtensionItem(id: "managed-mcp:\(server.id)", kind: .mcp, source: .global, title: server.displayName,
                              detail: managedMCPDetail(server), path: nil, isEnabled: server.enabled,
@@ -709,7 +771,7 @@ actor MacExtensionsService {
         return try store.listMCPServers().first { $0.id == serverID && $0.deletedAtMs == nil }
     }
 
-    private func managedMCPDetail(_ server: MacCanonicalMCPServer) -> String {
+    nonisolated private static func managedMCPDetail(_ server: MacCanonicalMCPServer) -> String {
         guard let data = server.configurationJSON.data(using: .utf8),
               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return String(localized: "Managed MCP") }
         if let command = object["command"] as? String, !command.isEmpty {
@@ -738,9 +800,9 @@ actor MacExtensionsService {
         }
     }
 
-    private func scanSkills(root: URL, source: MacExtensionItem.Source, limit: Int, skillEnabledByID: [String: Bool]) -> [MacExtensionItem] {
-        MacLocalSkillActivationStore.instructionURLs(root: root, limit: limit).map { url in
-            let text = readPrefix(url, maximumBytes: 96_000)
+    nonisolated private static func scanSkills(root: URL, source: MacExtensionItem.Source, limit: Int, isDedicatedSkillsDirectory: Bool, skillEnabledByID: [String: Bool]) -> [MacExtensionItem] {
+        MacLocalSkillActivationStore.instructionURLs(root: root, limit: limit, isDedicatedSkillsDirectory: isDedicatedSkillsDirectory).map { url in
+            let text = readPrefix(url, maximumBytes: 16_384)
             let id = MacLocalSkillActivationStore.itemID(source: source, instructionURL: url)
             let normalized = macExtensionStrippingLegacyDigest(id)
             let isEnabled = macExtensionTrustedItemID(id) ? (skillEnabledByID[normalized] ?? skillEnabledByID[id] ?? false) : false
@@ -749,7 +811,7 @@ actor MacExtensionsService {
         }
     }
 
-    private func scanKnownExtensions(root: URL, source: MacExtensionItem.Source, mcpEnabledByNormalizedID: [String: Bool], kinds: Set<MacExtensionItem.Kind>) -> [MacExtensionItem] {
+    nonisolated private static func scanKnownExtensions(root: URL, source: MacExtensionItem.Source, mcpEnabledByNormalizedID: [String: Bool], kinds: Set<MacExtensionItem.Kind>, fileManager: FileManager) -> [MacExtensionItem] {
         var items: [MacExtensionItem] = []
         for relativePath in MacLocalMCPActivationStore.configurationPaths where kinds.contains(.mcp) || kinds.contains(.configuration) {
             let url = root.appendingPathComponent(relativePath)
@@ -790,7 +852,7 @@ actor MacExtensionsService {
         return items
     }
 
-    private func skillTitle(url: URL, text: String) -> String {
+    nonisolated private static func skillTitle(url: URL, text: String) -> String {
         if let name = frontmatterValue("name", in: text) { return name }
         for line in text.split(separator: "\n").prefix(40) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -803,13 +865,13 @@ actor MacExtensionsService {
         return url.deletingLastPathComponent().lastPathComponent
     }
 
-    private func skillDescription(_ text: String) -> String {
+    nonisolated private static func skillDescription(_ text: String) -> String {
         frontmatterValue("description", in: text)
             ?? text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty && !$0.hasPrefix("#") && !$0.hasPrefix("---") }
             ?? "Reusable CLI workflow"
     }
 
-    private func frontmatterValue(_ key: String, in text: String) -> String? {
+    nonisolated private static func frontmatterValue(_ key: String, in text: String) -> String? {
         let prefix = "\(key.lowercased()):"
         for line in text.split(separator: "\n").prefix(50) {
             let value = line.trimmingCharacters(in: .whitespaces)
@@ -820,7 +882,7 @@ actor MacExtensionsService {
         return nil
     }
 
-    private func readPrefix(_ url: URL, maximumBytes: Int) -> String {
+    nonisolated private static func readPrefix(_ url: URL, maximumBytes: Int) -> String {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return "" }
         defer { try? handle.close() }
         return String(decoding: (try? handle.read(upToCount: maximumBytes)) ?? Data(), as: UTF8.self)
@@ -831,7 +893,7 @@ actor MacExtensionsService {
         return ["json", "jsonc"].contains(url.pathExtension.lowercased()) ? .json : .text
     }
 
-    private func deduplicated(_ items: [MacExtensionItem]) -> [MacExtensionItem] {
+    nonisolated private static func deduplicated(_ items: [MacExtensionItem]) -> [MacExtensionItem] {
         var seen: Set<String> = []
         return items.filter { seen.insert($0.id).inserted }
     }

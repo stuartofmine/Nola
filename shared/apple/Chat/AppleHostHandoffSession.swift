@@ -50,6 +50,7 @@ protocol AppleHandoffActions: AnyObject {
     private(set) var releasing = false
     private(set) var failure: String?
     private(set) var warning: String?
+    private(set) var serverError: String?
     private(set) var snapshot: AppleConversationRuntimeSnapshot?
     private(set) var messages: [Actions.Message] = []
     // A live reply has a run ID but its persisted row may receive a new
@@ -75,6 +76,10 @@ protocol AppleHandoffActions: AnyObject {
     private var pendingVersion: UUID?
     private var generation = UUID()
     private var readID = UUID()
+    private var readInFlight = false
+    private var pendingHistoryRead = false
+    private var pendingClearWarning = false
+    private var lastSurfacedErrorStamp: String?
     private var deadline: ContinuousClock.Instant = .now
     private var renewal: Task<Void, Never>?
     private var polling: Task<Void, Never>?
@@ -100,6 +105,7 @@ protocol AppleHandoffActions: AnyObject {
         starting = true
         failure = nil
         warning = nil
+        serverError = nil
         let attempt = UUID()
         generation = attempt
         defer { if generation == attempt { starting = false } }
@@ -221,6 +227,7 @@ protocol AppleHandoffActions: AnyObject {
         displayedRuns.removeAll()
         before = nil
         failure = reason
+        serverError = nil
         starting = false
         sending = false
         pendingVersion = nil
@@ -230,8 +237,10 @@ protocol AppleHandoffActions: AnyObject {
     }
 
     func end(reason: String? = nil) {
+        let returning = pendingReturn
         pendingReturn = nil
-        if let owned = detach(reason: reason) { Self.relinquish(owned) }
+        let owned = detach(reason: reason) ?? returning
+        if let owned { Self.relinquish(owned) }
     }
 
     func release() async -> Bool {
@@ -260,37 +269,93 @@ protocol AppleHandoffActions: AnyObject {
 
     private func report(_ error: Error, attempt: UUID, fallback: String) {
         guard generation == attempt else { return }
+        if case .serverError(let message) = error as? AppleContinuityError {
+            serverError = message
+            if warning == "uncertain" { warning = nil }
+            return
+        }
         let key = Self.leaseFailure(error, fallback: fallback)
         if key == "expired" || key == "locked" || key == "hostChanged" { end(reason: key) }
         else if warning != "uncertain" { warning = key }
     }
 
+    func dismissServerError() {
+        serverError = nil
+    }
+
     func retryRead(userInitiated: Bool = false) async {
         let attempt = generation
+        if userInitiated { serverError = nil }
         do { try await refresh(attempt, history: true, clearWarning: userInitiated) }
         catch { report(error, attempt: attempt, fallback: "loadFailed") }
     }
 
     private func refresh(_ attempt: UUID, history: Bool = false, clearWarning: Bool = false) async throws {
         guard let owner = authorized(attempt) else { return }
-        let request = UUID()
-        readID = request
-        let next = try await owner.snapshot()
-        guard generation == attempt, readID == request else { return }
-        if history || snapshot?.activeRunID != next.activeRunID {
-            let page = try await owner.history()
-            guard generation == attempt, readID == request else { return }
-            if let run = next.activeRunID, !run.isEmpty { displayedRuns.insert(run) }
-            let rows = renderRows(page)
-            if let first = rows.first, let overlap = messages.firstIndex(where: { $0.id == first.id }) {
-                messages = Array(messages.prefix(overlap)) + rows
-            } else {
-                messages = rows
-                before = page.beforeOrdinal
-            }
+        if readInFlight {
+            pendingHistoryRead = pendingHistoryRead || history
+            pendingClearWarning = pendingClearWarning || clearWarning
+            return
         }
-        snapshot = next
-        if clearWarning || warning == "loadFailed" { warning = nil }
+        readInFlight = true
+        var needHistory = history
+        var needClearWarning = clearWarning
+        defer { readInFlight = false }
+        while true {
+            guard generation == attempt, let currentOwner = authorized(attempt) else { return }
+            let request = UUID()
+            readID = request
+            let next = try await currentOwner.snapshot()
+            guard generation == attempt, readID == request else { return }
+            let historyChanged = needHistory
+                || snapshot?.activeRunID != next.activeRunID
+                || snapshot?.revision != next.revision
+                || snapshot?.control.projectionCursor != next.control.projectionCursor
+            if historyChanged {
+                let page = try await currentOwner.history()
+                guard generation == attempt, readID == request else { return }
+                if let run = next.activeRunID, !run.isEmpty { displayedRuns.insert(run) }
+                let rows = renderRows(page)
+                if let first = rows.first, let overlap = messages.firstIndex(where: { $0.id == first.id }) {
+                    messages = Array(messages.prefix(overlap)) + rows
+                } else {
+                    messages = rows
+                    before = page.beforeOrdinal
+                }
+            }
+            snapshot = next
+            if next.phase == .failed {
+                let errMsg = next.lastErrorDetail?.userMessage ?? next.lastError
+                let stamp = "\(next.revision):\(next.updatedAtMs):\(errMsg ?? "")"
+                if let errMsg, !errMsg.isEmpty, lastSurfacedErrorStamp != stamp {
+                    lastSurfacedErrorStamp = stamp
+                    serverError = errMsg
+                }
+            }
+            if needClearWarning || warning == "loadFailed" || (warning == "uncertain" && !sending) {
+                warning = nil
+            }
+            if pendingHistoryRead || pendingClearWarning {
+                needHistory = pendingHistoryRead
+                needClearWarning = pendingClearWarning
+                pendingHistoryRead = false
+                pendingClearWarning = false
+                continue
+            }
+            break
+        }
+    }
+
+    func stopActiveRun() {
+        if let run = snapshot?.activeRunID {
+            mutate(stopping: true) { try await $0.stop(run) }
+        } else if sending {
+            transport?.cancel()
+            transport = nil
+            sending = false
+            pendingVersion = nil
+            Task { await retryRead(userInitiated: true) }
+        }
     }
 
     func loadEarlier() async {
@@ -345,13 +410,13 @@ protocol AppleHandoffActions: AnyObject {
         return String(decoding: data, as: UTF8.self)
     }
 
-    func send(locale: Locale, queued: AppleQueuedMessageItem? = nil) {
+    func send(locale: Locale, queued: AppleQueuedMessageItem? = nil, parseSlashCommands: Bool = true) {
         let attempt = generation
         guard let client = authorized(attempt), !changing, !draftInFlight, warning != "uncertain" else { return }
         let version = draftVersion
         var text = queued?.content ?? draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        if queued == nil, let parsed = ComposerCommand.parse(String(draft.drop(while: \.isWhitespace))), parsed.command == .btw {
+        if parseSlashCommands, queued == nil, let parsed = ComposerCommand.parse(String(draft.drop(while: \.isWhitespace))), parsed.command == .btw {
             guard !parsed.argument.isEmpty else { warning = "sideEmpty"; return }
             let originalDraft = beforeSideQuestion ?? ""
             warning = nil
@@ -360,7 +425,7 @@ protocol AppleHandoffActions: AnyObject {
             }
             return
         }
-        if queued == nil && text.hasPrefix("//") { text.removeFirst() }
+        if parseSlashCommands && queued == nil && text.hasPrefix("//") { text.removeFirst() }
         guard !sending, snapshot?.activeRunID == nil else {
             if queued == nil {
                 let content = text
@@ -375,6 +440,7 @@ protocol AppleHandoffActions: AnyObject {
         sending = true
         pendingVersion = queued == nil ? version : nil
         warning = nil
+        serverError = nil
         let content = text
         transport = Task { [self] in
             defer { if generation == attempt { sending = false; pendingVersion = nil; transport = nil } }
@@ -397,6 +463,7 @@ protocol AppleHandoffActions: AnyObject {
         guard let client = authorized(attempt), !changing, stopping || warning != "uncertain" else { return }
         changing = true
         warning = nil
+        serverError = nil
         writer = Task {
             defer { if generation == attempt { changing = false; writer = nil } }
             do {

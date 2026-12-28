@@ -35,22 +35,25 @@
 
     function finish(accepted: boolean) {
         if (dialog?.open) dialog.close();
-        request = undefined;
         const target = opener;
         opener = null;
         gate.settle(accepted);
         if (target?.isConnected) target.focus({ preventScroll: true });
     }
 
+    function handleClosed() {
+        if (!gate.pending) request = undefined;
+    }
+
     function cancel(event: Event) { event.preventDefault(); finish(false); }
     onDestroy(() => gate.settle(false));
 </script>
 
-<dialog use:ownDialog use:portal use:dialogBackdropDismiss={() => finish(false)} bind:this={dialog} aria-label={request?.title ?? t($locale, 'shell.confirm')} oncancel={cancel}>
+<dialog use:ownDialog use:portal use:dialogBackdropDismiss={() => finish(false)} bind:this={dialog} aria-label={request?.title ?? t($locale, 'shell.confirm')} oncancel={cancel} onclose={handleClosed}>
     {#if request}
         <div class="confirmation" class:with-details={!!request.details?.length}>
             <h2>{request.title}</h2>
-            <p class="muted">{request.description}</p>
+            <p class="muted confirmation-desc">{request.description}</p>
             {#if request.details?.length}
                 <!-- svelte-ignore a11y_no_noninteractive_tabindex (The summary can scroll horizontally or vertically on a small screen.) -->
                 <div class="confirmation-details" role="region" aria-label={request.title} tabindex="0">
@@ -73,7 +76,7 @@
     dialog { max-width: 440px; }
     .confirmation { display: grid; gap: 16px; }
     h2 { margin: 0; font-size: 1.05rem; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
-    p { margin: 0; font-size: 0.9rem; line-height: 1.55; overflow-wrap: anywhere; }
+    .confirmation-desc { margin: 0; font-size: 0.92rem; line-height: 1.55; color: var(--content); overflow-wrap: anywhere; }
     .with-details { min-width: 0; grid-template-columns: minmax(0, 1fr); }
     .confirmation-details { max-height: min(42dvh, 340px); overflow: auto; overscroll-behavior: contain; border-radius: 12px; background: var(--surface-subtle); }
     dl { margin: 0; padding: 4px 14px; }

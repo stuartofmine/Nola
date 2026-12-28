@@ -397,6 +397,23 @@ mod unix_pty {
             argv.push(std::ptr::null());
             let c_cwd = CString::new(cwd.to_string_lossy().as_bytes())
                 .map_err(|_| "cwd contains NUL byte".to_string())?;
+            // Pre-allocate sensitive env names to scrub in child before execvp (async-signal-safe).
+            let scrub_envs: Vec<CString> = std::env::vars_os()
+                .filter_map(|(k, _)| {
+                    let ks = k.to_string_lossy();
+                    crate::browser::is_sensitive_env_key(&ks)
+                        .then(|| CString::new(k.as_bytes()).ok())
+                        .flatten()
+                })
+                .collect();
+            let safe_tmpdir_key = CString::new("TMPDIR").ok();
+            let safe_tmpdir_val = {
+                let current_tmp = std::env::var("TMPDIR").unwrap_or_default();
+                let current_path = Path::new(&current_tmp);
+                let safe = !current_tmp.is_empty()
+                    && (current_path.starts_with("/tmp") || current_path.starts_with("/private/tmp") || current_path.starts_with("/var/folders") || current_path.starts_with("/private/var/folders"));
+                if !safe { CString::new("/tmp").ok() } else { None }
+            };
 
             let mut master_fd: libc::c_int = -1;
             let mut slave_fd: libc::c_int = -1;
@@ -454,6 +471,12 @@ mod unix_pty {
                     close_inherited_fds_from(3, fallback_max_fd);
                     if libc::chdir(c_cwd.as_ptr()) != 0 {
                         libc::_exit(126);
+                    }
+                    for key in &scrub_envs {
+                        libc::unsetenv(key.as_ptr());
+                    }
+                    if let (Some(ref tk), Some(ref tv)) = (&safe_tmpdir_key, &safe_tmpdir_val) {
+                        libc::setenv(tk.as_ptr(), tv.as_ptr(), 1);
                     }
                     libc::execvp(c_program.as_ptr(), argv.as_ptr());
                     libc::_exit(127);

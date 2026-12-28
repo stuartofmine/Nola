@@ -288,6 +288,10 @@ final class MacManagedNolaServer {
 
         do {
             try environment.prepare()
+            await Task.detached(priority: .utility) {
+                MacModelConnectionService(application: .shared).syncManualKeychainSecretsToCoreVault()
+            }.value
+            guard revision == launchRevision else { return }
             guard let executableURL = executableOverride ?? MacAgentHostExecutableLocator.resolve() else {
                 throw MacManagedNolaServerError.executableUnavailable
             }

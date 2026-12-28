@@ -80,7 +80,7 @@ sealed class SseEvent {
     data class Error(val message: String, val code: String? = null) : SseEvent()
 }
 
-class SseStatusException(val statusCode: Int) : IllegalStateException("SSE request failed ($statusCode)")
+class SseStatusException(val statusCode: Int, message: String = "SSE request failed ($statusCode)") : IllegalStateException(message)
 
 private val TURN_LIFECYCLE_TYPES = setOf("turn_started", "turn_completed", "turn_failed", "turn_cancelled")
 private val CORE_PROJECTION_HINT_PAYLOADS = mapOf(
@@ -111,7 +111,12 @@ class SseClient @Inject constructor(private val httpClient: HttpClient) {
                         val payload = ev.rawData.trim()
                         if (payload.isNotEmpty() && payload != "[DONE]") decodeAndEmit(payload, mobileCryptoToken, "Core SSE") { emit(it) }
                     }
-                    is CoreRemoteSseEvent.Error -> throw if (ev.status > 0) SseStatusException(ev.status) else IllegalStateException(ev.message)
+                    is CoreRemoteSseEvent.Error -> {
+                        val detail = ev.canonicalError?.userMessage?.takeIf { it.isNotBlank() }
+                            ?: ev.message.takeIf { it.isNotBlank() }
+                        throw if (ev.status > 0) SseStatusException(ev.status, detail ?: "SSE request failed (${ev.status})")
+                        else IllegalStateException(detail ?: "SSE stream failed")
+                    }
                     else -> Unit
                 }
             }
@@ -234,7 +239,14 @@ private fun decodeLegacyHostEvent(e: JsonObject, json: Json): SseEvent {
         }
         "external_session_started" -> SseEvent.ExternalSessionStarted(e.str("backend_id").orEmpty(), e.str("session_id") ?: e.str("external_session_id") ?: "")
         "task_stream_checkpoint" -> SseEvent.TaskStreamCheckpoint(e.str("conversationId") ?: e.str("conversation_id") ?: "", (e.long("cursor") ?: 0L).coerceAtLeast(0L))
-        "error", "submission_rejected" -> SseEvent.Error(e.str("message") ?: e.str("text") ?: "Unknown error", if (type == "submission_rejected") e.str("reason_code") else e.str("code"))
+        "error", "submission_rejected" -> SseEvent.Error(
+            e.obj("error_detail")?.str("user_message")?.takeIf { it.isNotBlank() }
+                ?: e.str("message")?.takeIf { it.isNotBlank() }
+                ?: e.str("error")?.takeIf { it.isNotBlank() }
+                ?: e.str("text")?.takeIf { it.isNotBlank() }
+                ?: "Unknown error",
+            if (type == "submission_rejected") e.str("reason_code") else e.obj("error_detail")?.str("code") ?: e.str("code"),
+        )
         else -> throw IllegalArgumentException("Unsupported Agent Host event type: $type")
     }
 }

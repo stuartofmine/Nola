@@ -9,7 +9,8 @@ export interface HandoffStatus {
 
 export function handoffStatus(value: unknown, id: string): HandoffStatus | undefined {
     const row = value as Partial<HandoffStatus> & { conversation_id?: string } | null;
-    if (row?.conversation_id !== id || typeof row.active !== 'boolean' || typeof row.owned !== 'boolean'
+    if (typeof row?.conversation_id !== 'string' || row.conversation_id.trim().toLowerCase() !== id.trim().toLowerCase()
+        || typeof row.active !== 'boolean' || typeof row.owned !== 'boolean'
         || typeof row.expires_at_ms !== 'number' || typeof row.ttl_ms !== 'number') return;
     return { active: row.active, owned: row.owned, expires_at_ms: row.expires_at_ms, ttl_ms: row.ttl_ms };
 }
@@ -42,6 +43,8 @@ export interface ChatConversation {
     botAvatarColor?: string;
     botAvatarImage?: string;
     botModelOverride?: string;
+    botReasoningEffort?: string;
+    botEnabled?: boolean;
     preview?: string;
     revision: number; configurationRevision: number;
 }
@@ -130,12 +133,22 @@ export function parseChatConversation(value: unknown): ChatConversation {
         : typeof object.bot_model_override === 'string' && object.bot_model_override.trim()
           ? object.bot_model_override.trim()
           : '';
+    const rawBotReasoningEffort = typeof object.botReasoningEffort === 'string' && object.botReasoningEffort.trim()
+        ? object.botReasoningEffort.trim()
+        : typeof object.bot_reasoning_effort === 'string' && object.bot_reasoning_effort.trim()
+          ? object.bot_reasoning_effort.trim()
+          : '';
+    const rawBotEnabled = typeof object.botEnabled === 'boolean'
+        ? object.botEnabled
+        : typeof object.bot_enabled === 'boolean'
+          ? object.bot_enabled
+          : undefined;
     const rawAutoArchived = typeof object.is_auto_archived === 'boolean'
         ? object.is_auto_archived
         : typeof object.isAutoArchived === 'boolean'
           ? object.isAutoArchived
           : undefined;
-    return {...(expertContextOwner ? {expertContextOwner} : {}),...(typeof object.expertParentConversationId === 'string' ? {expertParentConversationId:object.expertParentConversationId} : {}), ...(rawWorkspaceRoot ? { workspaceRoot: rawWorkspaceRoot } : {}), ...(rawBotId ? { botId: rawBotId } : {}), ...(rawBotName ? { botName: rawBotName } : {}), ...(rawBotAvatarColor ? { botAvatarColor: rawBotAvatarColor } : {}), ...(rawBotAvatarImage ? { botAvatarImage: rawBotAvatarImage } : {}), ...(rawBotModelOverride ? { botModelOverride: rawBotModelOverride } : {}), ...(rawAutoArchived !== undefined ? { isAutoArchived: rawAutoArchived } : {}), ...(rawPreview ? { preview: rawPreview } : {}), ...(lastUserMessageAt ? { lastUserMessageAt } : {}), isPinned: object.isPinned, conversationId: object.conversationId as string, title: object.title as string, createdAt: object.createdAt as string, updatedAt: object.updatedAt as string, selectedModelSource: object.selectedModelSource as string, selectedModelId: object.selectedModelId as string, executionBackend: object.executionBackend as string,
+    return {...(expertContextOwner ? {expertContextOwner} : {}),...(typeof object.expertParentConversationId === 'string' ? {expertParentConversationId:object.expertParentConversationId} : {}), ...(rawWorkspaceRoot ? { workspaceRoot: rawWorkspaceRoot } : {}), ...(rawBotId ? { botId: rawBotId } : {}), ...(rawBotName ? { botName: rawBotName } : {}), ...(rawBotAvatarColor ? { botAvatarColor: rawBotAvatarColor } : {}), ...(rawBotAvatarImage ? { botAvatarImage: rawBotAvatarImage } : {}), ...(rawBotModelOverride ? { botModelOverride: rawBotModelOverride } : {}), ...(rawBotReasoningEffort ? { botReasoningEffort: rawBotReasoningEffort } : {}), ...(rawBotEnabled !== undefined ? { botEnabled: rawBotEnabled } : {}), ...(rawAutoArchived !== undefined ? { isAutoArchived: rawAutoArchived } : {}), ...(rawPreview ? { preview: rawPreview } : {}), ...(lastUserMessageAt ? { lastUserMessageAt } : {}), isPinned: object.isPinned, conversationId: object.conversationId as string, title: object.title as string, createdAt: object.createdAt as string, updatedAt: object.updatedAt as string, selectedModelSource: object.selectedModelSource as string, selectedModelId: object.selectedModelId as string, executionBackend: object.executionBackend as string,
         handoff: parseHandoffBadge(object.handoff),
         permissionProfile: isPermissionProfile(object.permissionProfile) ? object.permissionProfile : undefined,
         revision: object.revision as number, configurationRevision: object.configurationRevision as number };

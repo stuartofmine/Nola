@@ -49,8 +49,14 @@ internal fun ExpertChildTree(parentId: String, load: suspend (Int) -> ExpertChil
         }
         if (expanded) {
             children.forEach { child ->
-                TextButton(onClick = { page?.roomId?.let { onOpen(ExpertHistoryTarget(parentId, it, page!!.sourceIdentity, child)) } },
-                    enabled = page?.roomId != null, modifier = Modifier.fillMaxWidth().testTag("chat.expertChild.${child.conversationId}"),
+                val currentPage = page
+                val currentRoomId = currentPage?.roomId
+                TextButton(onClick = {
+                    if (currentPage != null && currentRoomId != null) {
+                        onOpen(ExpertHistoryTarget(parentId, currentRoomId, currentPage.sourceIdentity, child))
+                    }
+                },
+                    enabled = currentRoomId != null, modifier = Modifier.fillMaxWidth().testTag("chat.expertChild.${child.conversationId}"),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
                     Column(Modifier.fillMaxWidth()) {
                         Text(child.title.ifBlank { stringResource(R.string.expert_child_history) })

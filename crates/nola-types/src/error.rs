@@ -75,6 +75,7 @@ pub enum RecoveryAction {
     None,
     Retry,
     EditAndRetry,
+    CompactAndRetry,
     RefreshState,
     SwitchModel,
     ConfigureModel,
@@ -223,7 +224,7 @@ impl CanonicalError {
             "context_overflow" | "context_length_exceeded" => (
                 ErrorCategory::Validation,
                 false,
-                RecoveryAction::SwitchModel,
+                RecoveryAction::CompactAndRetry,
                 400,
             ),
             "model_not_configured" | "no_model_configured" => (

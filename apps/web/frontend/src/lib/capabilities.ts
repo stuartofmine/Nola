@@ -27,6 +27,9 @@ export function capabilitySnapshot(value: unknown): CapabilitySnapshot {
     };
 }
 export function builtin(item: Capability) { return item.built_in === true || item.source === 'built_in' || item.source === 'built-in' || item.builtin === true || item.isBuiltin === true || item.isBuiltIn === true || item.source === 'builtin'; }
+export function isPluginOwnedCapability(item: Capability) {
+    return Boolean(item.plugin_id) || String(item.id ?? '').startsWith('plugin:') || String(item.server_id ?? '').startsWith('plugin:');
+}
 export function capabilityName(item: Capability, fallback = '') { return String(item.display_name || item.name || item.title || item.server_id || fallback); }
 export class CapabilityValidationError extends Error {
     readonly key: string;
@@ -41,12 +44,17 @@ export function capabilityMutation(settings: CapabilitySettings, mode: Capabilit
     const current = mode === 'skills' ? settings.skills : settings.mcp_servers;
     const updated = current.filter((_, i) => i !== index);
     if (replacement) updated.splice(index ?? updated.length, 0, replacement);
-    return mode === 'skills' ? {
-        skills: updated,
-        skill_baseline: settings.skills.map(({ id, revision }) => ({ id, revision })),
-    } : {
-        mcp_servers: updated,
-        mcp_baseline: settings.mcp_servers.map(({ server_id, revision }) => ({ server_id, revision })),
+    if (mode === 'skills') {
+        return {
+            skills: updated,
+            skill_baseline: settings.skills.map(({ id, revision }) => ({ id, revision })),
+        };
+    }
+    const userUpdated = updated.filter(item => !isPluginOwnedCapability(item));
+    const userBaseline = settings.mcp_servers.filter(item => !isPluginOwnedCapability(item));
+    return {
+        mcp_servers: userUpdated,
+        mcp_baseline: userBaseline.map(({ server_id, revision }) => ({ server_id, revision })),
     };
 }
 export type McpLaunch = { command: string | string[]; args?: string[]; cwd?: string };

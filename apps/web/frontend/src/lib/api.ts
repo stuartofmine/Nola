@@ -9,7 +9,7 @@ export type ErrorCategory =
     | 'upstream' | 'network' | 'cancelled' | 'storage' | 'internal';
 
 export type RecoveryAction =
-    | 'none' | 'retry' | 'edit_and_retry' | 'refresh_state' | 'switch_model'
+    | 'none' | 'retry' | 'edit_and_retry' | 'compact_and_retry' | 'refresh_state' | 'switch_model'
     | 'configure_model' | 'reauthenticate' | 'reconnect_host' | 'check_network'
     | 'wait_and_retry' | 'cancel_active_turn';
 
@@ -33,7 +33,7 @@ const VALID_ERROR_CATEGORIES = new Set<ErrorCategory>([
 ]);
 
 const VALID_RECOVERY_ACTIONS = new Set<RecoveryAction>([
-    'none', 'retry', 'edit_and_retry', 'refresh_state', 'switch_model',
+    'none', 'retry', 'edit_and_retry', 'compact_and_retry', 'refresh_state', 'switch_model',
     'configure_model', 'reauthenticate', 'reconnect_host', 'check_network',
     'wait_and_retry', 'cancel_active_turn',
 ]);
@@ -126,7 +126,13 @@ const HOT_GET_CACHE_PATHS: ReadonlySet<string> = new Set([
     '/api/automations', '/api/data-sources', '/api/plugins/pages', '/api/notifications', '/api/security/policy',
 ]);
 
-const inFlightGets = new Map<string, Promise<unknown>>();
+interface InFlightGetEntry {
+    promise: Promise<unknown>;
+    controller: AbortController;
+    waiters: number;
+    shared: boolean;
+}
+const inFlightGets = new Map<string, InFlightGetEntry>();
 const shortTtlGetCache = new Map<string, { value: unknown; expiresAt: number }>();
 let cacheGeneration = 0;
 
@@ -378,11 +384,37 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
             if (cached) shortTtlGetCache.delete(cacheKey);
         }
         const existing = inFlightGets.get(cacheKey);
-        if (existing) return clonePayload(await raceWithSignal(existing as Promise<T>, options.signal));
+        if (existing) {
+            existing.waiters += 1;
+            existing.shared = true;
+            const release = () => {
+                existing.waiters = Math.max(0, existing.waiters - 1);
+                if (existing.waiters === 0) {
+                    if (inFlightGets.get(cacheKey) === existing) inFlightGets.delete(cacheKey);
+                    existing.controller.abort();
+                }
+            };
+            const onCallerAbort = () => release();
+            options.signal?.addEventListener('abort', onCallerAbort, { once: true });
+            try {
+                const value = await raceWithSignal(existing.promise as Promise<T>, options.signal);
+                return clonePayload(value);
+            } finally {
+                options.signal?.removeEventListener('abort', onCallerAbort);
+                if (!options.signal?.aborted) existing.waiters = Math.max(0, existing.waiters - 1);
+            }
+        }
 
         const startGeneration = cacheGeneration;
         const { signal: callerSignal, ...sharedOptions } = options;
-        const requestPromise = fetchJson<T>(path, sharedOptions)
+        const sharedController = new AbortController();
+        const entry: InFlightGetEntry = {
+            promise: Promise.resolve(),
+            controller: sharedController,
+            waiters: 1,
+            shared: false,
+        };
+        const requestPromise = fetchJson<T>(path, { ...sharedOptions, signal: sharedController.signal })
             .then(value => {
                 if (isHotEndpoint && startGeneration === cacheGeneration) {
                     shortTtlGetCache.set(cacheKey, { value, expiresAt: Date.now() + SHORT_TTL_CACHE_MS });
@@ -390,10 +422,25 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
                 return value;
             })
             .finally(() => {
-                if (inFlightGets.get(cacheKey) === requestPromise) inFlightGets.delete(cacheKey);
+                if (inFlightGets.get(cacheKey) === entry) inFlightGets.delete(cacheKey);
             });
-        inFlightGets.set(cacheKey, requestPromise);
-        return clonePayload(await raceWithSignal(requestPromise, callerSignal));
+        entry.promise = requestPromise;
+        inFlightGets.set(cacheKey, entry);
+        const onCallerAbort = () => {
+            entry.waiters = Math.max(0, entry.waiters - 1);
+            if (entry.waiters === 0) {
+                if (inFlightGets.get(cacheKey) === entry) inFlightGets.delete(cacheKey);
+                sharedController.abort();
+            }
+        };
+        callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+        try {
+            const value = await raceWithSignal(requestPromise, callerSignal);
+            return (isHotEndpoint || entry.shared) ? clonePayload(value) : value;
+        } finally {
+            callerSignal?.removeEventListener('abort', onCallerAbort);
+            if (!callerSignal?.aborted) entry.waiters = Math.max(0, entry.waiters - 1);
+        }
     }
 
     if (isGet && bypassCache) shortTtlGetCache.delete(cacheKey);

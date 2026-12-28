@@ -103,21 +103,45 @@ struct ChatTopBar: View {
 
     @ViewBuilder
     private func botHeaderButton(_ bot: AppleBotReplyIdentity) -> some View {
+        let subtitle = modelConnectionLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isHost = selectedModel?.isWebBackend == true
         Button {
             onOpenBotSettings?()
         } label: {
             HStack(spacing: 8) {
                 AppleBotAvatarBadge(bot: bot, size: 26)
-                Text(verbatim: bot.name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DesignTokens.contentColor)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: bot.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .lineLimit(1)
+                    if !subtitle.isEmpty {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(statusDotColor)
+                                .frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
+                            if isHost {
+                                Image(systemName: "desktopcomputer")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                                    .accessibilityHidden(true)
+                            }
+                            Text(verbatim: subtitle)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                }
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
             .padding(.leading, 7)
             .padding(.trailing, 12)
+            .padding(.vertical, 3)
             .frame(minHeight: 38)
             .hubGlass(in: Capsule(style: .continuous), showShadow: false)
             .contentShape(Capsule(style: .continuous))

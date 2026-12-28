@@ -21,7 +21,9 @@
         ? t($locale, 'verifyRuntime.unavailable')
         : host ? t($locale, 'verifyRuntime.onlineCount', {count: host.online_nodes, total: host.total_nodes})
             : t($locale, 'remote.loading'));
-    const active = $derived(!unavailable && (conversationActive || deviceHasActivity(host)));
+    // Collaboration icon reflects cross-device host/worker activity only,
+    // never ordinary local conversation generation.
+    const active = $derived(!unavailable && deviceHasActivity(host));
     const sharing = $derived(!unavailable && !!host && (host.sharing ?? host.online_nodes > 0));
     const activity = $derived(active ? t($locale, 'verifyRuntime.activity') : sharing
         ? t($locale, isRelayTransportActive() || !isLoopbackHostname()

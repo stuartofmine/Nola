@@ -160,10 +160,16 @@ impl ScopedTerminalPanicHook {
         let prev = std::panic::take_hook();
         let active = Arc::new(AtomicBool::new(true));
         let prev_hook: Arc<Mutex<Option<BoxedPanicHook>>> = Arc::new(Mutex::new(Some(prev)));
+        let ui_thread = std::thread::current().id();
         let (hook_active, hook_prev) = (Arc::clone(&active), Arc::clone(&prev_hook));
         std::panic::set_hook(Box::new(move |info| {
-            if hook_active.load(Ordering::Acquire) { restore_terminal_best_effort(); }
-            if let Ok(guard) = hook_prev.lock() { if let Some(ref orig) = *guard { orig(info); } }
+            // Only tear down the alternate screen / raw mode when the TUI UI thread itself panics.
+            // Background worker panics (including those caught by `catch_unwind`) must never corrupt
+            // the live interactive terminal session.
+            if std::thread::current().id() == ui_thread {
+                if hook_active.load(Ordering::Acquire) { restore_terminal_best_effort(); }
+                if let Ok(guard) = hook_prev.lock() { if let Some(ref orig) = *guard { orig(info); } }
+            }
         }));
         Self { active, prev_hook }
     }
@@ -194,11 +200,14 @@ impl InteractiveTerminalGuard {
     fn enter_with_mouse(mouse_capture: bool) -> io::Result<Self> {
         let _panic_hook = ScopedTerminalPanicHook::install();
         enable_raw_mode()?;
+        // Construct guard immediately after enable_raw_mode() so any partial-init failure
+        // invokes Drop -> restore_terminal_best_effort() instead of leaving the shell in raw mode.
+        let guard = Self { active: true, mouse_capture, _panic_hook };
         let mut out = io::stdout();
         out.queue(EnterAlternateScreen)?;
         if mouse_capture { out.queue(EnableMouseCapture)?; }
         out.queue(EnableBracketedPaste)?.queue(Hide)?.flush()?;
-        Ok(Self { active: true, mouse_capture, _panic_hook })
+        Ok(guard)
     }
 
     fn set_mouse_capture(&mut self, enabled: bool) -> io::Result<()> {
@@ -624,13 +633,54 @@ fn layout_multiline_composer(buffer: &str, cursor: usize, avail: usize, max_visi
 // ANSI Markdown Renderer & Display-Width Wrapping
 // ============================================================================
 
+/// Strip untrusted ANSI escape sequences (CSI/OSC/DCS/2-byte ESC) and C0/C1 control chars
+/// (preserving `\n` and `\t`) before Nola applies its own SGR styling.
+fn strip_untrusted_terminal_escapes(s: &str) -> Cow<'_, str> {
+    if !s.bytes().any(|b| b == 0x1b || (b < 0x20 && b != b'\n' && b != b'\t') || b == 0x7f) {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = consume_csi(&mut chars);
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    chars.next();
+                    // Consume OSC / DCS / SOS / PM / APC until BEL (\x07) or ST (\x1b\\)
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' { break; }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => { chars.next(); }
+                None => {}
+            }
+            continue;
+        }
+        if ch == '\r' || ch == '\x7f' || (ch < ' ' && ch != '\n' && ch != '\t') || ('\u{0080}'..='\u{009f}').contains(&ch) {
+            continue;
+        }
+        out.push(ch);
+    }
+    Cow::Owned(out)
+}
+
 fn sanitize_display_text(s: &str) -> Cow<'_, str> {
-    if !s.contains('\t') && !s.contains('\r') { return Cow::Borrowed(s); }
+    if !s.bytes().any(|b| b == b'\t' || b == b'\r' || (b < 0x20 && b != 0x1b && b != b'\n') || b == 0x7f) {
+        return Cow::Borrowed(s);
+    }
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
-            '\r' => {}
+            '\r' | '\x7f' => {}
             '\t' => out.push_str("    "),
+            c if c < ' ' && c != '\x1b' && c != '\n' => {}
             _ => out.push(ch),
         }
     }
@@ -652,7 +702,7 @@ fn consume_csi(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
     seq
 }
 
-fn str_display_width(s: &str) -> usize {
+pub(crate) fn str_display_width(s: &str) -> usize {
     let (mut w, mut chars) = (0usize, s.chars().peekable());
     while let Some(c) = chars.next() {
         if c == '\x1b' && chars.peek() == Some(&'[') { let _ = consume_csi(&mut chars); continue; }
@@ -754,7 +804,7 @@ fn wrap_ansi_line(line: &str, max_width: usize) -> Vec<String> {
     result
 }
 
-fn truncate_with_ellipsis(s: &str, max_width: usize) -> String {
+pub(crate) fn truncate_with_ellipsis(s: &str, max_width: usize) -> String {
     let clean = sanitize_display_text(s);
     if str_display_width(&clean) <= max_width { return clean.into_owned(); }
     if max_width <= 1 { return truncate_to_width(&clean, max_width); }
@@ -1164,7 +1214,7 @@ struct PendingQuestionRecord {
 
 enum WorkerMsg {
     AgentEvent(AgentEvent),
-    SideReply { ticket: String, answer: String },
+    SideReply { ticket: String, result: Result<String, String> },
     ApprovalRequest {
         session_id: String, tool_name: String, target_key: String, summary: String, reason: String,
         reply: TerminalApproval,
@@ -1189,11 +1239,26 @@ struct PickerItem {
     label: String,
     detail: String,
     is_current: bool,
+    preview_meta: String,
+    preview_body: String,
 }
 
 impl PickerItem {
     fn new(value: impl Into<String>, label: impl Into<String>, detail: impl Into<String>, is_current: bool) -> Self {
-        Self { value: value.into(), label: label.into(), detail: detail.into(), is_current }
+        Self {
+            value: value.into(),
+            label: label.into(),
+            detail: detail.into(),
+            is_current,
+            preview_meta: String::new(),
+            preview_body: String::new(),
+        }
+    }
+
+    fn with_preview(mut self, meta: impl Into<String>, body: impl Into<String>) -> Self {
+        self.preview_meta = meta.into();
+        self.preview_body = body.into();
+        self
     }
 }
 
@@ -1209,19 +1274,34 @@ struct PickerState {
     selected: usize,
     scroll: usize,
     filter: ComposerState,
+    confirm_delete: Option<String>,
+    status_banner: Option<String>,
 }
 
 impl PickerState {
     fn new(kind: PickerKind, title: String, items: Vec<PickerItem>) -> Self {
         let selected = items.iter().position(|it| it.is_current).unwrap_or(0);
-        Self { kind, title, items, selected, scroll: 0, filter: ComposerState::default() }
+        Self {
+            kind,
+            title,
+            items,
+            selected,
+            scroll: 0,
+            filter: ComposerState::default(),
+            confirm_delete: None,
+            status_banner: None,
+        }
     }
 
     fn filtered_indices(&self) -> Vec<usize> {
         let q = self.filter.buffer.trim().to_ascii_lowercase();
         if q.is_empty() { return (0..self.items.len()).collect(); }
         self.items.iter().enumerate()
-            .filter(|(_, it)| [&it.label, &it.value, &it.detail].iter().any(|s| s.to_ascii_lowercase().contains(&q)))
+            .filter(|(_, it)| {
+                [&it.label, &it.value, &it.detail, &it.preview_meta, &it.preview_body]
+                    .iter()
+                    .any(|s| s.to_ascii_lowercase().contains(&q))
+            })
             .map(|(idx, _)| idx).collect()
     }
 
@@ -1238,6 +1318,7 @@ impl PickerState {
     fn move_by(&mut self, delta: isize) {
         let count = self.filtered_indices().len();
         if count == 0 { return; }
+        self.confirm_delete = None;
         self.selected = match delta {
             -1 => cycle_index(self.selected, count, false),
             1 => cycle_index(self.selected, count, true),
@@ -1247,11 +1328,55 @@ impl PickerState {
         self.clamp_selection(10);
     }
 
-    fn reset_filter_selection(&mut self) { self.selected = 0; self.clamp_selection(10); }
+    fn reset_filter_selection(&mut self) { self.confirm_delete = None; self.selected = 0; self.clamp_selection(10); }
 
     fn selected_item(&self) -> Option<&PickerItem> {
         let filtered = self.filtered_indices();
         self.items.get(*filtered.get(self.selected)?)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SideQuestionModal {
+    ticket: Option<String>,
+    question: String,
+    answer: String,
+    error: Option<String>,
+    asking: bool,
+    copied: bool,
+    scroll: usize,
+    input: ComposerState,
+}
+
+impl SideQuestionModal {
+    fn empty() -> Self {
+        Self {
+            ticket: None,
+            question: String::new(),
+            answer: String::new(),
+            error: None,
+            asking: false,
+            copied: false,
+            scroll: 0,
+            input: ComposerState::default(),
+        }
+    }
+
+    fn asking(ticket: String, question: String) -> Self {
+        Self {
+            ticket: Some(ticket),
+            question,
+            answer: String::new(),
+            error: None,
+            asking: true,
+            copied: false,
+            scroll: 0,
+            input: ComposerState::default(),
+        }
+    }
+
+    fn can_promote(&self) -> bool {
+        !self.asking && self.error.is_none() && !self.question.trim().is_empty() && !self.answer.trim().is_empty()
     }
 }
 
@@ -1265,6 +1390,7 @@ enum ActiveModal {
         reply: mpsc::Sender<Option<String>>,
     },
     Picker(PickerState),
+    SideQuestion(SideQuestionModal),
 }
 
 #[derive(Debug, Clone)]
@@ -1365,12 +1491,15 @@ struct TuiApp {
     spinner_idx: usize,
     transcript: Vec<TranscriptEntry>,
     entry_render_cache: Vec<Option<(usize, bool, Vec<String>)>>,
-    streaming_render_cache: Option<(usize, String, Vec<String>)>,
+    streaming_render_cache: Option<(usize, usize, usize, Vec<String>, Vec<String>)>,
     streaming_text: String,
     streaming_reasoning: String,
     scroll_offset: usize,
     auto_follow: bool,
     last_max_scroll: usize,
+    last_viewport_height: usize,
+    cached_experts_count: usize,
+    cached_bg_jobs_count: usize,
     last_frame_rows: Vec<String>,
     last_frame_size: (usize, usize),
     last_cursor_pos: Option<(u16, u16)>,
@@ -1383,7 +1512,6 @@ struct TuiApp {
     pending_modals: VecDeque<ActiveModal>,
     worker_tx: mpsc::Sender<WorkerMsg>,
     worker_rx: mpsc::Receiver<WorkerMsg>,
-    side_reply: Option<(String, String)>,
     last_usage: Option<TokenUsage>,
     last_reply_usage: Option<TokenUsage>,
     session_usage: TokenUsage,
@@ -1505,7 +1633,6 @@ impl TuiApp {
     }
 
     fn clear_transcript(&mut self) {
-        self.side_reply = None;
         // Ctrl+L clears scrollback even during a turn. Keep the visible slots
         // for in-flight calls so late results cannot overwrite a new entry.
         self.transcript.retain(|entry| matches!(entry.kind, TranscriptKind::RunningTool { .. }));
@@ -1525,8 +1652,12 @@ impl TuiApp {
             // example when two completed tools collapse into one summary).
             let top = self.last_max_scroll.saturating_sub(self.scroll_offset);
             self.scroll_offset = max_scroll.saturating_sub(top);
+            if self.scroll_offset == 0 {
+                self.auto_follow = true;
+            }
         }
         self.last_max_scroll = max_scroll;
+        self.last_viewport_height = viewport_height;
     }
 
     fn push_system(&mut self, msg: impl Into<String>) { self.push_entry(TranscriptKind::System, "", msg); }
@@ -1588,12 +1719,25 @@ impl TuiApp {
         names.into_iter().collect()
     }
 
-    fn refresh_cached_runtime_state(&mut self) {
+    fn refresh_cached_runtime_state(&mut self) -> bool {
         self.sync_workspace_from_store();
-        self.cached_plan_mode = is_plan_mode(&self.store, &self.session_id);
-        self.cached_subagents = self.subagents.list_for_parent(&self.session_id);
-        self.cached_todos = nola_engine::planning::session_todo_items(&load_session_todos(&self.store, &self.session_id));
+        let next_plan = is_plan_mode(&self.store, &self.session_id);
+        let next_subagents = self.subagents.list_for_parent(&self.session_id);
+        let next_todos = nola_engine::planning::session_todo_items(&load_session_todos(&self.store, &self.session_id));
+        let next_bg = self.ctx.shell.list_jobs().into_iter().filter(|j| j.bool_any(&["running"]).unwrap_or(false)).count();
+        let changed = next_plan != self.cached_plan_mode
+            || next_subagents.len() != self.cached_subagents.len()
+            || next_subagents.iter().zip(self.cached_subagents.iter()).any(|(a, b)| {
+                a.task_id != b.task_id || a.status != b.status || a.steps != b.steps
+            })
+            || next_todos.len() != self.cached_todos.len()
+            || next_bg != self.cached_bg_jobs_count;
+        self.cached_plan_mode = next_plan;
+        self.cached_subagents = next_subagents;
+        self.cached_todos = next_todos;
+        self.cached_bg_jobs_count = next_bg;
         self.last_runtime_sync = Instant::now();
+        changed
     }
 
     fn upsert_subagent_snapshot(&mut self, snap: SubagentTaskSnapshot) {
@@ -1656,8 +1800,18 @@ impl TuiApp {
     fn active_subagent_count(&self) -> usize { self.cached_subagents.iter().filter(|s| s.status == TaskStatus::Running).count() }
 
     fn active_background_count(&self) -> usize {
-        let active_jobs = self.ctx.shell.list_jobs().into_iter().filter(|j| j.bool_any(&["running"]).unwrap_or(false)).count();
-        self.active_subagent_count() + active_jobs
+        self.active_subagent_count() + self.cached_bg_jobs_count
+    }
+
+    fn shutdown(&mut self) {
+        if self.running {
+            self.stop_current_turn();
+        } else {
+            self.cancel.store(true, Ordering::SeqCst);
+        }
+        self.clear_session_modals();
+        self.ctx.pty.close_all();
+        self.ctx.shell.close_for_conversation(&self.session_id);
     }
 
     fn current_plan_mode(&self) -> bool { self.cached_plan_mode }
@@ -1733,7 +1887,7 @@ impl TuiApp {
             match modal {
                 ActiveModal::Approval { reply, .. } => { let _ = reply.send(ApprovalChoice::Deny); }
                 ActiveModal::AskUser { reply, .. } => { let _ = reply.send(None); }
-                ActiveModal::Picker(_) => {}
+                ActiveModal::Picker(_) | ActiveModal::SideQuestion(_) => {}
             }
         }
     }
@@ -1767,7 +1921,9 @@ impl TuiApp {
             total_lines = total_lines.saturating_add(n);
         }
         if user_starts.is_empty() { return; }
-        let mut offsets: Vec<usize> = user_starts.into_iter().map(|s| total_lines.saturating_sub(s)).collect();
+        let vh = self.last_viewport_height.max(1);
+        let max_scroll = total_lines.saturating_sub(vh);
+        let mut offsets: Vec<usize> = user_starts.into_iter().map(|s| max_scroll.saturating_sub(s)).collect();
         offsets.sort_unstable();
         offsets.dedup();
         if older {
@@ -1808,6 +1964,7 @@ impl TuiApp {
         match self.active_modal.as_mut() {
             Some(ActiveModal::Picker(picker)) => { picker.filter.insert_str(&sanitize(raw, true)); picker.reset_filter_selection(); }
             Some(ActiveModal::AskUser { input, .. }) => input.insert_str(&sanitize(raw, true)),
+            Some(ActiveModal::SideQuestion(modal)) => modal.input.insert_str(&sanitize(raw, true)),
             Some(ActiveModal::Approval { .. }) => {}
             None => { self.composer.insert_str(&sanitize(raw, false)); self.reset_slash_menu(); }
         }
@@ -1826,7 +1983,6 @@ impl TuiApp {
     }
 
     fn switch_session_draft(&mut self, next: &str) {
-        self.side_reply = None;
         if next == self.session_id { return; }
         self.authorized_queue_head = None;
         self.cancel_message_edit();
@@ -1896,13 +2052,15 @@ impl TuiApp {
                 let mut route = self.route_snapshot();
                 if let Some((conn, model)) = self.cfg.model_selection(&target) {
                     route = self.cfg.configured_route(conn, model);
+                    crate::config::ensure_fresh_route_credentials(&self.store, &mut route);
+                    self.update_route(route);
                 } else if sess.model_connection.as_deref() == Some(route.connection_id.as_str()) {
                     let prefix = format!("{}:", route.connection_id);
-                    if mid.trim_start_matches(prefix.as_str()) != route.model { route.model = mid.to_owned(); }
-                } else {
-                    route.model = target;
+                    if mid.trim_start_matches(prefix.as_str()) != route.model {
+                        route.model = mid.to_owned();
+                        self.update_route(route);
+                    }
                 }
-                self.update_route(route);
             }
         }
         self.reload_base_policy(self.permission_profile, is_plan_mode(&self.store, &self.session_id));
@@ -1925,31 +2083,68 @@ impl TuiApp {
     fn cmd_resume(&mut self, rest: &str) {
         let arg = rest.trim();
         if arg.is_empty() {
-            match self.store.list_root_sessions(30) {
+            match self.store.list_root_sessions(50) {
                 Ok(list) if !list.is_empty() => {
                     if self.interactive {
-                        let with_counts: Vec<(Session, usize)> = list.into_iter().map(|s| {
-                            let c = session_message_count(&self.store, &s.id); (s, c)
+                        let now_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_millis() as i64);
+                        let cur_ws_canon = fs::canonicalize(&self.workspace).unwrap_or_else(|_| self.workspace.clone());
+                        let with_meta: Vec<(Session, usize, String)> = list.into_iter().map(|s| {
+                            let (c, preview) = session_message_count_and_preview(&self.store, &s.id);
+                            (s, c, preview)
                         }).collect();
-                        let has_non_empty = with_counts.iter().any(|(_, c)| *c > 0);
-                        let msgs_unit = self.locale.pick(["msgs", "条消息", "則訊息", "件", "개", "Nachr.", "msjs", "msgs", "сообщ."]);
+                        let has_non_empty = with_meta.iter().any(|(_, c, _)| *c > 0);
+                        let msgs_unit = self.locale.pick(["msgs", "条", "則", "件", "개", "Nachr.", "msjs", "msgs", "сообщ."]);
+                        let here_tag = self.locale.t("here", "本目录");
+                        let empty_preview = self.locale.t("(no messages yet)", "（暂无消息）");
                         let mut items = vec![PickerItem::new(
-                            "__new__", self.locale.t("+ New Session", "+ 新建会话"),
-                            self.locale.t("Start a fresh conversation", "开启一段全新对话"), false,
+                            "__new__",
+                            self.locale.t("+ New Session", "+ 新建会话"),
+                            self.locale.t("Start a fresh conversation", "开启一段全新对话"),
+                            false,
+                        ).with_preview(
+                            format!("{} · {}", self.route_snapshot().model, self.workspace.display()),
+                            self.locale.t("Start a new isolated conversation in the current workspace.", "在当前工作区开启一段全新的独立对话。"),
                         )];
-                        items.extend(with_counts.into_iter()
-                            .filter(|(s, c)| !has_non_empty || *c > 0 || s.id == self.session_id)
-                            .map(|(s, count)| {
+                        items.extend(with_meta.into_iter()
+                            .filter(|(s, c, _)| !has_non_empty || *c > 0 || s.id == self.session_id)
+                            .map(|(s, count, preview)| {
                                 let short_id: String = s.id.chars().take(8).collect();
-                                let ws_name = Path::new(&s.workspace_root).file_name().and_then(|n| n.to_str()).unwrap_or(&s.workspace_root);
-                                let title = truncate_to_width(&s.title.replace('\n', " "), 44);
+                                let s_canon = fs::canonicalize(&s.workspace_root).unwrap_or_else(|_| PathBuf::from(&s.workspace_root));
+                                let ws_tag = if s_canon == cur_ws_canon {
+                                    here_tag.to_string()
+                                } else {
+                                    Path::new(&s.workspace_root).file_name().and_then(|n| n.to_str()).unwrap_or(&s.workspace_root).to_string()
+                                };
+                                let rel = format_relative_time(s.updated_at_ms, now_ms, self.locale);
+                                let title = truncate_to_width(&s.title.replace('\n', " "), 40);
+                                let model_str = s.model_id.as_deref().unwrap_or("-");
+                                let preview_meta = format!("#{short_id} · {model_str} · {} · {rel}", s.workspace_root);
+                                let preview_body = if preview.is_empty() {
+                                    empty_preview.to_string()
+                                } else {
+                                    format!("“{preview}”")
+                                };
                                 PickerItem::new(
-                                    s.id.clone(), format!("{short_id}  {title}"),
-                                    format!("{count} {msgs_unit} · {} · {ws_name}", s.model_id.as_deref().unwrap_or("-")),
+                                    s.id.clone(),
+                                    format!("{short_id}  {title}"),
+                                    format!("{rel} · {count}{msgs_unit} · {ws_tag}"),
                                     s.id == self.session_id,
-                                )
+                                ).with_preview(preview_meta, preview_body)
                             }));
-                        self.open_picker(PickerKind::Session, self.locale.t("Sessions (Ctrl+O)", "会话列表 (Ctrl+O)"), items);
+                        let mut picker = PickerState::new(
+                            PickerKind::Session,
+                            self.locale.t("Sessions (Ctrl+O)", "会话列表 (Ctrl+O)").to_string(),
+                            items,
+                        );
+                        if self.running {
+                            picker.status_banner = Some(self.locale.t(
+                                "Turn running: browse & copy IDs now; switch once finished.",
+                                "当前任务运行中：可浏览与复制 ID，任务结束后可切换会话。",
+                            ).to_string());
+                        }
+                        self.open_or_queue_modal(ActiveModal::Picker(picker));
                     } else if let Some(latest) = pick_best_resume_session(&self.store, &self.workspace, self.git_root.as_deref()) {
                         self.resume_session(&latest, false, false);
                     }
@@ -2037,6 +2232,17 @@ impl TuiApp {
         if let Err(error) = crate::continuity::authorize(&self.store, &self.session_id) {
             return self.push_error(self.locale.continuity_error(error));
         }
+        // Respect external-agent session isolation: never silently fall back to Nola's chat model
+        // when a resumed conversation is pinned to an external execution backend.
+        let session_backend = self.store.get_kv(&format!("conv_meta:{}", self.session_id)).ok().flatten()
+            .and_then(|v| v.str_non_empty(&["executionBackend", "execution_backend"]).map(str::to_owned));
+        if crate::execution_backends::is_external_backend(session_backend.as_deref()) {
+            let b = session_backend.unwrap_or_default();
+            return self.push_error(format!(
+                "This conversation is pinned to external backend '{b}', which cannot fall back to the built-in Nola model in TUI."
+            ));
+        }
+        self.streaming_render_cache = None;
         self.sync_workspace_from_store();
         let turn_policy = match crate::turn_context::resolve_session_turn_policy(
             &self.store, &self.cfg, &self.session_id, None, Some(self.permission_profile), None,
@@ -2272,6 +2478,7 @@ impl TuiApp {
         }
         self.flush_streaming_reasoning();
         let streamed_text = std::mem::take(&mut self.streaming_text);
+        self.streaming_render_cache = None;
         let cancelled = result.as_ref().is_ok_and(|res| res.cancelled && res.stop_reason.is_none());
         let completed = !self.cancel.load(Ordering::Acquire) && result.as_ref().is_ok_and(|res| {
             let visible = if streamed_text.trim().is_empty() { &res.final_text } else { &streamed_text };
@@ -2353,9 +2560,21 @@ impl TuiApp {
         while let Ok(msg) = self.worker_rx.try_recv() {
             dirty = true;
             match msg {
-                WorkerMsg::SideReply { ticket, answer } => {
-                    if let Some((_, text)) = self.side_reply.as_mut().filter(|(id, _)| *id == ticket) {
-                        *text = answer;
+                WorkerMsg::SideReply { ticket, result } => {
+                    if let Some(ActiveModal::SideQuestion(modal)) = self.active_modal.as_mut() {
+                        if modal.ticket.as_deref() == Some(ticket.as_str()) {
+                            modal.asking = false;
+                            modal.scroll = 0;
+                            match result {
+                                Ok(answer) => {
+                                    modal.error = None;
+                                    modal.answer = answer;
+                                }
+                                Err(err) => {
+                                    modal.error = Some(err);
+                                }
+                            }
+                        }
                     }
                 }
                 WorkerMsg::AgentEvent(ev) => match ev {
@@ -2364,12 +2583,17 @@ impl TuiApp {
                         if !self.streaming_reasoning.is_empty() { self.flush_streaming_reasoning(); }
                         self.streaming_text.push_str(&delta);
                     }
-                    AgentEvent::StreamReset => { self.streaming_text.clear(); self.streaming_reasoning.clear(); }
+                    AgentEvent::StreamReset => {
+                        self.streaming_text.clear();
+                        self.streaming_reasoning.clear();
+                        self.streaming_render_cache = None;
+                    }
                     AgentEvent::ToolStarted { call_id, name, arguments, .. } => {
                         if self.active_tools.iter().any(|active| active.call_id == call_id) { continue; }
                         self.flush_streaming_reasoning();
                         if !self.streaming_text.is_empty() {
                             let body = std::mem::take(&mut self.streaming_text);
+                            self.streaming_render_cache = None;
                             self.transcript.push(TranscriptEntry { kind: TranscriptKind::Assistant, title: self.route_snapshot().model, body });
                         }
                         self.active_tools.push(ActiveToolCall {
@@ -2456,7 +2680,7 @@ impl TuiApp {
         // Commands allowed live while a turn is actively running
         if self.running && !matches!(
             cmd,
-            "/help" | "/btw" | "/model" | "/thinking" | "/lang" | "/guide" | "/now" | "/stop" | "/tasks" | "/sidebar"
+            "/help" | "/btw" | "/sessions" | "/model" | "/thinking" | "/lang" | "/guide" | "/now" | "/stop" | "/tasks" | "/sidebar"
                 | "/focus" | "/delegate" | "/experts" | "/jobs" | "/status" | "/questions" | "/verbose"
                 | "/mouse" | "/copy" | "/clear" | "/plan" | "/exit" | "/quit"
         ) {
@@ -2468,7 +2692,8 @@ impl TuiApp {
         }
         match cmd {
             "/exit" | "/quit" => {
-                if self.running { self.cancel.store(true, Ordering::SeqCst); }
+                self.stop_current_turn();
+                self.clear_session_modals();
                 self.should_exit = true;
             }
             "/help" => self.push_system(self.locale.format_tui_help()),
@@ -2529,10 +2754,23 @@ impl TuiApp {
                 if self.interactive && rest.trim().is_empty() {
                     self.cmd_resume("");
                 } else {
-                    match self.store.list_root_sessions(rest.parse::<usize>().unwrap_or(15).clamp(1, 50)) {
-                        Ok(list) if !list.is_empty() => self.push_system(list.into_iter().map(|s| {
-                            format!("{} {}  [{}]  {}", if s.id == self.session_id { "●" } else { " " }, s.id.chars().take(8).collect::<String>(), s.model_id.as_deref().unwrap_or("-"), s.title)
-                        }).collect::<Vec<_>>().join("\n")),
+                    match self.store.list_root_sessions(rest.trim().parse::<usize>().unwrap_or(15).clamp(1, 50)) {
+                        Ok(list) if !list.is_empty() => {
+                            let now_ms = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_millis() as i64);
+                            let msgs_unit = self.locale.pick(["msgs", "条", "則", "件", "개", "Nachr.", "msjs", "msgs", "сообщ."]);
+                            let lines: Vec<String> = list.into_iter().map(|s| {
+                                let mark = if s.id == self.session_id { "●" } else { " " };
+                                let short_id: String = s.id.chars().take(8).collect();
+                                let count = session_message_count(&self.store, &s.id);
+                                let rel = format_relative_time(s.updated_at_ms, now_ms, self.locale);
+                                let model = truncate_with_ellipsis(s.model_id.as_deref().unwrap_or("-"), 18);
+                                let title = s.title.replace('\n', " ");
+                                format!("{mark} {short_id}  {:<10} {:>5}  [{}]  {title}", rel, format!("{count}{msgs_unit}"), model)
+                            }).collect();
+                            self.push_system(lines.join("\n"));
+                        }
                         Ok(_) => self.push_system(self.locale.t("No sessions recorded yet.", "暂无历史会话记录。")),
                         Err(e) => self.push_err_t("sessions error", "会话列表错误", e),
                     }
@@ -2726,7 +2964,7 @@ impl TuiApp {
                             "Stopped {0} local model process(es).", "已停止 {0} 个本地模型进程。", "已停止 {0} 個本機模型進程。",
                             "{0} 件のローカルモデルプロセスを停止しました。", "로컬 모델 프로세스 {0}개를 중지했습니다.", "{0} lokale(n) Modellprozess(e) gestoppt.",
                             "Se detuvieron {0} proceso(s) de modelo local.", "{0} processus de modèle local arrêté(s).", "Остановлено процессов локальных моделей: {0}.",
-                        ], &[("0", count_str.as_str())]));
+                        ], &[("{0}", count_str.as_str())]));
                     }
                 }
                 Err(err) => self.push_error(err),
@@ -2818,6 +3056,7 @@ impl TuiApp {
             self.cfg.llm.default_model = Some(DefaultModelSelection { connection: route.connection_id.clone(), model: route.model.clone() });
             let _ = crate::config::save_applied_config(&self.store, &self.cfg);
         }
+        crate::config::ensure_fresh_route_credentials(&self.store, &mut route);
         self.update_route(route);
         self.push_system(msg);
     }
@@ -2953,8 +3192,13 @@ impl TuiApp {
     }
 
     fn scroll_transcript_up(&mut self, lines: usize) {
+        if self.last_max_scroll == 0 {
+            self.scroll_offset = 0;
+            self.auto_follow = true;
+            return;
+        }
         self.auto_follow = false;
-        self.scroll_offset = self.scroll_offset.saturating_add(lines);
+        self.scroll_offset = self.scroll_offset.saturating_add(lines).min(self.last_max_scroll);
     }
 
     fn scroll_transcript_down(&mut self, lines: usize) {
@@ -2979,8 +3223,18 @@ impl TuiApp {
         ));
         let (tx, flag) = (self.worker_tx.clone(), Arc::clone(&self.compacting));
         thread::spawn(move || {
-            let (is_error, text) = compact_outcome_notice(compact_session_now(&store, client.as_ref(), Some(&route), &sid), locale);
-            flag.store(false, Ordering::SeqCst);
+            struct FlagReset(Arc<AtomicBool>);
+            impl Drop for FlagReset {
+                fn drop(&mut self) { self.0.store(false, Ordering::SeqCst); }
+            }
+            let _reset = FlagReset(flag);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                compact_outcome_notice(compact_session_now(&store, client.as_ref(), Some(&route), &sid), locale)
+            }));
+            let (is_error, text) = match outcome {
+                Ok(pair) => pair,
+                Err(_) => (true, locale.t("Context compaction panicked unexpectedly.", "上下文压缩意外中断。").to_string()),
+            };
             let _ = tx.send(WorkerMsg::Notice { is_error, text });
         });
     }
@@ -3877,24 +4131,35 @@ impl TuiApp {
         ));
     }
 
+    fn spawn_side_question_request(&self, ticket: String, question: String) {
+        let (store, session, lang) = (self.store.clone(), self.session_id.clone(), self.locale);
+        let tx = self.worker_tx.clone();
+        thread::spawn(move || {
+            let result = crate::continuity::side_question(&store, &session, &question, Some(lang.code()))
+                .map_err(|error| lang.continuity_error(error));
+            let _ = tx.send(WorkerMsg::SideReply { ticket, result });
+        });
+    }
+
     fn cmd_side_question(&mut self, rest: &str) {
-        if rest.trim().is_empty() {
-            self.side_reply = Some((String::new(), slash_command_description("/btw", self.locale).to_owned()));
+        let trimmed = rest.trim();
+        if !self.interactive {
+            if trimmed.is_empty() {
+                println!("{}", sanitize_display_text(slash_command_description("/btw", self.locale)));
+                return;
+            }
+            let out = crate::continuity::side_question(&self.store, &self.session_id, trimmed, Some(self.locale.code()))
+                .unwrap_or_else(|error| self.locale.continuity_error(error));
+            println!("{}", sanitize_display_text(&out));
             return;
         }
-        let (store, session, lang, question) = (self.store.clone(), self.session_id.clone(), self.locale, rest.to_owned());
-        let ask = move || crate::continuity::side_question(&store, &session, &question, Some(lang.code()))
-            .unwrap_or_else(|error| lang.continuity_error(error));
-        if !self.interactive {
-            println!("{}", sanitize_display_text(&ask()));
+        if trimmed.is_empty() {
+            self.active_modal = Some(ActiveModal::SideQuestion(SideQuestionModal::empty()));
             return;
         }
         let ticket = nola_types::new_id();
-        self.side_reply = Some((ticket.clone(), "…".to_owned()));
-        let tx = self.worker_tx.clone();
-        thread::spawn(move || {
-            let _ = tx.send(WorkerMsg::SideReply {ticket, answer:ask()});
-        });
+        self.active_modal = Some(ActiveModal::SideQuestion(SideQuestionModal::asking(ticket.clone(), trimmed.to_owned())));
+        self.spawn_side_question_request(ticket, trimmed.to_owned());
     }
 
     fn cmd_export(&mut self, rest: &str) {
@@ -4107,7 +4372,7 @@ impl TuiApp {
     fn render_welcome_lines(&self, width: usize) -> Vec<String> {
         let (content_w, route) = (width.saturating_sub(6).max(24), self.route_snapshot());
         let branch_txt = self.git_branch.as_deref().map(|b| format!(" · {b}")).unwrap_or_default();
-        let experts_n = self.suite.list_records::<ExpertPeer>("expert_peer").map_or(0, |v| v.len());
+        let experts_n = self.cached_experts_count;
         let expert_note = if experts_n > 0 { self.locale.format_experts_badge(experts_n) } else { String::new() };
         let mut lines = vec![
             String::new(), String::new(),
@@ -4128,26 +4393,28 @@ impl TuiApp {
 
     fn render_single_entry(entry: &TranscriptEntry, width: usize, verbose_tools: bool, locale: TuiLocale, spinner: &str) -> Vec<String> {
         let mut out = Vec::new();
+        let safe_title = strip_untrusted_terminal_escapes(&entry.title);
+        let safe_body = strip_untrusted_terminal_escapes(&entry.body);
         match entry.kind {
-            TranscriptKind::User => { out.extend(render_user_tinted_lines(&entry.body, width)); out.push(String::new()); }
+            TranscriptKind::User => { out.extend(render_user_tinted_lines(&safe_body, width)); out.push(String::new()); }
             TranscriptKind::Assistant => {
-                out.push(truncate_to_width(&format!("\x1b[1mnola\x1b[0m  \x1b[38;5;242m{}\x1b[0m", entry.title), width));
-                out.extend(render_markdown_ansi(&entry.body, width));
+                out.push(truncate_to_width(&format!("\x1b[1mnola\x1b[0m  \x1b[38;5;242m{safe_title}\x1b[0m"), width));
+                out.extend(render_markdown_ansi(&safe_body, width));
                 out.push(String::new());
             }
             TranscriptKind::Reasoning if verbose_tools => {
                 out.push(format!("\x1b[38;5;242m  {}\x1b[0m", locale.t("Reasoning", "思考过程")));
-                for l in entry.body.lines() { out.extend(wrap_ansi_line(&format!("\x1b[38;5;240m  │ \x1b[38;5;244m{l}\x1b[0m"), width)); }
+                for l in safe_body.lines() { out.extend(wrap_ansi_line(&format!("\x1b[38;5;240m  │ \x1b[38;5;244m{l}\x1b[0m"), width)); }
             }
             TranscriptKind::Reasoning => {
                 let thought = locale.pick(["Thought", "已思考", "已思考", "思考済み", "생각 완료", "Gedacht", "Pensó", "Réfléchi", "Обдумано"]);
-                out.push(truncate_to_width(&format!("\x1b[38;5;242m  ◦ {thought} · {} {}\x1b[0m", entry.body.chars().count(), chars_unit(locale)), width));
+                out.push(truncate_to_width(&format!("\x1b[38;5;242m  ◦ {thought} · {} {}\x1b[0m", safe_body.chars().count(), chars_unit(locale)), width));
             }
             TranscriptKind::RunningTool { started } => {
                 let secs = started.elapsed().as_secs_f32();
-                let detail = if entry.body.is_empty() { format!("{secs:.1}s") } else { format!("{} · {secs:.1}s", entry.body) };
-                let name = locale.tool_label(&entry.title);
-                let live = if is_subagent_tool(&entry.title) {
+                let detail = if safe_body.is_empty() { format!("{secs:.1}s") } else { format!("{safe_body} · {secs:.1}s") };
+                let name = locale.tool_label(&safe_title);
+                let live = if is_subagent_tool(&safe_title) {
                     format!("  \x1b[38;5;110m{spinner} ↳ {name}\x1b[0m  \x1b[38;5;244m{detail}\x1b[0m")
                 } else {
                     format!("  \x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;252m{name}\x1b[0m  \x1b[38;5;242m{detail}\x1b[0m")
@@ -4155,26 +4422,27 @@ impl TuiApp {
                 out.extend(wrap_ansi_line(&live, width));
             }
             TranscriptKind::Tool { status, cancelled, ref arguments } => {
-                let label = locale.tool_label(&entry.title);
+                let label = locale.tool_label(&safe_title);
                 let line = if cancelled {
                     let stopped = locale.pick(["Cancelled", "已取消", "已取消", "キャンセル済み", "취소됨", "Abgebrochen", "Cancelado", "Annulé", "Отменено"]);
                     format!("  \x1b[38;5;246m◼ {label} · {stopped}\x1b[0m")
-                } else if status == Some(ToolCallStatus::Failed) { format!("  \x1b[38;5;203m✗\x1b[0m \x1b[1m{label}\x1b[0m  {}", entry.body) }
+                } else if status == Some(ToolCallStatus::Failed) { format!("  \x1b[38;5;203m✗\x1b[0m \x1b[1m{label}\x1b[0m  {safe_body}") }
                     else if status != Some(ToolCallStatus::Completed) { format!("  ? {label} · {}", locale.tool_result_unavailable()) }
-                    else if entry.title == "computer" && entry.body.contains('⚠') { format!("  \x1b[1m{label}\x1b[0m  {}", entry.body) }
-                    else if is_subagent_tool(&entry.title) { format!("  \x1b[38;5;110m↳ {label}\x1b[0m  \x1b[38;5;246m{}\x1b[0m", entry.body) }
-                    else { format!("  \x1b[38;5;78m✓\x1b[0m \x1b[38;5;250m{label}\x1b[0m  \x1b[38;5;242m{}\x1b[0m", entry.body) };
+                    else if safe_title == "computer" && safe_body.contains('⚠') { format!("  \x1b[1m{label}\x1b[0m  {safe_body}") }
+                    else if is_subagent_tool(&safe_title) { format!("  \x1b[38;5;110m↳ {label}\x1b[0m  \x1b[38;5;246m{safe_body}\x1b[0m") }
+                    else { format!("  \x1b[38;5;78m✓\x1b[0m \x1b[38;5;250m{label}\x1b[0m  \x1b[38;5;242m{safe_body}\x1b[0m") };
                 out.extend(wrap_ansi_line(&line, width));
                 if let Some(args) = arguments.as_ref().filter(|_| verbose_tools) {
-                    out.extend(wrap_ansi_line(&format!("    {} {args}", entry.title), width));
+                    let safe_args = strip_untrusted_terminal_escapes(args);
+                    out.extend(wrap_ansi_line(&format!("    {safe_title} {safe_args}"), width));
                 }
             }
             TranscriptKind::System => {
-                for l in entry.body.lines() { out.extend(wrap_ansi_line(&format!("\x1b[38;5;238m  │\x1b[0m \x1b[38;5;246m{l}\x1b[0m"), width)); }
+                for l in safe_body.lines() { out.extend(wrap_ansi_line(&format!("\x1b[38;5;238m  │\x1b[0m \x1b[38;5;246m{l}\x1b[0m"), width)); }
                 out.push(String::new());
             }
             TranscriptKind::Error => {
-                for (idx, l) in entry.body.lines().enumerate() {
+                for (idx, l) in safe_body.lines().enumerate() {
                     out.extend(wrap_ansi_line(&format!("\x1b[38;5;203m  │ {} {l}\x1b[0m", if idx == 0 { "✗" } else { " " }), width));
                 }
                 out.push(String::new());
@@ -4184,7 +4452,7 @@ impl TuiApp {
     }
 
     fn render_transcript_lines(&mut self, width: usize, has_header: bool) -> Vec<String> {
-        if self.transcript.is_empty() && self.side_reply.is_none() && !self.running && self.streaming_reasoning.is_empty()
+        if self.transcript.is_empty() && !self.running && self.streaming_reasoning.is_empty()
             && self.streaming_text.is_empty() && self.active_tools.is_empty()
         {
             return self.render_welcome_lines(width);
@@ -4216,29 +4484,50 @@ impl TuiApp {
                 locale.pick(["Thinking...", "思考中...", "思考中...", "思考中...", "생각 중...", "Denkt nach...", "Pensando...", "Réflexion...", "Думает..."])));
         }
         if !self.streaming_reasoning.is_empty() {
+            let safe_r = strip_untrusted_terminal_escapes(&self.streaming_reasoning);
             if verbose {
-                lines.extend(self.streaming_reasoning.lines().flat_map(|l| wrap_ansi_line(&format!("\x1b[38;5;244m  │ {l}\x1b[0m"), width)));
+                lines.extend(safe_r.lines().flat_map(|l| wrap_ansi_line(&format!("\x1b[38;5;244m  │ {l}\x1b[0m"), width)));
             } else {
                 let thinking = locale.pick(["Thinking", "思考中", "思考中", "思考中", "생각 중", "Denkt nach", "Pensando", "Réflexion", "Думает"]);
-                lines.push(truncate_to_width(&format!("\x1b[38;5;242m  ◦ {thinking} · {} {} (^T)\x1b[0m", self.streaming_reasoning.chars().count(), chars_unit(locale)), width));
+                lines.push(truncate_to_width(&format!("\x1b[38;5;242m  ◦ {thinking} · {} {} (^T)\x1b[0m", safe_r.chars().count(), chars_unit(locale)), width));
             }
         }
         if !self.streaming_text.is_empty() {
             lines.push(truncate_to_width(&format!("\x1b[1mnola\x1b[0m  \x1b[38;5;242m{}\x1b[0m", self.route_snapshot().model), width));
-            if !self.streaming_render_cache.as_ref().is_some_and(|(cw, t, _)| *cw == width && t == &self.streaming_text) {
-                let mut rendered = render_markdown_ansi(&self.streaming_text, width);
-                if let Some(last) = rendered.last_mut().filter(|l| !l.ends_with('╯') && !l.ends_with('┘')) {
+            let text_len = self.streaming_text.len();
+            let needs_update = !self.streaming_render_cache.as_ref().is_some_and(|(cw, clen, ..)| *cw == width && *clen == text_len);
+            if needs_update {
+                let safe_stream = strip_untrusted_terminal_escapes(&self.streaming_text);
+                // Incremental paragraph rendering: commit settled blocks before the last `\n\n`
+                // outside an open code fence so long replies don't re-parse from byte 0 every 33ms.
+                let (mut committed_len, mut committed_lines) = match self.streaming_render_cache.take() {
+                    Some((cw, clen, c_prefix, c_lines, _)) if cw == width && text_len >= clen && c_prefix <= safe_stream.len() && safe_stream.is_char_boundary(c_prefix) => {
+                        (c_prefix, c_lines)
+                    }
+                    _ => (0usize, Vec::new()),
+                };
+                if let Some(rel) = safe_stream[committed_len..].rfind("\n\n") {
+                    let candidate = committed_len + rel + 2;
+                    let prefix_slice = &safe_stream[..candidate];
+                    let open_fences = prefix_slice.lines().filter(|l| l.trim_start().starts_with("```")).count();
+                    if open_fences % 2 == 0 {
+                        let newly_settled = &safe_stream[committed_len..candidate];
+                        committed_lines.extend(render_markdown_ansi(newly_settled, width));
+                        committed_len = candidate;
+                    }
+                }
+                let mut tail_rendered = render_markdown_ansi(&safe_stream[committed_len..], width);
+                if let Some(last) = tail_rendered.last_mut().filter(|l| !l.ends_with('╯') && !l.ends_with('┘')) {
                     last.push_str("\x1b[38;5;110m▍\x1b[0m");
                 }
-                self.streaming_render_cache = Some((width, self.streaming_text.clone(), rendered));
+                self.streaming_render_cache = Some((width, text_len, committed_len, committed_lines, tail_rendered));
             }
-            if let Some((_, _, ref rendered)) = self.streaming_render_cache { lines.extend(rendered.iter().cloned()); }
+            if let Some((_, _, _, ref committed, ref tail)) = self.streaming_render_cache {
+                lines.extend(committed.iter().cloned());
+                lines.extend(tail.iter().cloned());
+            }
         } else {
             self.streaming_render_cache = None;
-        }
-        if let Some((_, answer)) = &self.side_reply {
-            lines.push(truncate_to_width("  /btw  ·  Esc", width));
-            lines.extend(render_markdown_ansi(&sanitize_display_text(answer), width));
         }
         lines
     }
@@ -4304,6 +4593,7 @@ impl TuiApp {
         let prompt_prefix = match self.active_modal.as_ref() {
             Some(ActiveModal::AskUser { .. }) => self.locale.t("  answer› ", "  回答› "),
             Some(ActiveModal::Picker(_)) => self.locale.t("  filter› ", "  筛选› "),
+            Some(ActiveModal::SideQuestion(_)) => "  /btw› ",
             _ => "  › ",
         };
         let prompt_w = str_display_width(prompt_prefix);
@@ -4430,6 +4720,7 @@ impl TuiApp {
             let active_comp = match self.active_modal.as_ref() {
                 Some(ActiveModal::AskUser { input, .. }) => input,
                 Some(ActiveModal::Picker(picker)) => &picker.filter,
+                Some(ActiveModal::SideQuestion(modal)) => &modal.input,
                 _ => &self.composer,
             };
             let (mut row, mut slice_start) = (format!("\x1b[1;38;5;110m{prompt_prefix}\x1b[0m"), 0usize);
@@ -4439,6 +4730,14 @@ impl TuiApp {
                     None => ("\x1b[38;5;242m", self.locale.t("Ask anything…", "输入消息…")),
                     Some(ActiveModal::Picker(_)) => ("\x1b[2m", self.locale.t("Type to filter...", "输入关键字过滤...")),
                     Some(ActiveModal::AskUser { .. }) => ("\x1b[2m", self.locale.t("Type option number or answer...", "输入选项编号或回答...")),
+                    Some(ActiveModal::SideQuestion(m)) if m.can_promote() => (
+                        "\x1b[2m",
+                        self.locale.t("Ask another side question, or press Ctrl+P to promote…", "输入新问题继续临时提问，或按 Ctrl+P 提升为正式会话…"),
+                    ),
+                    Some(ActiveModal::SideQuestion(_)) => (
+                        "\x1b[2m",
+                        self.locale.t("Type a side question and press Enter…", "输入临时问题，按 Enter 提问…"),
+                    ),
                     Some(ActiveModal::Approval { .. }) => ("\x1b[2m", self.locale.t("↑↓ Select · Enter Confirm · PgUp/PgDn Scroll · 1/2/3/n shortcuts", "↑↓ 选择 · Enter 确认 · PgUp/PgDn 滚动 · 1/2/3/n 快捷响应")),
                 };
                 row.push_str(&format!("{sgr}{}\x1b[0m", truncate_to_width(ph, avail)));
@@ -4452,7 +4751,7 @@ impl TuiApp {
                 }
                 let sliced = truncate_to_width(&active_comp.buffer[slice_start..], inner_avail);
                 let lmark = if slice_start > 0 { "\x1b[2m‹\x1b[0m" } else { "" };
-                let rmark = if slice_start + sliced.len() < active_comp.buffer.len() { "\x1b[2m›\x1b[0m" } else { "" };
+                let rmark = if str_display_width(&active_comp.buffer[slice_start..]) > str_display_width(&sliced) { "\x1b[2m›\x1b[0m" } else { "" };
                 row.push_str(&format!("{lmark}{sliced}{rmark}"));
             }
             frame_rows.push(row);
@@ -4489,6 +4788,16 @@ impl TuiApp {
             format!("\x1b[38;5;242m{cl}\x1b[0m{}{cache_styled}\x1b[38;5;240m · \x1b[0m{ctx_sgr}{ctx_plain}\x1b[0m", " ".repeat(cols.saturating_sub(str_display_width(&cl) + rsw)))
         });
 
+        // Clamp every row to terminal column width so narrow panes/modals never wrap and desync row diffing.
+        for row in &mut frame_rows {
+            if str_display_width(row) > cols {
+                *row = truncate_to_width(row, cols);
+            }
+        }
+        if let Some((cx, cy)) = cursor_pos_xy.as_mut() {
+            *cx = (*cx).min(cols.saturating_sub(1) as u16);
+            *cy = (*cy).min(rows.saturating_sub(1) as u16);
+        }
         frame_rows.resize(rows, String::new());
         let size_changed = self.last_frame_size != (cols, rows);
         let cursor_changed = self.last_cursor_pos != cursor_pos_xy;
@@ -4566,13 +4875,77 @@ impl TuiApp {
                 render_rounded_box("\x1b[35m", self.locale.t("Agent Question", "助手提问"), &body, Some(hint), box_w)
             }
             ActiveModal::Picker(picker) => self.draw_list_picker_modal(picker, box_w, inner_w, max_rows),
+            ActiveModal::SideQuestion(modal) => self.draw_side_question_modal(modal, box_w, inner_w, max_rows),
         };
         raw_box.into_iter().map(|l| format!(" {l}")).collect()
     }
 
+    fn draw_side_question_modal(&self, modal: &SideQuestionModal, box_w: usize, inner_w: usize, max_rows: usize) -> Vec<String> {
+        let base_title = self.locale.t("/btw · Side Question · Not saved to chat", "/btw · 临时提问 · 不写入当前会话");
+        let title = if modal.asking {
+            let spinner = SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()];
+            format!("{base_title}  {spinner}")
+        } else if modal.copied {
+            format!("{base_title}  \x1b[38;5;78m✓ {}\x1b[0m", self.locale.t("Copied", "已复制"))
+        } else {
+            base_title.to_string()
+        };
+        let mut body: Vec<String> = Vec::new();
+        if !modal.question.trim().is_empty() {
+            let q_prefix = self.locale.t("Q: ", "问：");
+            let q_line = format!("  \x1b[1;38;5;255m{q_prefix}\x1b[0m{}", truncate_with_ellipsis(&sanitize_display_text(&modal.question), inner_w.saturating_sub(str_display_width(q_prefix) + 3)));
+            body.push(q_line);
+            body.push(format!("  \x1b[38;5;238m{}\x1b[0m", "─".repeat(inner_w.saturating_sub(4).max(8))));
+        }
+
+        let answer_budget = max_rows.saturating_sub(body.len() + 3).clamp(3, 14);
+        if modal.asking {
+            let spinner = SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()];
+            body.push(format!("  \x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;248m{}\x1b[0m", self.locale.t("Answering with current conversation context…", "正在结合当前会话作答…")));
+        } else if let Some(ref err) = modal.error {
+            for line in wrap_modal_paragraph(err, inner_w.saturating_sub(4).max(12), 4) {
+                body.push(format!("  \x1b[38;5;203m⚠ {line}\x1b[0m"));
+            }
+        } else if !modal.answer.trim().is_empty() {
+            let safe_answer = strip_untrusted_terminal_escapes(&modal.answer);
+            let rendered = render_markdown_ansi(&safe_answer, inner_w.saturating_sub(2).max(16));
+            let total = rendered.len();
+            let scroll = modal.scroll.min(total.saturating_sub(answer_budget.min(total)));
+            let end = (scroll + answer_budget).min(total);
+            body.extend(rendered[scroll..end].iter().cloned());
+            if total > answer_budget {
+                body.push(format!("  \x1b[2m… {}-{end} / {total} ({})\x1b[0m", scroll + 1, self.locale.t("PgUp/PgDn scroll", "PgUp/PgDn 滚动")));
+            }
+        } else {
+            let guide = self.locale.t(
+                "Ask about this chat without interrupting the task or polluting history. After Nola answers, press Ctrl+P to promote into a formal conversation.",
+                "可结合当前会话随时提问，不打断主任务、也不写入会话历史。回答完成后按 Ctrl+P 可一键提升为正式会话。",
+            );
+            for line in wrap_modal_paragraph(guide, inner_w.saturating_sub(4).max(16), 4) {
+                body.push(format!("  \x1b[38;5;246m{line}\x1b[0m"));
+            }
+        }
+
+        let hint = if modal.asking {
+            self.locale.t("Answering (main chat unaffected) · Esc Cancel", "正在作答（不影响主会话） · Esc 取消并关闭")
+        } else if modal.can_promote() {
+            self.locale.t(
+                "Enter Ask another · Ctrl+P Promote to chat · Ctrl+Y Copy · PgUp/PgDn Scroll · Esc Close",
+                "Enter 再问一句 · Ctrl+P 提升到正式会话 · Ctrl+Y 复制 · PgUp/PgDn 滚动 · Esc 关闭",
+            )
+        } else if modal.error.is_some() {
+            self.locale.t("Enter Retry · Esc Close", "Enter 重试 · Esc 关闭")
+        } else {
+            self.locale.t("Enter Ask · Esc Close", "输入问题后按 Enter 提问 · Esc 关闭")
+        };
+        render_rounded_box("\x1b[38;5;110m", &title, &body, Some(hint), box_w)
+    }
+
     fn draw_list_picker_modal(&self, picker: &PickerState, box_w: usize, inner_w: usize, max_rows: usize) -> Vec<String> {
         let filtered = picker.filtered_indices();
-        let (total, max_visible) = (filtered.len(), max_rows.saturating_sub(3).clamp(1, 10));
+        let show_session_preview = picker.kind == PickerKind::Session && max_rows >= 8;
+        let preview_reserve = if show_session_preview { 3 } else { 0 };
+        let (total, max_visible) = (filtered.len(), max_rows.saturating_sub(3 + preview_reserve).clamp(1, 10));
         let mut scroll = picker.scroll.min(total.saturating_sub(max_visible.min(total)));
         if total > 0 {
             let sel = picker.selected.min(total - 1);
@@ -4600,18 +4973,233 @@ impl TuiApp {
             }
             if scroll > 0 || end < total { body.push(format!("\x1b[2m  … {}-{end} / {total}\x1b[0m", scroll + 1)); }
         }
+        if show_session_preview {
+            body.push(format!("  \x1b[38;5;238m{}\x1b[0m", "─".repeat(inner_w.saturating_sub(4).max(8))));
+            if let Some(ref confirm_id) = picker.confirm_delete {
+                let short_id: String = confirm_id.chars().take(8).collect();
+                let warn = self.locale.t(
+                    "Confirm delete session? Press Ctrl+D again to permanently delete, or any other key to cancel.",
+                    "确认删除该会话？再按一次 Ctrl+D 永久删除，按其他键取消。",
+                );
+                body.push(format!("  \x1b[1;38;5;203m⚠ #{short_id}  {}\x1b[0m", truncate_with_ellipsis(warn, inner_w.saturating_sub(16))));
+            } else if let Some(ref banner) = picker.status_banner {
+                body.push(format!("  \x1b[38;5;110m{}\x1b[0m", truncate_with_ellipsis(banner, inner_w.saturating_sub(4))));
+            } else if let Some(sel) = picker.selected_item() {
+                if !sel.preview_meta.is_empty() {
+                    body.push(format!("  \x1b[2m{}\x1b[0m", truncate_with_ellipsis(&sel.preview_meta, inner_w.saturating_sub(4))));
+                }
+                if !sel.preview_body.is_empty() {
+                    body.push(format!("  \x1b[38;5;252m{}\x1b[0m", truncate_with_ellipsis(&sel.preview_body, inner_w.saturating_sub(4))));
+                }
+            }
+        }
         let hint = if picker.kind == PickerKind::Model {
             self.locale.t("↑↓ Model · ←→ Thinking · Type to filter · Enter Next · Esc Cancel", "↑↓ 选择模型 · ←→ 切换思考强度 · 输入过滤 · Enter 下一步 · Esc 取消")
+        } else if picker.kind == PickerKind::Session {
+            if self.running {
+                self.locale.t("↑↓ Browse · Type to filter · Ctrl+Y Copy ID · Esc Close", "↑↓ 浏览 · 输入过滤 · Ctrl+Y 复制 ID · Esc 关闭（任务结束后可切换）")
+            } else {
+                self.locale.t("↑↓ Select · Type to filter · Enter Switch · Ctrl+Y Copy ID · Ctrl+D Delete · Esc Cancel", "↑↓ 选择 · 输入过滤 · Enter 切换 · Ctrl+Y 复制 ID · Ctrl+D 删除 · Esc 取消")
+            }
         } else {
             self.locale.t("↑↓ Select · Type to filter · Enter Confirm · Esc Cancel", "↑↓ 选择 · 输入关键字过滤 · Enter 确认切换 · Esc 取消")
         };
         render_rounded_box("\x1b[38;5;110m", &title, &body, Some(hint), box_w)
     }
 
+    fn handle_side_question_key(&mut self, mut modal: SideQuestionModal, key: KeyEvent) {
+        if is_cancel_key(key) {
+            self.advance_modal_queue();
+            return;
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl {
+            match key.code {
+                KeyCode::Char('p' | 'P') if modal.can_promote() => {
+                    match crate::continuity::promote_side_question(
+                        &self.store,
+                        &self.session_id,
+                        &modal.question,
+                        &modal.answer,
+                        &self.workspace,
+                        Some(self.locale.code()),
+                    ) {
+                        Ok(val) => {
+                            let new_id = val["conversation_id"].as_str().unwrap_or_default().to_string();
+                            let short_id: String = new_id.chars().take(8).collect();
+                            self.advance_modal_queue();
+                            if !self.running {
+                                if let Ok(Some(sess)) = self.store.get_session(&new_id) {
+                                    self.resume_session(&sess, false, false);
+                                }
+                                self.push_system(format!(
+                                    "{} #{short_id}",
+                                    self.locale.t("Promoted /btw side question to formal conversation", "已将临时提问提升为正式会话")
+                                ));
+                            } else {
+                                self.push_system(format!(
+                                    "{} #{short_id} {}",
+                                    self.locale.t("Created formal conversation", "已创建正式会话"),
+                                    self.locale.t("(current turn is still running; press Ctrl+O once finished)", "（当前任务仍在运行，完成后可按 Ctrl+O 切换）")
+                                ));
+                            }
+                            return;
+                        }
+                        Err(err) => {
+                            modal.error = Some(self.locale.continuity_error(err));
+                        }
+                    }
+                    self.active_modal = Some(ActiveModal::SideQuestion(modal));
+                    return;
+                }
+                KeyCode::Char('y' | 'Y') if !modal.answer.trim().is_empty() => {
+                    if self.interactive {
+                        let mut out = io::stdout();
+                        if out.write_all(encode_osc52_clipboard(&modal.answer).as_bytes()).and_then(|_| out.flush()).is_ok() {
+                            modal.copied = true;
+                        }
+                    }
+                    self.active_modal = Some(ActiveModal::SideQuestion(modal));
+                    return;
+                }
+                KeyCode::Char('u' | 'U') => modal.input.clear(),
+                KeyCode::Char('a' | 'A') => modal.input.move_home(),
+                KeyCode::Char('e' | 'E') => modal.input.move_end(),
+                KeyCode::Char('w' | 'W') => modal.input.delete_word_backward(),
+                _ => {}
+            }
+            self.active_modal = Some(ActiveModal::SideQuestion(modal));
+            return;
+        }
+        if key.modifiers.contains(KeyModifiers::ALT) {
+            match key.code {
+                KeyCode::Char('u' | 'U') => { modal.scroll = modal.scroll.saturating_sub(6); }
+                KeyCode::Char('d' | 'D') => { modal.scroll = modal.scroll.saturating_add(6); }
+                _ => {}
+            }
+            self.active_modal = Some(ActiveModal::SideQuestion(modal));
+            return;
+        }
+        match key.code {
+            KeyCode::Enter => {
+                if !modal.asking {
+                    let typed = modal.input.buffer.trim().to_string();
+                    let next_q = if !typed.is_empty() {
+                        modal.input.clear();
+                        Some(typed)
+                    } else if modal.error.is_some() && !modal.question.trim().is_empty() {
+                        Some(modal.question.clone())
+                    } else {
+                        None
+                    };
+                    if let Some(q) = next_q {
+                        let ticket = nola_types::new_id();
+                        modal.ticket = Some(ticket.clone());
+                        modal.question = q.clone();
+                        modal.answer.clear();
+                        modal.error = None;
+                        modal.asking = true;
+                        modal.copied = false;
+                        modal.scroll = 0;
+                        self.spawn_side_question_request(ticket, q);
+                    }
+                }
+            }
+            KeyCode::PageUp => { modal.scroll = modal.scroll.saturating_sub(8); }
+            KeyCode::PageDown => { modal.scroll = modal.scroll.saturating_add(8); }
+            KeyCode::Up if modal.input.buffer.is_empty() => { modal.scroll = modal.scroll.saturating_sub(2); }
+            KeyCode::Down if modal.input.buffer.is_empty() => { modal.scroll = modal.scroll.saturating_add(2); }
+            KeyCode::Left => modal.input.move_left(),
+            KeyCode::Right => modal.input.move_right(),
+            KeyCode::Home => modal.input.move_home(),
+            KeyCode::End => modal.input.move_end(),
+            KeyCode::Backspace => modal.input.backspace(),
+            KeyCode::Delete => modal.input.delete(),
+            KeyCode::Char(c) if is_plain_char(key) => { modal.copied = false; modal.input.insert_char(c); }
+            _ => {}
+        }
+        self.active_modal = Some(ActiveModal::SideQuestion(modal));
+    }
+
     fn handle_list_picker_key(&mut self, mut picker: PickerState, key: KeyEvent) {
         if is_cancel_key(key) { self.advance_modal_queue(); return; }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if picker.kind == PickerKind::Session && ctrl {
+            match key.code {
+                KeyCode::Char('y' | 'Y') => {
+                    if let Some(chosen) = picker.selected_item().cloned().filter(|it| it.value != "__new__") {
+                        picker.confirm_delete = None;
+                        let short_id: String = chosen.value.chars().take(8).collect();
+                        if self.interactive {
+                            let mut out = io::stdout();
+                            let _ = out.write_all(encode_osc52_clipboard(&chosen.value).as_bytes()).and_then(|_| out.flush());
+                        }
+                        picker.status_banner = Some(format!(
+                            "✓ {} #{short_id}",
+                            self.locale.t("Copied session ID", "已复制会话 ID")
+                        ));
+                    }
+                    self.active_modal = Some(ActiveModal::Picker(picker));
+                    return;
+                }
+                KeyCode::Char('d' | 'D') => {
+                    if let Some(chosen) = picker.selected_item().cloned().filter(|it| it.value != "__new__") {
+                        if self.running {
+                            picker.status_banner = Some(self.locale.t(
+                                "Cannot delete a session while a turn is running.",
+                                "当前任务运行中，暂不可删除会话。",
+                            ).to_string());
+                        } else if picker.confirm_delete.as_deref() == Some(chosen.value.as_str()) {
+                            picker.confirm_delete = None;
+                            let target_id = chosen.value.clone();
+                            let short_id: String = target_id.chars().take(8).collect();
+                            if let Err(err) = crate::continuity::authorize(&self.store, &target_id) {
+                                picker.status_banner = Some(self.locale.continuity_error(err));
+                            } else {
+                                match crate::runtime_state::delete_conversation_control_state(
+                                    &self.store,
+                                    &crate::shared_conversation_runtime(),
+                                    &target_id,
+                                ) {
+                                    Ok(_) => {
+                                        picker.items.retain(|it| it.value != target_id);
+                                        picker.clamp_selection(10);
+                                        if target_id == self.session_id {
+                                            self.execute_slash_command("/new", "");
+                                        }
+                                        picker.status_banner = Some(format!(
+                                            "✓ {} #{short_id}",
+                                            self.locale.t("Deleted session", "已删除会话")
+                                        ));
+                                    }
+                                    Err(e) => {
+                                        picker.status_banner = Some(format!("delete error: {e}"));
+                                    }
+                                }
+                            }
+                        } else {
+                            picker.status_banner = None;
+                            picker.confirm_delete = Some(chosen.value);
+                        }
+                    }
+                    self.active_modal = Some(ActiveModal::Picker(picker));
+                    return;
+                }
+                _ => {}
+            }
+        }
+        picker.status_banner = None;
         match key.code {
             KeyCode::Enter => if let Some(chosen) = picker.selected_item().cloned() {
+                if picker.kind == PickerKind::Session && self.running {
+                    picker.confirm_delete = None;
+                    picker.status_banner = Some(self.locale.t(
+                        "Cannot switch sessions while a turn is running. Press Esc to stop the turn first.",
+                        "当前任务运行中，暂不可切换会话。请等待结束或先按 Esc 中断任务。",
+                    ).to_string());
+                    self.active_modal = Some(ActiveModal::Picker(picker));
+                    return;
+                }
                 match picker.kind {
                     PickerKind::Model => { self.cmd_model(&chosen.value); if self.interactive { self.open_thinking_picker(Some(&chosen.label)); } }
                     PickerKind::Thinking => self.cmd_thinking(&chosen.value),
@@ -4625,8 +5213,8 @@ impl TuiApp {
             },
             KeyCode::Up | KeyCode::BackTab => picker.move_by(-1),
             KeyCode::Down | KeyCode::Tab => picker.move_by(1),
-            KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => picker.move_by(-1),
-            KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => picker.move_by(1),
+            KeyCode::Char('p') if ctrl => picker.move_by(-1),
+            KeyCode::Char('n') if ctrl => picker.move_by(1),
             KeyCode::PageUp => picker.move_by(-5),
             KeyCode::PageDown => picker.move_by(5),
             KeyCode::Left => if picker.kind == PickerKind::Model && picker.filter.buffer.is_empty() { self.cycle_reasoning_effort(false); } else { picker.filter.move_left(); },
@@ -4638,7 +5226,7 @@ impl TuiApp {
             } else { picker.filter.move_end(); },
             KeyCode::Backspace => { picker.filter.backspace(); picker.reset_filter_selection(); }
             KeyCode::Delete => { picker.filter.delete(); picker.reset_filter_selection(); }
-            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => { picker.filter.clear(); picker.reset_filter_selection(); }
+            KeyCode::Char('u') if ctrl => { picker.filter.clear(); picker.reset_filter_selection(); }
             KeyCode::Char(c) if is_plain_char(key) => { picker.filter.insert_char(c); picker.reset_filter_selection(); }
             _ => {}
         }
@@ -4700,6 +5288,21 @@ impl TuiApp {
                     if is_cancel_key(key) {
                         self.pending_questions.lock().unwrap().retain(|q| q.id != id);
                         let _ = reply.send(None);
+                        if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'C')) {
+                            let now = Instant::now();
+                            self.stop_current_turn();
+                            self.clear_session_modals();
+                            if self.last_ctrl_c_while_running.is_some_and(|p| now.duration_since(p) <= Duration::from_secs(2)) {
+                                self.should_exit = true;
+                            } else {
+                                self.last_ctrl_c_while_running = Some(now);
+                                self.push_system(self.locale.t(
+                                    "Cancelling active turn... (press Ctrl+C again within 2s to force exit)",
+                                    "正在中断当前执行轮次...（2 秒内再次按 Ctrl+C 强制退出）",
+                                ));
+                            }
+                            return;
+                        }
                         self.advance_modal_queue();
                         return;
                     }
@@ -4730,6 +5333,7 @@ impl TuiApp {
                     return;
                 }
                 ActiveModal::Picker(picker) => { self.handle_list_picker_key(picker, key); return; }
+                ActiveModal::SideQuestion(modal) => { self.handle_side_question_key(modal, key); return; }
             }
         }
 
@@ -4764,6 +5368,15 @@ impl TuiApp {
                     }
                     return;
                 }
+                KeyCode::Char('d' | 'D') => {
+                    if self.composer.buffer.is_empty() {
+                        if !self.running { self.should_exit = true; }
+                    } else {
+                        self.composer.delete();
+                        self.reset_slash_menu();
+                    }
+                    return;
+                }
                 KeyCode::Char('u' | 'U') => { self.composer.kill_to_line_start(); self.reset_slash_menu(); return; }
                 KeyCode::Char('a' | 'A') => { self.composer.move_line_home(); return; }
                 KeyCode::Char('e' | 'E') => { self.composer.move_line_end(); return; }
@@ -4780,7 +5393,7 @@ impl TuiApp {
                 KeyCode::Char('x' | 'X') => { self.stop_focused_subagent(); return; }
                 KeyCode::Char('t' | 'T') => { self.verbose_tools = !self.verbose_tools; self.entry_render_cache.clear(); return; }
                 KeyCode::Char('l' | 'L') => { self.clear_transcript(); return; }
-                KeyCode::Char('o' | 'O') => { if !self.running { self.cmd_resume(""); } return; }
+                KeyCode::Char('o' | 'O') => { self.cmd_resume(""); return; }
                 KeyCode::End => { self.scroll_offset = 0; self.auto_follow = true; return; }
                 _ => {}
             }
@@ -4790,7 +5403,6 @@ impl TuiApp {
         let slash_menu_open = self.editing_turn.is_none() && !slash_candidates.is_empty();
         match key.code {
             KeyCode::Esc => {
-                if self.side_reply.take().is_some() { return; }
                 if self.editing_turn.is_some() { self.cancel_message_edit(); return; }
                 if slash_menu_open { self.slash_menu_dismissed = true; self.slash_menu_selected = 0; }
                 else if self.running {
@@ -5051,7 +5663,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     // Never implicitly trust repository `.nola/settings.json` or `.nola/hooks.json` in TUI!
     let workspace_trusted = false;
     let explicit_cli_profile = launch.permission_profile
-        .or_else(|| std::env::var("NOLA_PERMISSION_PROFILE").ok().and_then(|s| PermissionProfile::parse(&s)))
+        .or_else(|| std::env::var("NOLA_PERMISSION_PROFILE").ok().and_then(|s| PermissionProfile::parse_strict(&s).ok()))
         .or_else(|| launch.yes.then_some(PermissionProfile::AllowAll));
     let startup_turn_policy = crate::turn_context::resolve_turn_policy(&store, &cfg, None, None, explicit_cli_profile);
     let network_allowed = startup_turn_policy.network_allowed;
@@ -5070,22 +5682,44 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     let tx_sub = worker_tx.clone();
     subagents.set_observer(Some(Arc::new(move |snap| { let _ = tx_sub.send(WorkerMsg::SubagentUpdate(snap)); })));
 
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&cancel));
     let pending_questions: Arc<Mutex<Vec<PendingQuestionRecord>>> = Arc::new(Mutex::new(Vec::new()));
     let active_turn_session_id = Arc::new(Mutex::new(String::new()));
     let planning = Arc::new(PlanningState::default());
     {
-        let (tx_q, pq, turn_sid) = (worker_tx.clone(), Arc::clone(&pending_questions), Arc::clone(&active_turn_session_id));
+        let (tx_q, pq, turn_sid, cancel_q) = (
+            worker_tx.clone(),
+            Arc::clone(&pending_questions),
+            Arc::clone(&active_turn_session_id),
+            Arc::clone(&cancel),
+        );
         planning.set_user_input_callback(Some(Arc::new(move |question, options| {
+            if cancel_q.load(Ordering::Acquire) {
+                return None;
+            }
             let qid = new_id();
-            pq.lock().unwrap().push(PendingQuestionRecord { id: qid.clone(), question: question.to_string(), options: options.to_vec() });
+            pq.lock().unwrap_or_else(|e| e.into_inner()).push(PendingQuestionRecord { id: qid.clone(), question: question.to_string(), options: options.to_vec() });
             let ans = if interactive {
                 let (reply_tx, reply_rx) = mpsc::channel();
                 let current_sid = turn_sid.lock().map(|g| g.clone()).unwrap_or_default();
                 if tx_q.send(WorkerMsg::UserQuestion { session_id: current_sid, id: qid.clone(), question: question.to_string(), options: options.to_vec(), reply: reply_tx }).is_err() {
                     None
-                } else { reply_rx.recv().ok().flatten() }
+                } else {
+                    let deadline = Instant::now() + Duration::from_secs(300);
+                    loop {
+                        if cancel_q.load(Ordering::Acquire) || Instant::now() >= deadline {
+                            break None;
+                        }
+                        match reply_rx.recv_timeout(Duration::from_millis(80)) {
+                            Ok(val) => break val,
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+                        }
+                    }
+                }
             } else { prompt_question_line_mode(question, options) };
-            pq.lock().unwrap().retain(|q| q.id != qid);
+            pq.lock().unwrap_or_else(|e| e.into_inner()).retain(|q| q.id != qid);
             ans
         })));
     }
@@ -5099,8 +5733,6 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     ctx.sandbox_mode = SandboxMode::from_env();
     ctx.session_id = session_id.clone();
 
-    let cancel = Arc::new(AtomicBool::new(false));
-    let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&cancel));
     let terminate_signal = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
     {
@@ -5118,6 +5750,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     let default_sidebar_visible = initial_subagents.iter().any(|s| s.status == TaskStatus::Running);
     if let Ok(mut sid) = active_turn_session_id.lock() { *sid = session_id.clone(); }
 
+    let initial_experts_count = suite.list_records::<ExpertPeer>("expert_peer").map_or(0, |v| v.len());
     let mut app = TuiApp {
         store, suite, workspace: workspace.to_path_buf(), git_root, git_branch, db_path: launch.db_path, cfg,
         live_route, last_step_usage, caller, planning, default_permission: permission_profile, raw_caller, llm_client,
@@ -5127,11 +5760,11 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
         pending_questions, session_inbox, active_expert: None, pending_attachments: Vec::new(), session_drafts: HashMap::new(),
         verbose_tools: false, locale, running: false, authorized_queue_head: None, turn_started_at: None, active_tools: Vec::new(), spinner_idx: 0,
         transcript: Vec::new(), entry_render_cache: Vec::new(), streaming_render_cache: None, streaming_text: String::new(), streaming_reasoning: String::new(),
-        scroll_offset: 0, auto_follow: true, last_max_scroll: 0, last_frame_rows: Vec::new(), last_frame_size: (0, 0),
+        scroll_offset: 0, auto_follow: true, last_max_scroll: 0, last_viewport_height: 24, cached_experts_count: initial_experts_count, cached_bg_jobs_count: 0, last_frame_rows: Vec::new(), last_frame_size: (0, 0),
         last_cursor_pos: None,
         pending_subagent_wakeup: false, composer: ComposerState::default(),
         slash_menu_selected: 0, slash_menu_dismissed: false, completion_hint: None, active_modal: None,
-        pending_modals: VecDeque::new(), worker_tx, worker_rx, side_reply: None, last_usage: None, last_reply_usage: None,
+        pending_modals: VecDeque::new(), worker_tx, worker_rx, last_usage: None, last_reply_usage: None,
         session_usage: initial_session_usage, cached_plan_mode: initial_plan_mode, compacting: Arc::new(AtomicBool::new(false)),
         cached_subagents: initial_subagents, cached_todos: initial_todos, last_runtime_sync: Instant::now(),
         sidebar_visible: default_sidebar_visible, sidebar_user_dismissed: false, focused_task_id: None, should_exit: false,
@@ -5161,8 +5794,9 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
             locale.t("Nola v2 Interactive TUI", "Nola v2 交互式终端"), route.model, permission_profile.as_canonical_str(), workspace.display()
         ));
     }
-    if interactive { run_interactive_loop(&mut app)?; } else { run_line_fallback_loop(&mut app)?; }
-    app.ctx.pty.close_all();
+    let loop_res = if interactive { run_interactive_loop(&mut app) } else { run_line_fallback_loop(&mut app) };
+    app.shutdown();
+    loop_res?;
     Ok(0)
 }
 
@@ -5172,7 +5806,9 @@ const HANDOFF_REFRESH: Duration = Duration::from_millis(500);
 // discard keys and bracketed paste events until Core returns this chat.
 fn wait_for_handoff_return(app: &mut TuiApp, message: &str) -> Result<bool, String> {
     app.authorized_queue_head = None;
-    app.side_reply = None;
+    if matches!(app.active_modal, Some(ActiveModal::SideQuestion(_))) {
+        app.active_modal = None;
+    }
     app.last_frame_rows.clear();
     app.last_cursor_pos = None;
     let redraw = || -> io::Result<()> {
@@ -5217,7 +5853,7 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
 
     while !app.should_exit {
         if app.terminate_signal.load(Ordering::Acquire) {
-            app.cancel.store(true, Ordering::SeqCst);
+            app.shutdown();
             app.should_exit = true;
             break;
         }
@@ -5265,15 +5901,19 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
             if !app.first_turn || app.running { app.save_composer_draft(&draft_owner, &draft_text); }
             draft_changed_at = None;
         }
-        let any_active = app.running || app.has_running_subagents() || app.compacting.load(Ordering::Relaxed);
+        let any_active = app.running
+            || app.has_running_subagents()
+            || app.compacting.load(Ordering::Relaxed)
+            || matches!(app.active_modal, Some(ActiveModal::SideQuestion(ref m)) if m.asking);
         if any_active && last_tick.elapsed() >= Duration::from_millis(100) {
             app.spinner_idx = app.spinner_idx.wrapping_add(1);
             last_tick = Instant::now();
             dirty = true;
         }
         if any_active && app.last_runtime_sync.elapsed() >= Duration::from_millis(600) {
-            app.refresh_cached_runtime_state();
-            dirty = true;
+            if app.refresh_cached_runtime_state() {
+                dirty = true;
+            }
         }
         if dirty && (immediate_redraw || !any_active || last_draw.elapsed() >= STREAM_FRAME_INTERVAL) {
             app.draw_screen().map_err(|e| e.to_string())?;
@@ -5284,23 +5924,38 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
             STREAM_FRAME_INTERVAL.saturating_sub(last_draw.elapsed()).max(Duration::from_millis(4))
         } else if any_active { Duration::from_millis(16) } else { Duration::from_millis(50) };
         if event::poll(poll_timeout).unwrap_or(false) {
-            match event::read() {
-                Ok(Event::Key(key)) => { app.handle_key_event(key); dirty = true; immediate_redraw = true; }
-                Ok(Event::Mouse(mouse)) => match mouse.kind {
-                    MouseEventKind::ScrollUp => {
-                        match app.active_modal { Some(ActiveModal::Picker(ref mut p)) => p.move_by(-1), _ => app.scroll_transcript_up(3) }
-                        dirty = true; immediate_redraw = true;
-                    }
-                    MouseEventKind::ScrollDown => {
-                        match app.active_modal { Some(ActiveModal::Picker(ref mut p)) => p.move_by(1), _ => app.scroll_transcript_down(3) }
-                        dirty = true; immediate_redraw = true;
-                    }
-                    _ => {}
-                },
-                Ok(Event::Paste(text)) => { app.handle_paste(&text); dirty = true; immediate_redraw = true; }
-                Ok(Event::Resize(_, _)) => { dirty = true; immediate_redraw = true; }
-                Ok(_) => {}
-                Err(_) => break,
+            let mut drained = 0usize;
+            loop {
+                match event::read() {
+                    Ok(Event::Key(key)) => { app.handle_key_event(key); dirty = true; immediate_redraw = true; }
+                    Ok(Event::Mouse(mouse)) => match mouse.kind {
+                        MouseEventKind::ScrollUp => {
+                            match app.active_modal {
+                                Some(ActiveModal::Picker(ref mut p)) => p.move_by(-1),
+                                Some(ActiveModal::SideQuestion(ref mut m)) => { m.scroll = m.scroll.saturating_sub(3); }
+                                _ => app.scroll_transcript_up(3),
+                            }
+                            dirty = true; immediate_redraw = true;
+                        }
+                        MouseEventKind::ScrollDown => {
+                            match app.active_modal {
+                                Some(ActiveModal::Picker(ref mut p)) => p.move_by(1),
+                                Some(ActiveModal::SideQuestion(ref mut m)) => { m.scroll = m.scroll.saturating_add(3); }
+                                _ => app.scroll_transcript_down(3),
+                            }
+                            dirty = true; immediate_redraw = true;
+                        }
+                        _ => {}
+                    },
+                    Ok(Event::Paste(text)) => { app.handle_paste(&text); dirty = true; immediate_redraw = true; }
+                    Ok(Event::Resize(_, _)) => { dirty = true; immediate_redraw = true; }
+                    Ok(_) => {}
+                    Err(_) => { app.should_exit = true; break; }
+                }
+                drained += 1;
+                if app.should_exit || drained >= 64 || !event::poll(Duration::ZERO).unwrap_or(false) {
+                    break;
+                }
             }
         }
     }
@@ -5313,12 +5968,41 @@ fn run_line_fallback_loop(app: &mut TuiApp) -> Result<(), String> {
     let (stdin, mut input) = (io::stdin(), String::new());
     while !app.should_exit {
         if app.terminate_signal.load(Ordering::Acquire) {
-            app.cancel.store(true, Ordering::SeqCst);
+            app.shutdown();
             app.should_exit = true;
             break;
         }
         print!("nola> ");
         let _ = io::stdout().flush();
+        #[cfg(unix)]
+        {
+            // Poll stdin fd 0 in short slices so SIGINT/SIGTERM are observed promptly even
+            // when signal_hook registers handlers with SA_RESTART.
+            let mut pfd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+            let mut interrupted_by_sig = false;
+            loop {
+                if app.terminate_signal.load(Ordering::Acquire) {
+                    app.shutdown();
+                    app.should_exit = true;
+                    interrupted_by_sig = true;
+                    break;
+                }
+                if app.cancel.swap(false, Ordering::SeqCst) {
+                    println!();
+                    interrupted_by_sig = true;
+                    break;
+                }
+                let rc = unsafe { libc::poll(&mut pfd, 1, 100) };
+                if rc > 0 { break; }
+                if rc < 0 {
+                    let err = io::Error::last_os_error();
+                    if err.kind() == io::ErrorKind::Interrupted { continue; }
+                    break;
+                }
+            }
+            if app.should_exit { break; }
+            if interrupted_by_sig { continue; }
+        }
         input.clear();
         match stdin.read_line(&mut input) {
             Ok(0) => break,
@@ -5399,7 +6083,15 @@ pub(crate) fn prompt_question_line_mode(question: &str, options: &[String]) -> O
     else { Some(t.to_string()) }
 }
 
-fn prompt_approval_line_mode(tool_name: &str, target_key: &str, summary: &str, reason: &str, locale: TuiLocale, can_grant: bool) -> ApprovalChoice {
+fn prompt_approval_line_mode(
+    tool_name: &str,
+    target_key: &str,
+    summary: &str,
+    reason: &str,
+    locale: TuiLocale,
+    can_grant: bool,
+    cancel: &AtomicBool,
+) -> ApprovalChoice {
     eprintln!("\n┌─ {} ─────────────────────────", locale.t("Permission Approval", "权限审批"));
     eprintln!("│ {}:    {}", locale.t("Tool", "工具"), localized_tool_title(locale, tool_name));
     eprintln!("│ {}:  {target_key}", locale.t("Target", "目标"));
@@ -5412,12 +6104,20 @@ fn prompt_approval_line_mode(tool_name: &str, target_key: &str, summary: &str, r
     let _ = io::stderr().flush();
 
     if let Some(_raw_guard) = RawModeGuard::enter() {
+        let deadline = Instant::now() + Duration::from_secs(300);
         let choice = loop {
-            match event::read() {
-                Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => {
-                    if let Some(c) = approval_shortcut_choice(k, true).filter(|c| can_grant || *c != ApprovalChoice::AllowForTargetInSession) { break c; }
-                }
-                Ok(_) => {}
+            if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
+                break ApprovalChoice::Deny;
+            }
+            match event::poll(Duration::from_millis(80)) {
+                Ok(true) => match event::read() {
+                    Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => {
+                        if let Some(c) = approval_shortcut_choice(k, true).filter(|c| can_grant || *c != ApprovalChoice::AllowForTargetInSession) { break c; }
+                    }
+                    Ok(_) => {}
+                    Err(_) => break ApprovalChoice::Deny,
+                },
+                Ok(false) => continue,
                 Err(_) => break ApprovalChoice::Deny,
             }
         };
@@ -5489,7 +6189,7 @@ fn terminal_approval_callback(
             if stored_permission_profile(&store, &session_id).ok().flatten() == Some(PermissionProfile::AllowAll) {
                 return reply.send(ApprovalChoice::AllowOnce);
             }
-            let choice = prompt_approval_line_mode(tool, &target, &summary, request.reason, locale, reply.can_grant);
+            let choice = prompt_approval_line_mode(tool, &target, &summary, request.reason, locale, reply.can_grant, &cancel);
             if choice == ApprovalChoice::AllowAllInSession
                 && persist_session_profile(&store, &session_id, PermissionProfile::AllowAll).is_err() {
                 return false;
@@ -5944,12 +6644,56 @@ fn reconstruct_session_transcript(
 
 pub(crate) fn detect_git_root_for_resume(workspace: &Path) -> Option<PathBuf> { detect_git_root(workspace) }
 
+pub(crate) fn format_relative_time(updated_at_ms: i64, now_ms: i64, locale: TuiLocale) -> String {
+    let diff_secs = ((now_ms - updated_at_ms) / 1000).max(0);
+    let is_zh = matches!(locale, TuiLocale::ZhHans | TuiLocale::ZhHant);
+    if diff_secs < 60 {
+        return locale.t("just now", "刚刚").to_string();
+    }
+    if diff_secs < 3600 {
+        let mins = diff_secs / 60;
+        return if is_zh { format!("{mins}分钟前") } else { format!("{mins}m ago") };
+    }
+    if diff_secs < 86_400 {
+        let hrs = diff_secs / 3600;
+        return if is_zh { format!("{hrs}小时前") } else { format!("{hrs}h ago") };
+    }
+    if diff_secs < 172_800 {
+        return locale.t("yesterday", "昨天").to_string();
+    }
+    if diff_secs < 604_800 {
+        let days = diff_secs / 86_400;
+        return if is_zh { format!("{days}天前") } else { format!("{days}d ago") };
+    }
+    let iso = crate::web_api::ms_to_rfc3339(updated_at_ms);
+    iso.get(5..10).unwrap_or(&iso).to_string()
+}
+
+pub(crate) fn session_message_count_and_preview(store: &Store, sid: &str) -> (usize, String) {
+    let count = session_message_count(store, sid);
+    let preview = store
+        .read_event_range(sid, 1, 200)
+        .ok()
+        .and_then(|evs| {
+            evs.into_iter().rev().find_map(|ev| {
+                if !matches!(ev.kind.as_str(), "chat_user" | "user_message" | "chat_assistant" | "assistant_message" | "turn_completed") {
+                    return None;
+                }
+                let raw = ev.payload.str_any(&["text", "content", "final_text", "message"])?;
+                let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+                if compact.is_empty() { None } else { Some(truncate_with_ellipsis(&sanitize_display_text(&compact), 96)) }
+            })
+        })
+        .unwrap_or_default();
+    (count, preview)
+}
+
 pub(crate) fn session_message_count(store: &Store, sid: &str) -> usize {
     if let Ok(Some(val)) = store.get_kv(&format!("session_state:{sid}")) {
         if let Some(arr) = val.arr_any(&["history"]).filter(|a| !a.is_empty()) { return arr.len(); }
     }
     store.read_event_range(sid, 1, 200)
-        .map(|evs| evs.iter().filter(|e| matches!(e.kind.as_str(), "chat_user" | "user_message" | "chat_assistant" | "turn_completed")).count())
+        .map(|evs| evs.iter().filter(|e| matches!(e.kind.as_str(), "chat_user" | "user_message" | "chat_assistant" | "assistant_message" | "turn_completed")).count())
         .unwrap_or(0)
 }
 

@@ -36,6 +36,7 @@ struct AppleWorkerPairingSheet: View {
     @State private var editing = false
     @State private var pairMode = "lan"
     @State private var copiedRelayCmd = false
+    @State private var copiedLinuxCmd = false
 
     private var workerLabel: AppleWorkerText { AppleWorkerText(locale) }
     private var relayLabel: AppleRelayText { AppleRelayText(locale) }
@@ -201,20 +202,35 @@ struct AppleWorkerPairingSheet: View {
         }
     }
 
+    private var supportsRelayWorkerAdmin: Bool {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     private var leftColumn: some View {
         VStack(alignment: .leading, spacing: isPage ? 16 : 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(relayLabel("connectionMode"))
-                    .font(labelFont)
-                    .foregroundStyle(.primary)
-                Picker(relayLabel("connectionMode"), selection: $pairMode) {
-                    Text(relayLabel("modeLan")).tag("lan")
-                    Text(relayLabel("modeRelay")).tag("relay")
+            if supportsRelayWorkerAdmin {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(relayLabel("connectionMode"))
+                        .font(labelFont)
+                        .foregroundStyle(.primary)
+                    Picker(relayLabel("connectionMode"), selection: $pairMode) {
+                        Text(relayLabel("modeLan")).tag("lan")
+                        Text(relayLabel("modeRelay")).tag("relay")
+                    }
+                    .pickerStyle(.segmented)
+                    .controlSize(.large)
+                    .labelsHidden()
+                    .accessibilityIdentifier("worker.pair.mode")
                 }
-                .pickerStyle(.segmented)
-                .controlSize(.large)
-                .labelsHidden()
-                .accessibilityIdentifier("worker.pair.mode")
+                .onChange(of: pairMode) { _, mode in
+                    if mode == "relay" && model.draft.modelSource == "delegated" {
+                        model.draft.modelSource = "host"
+                    }
+                }
             }
             if editing || (pairMode == "lan" && model.invitation == nil) || (pairMode == "relay" && model.relayInvitation == nil) {
                 setup
@@ -333,7 +349,8 @@ struct AppleWorkerPairingSheet: View {
             Text(workerLabel("modelSource")).font(labelFont).foregroundStyle(.primary)
             Spacer(minLength: 4)
             Picker(workerLabel("modelSource"), selection: $model.draft.modelSource) {
-                ForEach(["host", "worker", "delegated"], id: \.self) { source in
+                let choices = pairMode == "relay" ? ["host", "worker"] : ["host", "worker", "delegated"]
+                ForEach(choices, id: \.self) { source in
                     Text(workerLabel(source + "Model")).tag(source)
                 }
             }
@@ -592,13 +609,42 @@ struct AppleWorkerPairingSheet: View {
                 .privacySensitive()
                 .accessibilityIdentifier("worker.pair.code")
             Text(workerLabel("tokenScopeNote")).font(metaFont).foregroundStyle(.secondary)
-            if invitation.target.os == "linux" {
-                Text(verbatim: "nola worker --pair \(invitation.address) --model-source \(invitation.target.modelSource)")
-                    .font(codeFont).textSelection(.enabled)
+            if invitation.localOnly {
+                Label(workerLabel("localOnly"), systemImage: "exclamationmark.triangle")
+                    .font(bodyFont).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+            }
+            if invitation.target.os == "linux" {
+                let linuxCmd = "nola worker --pair \(invitation.address) --model-source \(invitation.target.modelSource)"
+                HStack(alignment: .top, spacing: 10) {
+                    Text(verbatim: linuxCmd)
+                        .font(codeFont).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        #if os(macOS)
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(linuxCmd, forType: .string)
+                        #else
+                        UIPasteboard.general.string = linuxCmd
+                        #endif
+                        copiedLinuxCmd = true
+                    } label: {
+                        Image(systemName: copiedLinuxCmd ? "checkmark" : "doc.on.doc")
+                            .foregroundStyle(copiedLinuxCmd ? Color.green : Color.primary)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(copiedLinuxCmd ? relayLabel("copied") : relayLabel("copyCmd"))
+                    .accessibilityLabel(copiedLinuxCmd ? relayLabel("copied") : relayLabel("copyCmd"))
+                    .task(id: copiedLinuxCmd) {
+                        guard copiedLinuxCmd else { return }
+                        try? await Task.sleep(for: .seconds(1.8))
+                        copiedLinuxCmd = false
+                    }
+                }
+                .padding(12)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
             } else {
                 Text(workerLabel("pairCompare")).font(bodyFont).fixedSize(horizontal: false, vertical: true)
             }

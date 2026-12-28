@@ -19,7 +19,7 @@ struct MacCodeSigningIdentitySnapshot: Sendable, Equatable {
 }
 
 enum MacCodeSigningIdentityProbe {
-    static func current() -> MacCodeSigningIdentitySnapshot {
+    nonisolated static func current() -> MacCodeSigningIdentitySnapshot {
         let bundleID = Bundle.main.bundleIdentifier ?? "unknown"
         var code: SecCode?
         var staticCode: SecStaticCode?
@@ -141,20 +141,20 @@ enum MacAccessibilityApplicationResolver {
 }
 
 enum MacRuntimePermissionEvidence {
-    private static let lock = NSLock()
+    private nonisolated static let lock = NSLock()
     private nonisolated(unsafe) static var accessibilitySucceeded = false
     private nonisolated(unsafe) static var screenCaptureSucceeded = false
 
-    static func recordAccessibilitySuccess() { lock.lock(); defer { lock.unlock() }; accessibilitySucceeded = true }
-    static func recordScreenCaptureSuccess() { lock.lock(); defer { lock.unlock() }; screenCaptureSucceeded = true }
-    static var hasAccessibilityEvidence: Bool { lock.lock(); defer { lock.unlock() }; return accessibilitySucceeded }
-    static var hasScreenCaptureEvidence: Bool { lock.lock(); defer { lock.unlock() }; return screenCaptureSucceeded }
+    nonisolated static func recordAccessibilitySuccess() { lock.lock(); defer { lock.unlock() }; accessibilitySucceeded = true }
+    nonisolated static func recordScreenCaptureSuccess() { lock.lock(); defer { lock.unlock() }; screenCaptureSucceeded = true }
+    nonisolated static var hasAccessibilityEvidence: Bool { lock.lock(); defer { lock.unlock() }; return accessibilitySucceeded }
+    nonisolated static var hasScreenCaptureEvidence: Bool { lock.lock(); defer { lock.unlock() }; return screenCaptureSucceeded }
 }
 
 enum MacSystemPermissionProbe {
-    static func accessibility(prompt: Bool = false) -> Bool { accessibilitySnapshot(prompt: prompt).isAuthorized }
+    nonisolated static func accessibility(prompt: Bool = false) -> Bool { accessibilitySnapshot(prompt: prompt).isAuthorized }
 
-    static func accessibilitySnapshot(prompt: Bool = false) -> MacAccessibilityPermissionSnapshot {
+    nonisolated static func accessibilitySnapshot(prompt: Bool = false) -> MacAccessibilityPermissionSnapshot {
         if MacProcessRuntimePolicy.isRunningTests, !MacProcessRuntimePolicy.allowsSystemPermissionPrompts {
             return MacAccessibilityPermissionSnapshot(systemTrusted: false, systemWideReadable: false, treeReadable: false)
         }
@@ -207,7 +207,7 @@ enum MacSystemPermissionProbe {
         )
     }
 
-    static func screenRecordingSnapshot() -> MacScreenRecordingPermissionSnapshot {
+    nonisolated static func screenRecordingSnapshot() -> MacScreenRecordingPermissionSnapshot {
         if MacProcessRuntimePolicy.isRunningTests, !MacProcessRuntimePolicy.allowsSystemPermissionPrompts {
             return MacScreenRecordingPermissionSnapshot(systemPreflight: false, runtimeCaptureSucceeded: false)
         }
@@ -215,7 +215,7 @@ enum MacSystemPermissionProbe {
                                                     runtimeCaptureSucceeded: MacRuntimePermissionEvidence.hasScreenCaptureEvidence)
     }
 
-    static func accessibilityElementProbe(_ element: AXUIElement) -> MacAccessibilityElementProbe {
+    nonisolated static func accessibilityElementProbe(_ element: AXUIElement) -> MacAccessibilityElementProbe {
         var names: CFArray?
         let namesResult = AXUIElementCopyAttributeNames(element, &names)
         let attrCount = names.map(CFArrayGetCount) ?? 0
@@ -230,17 +230,17 @@ enum MacSystemPermissionProbe {
                                             attributeCount: attrCount, valueProbeSucceeded: valueOK)
     }
 
-    static func elementProbeIsEffective(attributeNamesResult: AXError, attributeCount: Int, valueProbeSucceeded: Bool) -> Bool {
+    nonisolated static func elementProbeIsEffective(attributeNamesResult: AXError, attributeCount: Int, valueProbeSucceeded: Bool) -> Bool {
         (attributeNamesResult == .success && attributeCount > 0) || valueProbeSucceeded
     }
 
-    static func systemWideProbeIsEffective(focusedApplicationResult: AXError, focusedPIDResult: AXError,
+    nonisolated static func systemWideProbeIsEffective(focusedApplicationResult: AXError, focusedPIDResult: AXError,
                                            focusedApplicationPID: pid_t, currentPID: pid_t, probeTargetsExternalApplication: Bool) -> Bool {
         focusedApplicationResult == .success && focusedPIDResult == .success
             && focusedApplicationPID > 0 && focusedApplicationPID != currentPID && probeTargetsExternalApplication
     }
 
-    static func accessibilityIsEffective(systemTrusted: Bool, focusedApplicationResult: AXError, hasFocusedApplication: Bool,
+    nonisolated static func accessibilityIsEffective(systemTrusted: Bool, focusedApplicationResult: AXError, hasFocusedApplication: Bool,
                                          focusedTreeProbeSucceeded: Bool = true, probeTargetsExternalApplication: Bool = true) -> Bool {
         systemTrusted || (probeTargetsExternalApplication && focusedApplicationResult == .success && hasFocusedApplication && focusedTreeProbeSucceeded)
     }
@@ -314,9 +314,9 @@ final class MacCapabilityService {
         permissionProbeTask = Task { @MainActor [weak self] in
             let result = await Task.detached(priority: .utility) {
                 (
-                    accessibilityReady: await MacSystemPermissionProbe.accessibility(),
-                    screenReady: await MacSystemPermissionProbe.screenRecordingSnapshot().isAuthorized,
-                    hasStableSigningIdentity: await MacCodeSigningIdentityProbe.current().isStable
+                    accessibilityReady: MacSystemPermissionProbe.accessibility(),
+                    screenReady: MacSystemPermissionProbe.screenRecordingSnapshot().isAuthorized,
+                    hasStableSigningIdentity: MacCodeSigningIdentityProbe.current().isStable
                 )
             }.value
             guard !Task.isCancelled, let self else { return }

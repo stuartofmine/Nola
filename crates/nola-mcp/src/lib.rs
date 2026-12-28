@@ -111,6 +111,19 @@ impl McpManager {
         drop(removed);
     }
 
+    pub fn evict_prefix(&self, prefix: &str) {
+        let removed: Vec<_> = {
+            let mut map = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+            let keys: Vec<String> = map
+                .keys()
+                .filter(|k| k.starts_with(prefix))
+                .cloned()
+                .collect();
+            keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+        };
+        drop(removed);
+    }
+
     fn evict_if_transport_err(&self, server_id: &str, err: &McpError) {
         if matches!(err, McpError::Transport(_) | McpError::Io(_)) {
             self.evict(server_id);

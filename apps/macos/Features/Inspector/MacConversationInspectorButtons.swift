@@ -25,6 +25,7 @@ struct MacConversationInspectorButtons: View {
     }
 
     @State private var hoveredGroup: MacChatInspector.InspectorArea?
+    @Namespace private var activePillNamespace
 
     @ViewBuilder
     private func tabButton(for group: MacChatInspector.InspectorArea) -> some View {
@@ -32,7 +33,7 @@ struct MacConversationInspectorButtons: View {
         let hovered = !active && hoveredGroup == group
         let pillShape = Capsule(style: .continuous)
         Button {
-            withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
                 select(selection.area == group ? selection : group.sections[0])
             }
         } label: {
@@ -57,6 +58,7 @@ struct MacConversationInspectorButtons: View {
                     pillShape
                         .fill(activeFill)
                         .overlay(pillShape.strokeBorder(activeBorder, lineWidth: 0.75))
+                        .matchedGeometryEffect(id: "inspector-active-pill", in: activePillNamespace)
                 } else if hovered {
                     pillShape
                         .fill(MacDesignColor.hover)
@@ -89,5 +91,6 @@ struct MacConversationInspectorButtons: View {
         )
         .padding(.horizontal, 2)
         .fixedSize(horizontal: true, vertical: true)
+        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: isVisible ? selection.area : nil)
     }
 }

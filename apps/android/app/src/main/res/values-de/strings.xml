@@ -542,7 +542,7 @@
     <string name="data_sources_kind_document">Dokument</string>
     <string name="data_sources_kind_mcp">MCP-Verbindung</string>
     <string name="data_sources_kind_file">Datei</string>
-    <string name="data_sources_kind_host">Web Host</string>
+    <string name="data_sources_kind_host">Web-Host</string>
     <string name="data_sources_kind_external">Externe Quelle</string>
     <string name="models_endpoint_saved">Gespeichert und als Standard festgelegt · nicht getestet</string>
     <string name="models_invalid_endpoint_url">Gib eine HTTP(S)-URL ohne Benutzername, Passwort oder Fragment ein.</string>
@@ -883,9 +883,9 @@
     <string name="canonical_part_error">Dieser Schritt ist fehlgeschlagen.</string>
     <string name="canonical_message_owner_error">Diese Antwort gehört zu einer ungültigen Unterhaltung und kann nicht angezeigt werden.</string>
     <string name="tab_information">Sammlung</string>
-    <string name="models_default_model_id">Default model ID</string>
+    <string name="models_default_model_id">Standard-Modell-ID</string>
     <string name="models_manual_setup_summary">Speichern, um dieses Modell zu aktivieren und standardmäßig zu verwenden. Keine Suchanfrage erforderlich.</string>
-    <string name="models_save_and_use">Save and use</string>
+    <string name="models_save_and_use">Speichern und verwenden</string>
     <string name="models_service_tab">Modellanbieter</string>
     <string name="chat_edit_resend">Bearbeiten und erneut senden</string>
     <string name="chat_edit_text">Nachricht</string>
@@ -1881,4 +1881,17 @@
     <string name="chat_queue_to_first">Zum Anfang</string>
     <string name="chat_queue_to_last">Zum Ende</string>
     <string name="host_model_inherited">Wie am Computer</string>
+    <string name="chat_btw_promote">In eigenen Chat übernehmen</string>
+    <string name="chat_btw_promoting">Chat wird erstellt…</string>
+    <string name="chat_btw_promote_hint">Wird hier nicht gespeichert — danach als eigener Chat speicherbar</string>
+    <string name="chat_btw_promote_failed">Unterhaltung konnte nicht erstellt werden. Bitte erneut versuchen.</string>
+    <string name="chat_btw_copy_answer">Antwort kopieren</string>
+    <string name="chat_btw_copied">Kopiert</string>
+    <string name="chat_slash_commands">Schrägstrich-Befehle</string>
+    <string name="host_sheet_readonly_preview">Host-Übersicht (schreibgeschützt). Öffne einen Chat, um Arbeitsbereich oder Modell für diese Unterhaltung zu wechseln.</string>
+    <string name="scheduled_run_now">Jetzt ausführen</string>
+    <string name="models_chatgpt_models_count">Modelle (%1$d)</string>
+    <string name="models_connections_api_cta">API-Modell hinzufügen</string>
+    <string name="models_connections_api_hide">Einrichtung ausblenden</string>
+    <string name="models_connections_api_steps_hint">1. Anbieter wählen oder URL eingeben  →  2. API-Schlüssel eingeben  →  3. Modelle laden &amp; speichern</string>
 </resources>

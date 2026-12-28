@@ -66,7 +66,8 @@
             </div>
             <label>{t($locale, 'memoryCenter.tags')}<input bind:value={tags} /></label>
             {#if record && record.source && record.source !== 'user' && record.source !== 'manual'}
-                <p class="source-note muted">{t($locale, 'memoryCenter.source')}: {record.source}</p>
+                {@const srcKey = record.source.trim().toLowerCase()}
+                <p class="source-note muted">{t($locale, 'memoryCenter.source')}: {srcKey === 'explicit_user_memory_management' ? t($locale, 'memoryCenter.sourceManual') : (srcKey === 'auto_extracted' || srcKey === 'extracted' || srcKey === 'automatic') ? t($locale, 'memoryCenter.sourceAuto') : record.source}</p>
             {/if}
         </fieldset>
         <div class="actions"><button type="button" disabled={saving} onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button type="submit" class="primary" disabled={saving || conflict || !draft.content.trim()}>{t($locale, saving ? 'models.saving' : saveError ? 'shell.retry' : 'memoryCenter.save')}</button></div>

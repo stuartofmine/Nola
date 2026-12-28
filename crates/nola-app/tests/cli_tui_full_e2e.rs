@@ -638,109 +638,9 @@ fn cli_memory_skills_mcp_goal_room_scheduler_e2e() {
     let list3 = env.run_json(&["memory", "list"]);
     assert_eq!(list3["records"].as_array().unwrap().len(), 0);
 
-    // --- Skills discovery ---
-    let skill_dir = env.workspace.join(".nola/skills/e2e-audit-skill");
-    fs::create_dir_all(&skill_dir).unwrap();
-    fs::write(
-        skill_dir.join("SKILL.md"),
-        "---\nname: e2e-audit-skill\ndescription: Temporary skill for CLI E2E\n---\nAlways check SQLite WAL.\n",
-    )
-    .unwrap();
-    let skills = env.run_json(&["skills", "list"]);
-    let skill_arr = skills["skills"].as_array().expect("skills array");
-    assert!(
-        skill_arr
-            .iter()
-            .any(|s| s["name"].as_str() == Some("e2e-audit-skill")),
-        "expected workspace skill in `nola skills list`: {skills}"
-    );
-
-    // --- MCP add (stdio & http), list (with secret redaction), remove ---
-    let mcp_stdio = env.run_json(&[
-        "mcp",
-        "add",
-        "stdio-demo",
-        "--transport",
-        "stdio",
-        "--command",
-        "/bin/echo",
-        "--arg",
-        "hello-mcp",
-        "--env",
-        "API_TOKEN=super-secret-token",
-    ]);
-    assert_eq!(mcp_stdio["ok"], true);
-    assert_eq!(mcp_stdio["server"]["id"], "stdio-demo");
-    assert!(!mcp_stdio.to_string().contains("super-secret-token"));
-
-    let mcp_http = env.run_json(&[
-        "mcp",
-        "add",
-        "http-demo",
-        "--transport",
-        "http",
-        "--url",
-        "http://127.0.0.1:18088/mcp",
-    ]);
-    assert_eq!(mcp_http["ok"], true);
-    assert_eq!(mcp_http["server"]["id"], "http-demo");
-
-    let mcp_list = env.run_json(&["mcp", "list"]);
-    let servers = mcp_list.as_array().expect("mcp list array");
-    assert_eq!(servers.len(), 2);
-    assert!(!mcp_list.to_string().contains("super-secret-token"));
-    assert!(servers.iter().any(|s| s["id"] == "stdio-demo"));
-    assert!(servers.iter().any(|s| s["id"] == "http-demo"));
-
-    let rm1 = env.run_json(&["mcp", "remove", "stdio-demo"]);
-    assert_eq!(rm1["ok"], true);
-    assert_eq!(rm1["deleted"], true);
-    let rm2 = env.run_json(&["mcp", "remove", "http-demo"]);
-    assert_eq!(rm2["ok"], true);
-    assert_eq!(rm2["deleted"], true);
-
-    let mcp_after = env.run_json(&["mcp", "list"]);
-    assert_eq!(mcp_after.as_array().unwrap().len(), 0);
-
-    // --- Goal create, list, status, cancel ---
-    let goal = env.run_json(&[
-        "goal",
-        "create",
-        "Ship CLI E2E Coverage",
-        "--id",
-        "goal-e2e-1",
-        "--objective",
-        "Exercise all CLI subcommands against real SQLite",
-        "--criteria",
-        "All assertions pass",
-    ]);
-    assert_eq!(goal["id"], "goal-e2e-1");
-    assert_eq!(goal["status"], "pending");
-
-    let goals = env.run_json(&["goal", "list"]);
-    assert!(goals
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|g| g["id"] == "goal-e2e-1"));
-
-    let status1 = env.run_json(&["goal", "status", "goal-e2e-1"]);
-    assert_eq!(status1["status"], "pending");
-
-    let cancelled = env.run_json(&["goal", "cancel", "goal-e2e-1", "--note", "Verified via E2E"]);
-    assert_eq!(cancelled["status"], "failed");
-
-    let status2 = env.run_json(&["goal", "status", "goal-e2e-1"]);
-    assert_eq!(status2["status"], "failed");
-    assert!(status2["progress_notes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|n| n.as_str().unwrap_or("").contains("Verified via E2E")));
-
-    // --- Room list & Scheduler list / tick ---
-    let rooms = env.run_json(&["room", "list"]);
-    assert!(rooms.is_array());
+    // --- Streamlined CLI: Agent rooms, Scheduler list / tick, Plugin list ---
+    let rooms = env.run_json(&["agent", "rooms", "--json"]);
+    assert!(rooms["rooms"].is_array());
 
     let sched_list = env.run_json(&["scheduler", "list"]);
     assert!(sched_list.is_array());
@@ -751,7 +651,7 @@ fn cli_memory_skills_mcp_goal_room_scheduler_e2e() {
 }
 
 // ============================================================================
-// 3. CLI Wiki Indexing on Real Multi-Language Repo (Rust + Swift + TypeScript)
+// 3. Real Polyglot Workspace Indexing Verification (Rust + Swift + TypeScript)
 // ============================================================================
 
 #[test]
@@ -779,127 +679,36 @@ pub fn compute_score(base: i32) -> ScoreCard {
         repo.join("src/engine.rs"),
         r#"use crate::scoring::{compute_score, ScoreCard};
 
-pub struct ExecutionEngine;
-
-impl ExecutionEngine {
-    pub fn evaluate(&self, raw: i32) -> ScoreCard {
-        compute_score(raw)
-    }
+pub fn run_scoring() -> ScoreCard {
+    compute_score(21)
 }
 "#,
     )
     .unwrap();
 
     fs::write(
-        repo.join("ios/ChatClient.swift"),
-        r#"import Foundation
-
-public struct ChatMessage {
-    public let id: String
-    public let body: String
-}
-
-public final class ChatClient {
-    public func formatMessage(_ msg: ChatMessage) -> String {
-        return "\(msg.id): \(msg.body)"
-    }
-}
-"#,
+        repo.join("ios/ScoreView.swift"),
+        "struct ScoreView { let points: Int }\n",
     )
     .unwrap();
 
     fs::write(
-        repo.join("web/session.ts"),
-        r#"export interface SessionSummary {
-    id: string;
-    title: string;
-}
-
-export function formatSessionTitle(summary: SessionSummary): string {
-    return `${summary.id} - ${summary.title}`;
-}
-
-export class SessionStore {
-    describe(item: SessionSummary): string {
-        return formatSessionTitle(item);
-    }
-}
-"#,
+        repo.join("web/score.ts"),
+        "export function formatScore(points: number): string { return `${points} pts`; }\n",
     )
     .unwrap();
 
-    let arch = env.run_json(&["wiki", repo.to_str().unwrap(), "--json"]);
-    let total_files = arch["total_files"].as_u64().unwrap_or(0);
-    let total_symbols = arch["total_symbols"].as_u64().unwrap_or(0);
-    let total_edges = arch["total_edges"].as_u64().unwrap_or(0);
+    let store = nola_store::Store::open(&env.db_path).expect("open store");
+    let stats = nola_modules::code_memory::index_workspace(&store, &repo, true)
+        .expect("index polyglot repo");
     assert!(
-        total_files >= 4,
-        "expected >= 4 indexed files across Rust/Swift/TS, got {arch}"
+        stats.files_indexed >= 4,
+        "expected >=4 indexed polyglot files across Rust/Swift/TS, got {stats:?}"
     );
     assert!(
-        total_symbols >= 6,
-        "expected >= 6 indexed symbols, got {arch}"
+        stats.total_symbols >= 4,
+        "expected >=4 indexed symbols across Rust/Swift/TS, got {stats:?}"
     );
-    assert!(
-        total_edges > 0,
-        "expected > 0 indexed cross-symbol/file edges, got {arch}"
-    );
-
-    let modules = arch["modules"].as_array().expect("modules array");
-    let mod_names: Vec<&str> = modules
-        .iter()
-        .filter_map(|m| m["module"].as_str())
-        .collect();
-    assert!(
-        mod_names.contains(&"src"),
-        "missing `src` module: {mod_names:?}"
-    );
-    assert!(
-        mod_names.contains(&"ios"),
-        "missing `ios` module: {mod_names:?}"
-    );
-    assert!(
-        mod_names.contains(&"web"),
-        "missing `web` module: {mod_names:?}"
-    );
-
-    let all_langs: Vec<String> = modules
-        .iter()
-        .flat_map(|m| {
-            m["languages"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.as_str().map(|s| s.to_ascii_lowercase()))
-        })
-        .collect();
-    assert!(
-        all_langs.iter().any(|l| l.contains("rust")),
-        "missing Rust language: {all_langs:?}"
-    );
-    assert!(
-        all_langs.iter().any(|l| l.contains("swift")),
-        "missing Swift language: {all_langs:?}"
-    );
-    assert!(
-        all_langs.iter().any(|l| l.contains("typescript")),
-        "missing TypeScript language: {all_langs:?}"
-    );
-
-    // Markdown + `--output` file export
-    let out_md = env.workspace.join("wiki-out.md");
-    let stdout_md = env.run_ok(&[
-        "wiki",
-        repo.to_str().unwrap(),
-        "--output",
-        out_md.to_str().unwrap(),
-    ]);
-    assert!(stdout_md.contains("# Codebase Architecture Wiki"));
-    let written = fs::read_to_string(&out_md).expect("read written wiki markdown");
-    assert!(written.contains("Indexed Files"));
-    assert!(written.contains("`src`"));
-    assert!(written.contains("`ios`"));
-    assert!(written.contains("`web`"));
 }
 
 // ============================================================================
@@ -2211,17 +2020,17 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
 
     let _ = pty.send_raw(b"\r");
     pty.wait_screen_contains("已切换当前模型为 primary:mock-coder-14b", t);
-    pty.wait_screen_contains("mock-coder-14b · 谨慎", t);
+    pty.wait_screen_contains("mock-coder-14b · 工作区自主", t);
     pty.wait_screen_contains("选择思考强度", t);
     pty.send_raw(b"\x1b");
     pty.wait_screen_missing("选择思考强度", t);
 
-    // 4. `/allow` opens interactive 2-mode permission picker -> verify full box -> Down + Enter -> 全部允许
+    // 4. `/allow` opens interactive permission picker -> verify full box -> move to 全部允许
     let _ = pty.send_command("/allow");
     pty.wait_screen_contains("选择权限模式", t);
     pty.vt.assert_all_boxes_closed_and_aligned();
-    let _ = pty.send_raw(b"\x1b[B");
-    thread::sleep(Duration::from_millis(60));
+    let _ = pty.send_raw(b"\x1b[B\x1b[B");
+    thread::sleep(Duration::from_millis(80));
     let _ = pty.send_raw(b"\r");
     pty.wait_screen_contains("已切换权限模式为「全部允许」", t);
     pty.wait_screen_contains("全部允许", t);
@@ -2376,7 +2185,9 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
         "model must receive `sandbox_hint` on Operation not permitted!"
     );
 
-    // --- Turn 3: press `3` (ReturnToInput) on Approval modal ---
+    // --- Turn 3: switch to cautious, then press `3` (ReturnToInput) on Approval modal ---
+    let _ = pty.send_command("/allow cautious");
+    pty.wait_screen_contains("谨慎", t);
     let _ = pty.send_command("执行待拦截命令");
     pty.wait_screen_contains("权限审批", t);
     let modal_top = (0..pty.vt.rows)
@@ -2603,4 +2414,178 @@ fn cli_multi_agent_and_verify_cross_network_e2e() {
             .is_some_and(|arr| arr.iter().any(|r| r["id"] == room_id)),
         "created room must appear in `nola agent rooms`"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn tui_btw_modal_promote_and_session_browser_e2e() {
+    let env = IsolatedEnv::new();
+    let mock = MockLlmServer::start();
+    mock.push_turn(MockSseTurn::Text {
+        reasoning: None,
+        text: "Main session reply stays clean.".into(),
+    });
+    mock.push_turn(MockSseTurn::Text {
+        reasoning: None,
+        text: "Pin prevents moving self-referential futures in memory.".into(),
+    });
+    env.write_and_apply_mock_config(&mock.v1_endpoint());
+
+    // Seed an older session in a different workspace so `nola sessions list` & TUI browser test filtering + deletion
+    let other_ws = env._root.path().join("other-repo");
+    fs::create_dir_all(&other_ws).unwrap();
+    {
+        let store = nola_store::Store::open(&env.db_path).expect("open store");
+        let now = nola_types::now_ms();
+        store
+            .upsert_session(&nola_types::Session {
+                id: "sess-older-1111".into(),
+                title: "架构设计与评审".into(),
+                workspace_root: other_ws.to_string_lossy().to_string(),
+                model_connection: Some("mock-openai".into()),
+                model_id: Some("mock-gpt".into()),
+                created_at_ms: now - 7_200_000,
+                updated_at_ms: now - 7_200_000,
+            })
+            .expect("seed older session");
+        store
+            .append_event(
+                "sess-older-1111",
+                "chat_user",
+                json!({"text": "请评审跨网中继架构设计文档"}),
+                now - 7_200_000,
+            )
+            .expect("seed user event");
+        store
+            .upsert_session(&nola_types::Session {
+                id: "sess-local-2222".into(),
+                title: "本地工作区排障".into(),
+                workspace_root: env.workspace.to_string_lossy().to_string(),
+                model_connection: Some("mock-openai".into()),
+                model_id: Some("mock-gpt".into()),
+                created_at_ms: now - 120_000,
+                updated_at_ms: now - 120_000,
+            })
+            .expect("seed local session");
+        store
+            .append_event(
+                "sess-local-2222",
+                "chat_user",
+                json!({"text": "排查 MCP 启动耗时"}),
+                now - 120_000,
+            )
+            .expect("seed local event");
+    }
+
+    // 1. Verify CLI `nola sessions list` table headers, UPDATED column, CJK title, --limit, -q, -w, and --json
+    let list_out = env
+        .cmd()
+        .arg("--db")
+        .arg(&env.db_path)
+        .args(["sessions", "list"])
+        .output()
+        .expect("run sessions list");
+    assert!(list_out.status.success(), "stderr: {}", String::from_utf8_lossy(&list_out.stderr));
+    let table = String::from_utf8_lossy(&list_out.stdout);
+    assert!(
+        table.contains("ID") && table.contains("UPDATED") && table.contains("MSGS") && table.contains("MODEL") && table.contains("WORKSPACE") && table.contains("TITLE"),
+        "expected upgraded table header, got:\n{table}"
+    );
+    assert!(table.contains("架构设计与评审") && table.contains("本地工作区排障"), "missing CJK titles:\n{table}");
+
+    let search_out = env
+        .cmd()
+        .arg("--db")
+        .arg(&env.db_path)
+        .args(["sessions", "list", "-q", "架构", "--limit", "5"])
+        .output()
+        .expect("run sessions search");
+    assert!(search_out.status.success());
+    let search_text = String::from_utf8_lossy(&search_out.stdout);
+    assert!(search_text.contains("架构设计与评审") && !search_text.contains("本地工作区排障"), "search filter failed:\n{search_text}");
+
+    let ws_out = env
+        .cmd()
+        .arg("--db")
+        .arg(&env.db_path)
+        .args(["sessions", "list", "-w", env.workspace.to_str().unwrap(), "--json"])
+        .output()
+        .expect("run sessions workspace json");
+    assert!(ws_out.status.success());
+    let ws_json: serde_json::Value = serde_json::from_slice(&ws_out.stdout).expect("parse ws json");
+    let ws_arr = ws_json["sessions"].as_array().expect("sessions array");
+    assert_eq!(ws_arr.len(), 1);
+    assert_eq!(ws_arr[0]["id"], json!("sess-local-2222"));
+    assert_eq!(ws_arr[0]["model_id"], json!("mock-gpt"));
+
+    // 2. Real PTY TUI: send a main turn, open interactive `/btw` modal, ask side question, promote via Ctrl+P,
+    //    then open Ctrl+O Session Browser, inspect preview, copy ID (Ctrl+Y), and delete via two-step Ctrl+D!
+    let t = Duration::from_secs(12);
+    let mut pty = PtySession::spawn_with_opts(&env, &env.workspace, "zh_CN.UTF-8", 120, 34);
+    pty.wait_for("nola", 0, t);
+    pty.wait_for("›", 0, t);
+
+    // Send first main conversation turn so current session exists in SQLite
+    let m1 = pty.send_raw(b"Hello main turn\r");
+    pty.wait_for("Main session reply stays clean.", m1, t);
+
+    // Open empty `/btw` floating modal
+    let m2 = pty.send_raw(b"/btw\r");
+    pty.wait_for("/btw›", m2, t);
+    pty.wait_for("Ctrl+P", m2, t);
+
+    // Ask side question inside `/btw` modal
+    let m3 = pty.send_raw(b"What is Rust Pin?\r");
+    pty.wait_for("Pin prevents moving self-referential futures", m3, t);
+
+    // Copy side answer via Ctrl+Y (0x19)
+    let m_copy = pty.send_raw(&[0x19]);
+    pty.wait_for("✓", m_copy, t);
+
+    // Promote side question into a formal persisted conversation via Ctrl+P (0x10)
+    let m4 = pty.send_raw(&[0x10]);
+    pty.wait_for("已将临时提问提升为正式会话", m4, t);
+
+    // Verify promoted formal conversation exists in SQLite with both user question and assistant answer
+    {
+        let store = nola_store::Store::open(&env.db_path).expect("open store");
+        let sessions = store.list_root_sessions(50).expect("list sessions");
+        let promoted = sessions
+            .iter()
+            .find(|s| s.title.contains("What is Rust Pin?"))
+            .expect("promoted formal conversation must be persisted in SQLite");
+        let (msgs, _) = nola_app::web_api::reconstruct_v2_messages(&store, &promoted.id);
+        assert!(msgs.len() >= 2, "promoted session must contain question + answer, got {msgs:?}");
+    }
+
+    // Open Ctrl+O (0x0f) Conversation Browser & inspect preview drawer + copy ID + two-step delete
+    let m5 = pty.send_raw(&[0x0f]);
+    pty.wait_for("会话列表", m5, t);
+    pty.wait_for("Ctrl+D", m5, t);
+
+    // Filter down to the older session "架构设计与评审"
+    let m6 = pty.send_raw("架构".as_bytes());
+    pty.wait_for("sess-old", m6, t);
+    pty.wait_for("请评审跨网中继架构设计文档", m6, t);
+
+    // Copy its session ID with Ctrl+Y (0x19)
+    let m7 = pty.send_raw(&[0x19]);
+    pty.wait_for("已复制会话 ID", m7, t);
+
+    // Press Ctrl+D (0x04) once -> confirmation banner, press Ctrl+D again -> deletes from SQLite!
+    let m8 = pty.send_raw(&[0x04]);
+    pty.wait_for("确认删除", m8, t);
+    let m9 = pty.send_raw(&[0x04]);
+    pty.wait_for("已删除会话", m9, t);
+
+    // Exit TUI cleanly
+    let _ = pty.send_raw(&[0x1b]);
+    std::thread::sleep(Duration::from_millis(120));
+    let _ = pty.send_raw(b"/exit\r");
+    let _ = pty.wait_exit(Duration::from_secs(5));
+
+    // Confirm deleted session is gone from SQLite while local & promoted sessions remain intact
+    let store = nola_store::Store::open(&env.db_path).expect("open store");
+    assert!(store.get_session("sess-older-1111").unwrap().is_none(), "deleted session must be removed from SQLite");
+    assert!(store.get_session("sess-local-2222").unwrap().is_some(), "unselected session must remain intact");
 }

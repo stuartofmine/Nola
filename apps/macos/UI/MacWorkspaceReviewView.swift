@@ -173,6 +173,7 @@ struct MacWorkspaceReviewView: View {
     @State private var operation: GitOperation?
     @State private var feedback: MacGitOperationReceipt?
     @State private var discardTarget: MacGitChange?
+    @State private var removeWorktreeTarget: MacGitWorktree?
     @State private var showsPushConfirmation = false
     @State private var showsNewWorktreeSheet = false
     @State private var newWorktreeBranch = ""
@@ -226,7 +227,7 @@ struct MacWorkspaceReviewView: View {
     }
 
     private enum GitOperation: Equatable {
-        case commit, push, undo, redo, createWorktree, stage, unstage, discard
+        case commit, push, undo, redo, createWorktree, removeWorktree, stage, unstage, discard
     }
 
     init(route: MacWorkspaceReviewRoute) {
@@ -280,6 +281,23 @@ struct MacWorkspaceReviewView: View {
         }
         .sheet(isPresented: $showsNewWorktreeSheet) {
             newWorktreeSheet
+        }
+        .confirmationDialog(
+            macWorkspaceReviewText("mac.workspace.worktrees.remove_title", "Remove Worktree?"),
+            isPresented: Binding(get: { removeWorktreeTarget != nil }, set: { if !$0 { removeWorktreeTarget = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let target = removeWorktreeTarget {
+                Button(macWorkspaceReviewText("mac.workspace.worktrees.remove_action", "Remove Worktree"), role: .destructive) {
+                    removeWorktreeTarget = nil
+                    runMutation(token) { await removeWorktree(target) }
+                }
+            }
+            Button(macWorkspaceReviewText("mac.workspace.cancel", "Cancel"), role: .cancel) { removeWorktreeTarget = nil }
+        } message: {
+            if let target = removeWorktreeTarget {
+                Text("\(target.displayBranch) (\(target.path.lastPathComponent))")
+            }
         }
         .confirmationDialog(
             macWorkspaceReviewText("mac.workspace.discard.confirm_title", "Discard changes to this file?"),
@@ -750,6 +768,20 @@ struct MacWorkspaceReviewView: View {
                 newWorktreeBranch = ""; worktreeCreationError = nil; showsNewWorktreeSheet = true
             } label: { Label(macWorkspaceReviewText("mac.workspace.worktrees.new", "New Worktree…"), systemImage: "plus.rectangle.on.folder") }
                 .disabled(mutationBlocked || !snapshot.hasCommits)
+            let removableWorktrees = worktrees.filter { !$0.isMain && !$0.isCurrent }
+            if !removableWorktrees.isEmpty {
+                Menu(macWorkspaceReviewText("mac.workspace.worktrees.remove_menu", "Remove Worktree…")) {
+                    ForEach(removableWorktrees) { worktree in
+                        Button(role: .destructive) {
+                            guard !mutationBlocked, token == snapshotToken else { return }
+                            removeWorktreeTarget = worktree
+                        } label: {
+                            Label("\(worktree.displayBranch) (\(worktree.path.lastPathComponent))", systemImage: "trash")
+                        }
+                    }
+                }
+                .disabled(mutationBlocked)
+            }
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "arrow.triangle.branch").font(.system(size: 10.5, weight: .semibold))
@@ -1040,6 +1072,17 @@ struct MacWorkspaceReviewView: View {
             showsNewWorktreeSheet = false; newWorktreeBranch = ""
             switchToWorktree(created)
         } catch { worktreeCreationError = error.localizedDescription }
+    }
+
+    private func removeWorktree(_ worktree: MacGitWorktree) async {
+        await performGitOperation(.removeWorktree, failureKey: "mac.workspace.worktrees.remove_failed", failureFallback: "Failed to remove worktree") { snap in
+            try await MacWorkspaceGitService.shared.removeWorktree(worktree, at: snap.repositoryURL)
+            worktrees.removeAll { $0.id == worktree.id }
+            return MacGitOperationReceipt(
+                title: macWorkspaceReviewText("mac.workspace.worktrees.removed", "Worktree removed"),
+                detail: "\(worktree.displayBranch) · \(worktree.path.lastPathComponent)"
+            )
+        }
     }
 
     private func undoCheckpoint() async {

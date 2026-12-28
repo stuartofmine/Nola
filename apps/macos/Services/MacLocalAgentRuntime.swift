@@ -1254,12 +1254,15 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
 
     func run(_ request: MacLocalAgentRunRequest) -> AsyncThrowingStream<MacLocalAgentEvent, Error> {
         return AsyncThrowingStream { continuation in
-            Task {
+            let task = Task {
                 do {
                     try await self.start(request, continuation: continuation)
                 } catch {
                     continuation.finish(throwing: error)
                 }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
             }
         }
     }
@@ -1333,7 +1336,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         transportReady: (@MainActor @Sendable () async -> Void)? = nil
     ) -> AsyncThrowingStream<MacLocalAgentEvent, Error> {
         AsyncThrowingStream { continuation in
-            Task {
+            let task = Task {
                 do {
                     guard self.canResume(conversationID: conversationID, expectedRunID: expectedRunID,
                                          assistantMessageID: assistantMessageID),
@@ -1343,6 +1346,9 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                     try await self.start(snapshot.request, continuation: continuation,
                         resumeSnapshot: snapshot, revalidate: revalidate, transportReady: transportReady)
                 } catch { continuation.finish(throwing: error) }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
             }
         }
     }
@@ -1669,8 +1675,16 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             throw MacLocalAgentRuntimeError.alreadyRunning
         }
         defer { startingConversations.remove(id) }
-        _ = try await runCapture(arguments: ["session", "delete", id, "--json"],
-                                 ownedLaunch: ownedLaunches[id])
+        do {
+            _ = try await runCapture(arguments: ["session", "delete", id, "--json"],
+                                     ownedLaunch: ownedLaunches[id])
+        } catch {
+            // Conversations created remotely, via Apple chat, or restored from backup may
+            // have no local CLI session row; treat "not found" as idempotently deleted.
+            if !error.localizedDescription.localizedCaseInsensitiveContains("not found") {
+                throw error
+            }
+        }
         ownedLaunches.removeValue(forKey: id)
     }
 
@@ -2055,7 +2069,19 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                     }
                     var responseFrame = response
                     responseFrame.append(0x0A)
-                    try inputPipe.fileHandleForWriting.write(contentsOf: responseFrame)
+                    if let writer = self.controlInputs[request.conversationID] {
+                        let frameToSend = responseFrame
+                        try await withCheckedThrowingContinuation { (writeCont: CheckedContinuation<Void, Error>) in
+                            Self.controlWriteQueue.async {
+                                do {
+                                    try writer.write(contentsOf: frameToSend)
+                                    writeCont.resume()
+                                } catch {
+                                    writeCont.resume(throwing: error)
+                                }
+                            }
+                        }
+                    }
                     continue
                 }
                 if let goalID = request.goalExecutionID,

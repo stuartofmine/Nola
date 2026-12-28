@@ -720,6 +720,7 @@ struct MacConnectionsWorkspacePage: View {
     @State private var relayServerMode: RelayServerMode = .official
     @State private var customRelaysText = ""
     @State private var copiedTag: String?
+    @Namespace private var subNavPillNamespace
 
     // Remote connect state machine
     @State private var remoteMode: RemoteConnectMode = .quick
@@ -952,7 +953,9 @@ struct MacConnectionsWorkspacePage: View {
                 ForEach(MacConnectionsSection.allCases) { section in
                     let isSelected = activeSection == section
                     Button {
-                        activeSection = section
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                            activeSection = section
+                        }
                     } label: {
                         HStack(spacing: 7) {
                             Image(systemName: section.symbol)
@@ -965,7 +968,12 @@ struct MacConnectionsWorkspacePage: View {
                         .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background { elevatedPillBackground(isSelected: isSelected) }
+                        .background {
+                            if isSelected {
+                                elevatedPillBackground(isSelected: true)
+                                    .matchedGeometryEffect(id: "connections-subnav-pill", in: subNavPillNamespace)
+                            }
+                        }
                         .contentShape(Capsule(style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -978,6 +986,7 @@ struct MacConnectionsWorkspacePage: View {
                 Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.055),
                 in: Capsule(style: .continuous)
             )
+            .animation(.spring(response: 0.28, dampingFraction: 0.84), value: activeSection)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: 920, alignment: .leading)
@@ -1015,17 +1024,22 @@ struct MacConnectionsWorkspacePage: View {
         HStack(spacing: 4) {
             modePill(selected: !receivingWorkerTasks, icon: "arrow.up.right",
                      label: relayLabel("connections.share.kind.workerTitle")) {
-                receivingWorkerTasks = false
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
+                    receivingWorkerTasks = false
+                }
             }
             .accessibilityIdentifier("connections.share.kind.worker")
             modePill(selected: receivingWorkerTasks, icon: "arrow.down.left",
                      label: relayLabel("connections.remote.modeAsWorker")) {
-                receivingWorkerTasks = true
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
+                    receivingWorkerTasks = true
+                }
             }
             .accessibilityIdentifier("connections.remote.asWorker")
         }
         .padding(4)
         .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.055), in: Capsule())
+        .animation(.spring(response: 0.26, dampingFraction: 0.84), value: receivingWorkerTasks)
     }
 
     private var sharingSection: some View {
@@ -1442,11 +1456,15 @@ struct MacConnectionsWorkspacePage: View {
                     if sharing.canShareLANWorker(invite.id) {
                         lanInstructions(invite)
                     } else if invite.localOnly, model.canShareLAN(invite.id) {
-                        Label(relayLabel("connections.share.worker.localOnly"), systemImage: "exclamationmark.triangle")
-                            .font(bodyFont)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Button(relayLabel("revoke"), role: .destructive) { pendingChange = .lan(invite.access) }
-                            .disabled(sharing.mutating)
+                        VStack(alignment: .leading, spacing: 12) {
+                            Label(relayLabel("connections.share.worker.localOnly"), systemImage: "exclamationmark.triangle")
+                                .font(bodyFont)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button(relayLabel("revoke"), role: .destructive) { pendingChange = .lan(invite.access) }
+                                .buttonStyle(MacActionButtonStyle())
+                                .disabled(sharing.mutating)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     } else if !model.readFailed {
                         Text(workerLabel("pairCodeEnded")).font(bodyFont)
                     }
@@ -1518,9 +1536,16 @@ struct MacConnectionsWorkspacePage: View {
                     Picker(workerLabel("modelSource"), selection: $model.draft.modelSource) {
                         Text(workerLabel("hostModel")).tag("host")
                         Text(workerLabel("workerModel")).tag("worker")
-                        Text(workerLabel("delegatedModel")).tag("delegated")
+                        if !relay {
+                            Text(workerLabel("delegatedModel")).tag("delegated")
+                        }
                     }
-                    if model.draft.modelSource != "delegated" {
+                    if relay && model.draft.modelSource == "delegated" {
+                        Label(workerLabel("relayModelChoice"), systemImage: "exclamationmark.triangle")
+                            .font(bodyFont)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if model.draft.modelSource != "delegated" {
                         let workerNote = model.draft.os == "windows" ? workerLabel("workerNoteWindows") : workerLabel("workerNote")
                         Text(model.draft.modelSource == "host" ? workerLabel("hostNote") : workerNote)
                             .font(bodyFont)
@@ -1547,7 +1572,13 @@ struct MacConnectionsWorkspacePage: View {
                 Text(relayLabel("connections.share.worker.optionalSettings")).font(controlFont.weight(.medium))
             }
             .disclosureGroupStyle(MacRowDisclosureStyle())
-            if model.draft.modelSource == "delegated" {
+            .onChange(of: workerNetworkMode) { _, mode in
+                if mode == .relay && model.draft.modelSource == "delegated" {
+                    model.draft.modelSource = "host"
+                    workerOptionalExpanded = true
+                }
+            }
+            if !relay && model.draft.modelSource == "delegated" {
                 Label(workerLabel("delegatedNote"), systemImage: "exclamationmark.shield")
                     .font(bodyFont)
                     .padding(12)
@@ -1569,7 +1600,7 @@ struct MacConnectionsWorkspacePage: View {
                         .font(labelFont)
                 }
             }
-            .disabled(model.nameInUse || (relay ? !sharing.ready : !model.loaded || model.readFailed))
+            .disabled(model.nameInUse || (relay && model.draft.modelSource == "delegated") || (relay ? !sharing.ready : !model.loaded || model.readFailed))
             .buttonStyle(.nolaProminent)
             .controlSize(.large)
             .accessibilityIdentifier("connections.worker.create")

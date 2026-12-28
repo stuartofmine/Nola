@@ -258,6 +258,14 @@ actor MacWorkspaceGitService {
         return MacGitWorktree(path: targetURL, head: head, branch: validated, isCurrent: true, isMain: false)
     }
 
+    func removeWorktree(_ worktree: MacGitWorktree, at workspaceURL: URL) async throws {
+        guard !worktree.isMain, !worktree.isCurrent else {
+            throw MacWorkspaceGitError.commandFailed("Cannot remove the main or active worktree.")
+        }
+        let repositoryURL = try await resolveRepositoryURL(at: workspaceURL)
+        _ = try await runGit(["worktree", "remove", worktree.path.path], at: repositoryURL)
+    }
+
     nonisolated static func parseWorktrees(_ output: String, currentRepositoryURL: URL) -> [MacGitWorktree] {
         let normalizedCurrent = currentRepositoryURL.standardizedFileURL.resolvingSymlinksInPath().path
         var results: [MacGitWorktree] = []

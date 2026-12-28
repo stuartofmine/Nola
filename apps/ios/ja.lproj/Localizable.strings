@@ -3264,3 +3264,28 @@
 "url_fetcher.error.http.access" = "アクセスできません（HTTP %ld）。ログインせずに開けるリンクか確認してください。";
 "url_fetcher.error.http.retry" = "データソースを利用できません（HTTP %ld）。しばらくしてから再試行してください。";
 "url_fetcher.error.http.other" = "データソースを読み取れません（HTTP %ld）。URL を確認してください。";
+
+"chat.activity.thinking" = "思考中";
+"chat.activity.responding" = "応答中";
+"a2ui.tabs" = "タブ";
+"chat.host_sheet.readonly_preview" = "ホスト概要（閲覧専用）です。ワークスペースやモデルを切り替えるにはチャットを開いてください。";
+"model.chatgpt.models_count" = "利用可能なモデル (%lld)";
+"model.connections.api_cta" = "API モデルを追加";
+"model.connections.api_hide" = "設定を閉じる";
+"model.connections.api_steps_hint" = "1. プロバイダ選択またはURL入力  →  2. APIキー入力  →  3. モデル取得して保存";
+
+/* Shared Apple & Handoff additions */
+"Tailcat remote tunnel is not enabled on this Nola Server. Enable Tailcat ingress and configure the helper on the host, then retry." = "この Nola サーバーでは Tailcat リモートトンネルが有効になっていません。ホスト側で Tailcat イングレスを有効にしてヘルパーを設定し、再試行してください。";
+"Tailcat tunnel timed out while starting on the host. Check the host's network connection and try again." = "ホスト上で Tailcat トンネルの起動がタイムアウトしました。ホストのネットワーク接続を確認して再試行してください。";
+"The Tailcat helper on the host failed to start or verify. Check the helper path and SHA-256 configuration on the host." = "ホスト上の Tailcat ヘルパーの起動または検証に失敗しました。ホストのヘルパーパスと SHA-256 設定を確認してください。";
+"The host identity did not match during Tailcat verification. Remove the saved connection and pair again." = "Tailcat の検証中にホストの識別情報が一致しませんでした。保存済みの接続を削除して再度ペアリングしてください。";
+"The host reached its maximum number of active Tailcat sessions. Close unused sessions and try again." = "ホストの同時アクティブ Tailcat セッション数が上限に達しました。未使用のセッションを閉じて再試行してください。";
+"Tailcat could not resolve the host or relay address (DNS). Check your network DNS settings and try again." = "Tailcat がホストまたはリレーアドレス（DNS）を解決できませんでした。ネットワークの DNS 設定を確認して再試行してください。";
+"Tailcat failed TLS certificate verification. Check your system clock, network proxy, or firewall settings." = "Tailcat の TLS 証明書検証に失敗しました。システム時計、ネットワークプロキシ、またはファイアウォール設定を確認してください。";
+"Tailcat tunnel connection timed out. The first connection can take up to 30 seconds; check network reachability and retry." = "Tailcat トンネル接続がタイムアウトしました。初回接続には最大30秒かかる場合があります。ネットワーク到達性を確認して再試行してください。";
+"Network permission was denied for the Tailcat tunnel. Allow Local Network and VPN/network access in System Settings." = "Tailcat トンネルのネットワーク権限が拒否されました。システム設定でローカルネットワークおよび VPN/ネットワークアクセスを許可してください。";
+"Text extraction is not available for %@." = "%@ のテキスト抽出には対応していません。";
+"Nola could not update the clipboard." = "Nola はクリップボードを更新できませんでした。";
+"Close" = "閉じる";
+"Expand" = "展開";
+"common.more" = "その他";

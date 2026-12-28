@@ -77,7 +77,10 @@ impl CoreAgentTurnPump {
         let approval_prefix = format!("approval-{}-", new_id());
         let (worker_prefix, worker_cancel, worker_pending) =
             (approval_prefix.clone(), Arc::clone(&cancel), Arc::clone(&pending));
-        let worker_name = format!("nola-agent-turn-{}", &parsed.run_id[..parsed.run_id.len().min(8)]);
+        let worker_name = format!(
+            "nola-agent-turn-{}",
+            parsed.run_id.chars().take(8).collect::<String>()
+        );
 
         let worker = std::thread::Builder::new()
             .name(worker_name)
@@ -135,6 +138,16 @@ impl CoreAgentTurnPump {
             let resolved = interactions.resolve_approval(&self.conversation_id, req_id, decision);
             return json!({"ok": resolved, "request_id": req_id});
         }
+        let interactions = crate::shared_conversation_runtime().interactions();
+        let q_answer = (!payload.bool_any(&["cancelled"]).unwrap_or(false))
+            .then(|| payload.str_any(&["answer", "response", "text"]).map(ToString::to_string))
+            .flatten();
+        if interactions.resolve_question(Some(&self.conversation_id), req_id, q_answer) {
+            return json!({"ok": true, "request_id": req_id});
+        }
+        if interactions.resolve_device_tool(Some(&self.conversation_id), req_id, payload.clone()) {
+            return json!({"ok": true, "request_id": req_id});
+        }
         let Some(tx) = self.pending.lock().ok().and_then(|map| map.get(req_id).cloned()) else {
             return json!({"ok": false, "error": format!("no pending host request for request_id '{req_id}'")});
         };
@@ -147,7 +160,9 @@ impl CoreAgentTurnPump {
     /// Cooperatively cancel the running turn and wake any blocked host callback.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
-        crate::shared_conversation_runtime().interactions()
+        let runtime = crate::shared_conversation_runtime();
+        let _ = runtime.request_cancel_run(&self.conversation_id, &self.run_id);
+        runtime.interactions()
             .cancel_conversation_for_run(&self.conversation_id, Some(&self.run_id), false);
         if let Ok(mut map) = self.pending.lock() { map.clear(); }
     }
@@ -178,28 +193,6 @@ impl HostCallbackBridge {
 
     fn unregister(&self, req_id: &str) {
         if let Ok(mut map) = self.pending.lock() { map.remove(req_id); }
-    }
-
-    fn request_once(&self, mut event: Value, timeout: Duration) -> Result<Value, String> {
-        if self.cancel.load(Ordering::Acquire) { return Err("cancelled".into()); }
-        let (req_id, rx) = self.register();
-        if let Some(obj) = event.as_object_mut() { obj.insert("request_id".into(), Value::String(req_id.clone())); }
-        if self.ev_tx.send(event).is_err() {
-            self.unregister(&req_id);
-            return Err("event receiver disconnected".into());
-        }
-        let deadline = Instant::now() + timeout;
-        let result = loop {
-            if self.cancel.load(Ordering::Acquire) { break Err("cancelled".into()); }
-            if Instant::now() >= deadline { break Err("host callback timed out".into()); }
-            match rx.recv_timeout(Duration::from_millis(40)) {
-                Ok(val) => break Ok(val),
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break Err("host callback cancelled or disconnected".into()),
-            }
-        };
-        self.unregister(&req_id);
-        result
     }
 }
 
@@ -308,9 +301,14 @@ impl ModelCaller for LocalHostModelCaller {
 }
 
 /// Proxy `ToolHandler` for OS-native device tools executed by the host shell.
+/// Registers pending device tool requests in `InteractionHub` so snapshots, FIFO ordering,
+/// and cancellation stay authoritative in Rust Core.
 struct DeviceProxyToolHandler {
     spec: ToolSpec,
-    bridge: HostCallbackBridge,
+    ev_tx: mpsc::Sender<Value>,
+    conversation_id: String,
+    run_id: String,
+    cancel: Arc<AtomicBool>,
     timeout: Duration,
 }
 
@@ -318,11 +316,53 @@ impl ToolHandler for DeviceProxyToolHandler {
     fn spec(&self) -> ToolSpec { self.spec.clone() }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+        if self.cancel.load(Ordering::Acquire) {
+            return ToolExecutionResult::err_structured("device_tool_bridge_error", "cancelled", None);
+        }
+        let req_id = new_id();
+        let expires_at_ms = now_ms().saturating_add(self.timeout.as_millis().min(i64::MAX as u128) as i64);
+        let interactions = crate::shared_conversation_runtime().interactions();
+        let rx = interactions.register_device_tool_for_run(
+            req_id.clone(),
+            self.conversation_id.clone(),
+            Some(self.run_id.clone()),
+            self.spec.schema.name.clone(),
+            format!("{:?}", self.spec.domain).to_ascii_lowercase(),
+            args.clone(),
+            None,
+            Some(expires_at_ms),
+        );
         let req_ev = json!({
-            "kind": "device_tool_request", "tool_name": self.spec.schema.name,
-            "arguments": args, "read_only": self.spec.read_only,
+            "kind": "device_tool_request",
+            "request_id": req_id,
+            "conversation_id": self.conversation_id,
+            "run_id": self.run_id,
+            "tool_name": self.spec.schema.name,
+            "arguments": args,
+            "read_only": self.spec.read_only,
+            "expires_at_ms": expires_at_ms,
         });
-        match self.bridge.request_once(req_ev, self.timeout) {
+        if self.ev_tx.send(req_ev).is_err() {
+            let _ = interactions.resolve_device_tool(Some(&self.conversation_id), &req_id, json!({"is_error": true, "error": "event receiver disconnected"}));
+            return ToolExecutionResult::err_structured("device_tool_bridge_error", "event receiver disconnected", None);
+        }
+        let deadline = Instant::now() + self.timeout;
+        let reply = loop {
+            if self.cancel.load(Ordering::Acquire) {
+                let _ = interactions.resolve_device_tool(Some(&self.conversation_id), &req_id, json!({"is_error": true, "error": "cancelled"}));
+                break Err("cancelled".to_string());
+            }
+            if Instant::now() >= deadline {
+                let _ = interactions.resolve_device_tool(Some(&self.conversation_id), &req_id, json!({"is_error": true, "error": "host callback timed out"}));
+                break Err("host callback timed out".to_string());
+            }
+            match rx.recv_timeout(Duration::from_millis(40)) {
+                Ok(val) => break Ok(val),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break Err("host callback cancelled or disconnected".to_string()),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            }
+        };
+        match reply {
             Ok(reply) => {
                 let media = parse_media_array(reply.get("media"));
                 if reply.bool_any(&["is_error"]).unwrap_or(false) {
@@ -460,6 +500,11 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
 
     let disable_builtin_tools = obj.arr_any(&["disable_builtin_tools"]).into_iter().flatten()
         .filter_map(|v| v.as_str().map(str::trim)).filter(|s| !s.is_empty()).map(ToString::to_string).collect();
+    if let Some(bot) = crate::bot_conversation::conversation_bot_record(store, &conversation_id) {
+        if !bot.enabled {
+            return Err("bot_paused".into());
+        }
+    }
     let cfg = crate::config::load_active_config(store);
     let turn_policy = crate::turn_context::resolve_session_turn_policy(
         store, &cfg, &conversation_id, obj.bool_any(&["memory_enabled", "memoryEnabled", "auto_recall_memory"]),
@@ -598,16 +643,27 @@ fn run_agent_turn_worker(
     let planning_state = Arc::new(PlanningState::default());
     register_planning_tools(store.clone(), &planning_state, &mut reg);
     if req.enable_user_input_callback {
-        let bridge_ui = bridge.clone();
-        let cb: UserInputCallback = Arc::new(move |question: &str, options: &[String]| {
-            let reply = bridge_ui.request_once(
-                json!({"kind": "user_question", "question": question, "options": options}),
-                Duration::from_secs(300),
-            ).ok()?;
-            (!reply.bool_any(&["cancelled"]).unwrap_or(false))
-                .then(|| reply.str_any(&["answer", "response"]).map(ToString::to_string))
-                .flatten()
-        });
+        let (owner, run, events) = (req.conversation_id.clone(), req.run_id.clone(), ev_tx.clone());
+        let cb: UserInputCallback = crate::turn_context::build_hub_question_callback(
+            crate::shared_conversation_runtime().interactions(),
+            req.conversation_id.clone(),
+            Some(req.run_id.clone()),
+            Duration::from_secs(300),
+            true,
+            Arc::clone(&cancel),
+            None,
+            move |request_id, question, options| {
+                let _ = events.send(json!({
+                    "kind": "user_question",
+                    "request_id": request_id,
+                    "conversation_id": owner,
+                    "run_id": run,
+                    "question": question,
+                    "options": options,
+                }));
+            },
+            |_, _, _| {},
+        );
         planning_state.set_user_input_callback_for_session(&req.conversation_id, Some(cb));
     }
     if req.mobile_safe_builtins {
@@ -618,7 +674,12 @@ fn run_agent_turn_worker(
     for name in &req.disable_builtin_tools { reg.unregister(name); }
     for spec in &req.device_tools {
         reg.register(Arc::new(DeviceProxyToolHandler {
-            spec: spec.clone(), bridge: bridge.clone(), timeout: Duration::from_secs(req.timeout_secs),
+            spec: spec.clone(),
+            ev_tx: ev_tx.clone(),
+            conversation_id: req.conversation_id.clone(),
+            run_id: req.run_id.clone(),
+            cancel: Arc::clone(&cancel),
+            timeout: Duration::from_secs(req.timeout_secs),
         }));
     }
     let control = crate::runtime_state::load_conversation_control_state(&store, &req.conversation_id);
@@ -716,7 +777,9 @@ fn run_agent_turn_worker(
         );
         return;
     }
-    let admission = crate::runtime_state::conversation_commit_guard();
+    // Reserve the per-conversation turn slot BEFORE acquiring global CONTROL_COMMITS so the
+    // lock order is strictly (turn_slot -> CONTROL_COMMITS) at both turn start and turn finish,
+    // eliminating AB-BA deadlocks and 3s global stalls on Stop->Send / Steer.
     if !runtime.try_reserve_turn_wait_if_cancelling(&req.conversation_id, Arc::clone(&cancel), std::time::Duration::from_secs(3)) {
         emit_turn_failed(CanonicalError::from_code("conversation_busy", "Conversation already has an active turn"), false);
         return;
@@ -755,6 +818,7 @@ fn run_agent_turn_worker(
         cancel_flag: Arc::clone(&cancel), checkpoint_key: checkpoint.then(|| checkpoint_key.clone()),
         run_id: req.run_id.clone(), assistant_message_id: req.assistant_message_id.clone(),
     };
+    let admission = crate::runtime_state::conversation_commit_guard();
 
     match crate::continuity::TurnPermit::reserve(&store, &req.conversation_id) {
         Ok(permit) => turn_guard.permit = Some(permit),
@@ -763,15 +827,26 @@ fn run_agent_turn_worker(
             return;
         }
     }
-    if let Some(id) = &req.queued_message_id {
-        if req.goal_instruction.is_some() || req.is_edited_resend || !req.attachments.is_empty()
-            || req.attachment_caption.is_some() || !req.media.is_empty()
-            || !runtime.reserve_queued_turn(&req.conversation_id, &cancel, id, &req.prompt)
+    let queued_reservation = if let Some(id) = &req.queued_message_id {
+        let valid = req.goal_instruction.is_none()
+            && !req.is_edited_resend
+            && req.attachments.is_empty()
+            && req.attachment_caption.is_none()
+            && req.media.is_empty();
+        let queue = crate::runtime_state::queue::Queue::new(&store, &runtime, &req.conversation_id);
+        match valid
+            .then(|| queue.reserve(id, &req.prompt, &cancel))
+            .transpose()
         {
-            emit_turn_failed(CanonicalError::from_code("queued_message_stale", "queued_message_stale"), false);
-            return;
+            Ok(Some(res)) => Some(res),
+            _ => {
+                emit_turn_failed(CanonicalError::from_code("queued_message_stale", "queued_message_stale"), false);
+                return;
+            }
         }
-    }
+    } else {
+        None
+    };
     let execution = if let Some(instruction) = &req.goal_instruction {
         let lease = match crate::conversation_goals::begin_device_execution(
             &store, &req.conversation_id, &req.run_id, &req.assistant_message_id, instruction,
@@ -836,6 +911,9 @@ fn run_agent_turn_worker(
                 }
             }
             let user = tx.append_event(&req.conversation_id, "user_message", event, 50_000)?;
+            if let Some(ref reservation) = queued_reservation {
+                reservation.commit_in_tx(tx)?;
+            }
             if checkpoint {
                 if tx.get_kv(&checkpoint_key)?.is_some() {
                     return Err(nola_store::StoreError::Other("conversation_busy".into()));
@@ -854,17 +932,27 @@ fn run_agent_turn_worker(
             emit_turn_failed(CanonicalError::from(&error), false);
             return;
         }
-        if req.queued_message_id.is_some() { runtime.commit_queued_turn(&req.conversation_id, &cancel); }
+        if let Some(reservation) = queued_reservation {
+            reservation.finish_tx_commit();
+        }
         let _ = ev_tx.send(json!({
             "kind": "user_message_committed", "conversation_id": req.conversation_id, "message_id": req.user_message_id,
         }));
+    } else if let Some(reservation) = queued_reservation {
+        if let Err(code) = reservation.commit() {
+            emit_turn_failed(CanonicalError::from_code(code, code), false);
+            return;
+        }
     }
 
-    if !req.persist_user_message && req.queued_message_id.is_some() {
-        runtime.commit_queued_turn(&req.conversation_id, &cancel);
-    }
     runtime.set_control_state(&req.conversation_id, control_state);
     runtime.begin_turn(&req.conversation_id, req.run_id.clone(), req.route.model.clone(), Arc::clone(&cancel));
+    runtime.set_turn_routing(
+        &req.conversation_id,
+        req.execution_backend.clone(),
+        req.route.reasoning_effort.clone(),
+        None,
+    );
     drop(admission);
 
     let mut journal = req.publish_live_journal.then(|| LiveJournalPublisher::new(
@@ -1078,7 +1166,12 @@ fn run_agent_turn_worker(
             "steps": res.steps, "final_text": artifact.text, "usage": res.usage, "reply_progress": reply_progress,
             "stop_reason": res.stop_reason, "cancelled": cancelled, "status": status,
         }),
-        Err(_) if cancelled => { emit_cancelled(); return; }
+        Err(_) if cancelled => {
+            drop(_commit);
+            drop(turn_guard);
+            emit_cancelled();
+            return;
+        }
         Err(err) => {
             let canon = CanonicalError::from(&err);
             json!({
@@ -1088,6 +1181,10 @@ fn run_agent_turn_worker(
             })
         }
     };
+    // Release CONTROL_COMMITS and the conversation turn slot BEFORE delivering the terminal event
+    // so an immediate follow-up queued turn never races into conversation_busy.
+    drop(_commit);
+    drop(turn_guard);
     let _ = ev_tx.send(terminal);
 }
 

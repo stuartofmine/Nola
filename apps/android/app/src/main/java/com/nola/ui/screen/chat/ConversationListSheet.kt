@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import com.nola.R
 import com.nola.data.local.*
+import com.nola.data.remote.api.ComputerConversation
 import com.nola.domain.model.*
 import com.nola.ui.components.*
 import com.nola.ui.theme.nolaSurface
@@ -111,6 +112,15 @@ internal fun ConversationListScreen(
     onTogglePinConversation: (String) -> Unit = {},
     onToggleArchiveConversation: (String) -> Unit = {},
     onCancelSelection: (() -> Unit)? = null,
+    hostDirectory: ComputerDirectory? = null,
+    hostComputers: List<ComputerSource> = emptyList(),
+    hostLoading: Boolean = false,
+    hostError: String? = null,
+    acquiringHostConversationId: String? = null,
+    onSelectHostComputer: (String) -> Unit = {},
+    onRefreshHostDirectory: () -> Unit = {},
+    onLoadEarlierHostConversations: (() -> Unit)? = null,
+    onHostConversationSelected: (ComputerDirectory, ComputerConversation) -> Unit = { _, _ -> },
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -120,7 +130,7 @@ internal fun ConversationListScreen(
     var renameDraft by rememberSaveable { mutableStateOf("") }
     var needsResponseOnly by rememberSaveable { mutableStateOf(false) }
     var filterExpanded by remember { mutableStateOf(false) }
-    val showControls = conversations.isNotEmpty() || search.isNotEmpty() || needsResponseOnly
+    val showControls = conversations.isNotEmpty() || hostDirectory?.conversations?.isNotEmpty() == true || search.isNotEmpty() || needsResponseOnly
     val waitingCount = conversations.count { activity[it.id]?.isWaitingForUser == true }
     var archivedExpanded by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
@@ -137,8 +147,9 @@ internal fun ConversationListScreen(
         catch (_: Exception) { archiveFailed = true }
     }
     val deleteTarget = deleteTargetId?.let { id -> conversations.firstOrNull { it.id == id } }
-    val timeFmt = remember(Locale.getDefault()) { DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()) }
-    val dayFmt = remember(Locale.getDefault()) { DateFormat.getDateInstance(DateFormat.SHORT, Locale.getDefault()) }
+    val activeLocale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val timeFmt = remember(activeLocale) { DateFormat.getTimeInstance(DateFormat.SHORT, activeLocale) }
+    val dayFmt = remember(activeLocale) { DateFormat.getDateInstance(DateFormat.SHORT, activeLocale) }
 
     renameTargetId?.let { targetId ->
         NolaAlertDialog(
@@ -254,6 +265,15 @@ internal fun ConversationListScreen(
                 }
             }
             val query = search.trim()
+            val localIds = remember(conversations) { conversations.mapTo(mutableSetOf()) { it.id.lowercase() } }
+            val visibleHostRows = remember(hostDirectory, query, needsResponseOnly, localIds) {
+                if (needsResponseOnly) emptyList()
+                else hostDirectory?.conversations.orEmpty().filter { row ->
+                    row.id.lowercase() !in localIds && (query.isEmpty() || row.matches(query))
+                }
+            }
+            val showHostSection = !needsResponseOnly && (hostDirectory != null || hostComputers.isNotEmpty()) &&
+                (query.isEmpty() || visibleHostRows.isNotEmpty())
             val visible = if (!needsResponseOnly && query.isEmpty()) conversations else conversations.filter {
                 (!needsResponseOnly || activity[it.id]?.isWaitingForUser == true) &&
                     (query.isEmpty() || it.title.orEmpty().contains(query, true) || previews[it.id]?.text.orEmpty().contains(query, true) ||
@@ -284,7 +304,7 @@ internal fun ConversationListScreen(
             }
             // An empty directory is a page state. A zero-height loading item can
             // disappear before its delay finishes and leave no visible controls.
-            if (visible.isEmpty() && error == null) {
+            if (visible.isEmpty() && visibleHostRows.isEmpty() && !hostLoading && error == null) {
                 if (!directoryLoaded) {
                     var showProgress by remember { mutableStateOf(false) }
                     LaunchedEffect(Unit) { delay(300); showProgress = true }
@@ -352,7 +372,7 @@ internal fun ConversationListScreen(
                     }
                     conversationRows(partitioned.pinned, isPinned = true, isArchived = false)
                 }
-                if (partitioned.pinned.isNotEmpty() && partitioned.active.isNotEmpty()) {
+                if ((partitioned.pinned.isNotEmpty() || showHostSection) && partitioned.active.isNotEmpty()) {
                     item(key = "section.recent", contentType = "section_header") {
                         NolaSectionTitle(
                             title = stringResource(R.string.conversations_section_recent),
@@ -361,6 +381,100 @@ internal fun ConversationListScreen(
                     }
                 }
                 conversationRows(partitioned.active, isPinned = false, isArchived = false)
+                if (showHostSection) {
+                    item(key = "section.host", contentType = "host_section_header") {
+                        var switchExpanded by remember { mutableStateOf(false) }
+                        val hostLabel = hostDirectory?.displayName
+                            ?: hostComputers.firstOrNull()?.name
+                            ?: stringResource(R.string.handoff_directory)
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = nolaPageGutter(), end = nolaPageGutter(), top = 14.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Filled.Computer, null, Modifier.size(15.dp), tint = NolaColors.success)
+                            Text(
+                                hostLabel,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (hostComputers.size > 1) {
+                                Box {
+                                    TextButton(
+                                        onClick = { switchExpanded = true },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.heightIn(min = 32.dp),
+                                    ) {
+                                        Text(stringResource(R.string.handoff_switch_host), style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    DropdownMenu(expanded = switchExpanded, onDismissRequest = { switchExpanded = false }) {
+                                        hostComputers.forEach { source ->
+                                            val selected = source.hostId == hostDirectory?.source?.hostId
+                                            DropdownMenuItem(
+                                                text = { Text(source.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                                leadingIcon = { Icon(if (selected) Icons.Filled.Check else Icons.Filled.Computer, null, Modifier.size(16.dp)) },
+                                                onClick = { switchExpanded = false; onSelectHostComputer(source.hostId) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (hostLoading) {
+                                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.8.dp)
+                            } else {
+                                IconButton(
+                                    onClick = onRefreshHostDirectory,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(Icons.Filled.Refresh, stringResource(R.string.common_refresh), Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                    if (!hostError.isNullOrBlank()) {
+                        item(key = "section.host.error", contentType = "host_error") {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = nolaPageGutter(), vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(hostError, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                                TextButton(onClick = onRefreshHostDirectory, enabled = !hostLoading) {
+                                    Text(stringResource(R.string.common_retry))
+                                }
+                            }
+                        }
+                    }
+                    val activeDir = hostDirectory
+                    if (activeDir != null) {
+                        items(visibleHostRows, key = { "host:" + it.id }, contentType = { "host_conversation_row" }) { row ->
+                            HostConversationListRow(
+                                row = row,
+                                computerName = activeDir.displayName,
+                                acquiring = acquiringHostConversationId == row.id,
+                                anyAcquiring = acquiringHostConversationId != null || handoffReleasing,
+                                showDivider = row.id != visibleHostRows.lastOrNull()?.id,
+                                timeFmt = timeFmt,
+                                dayFmt = dayFmt,
+                                onSelect = { onHostConversationSelected(activeDir, row) },
+                            )
+                        }
+                        if (activeDir.nextOffset != null && query.isEmpty() && onLoadEarlierHostConversations != null) {
+                            item(key = "section.host.earlier", contentType = "host_earlier") {
+                                TextButton(
+                                    onClick = onLoadEarlierHostConversations,
+                                    enabled = !hostLoading,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = nolaPageGutter()),
+                                ) {
+                                    Text(stringResource(R.string.handoff_load_earlier))
+                                }
+                            }
+                        }
+                    }
+                }
                 if (partitioned.archived.isNotEmpty()) {
                     item(key = "section.archived", contentType = "archived_header") {
                         Row(
@@ -526,3 +640,67 @@ private fun conversationExcerpt(message: String, formulaLabel: String): String =
     normalizeLatexForMarkwon(message.take(320), previewLabel = formulaLabel)
         .replace(headingMarker, "").replace(markdownLink, "$1")
         .replace(pairedMarkers, "$2").replace(excerptWhitespace, " ").trim()
+
+@Composable
+private fun HostConversationListRow(
+    row: ComputerConversation,
+    computerName: String,
+    acquiring: Boolean,
+    anyAcquiring: Boolean,
+    showDivider: Boolean,
+    timeFmt: DateFormat,
+    dayFmt: DateFormat,
+    onSelect: () -> Unit,
+) {
+    val gutter = nolaPageGutter()
+    val title = row.title.ifBlank { stringResource(R.string.handoff_untitled) }
+    val subtitle = when {
+        row.locked -> stringResource(R.string.handoff_busy)
+        else -> listOfNotNull(row.bot.takeIf { it.isNotBlank() }, row.project.takeIf { it.isNotBlank() })
+            .joinToString(" · ")
+            .ifBlank { computerName }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 64.dp)
+                .clickable(enabled = !row.locked && !anyAcquiring, role = Role.Button, onClick = onSelect)
+                .testTag("chat.conversations.host." + row.id)
+                .padding(horizontal = gutter, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (row.locked) {
+                        Icon(Icons.Filled.Lock, null, Modifier.size(14.dp), tint = NolaColors.warning)
+                    }
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
+                        color = if (row.locked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                    color = if (row.locked) NolaColors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            if (acquiring) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            } else if (row.updatedAt > 0L) {
+                Text(
+                    (if (DateUtils.isToday(row.updatedAt)) timeFmt else dayFmt).format(Date(row.updatedAt)),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                    color = NolaColors.inkMuted,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (showDivider) HorizontalDivider(Modifier.padding(horizontal = gutter), thickness = 0.5.dp, color = NolaColors.hairlineBorder)
+    }
+}

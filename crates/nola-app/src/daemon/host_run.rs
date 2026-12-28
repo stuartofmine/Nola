@@ -236,7 +236,9 @@ pub(super) fn request_cancellation(
             .filter(|v| !v.trim().is_empty())
             .ok_or(("invalid_argument", format!("Missing {name}")))
     };
-    let conv = field("conversation_id")?;
+    let raw_conv = field("conversation_id")?;
+    let conv_owned = crate::runtime_state::resolve_canonical_session_id(store, raw_conv);
+    let conv = conv_owned.as_str();
     let run = field("expected_run_id")?;
     let assistant = field("assistant_message_id")?;
     let cancel = field("cancellation_id")?;

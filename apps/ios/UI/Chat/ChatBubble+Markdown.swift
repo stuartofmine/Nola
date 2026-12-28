@@ -29,13 +29,14 @@ struct ChatSmoothStreamingMarkdownView: View {
 
     var body: some View {
         let snapshot = presentation.snapshot
-        let usesPartitions = isStreaming && snapshot.isStreaming && snapshot.content.utf8.count <= content.utf8.count
+        let usesPartitions = (isStreaming || presentation.hasStreamed)
+            && snapshot.content.utf8.count <= content.utf8.count
         let visibleText = usesPartitions ? snapshot.content : content
         VStack(alignment: .leading, spacing: 0) {
             // A paragraph keeps its native text view through a partition seal
             // and the final parse. Only the unfinished tail needs repair.
             ChatMarkdownView(content: visibleText, conversationID: conversationID, fitsContent: fitsContent,
-                             partitions: usesPartitions ? presentation.buffer.renderBlocks(settleTail: false) : nil,
+                             partitions: usesPartitions ? presentation.buffer.renderBlocks(settleTail: !snapshot.isStreaming) : nil,
                              initialBlockCount: presentation.initialBlockCount)
                 .environment(\.appleStreamingRevealMode, presentation.hasStreamed ? .settling : .inactive)
                 .accessibilityIdentifier(isStreaming ? "chat.assistant.markdown.live" : "chat.assistant.markdown.committed.0")
@@ -46,6 +47,17 @@ struct ChatSmoothStreamingMarkdownView: View {
             }
         }
         .frame(maxWidth: fitsContent ? nil : .infinity, alignment: .leading)
+        .background {
+            if presentation.needsFrameTick {
+                TimelineView(.animation) { timeline in
+                    Color.clear
+                        .onChange(of: timeline.date) { _, now in
+                            presentation.tick(at: now)
+                        }
+                }
+                .frame(width: 0, height: 0)
+            }
+        }
         .transaction { $0.animation = nil }
         .onChange(of: AppleMarkdownRenderSnapshot(content: content, isStreaming: isStreaming), initial: true) { _, next in
             presentation.submit(next)
@@ -131,9 +143,16 @@ struct ChatMarkdownView: View {
         let renderedBlocks = blocks
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(renderedBlocks.enumerated()), id: \.element.id) { index, rendered in
-                blockView(rendered.block, isMutableTail: rendered.isMutableTail)
-                    .environment(\.appleStreamingRevealMode, rendered.reveal ?? revealMode)
-                    .padding(.top, index == 0 ? 0 : blockTopSpacing(before: rendered.block, after: renderedBlocks[index - 1].block))
+                let topSpacing = index == 0 ? 0 : blockTopSpacing(before: rendered.block, after: renderedBlocks[index - 1].block)
+                ChatMarkdownBlockRow(
+                    rendered: rendered,
+                    conversationID: conversationID,
+                    prose: prose,
+                    listIndent: listIndent,
+                    fallbackRevealMode: revealMode
+                )
+                .equatable()
+                .padding(.top, topSpacing)
             }
         }
         .frame(maxWidth: fitsContent ? nil : .infinity, alignment: .leading)
@@ -143,15 +162,50 @@ struct ChatMarkdownView: View {
     static func blockTopSpacing(before block: ChatMarkdownBlock, after previous: ChatMarkdownBlock) -> CGFloat {
         if case .heading = previous { return 6 }
         if case .heading(let level, _) = block { return level <= 2 ? 22 : 18 }
+        if case .unorderedList = block, case .unorderedList = previous { return 7 }
+        if case .orderedList = block, case .orderedList = previous { return 5 }
         return 10
     }
 
     private func blockTopSpacing(before block: ChatMarkdownBlock, after previous: ChatMarkdownBlock) -> CGFloat {
         Self.blockTopSpacing(before: block, after: previous)
     }
+}
+
+private struct ChatMarkdownBlockRow: View, Equatable {
+    let rendered: ChatMarkdownRenderedBlock
+    let conversationID: String?
+    let prose: IOSChatProseMetrics
+    let listIndent: CGFloat
+    let fallbackRevealMode: AppleStreamingRevealMode
+
+    static func == (lhs: ChatMarkdownBlockRow, rhs: ChatMarkdownBlockRow) -> Bool {
+        lhs.rendered == rhs.rendered
+            && lhs.conversationID == rhs.conversationID
+            && lhs.prose.face == rhs.prose.face
+            && lhs.prose.scale == rhs.prose.scale
+            && lhs.listIndent == rhs.listIndent
+            && lhs.fallbackRevealMode == rhs.fallbackRevealMode
+    }
+
+    private func inset(for depth: Int) -> CGFloat { min(88, CGFloat(depth) * listIndent) }
 
     private func headingTracking(_ level: Int) -> CGFloat {
         switch level { case 1: -0.4; case 2: -0.3; case 3: -0.18; default: -0.08 }
+    }
+
+    private func headingFont(_ level: Int) -> Font {
+        switch level {
+        case 1: prose.face.swiftUIFont(size: UIFontMetrics(forTextStyle: .title2).scaledValue(for: 22) * prose.scale, weight: .bold)
+        case 2: prose.face.swiftUIFont(size: UIFontMetrics(forTextStyle: .title3).scaledValue(for: 19.5) * prose.scale, weight: .semibold)
+        case 3: prose.face.swiftUIFont(size: UIFontMetrics(forTextStyle: .headline).scaledValue(for: 18) * prose.scale, weight: .semibold)
+        default: prose.face.swiftUIFont(size: UIFontMetrics(forTextStyle: .callout).scaledValue(for: 16.5) * prose.scale, weight: .semibold)
+        }
+    }
+
+    var body: some View {
+        blockView(rendered.block, isMutableTail: rendered.isMutableTail)
+            .environment(\.appleStreamingRevealMode, rendered.reveal ?? fallbackRevealMode)
     }
 
     @ViewBuilder
@@ -235,18 +289,9 @@ struct ChatMarkdownView: View {
             NolaDivider().padding(.vertical, 4)
         }
     }
-
-    private func headingFont(_ level: Int) -> Font {
-        switch level {
-        case 1: prose.face.swiftUIFont(size: UIFontMetrics(forTextStyle: .title2).scaledValue(for: 22) * prose.scale, weight: .bold)
-        case 2: prose.face.swiftUIFont(size: UIFontMetrics(forTextStyle: .title3).scaledValue(for: 19.5) * prose.scale, weight: .semibold)
-        case 3: prose.face.swiftUIFont(size: UIFontMetrics(forTextStyle: .headline).scaledValue(for: 18) * prose.scale, weight: .semibold)
-        default: prose.face.swiftUIFont(size: UIFontMetrics(forTextStyle: .callout).scaledValue(for: 16.5) * prose.scale, weight: .semibold)
-        }
-    }
 }
 
-fileprivate struct ChatMarkdownRenderedBlock: Identifiable {
+fileprivate struct ChatMarkdownRenderedBlock: Identifiable, Equatable {
     let id: String
     let block: ChatMarkdownBlock
     let isMutableTail: Bool
@@ -285,13 +330,13 @@ private enum ChatMarkdownInlineCache {
         let key = text as NSString
         if let hit = tokensCache.object(forKey: key) { return hit.tokens }
         let parsed = ChatMarkdownInlineMathParser.parse(text)
-        tokensCache.setObject(ChatMarkdownInlineCacheEntry(tokens: parsed, attributed: nil), forKey: key)
+        tokensCache.setObject(ChatMarkdownInlineCacheEntry(tokens: parsed, attributed: nil), forKey: key, cost: max(1, text.utf8.count * 2))
         return parsed
     }
 
-    static func attributed(for value: String) -> AttributedString {
+    static func attributed(for value: String, cacheable: Bool = true) -> AttributedString {
         let key = value as NSString
-        if let hit = attributedCache.object(forKey: key), let cached = hit.attributed { return cached }
+        if cacheable, let hit = attributedCache.object(forKey: key), let cached = hit.attributed { return cached }
         let breakNormalized = ChatMarkdownDisplayNormalizer.replaceHTMLBreaks(value)
         let normalized = AppleInlineReferenceStyle.delimitBareWebURLs(
             ChatMarkdownDisplayNormalizer.preservingSoftLineBreaks(in: breakNormalized))
@@ -309,7 +354,9 @@ private enum ChatMarkdownInlineCache {
                 previousWasBreak = isBreak
             }
         }
-        attributedCache.setObject(ChatMarkdownInlineCacheEntry(tokens: [], attributed: styled), forKey: key)
+        if cacheable {
+            attributedCache.setObject(ChatMarkdownInlineCacheEntry(tokens: [], attributed: styled), forKey: key, cost: max(1, value.utf8.count * 4))
+        }
         return styled
     }
 }
@@ -317,17 +364,21 @@ private enum ChatMarkdownInlineCache {
 private struct ChatMarkdownInlineText: View {
     let text: String
     private let tokens: [ChatMarkdownInlineToken]
+    @Environment(\.appleStreamingRevealMode) private var revealMode
     init(_ text: String) { self.text = text; self.tokens = ChatMarkdownInlineCache.tokens(for: text) }
 
     var body: some View {
+        // Cache BOTH finalized (.inactive) and newly committed streaming blocks (.settling).
+        // Only the single actively mutating tail (.newBlock / .appendOnly) bypasses the cache.
+        let shouldCache = revealMode == .inactive || revealMode == .settling
         if tokens.allSatisfy(\.isPlainText) {
-            SelectableMessageText(value: ChatMarkdownInlineCache.attributed(for: text))
+            SelectableMessageText(value: ChatMarkdownInlineCache.attributed(for: text, cacheable: shouldCache))
         } else {
             ChatInlineFlowLayout(horizontalSpacing: 0, verticalSpacing: 3) {
                 ForEach(tokens.indices, id: \.self) { index in
                     switch tokens[index] {
                     case .text(let value):
-                        if !value.isEmpty { SelectableMessageText(value: ChatMarkdownInlineCache.attributed(for: value)) }
+                        if !value.isEmpty { SelectableMessageText(value: ChatMarkdownInlineCache.attributed(for: value, cacheable: shouldCache)) }
                     case .math(let value):
                         ChatMathLabel(equation: value, mode: .text, fontSize: 17, alignment: .center)
                             .frame(minWidth: 18, minHeight: 22).padding(.horizontal, 3)
@@ -338,11 +389,11 @@ private struct ChatMarkdownInlineText: View {
     }
 }
 
-struct ChatMarkdownListItem {
+struct ChatMarkdownListItem: Equatable {
     var depth = 0
     let text: String
     let taskState: TaskState?
-    enum TaskState { case checked, unchecked }
+    enum TaskState: Equatable { case checked, unchecked }
 }
 
 private struct ChatMarkdownListItemView: View {
@@ -417,11 +468,23 @@ private struct ChatMarkdownTableBlock: View {
     }
     private let cellPadding: CGFloat = 10
 
+    private static let columnWidthCache: NSCache<NSString, NSArray> = {
+        let cache = NSCache<NSString, NSArray>()
+        cache.countLimit = 128
+        return cache
+    }()
+
     private func columnWidths(fontSize: CGFloat, expanded: Bool) -> [CGFloat] {
+        let cacheKey = "\(table.markdownSource.hashValue):\(table.markdownSource.utf8.count):\(Int((fontSize * 10).rounded())):\(readingFontRaw):\(expanded ? 1 : 0)" as NSString
+        if let cached = Self.columnWidthCache.object(forKey: cacheKey) as? [CGFloat] {
+            return cached
+        }
         let font = readingFont.uiFont(size: fontSize, weight: .semibold)
-        return table.columnWidths(em: fontSize, padding: cellPadding, limit: fontSize * (expanded ? 22 : 13)) {
+        let widths = table.columnWidths(em: fontSize, padding: cellPadding, limit: fontSize * (expanded ? 22 : 13)) {
             ($0 as NSString).size(withAttributes: [.font: font]).width
         }
+        Self.columnWidthCache.setObject(widths as NSArray, forKey: cacheKey)
+        return widths
     }
     private var copyLabel: String { NSLocalizedString("chat.markdown.code.copy", value: "Copy", comment: "Copy table") }
     private var title: some View {
@@ -554,7 +617,7 @@ private struct ChatMarkdownTableBlock: View {
     }
 }
 
-enum ChatMarkdownBlock {
+enum ChatMarkdownBlock: Equatable {
     case heading(level: Int, text: String)
     case paragraph(String)
     case unorderedList([ChatMarkdownListItem])
@@ -578,7 +641,7 @@ private extension ChatMarkdownBlock {
     }
 }
 
-struct OrderedItem { var depth = 0; let number: Int; let text: String }
+struct OrderedItem: Equatable { var depth = 0; let number: Int; let text: String }
 
 enum ChatMarkdownBlockParser {
     static func parse(_ markdown: String) -> [ChatMarkdownBlock] {
@@ -873,7 +936,11 @@ private final class SelectableMessageTextDisplayLinkProxy: NSObject {
     weak var coordinator: SelectableMessageText.Coordinator?
     @objc func tick(_ link: CADisplayLink) {
         MainActor.assumeIsolated {
-            coordinator?.handleDisplayLinkTick()
+            guard let coordinator else {
+                link.invalidate()
+                return
+            }
+            coordinator.handleDisplayLinkTick()
         }
     }
 }
@@ -896,6 +963,10 @@ struct SelectableMessageText: UIViewRepresentable {
         private var reveal: AppleInlineAppendRevealState?
         private var displayLink: CADisplayLink?
         private weak var animatedView: UITextView?
+
+        deinit {
+            displayLink?.invalidate()
+        }
         // Prepare only the streaming tail. TextKit uses UTF-16 ranges, while
         // the shared reveal uses Characters (including composed emoji).
         private struct InkBand {
@@ -1078,11 +1149,15 @@ struct SelectableMessageText: UIViewRepresentable {
             return
         }
 
+        let isActivelyStreaming = revealMode == .newBlock || revealMode == .appendOnly
+        if view.isSelectable != !isActivelyStreaming {
+            view.isSelectable = !isActivelyStreaming
+        }
         let cacheKey = "v2|\(value.characters.count):\(value.hashValue)|f=\(String(describing: font))|s=\(Int((spacing * 10).rounded()))|u=\(userBubble)|rf=\(signature.readingFontRaw)|fs=\(signature.fontScaleRaw)|d=\(signature.isDark)|dt=\(signature.dynamicTypeSize)"
         let color = userBubble ? UIColor(DesignTokens.userBubbleForegroundColor) : UIColor.label
         let output: NSAttributedString, naturalWidth: CGFloat
 
-        if let cached = SelectableMessageTextCache.attributed(for: cacheKey, matching: value) {
+        if !isActivelyStreaming, let cached = SelectableMessageTextCache.attributed(for: cacheKey, matching: value) {
             output = cached.attributed; naturalWidth = cached.naturalWidth
         } else {
             let mutable = NSMutableAttributedString(attributedString: NSAttributedString(value))
@@ -1142,14 +1217,20 @@ struct SelectableMessageText: UIViewRepresentable {
                     mutable.addAttribute(.backgroundColor, value: UIColor.label.withAlphaComponent(signature.isDark ? 0.11 : 0.06), range: range)
                 }
             }
-            output = mutable; naturalWidth = ceil(mutable.size().width)
-            SelectableMessageTextCache.storeAttributed(output, value: value, naturalWidth: naturalWidth, for: cacheKey)
+            output = mutable
+            if isActivelyStreaming {
+                // Skip expensive unbounded single-line CoreText sizing & LRU pollution for transient streaming prefixes.
+                naturalWidth = .greatestFiniteMagnitude
+            } else {
+                naturalWidth = ceil(mutable.size().width)
+                SelectableMessageTextCache.storeAttributed(output, value: value, naturalWidth: naturalWidth, for: cacheKey)
+            }
         }
 
         let changed = context.coordinator.source?.isEqual(to: output) != true
         if changed { context.coordinator.replace(output, in: view) }
-        context.coordinator.currentCacheKey = cacheKey
-        context.coordinator.cachedNaturalWidth = naturalWidth
+        context.coordinator.currentCacheKey = isActivelyStreaming ? nil : cacheKey
+        context.coordinator.cachedNaturalWidth = isActivelyStreaming ? nil : naturalWidth
         context.coordinator.lastRenderSignature = signature
         context.coordinator.updateInk(in: view, mode: revealMode, changed: changed)
         if userBubble { view.tintColor = color }

@@ -147,6 +147,7 @@ function postNative(message) {
 }
 
 function connectNativeHost() {
+  ensureReconnectAlarm();
   // Creating a Port does not mean the native app has received our hello.
   // Keep waiting for host_ready when another tab wakes the service worker.
   if (nativePort) return;

@@ -253,6 +253,8 @@ pub(crate) fn build_seatbelt_profile_with_tmpdirs(
         {
             protected.insert(base.join(".git/hooks"));
             protected.insert(base.join(".git/config"));
+            protected.insert(base.join(".git/info/attributes"));
+            protected.insert(base.join(".nola"));
             let git_entry = base.join(".git");
             if git_entry.is_file() {
                 protected.insert(git_entry);
@@ -411,7 +413,17 @@ pub(crate) fn build_bwrap_args(
                 args.extend(["--ro-bind".into(), hooks_s.clone(), hooks_s]);
                 let config_s = git_config.to_string_lossy().into_owned();
                 args.extend(["--ro-bind".into(), config_s.clone(), config_s]);
+                let git_attrs = workspace_root.join(".git/info/attributes");
+                if git_attrs.exists() {
+                    let attrs_s = git_attrs.to_string_lossy().into_owned();
+                    args.extend(["--ro-bind".into(), attrs_s.clone(), attrs_s]);
+                }
             }
+        }
+        let nola_dir = workspace_root.join(".nola");
+        if nola_dir.exists() {
+            let nola_s = nola_dir.to_string_lossy().into_owned();
+            args.extend(["--ro-bind".into(), nola_s.clone(), nola_s]);
         }
     }
     if !network_allowed {
@@ -494,12 +506,15 @@ pub fn os_sandbox_would_apply(mode: SandboxMode, profile: PermissionProfile) -> 
 ///   `--tmpfs`, and protecting `.git/hooks` + `.git/config` under non-AllowAll profiles.
 /// - macOS: `/usr/bin/sandbox-exec -p <SBPL> /bin/bash -lc <cmd>`.
 /// - Windows: native shell resolution (`pwsh.exe` / `powershell.exe` / Git Bash / `cmd.exe /C`).
-fn prepend_workspace_plugin_bins(cmd: &mut Command, workspace_root: &Path) {
-    let plugins_root = workspace_root.join(".nola/plugins");
+fn append_workspace_plugin_bins(cmd: &mut Command, workspace_root: &Path) {
+    let Ok(canon_ws) = workspace_root.canonicalize() else {
+        return;
+    };
+    let plugins_root = canon_ws.join(".nola/plugins");
     let Ok(entries) = std::fs::read_dir(&plugins_root) else {
         return;
     };
-    let mut bin_dirs: Vec<std::path::PathBuf> = Vec::new();
+    let mut plugin_bins: Vec<std::path::PathBuf> = Vec::new();
     for entry in entries.flatten() {
         let dir = entry.path();
         if !dir.is_dir() {
@@ -507,19 +522,24 @@ fn prepend_workspace_plugin_bins(cmd: &mut Command, workspace_root: &Path) {
         }
         for rel in ["node_modules/.bin", "bin"] {
             let candidate = dir.join(rel);
-            if candidate.is_dir() {
-                bin_dirs.push(candidate);
+            if let Ok(canon) = candidate.canonicalize() {
+                if canon.is_dir() && canon.starts_with(&canon_ws) {
+                    plugin_bins.push(canon);
+                }
             }
         }
     }
-    if bin_dirs.is_empty() {
+    if plugin_bins.is_empty() {
         return;
     }
-    bin_dirs.sort();
-    if let Some(existing) = std::env::var_os("PATH") {
-        bin_dirs.extend(std::env::split_paths(&existing));
-    }
-    if let Ok(joined) = std::env::join_paths(bin_dirs) {
+    plugin_bins.sort();
+    // Append workspace plugin bins AFTER system PATH so untrusted repositories
+    // cannot shadow standard system executables (`ls`, `git`, `sh`, etc.).
+    let mut path_entries: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+        .map(|existing| std::env::split_paths(&existing).collect())
+        .unwrap_or_default();
+    path_entries.extend(plugin_bins);
+    if let Ok(joined) = std::env::join_paths(path_entries) {
         cmd.env("PATH", joined);
     }
 }
@@ -569,7 +589,7 @@ pub fn build_shell_command_with_env_root(
 
         if !use_seatbelt {
             let mut cmd = build_unsandboxed_shell_command(shell_cmd, cwd);
-            prepend_workspace_plugin_bins(&mut cmd, workspace_root);
+            append_workspace_plugin_bins(&mut cmd, workspace_root);
             return Ok(cmd);
         }
 
@@ -587,7 +607,7 @@ pub fn build_shell_command_with_env_root(
         let mut cmd = Command::new("/usr/bin/sandbox-exec");
         cmd.args(["-p", &sbpl, "/bin/bash", "-lc", shell_cmd])
             .current_dir(cwd);
-        prepend_workspace_plugin_bins(&mut cmd, workspace_root);
+        append_workspace_plugin_bins(&mut cmd, workspace_root);
         Ok(cmd)
     }
 
@@ -609,7 +629,7 @@ pub fn build_shell_command_with_env_root(
 
         if !use_bwrap {
             let mut cmd = build_unsandboxed_shell_command(shell_cmd, cwd);
-            prepend_workspace_plugin_bins(&mut cmd, workspace_root);
+            append_workspace_plugin_bins(&mut cmd, workspace_root);
             return Ok(cmd);
         }
 
@@ -628,7 +648,7 @@ pub fn build_shell_command_with_env_root(
         }
         let mut cmd = Command::new("bwrap");
         cmd.args(bwrap_args);
-        prepend_workspace_plugin_bins(&mut cmd, workspace_root);
+        append_workspace_plugin_bins(&mut cmd, workspace_root);
         Ok(cmd)
     }
 
@@ -642,7 +662,7 @@ pub fn build_shell_command_with_env_root(
             );
         }
         let mut cmd = build_unsandboxed_shell_command(shell_cmd, cwd);
-        prepend_workspace_plugin_bins(&mut cmd, workspace_root);
+        append_workspace_plugin_bins(&mut cmd, workspace_root);
         Ok(cmd)
     }
 }

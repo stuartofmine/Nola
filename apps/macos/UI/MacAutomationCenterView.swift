@@ -44,6 +44,7 @@ struct MacAutomationCenterView: View {
     private var selectedFilter: MacAutomationFilter { navigation.selectedFilter }
     @StateObject private var navigation: MacAutomationCenterNavigationState
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.locale) private var locale
     let navigationAction: (() -> Void)?
 
     init(
@@ -62,6 +63,7 @@ struct MacAutomationCenterView: View {
         VStack(spacing: 0) {
             if navigation.showsRunHistory {
                 MacActivityCenterView(navigationAction: navigation.showAutomations, automationOnly: true)
+                    .transition(.opacity)
             } else {
                 VStack(spacing: 0) {
                     MacPageHeader(LocalizedStringKey(autoText("Automations")), symbol: "clock.arrow.circlepath", navigationAction: navigationAction) {
@@ -109,6 +111,7 @@ struct MacAutomationCenterView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
+        .animation(.easeOut(duration: 0.18), value: navigation.showsRunHistory)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(MacPageBackground())
         .sheet(isPresented: $presentsEditor, onDismiss: {
@@ -188,7 +191,7 @@ struct MacAutomationCenterView: View {
     }
 
     private func deviceTasksButton(compact: Bool) -> some View {
-        let label = AppleRelayText(Locale.current)("connections.openDeviceTasks")
+        let label = AppleRelayText(locale)("connections.openDeviceTasks")
         return Button {
             MacMainChatNavigationHandoff.openDeviceTasksTabInMainWorkspace(openWindow: openWindow)
         } label: {
@@ -280,7 +283,7 @@ struct MacAutomationCenterView: View {
                 conversationID: conversationID, title: title, openWindow: openWindow
             )
         } label: {
-            Label(AppleRelayText(Locale.current)("connections.openAutomationSession"), systemImage: "bubble.left.and.text.bubble.right")
+            Label(AppleRelayText(locale)("connections.openAutomationSession"), systemImage: "bubble.left.and.text.bubble.right")
         }
         .buttonStyle(MacActionButtonStyle())
         .controlSize(.regular)
@@ -620,7 +623,7 @@ private struct MacAutomationEditor: View {
                 if frequency.needsTime { DatePicker(autoText("Time"), selection: $time, displayedComponents: .hourAndMinute) }
                 if frequency == .customCron { TextField(autoText("5-field Cron expression"), text: $cron, prompt: Text(verbatim: "*/10 * * * *")) }
                 if frequency == .manual || format == .webhook {
-                    Text(autoText("External systems can trigger via POST /api/automations/{id}/trigger.")).font(.caption).foregroundStyle(.secondary)
+                    Text(autoText("External systems can trigger via POST /api/automations/{id}/trigger.")).font(.callout).foregroundStyle(.primary).textSelection(.enabled)
                 }
                 TextField(autoText("Notify channel ID"), text: $notifyChannelId)
                 Toggle(autoText("Run when selected data changes"), isOn: $runWhenDataChanges).toggleStyle(.macSwitch)

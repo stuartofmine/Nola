@@ -264,7 +264,7 @@ window.nola=Object.freeze({
     return function(){var idx=listeners[event].indexOf(cb);if(idx>=0)listeners[event].splice(idx,1);};
   },
   storage:Object.freeze({
-    get:function(key){return rpc('storage.get',{key:String(key)});},
+    get:function(key){return rpc('storage.get',{key:String(key)}).then(function(r){return r&&typeof r==='object'&&'value' in r?r.value:r;});},
     set:function(key,value){return rpc('storage.set',{key:String(key),value:value});},
     delete:function(key){return rpc('storage.delete',{key:String(key)});}
   }),

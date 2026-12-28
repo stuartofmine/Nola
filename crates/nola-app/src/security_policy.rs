@@ -322,7 +322,7 @@ pub(crate) fn clear_hub_session_grants(store: &Store, conv_ids: &[String], all_s
         .iter()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty() && *s != "global")
-        .map(ToString::to_string)
+        .map(|s| crate::runtime_state::resolve_canonical_session_id(store, s))
         .collect();
     if all_sessions {
         if let Ok(sessions) = store.list_sessions(10_000) {

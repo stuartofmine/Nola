@@ -189,6 +189,9 @@ struct MacExtensionsCenterView: View {
             guard showsPageHeader, showsBrowserIntegration else { return }
             chromeSnapshot = MacChromeMessagingService.shared.snapshot()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .macDesktopPluginsChanged).receive(on: RunLoop.main)) { _ in
+            refresh()
+        }
         .confirmationDialog(macExtensionsText("mac.extensions.remove.title", "Remove extension?"),
                             isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
                             titleVisibility: .visible, presenting: pendingRemoval) { item in
@@ -250,7 +253,6 @@ struct MacExtensionsCenterView: View {
             } else {
                 MacExtensionGallery(items: visible, onSelect: { selectedID = $0.id },
                                     onEnabledChange: { setEnabled($1, for: $0) }, onRemove: { pendingRemoval = $0 }, onEditMCP: { openMCPEditor(for: $0) })
-                    .id(sourceFilter)
             }
         }.background(MacPageBackground())
     }
@@ -387,10 +389,15 @@ struct MacExtensionsCenterView: View {
     }
 
     private var toolbarRefreshButton: some View {
-        Button(action: refresh) { refreshIcon }
-            .buttonStyle(MacInlineIconButtonStyle()).disabled(catalog.isRefreshing)
-            .help(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
-            .accessibilityLabel(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
+        Button(action: refresh) {
+            refreshIcon
+                .font(.system(size: 12, weight: .medium))
+                .frame(width: 24, height: 24)
+        }
+        .buttonStyle(MacActionButtonStyle()).controlSize(.small)
+        .disabled(catalog.isRefreshing)
+        .help(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
+        .accessibilityLabel(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
     }
 
     private var sourceSegments: some View {
@@ -660,7 +667,10 @@ struct MacExtensionGallery: View {
 
     @ViewBuilder
     private func galleryContextMenu(for item: MacExtensionItem) -> some View {
-        if item.source == .builtIn || item.installedSkillID != nil || item.id.hasPrefix("managed-mcp:") {
+        let isPluginOwned = item.id.hasPrefix("plugin:") || item.id.hasPrefix("managed-mcp:plugin:")
+        if isPluginOwned {
+            Text(String(localized: "plugin_origin_managed", defaultValue: "Managed by plugin"))
+        } else if item.source == .builtIn || item.installedSkillID != nil || item.id.hasPrefix("managed-mcp:") {
             toggleEnabledButton(item)
             if item.id.hasPrefix("managed-mcp:"), let onEditMCP {
                 Button { onEditMCP(item) } label: {
@@ -890,9 +900,9 @@ private struct MacChromeExtensionManagerView: View {
                     }
 
                     HStack(alignment: .firstTextBaseline, spacing: 9) {
-                        Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary)
+                        Image(systemName: "arrow.triangle.branch").foregroundStyle(Color.accentColor)
                         Text(macExtensionsText("mac.extensions.browser.paths", "Use the managed browser for reliable automation. Use the Chrome extension when Nola must work with your current tabs or signed-in Chrome session."))
-                            .font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            .font(.system(size: 12.5)).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.horizontal, 4)
 
@@ -903,7 +913,7 @@ private struct MacChromeExtensionManagerView: View {
                             circleIcon(meta.symbol, color: meta.color)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(meta.title).font(.system(size: 14, weight: .semibold))
-                                Text(phaseDetail).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                Text(phaseDetail).font(.system(size: 12.5)).foregroundStyle(.primary.opacity(0.84)).fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: 20)
                             Button(action: performPrimaryAction) {
@@ -1075,9 +1085,9 @@ private struct MacChromeExtensionManagerView: View {
 
     private func instruction(number: Int, text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 9) {
-            Text(String(number)).font(.system(size: 9.5, weight: .bold, design: .rounded)).foregroundStyle(Color.accentColor)
-                .frame(width: 20, height: 20).background(Color.accentColor.opacity(0.10), in: Circle())
-            Text(text).font(.system(size: 11.5)).foregroundStyle(.secondary)
+            Text(String(number)).font(.system(size: 10.5, weight: .bold, design: .rounded)).foregroundStyle(Color.accentColor)
+                .frame(width: 21, height: 21).background(Color.accentColor.opacity(0.12), in: Circle())
+            Text(text).font(.system(size: 12.5)).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
         }
     }
     private func refresh() { snapshot = MacChromeMessagingService.shared.snapshot() }
@@ -1183,7 +1193,8 @@ private struct MacExtensionDetail: View {
                 Text(item.detail.isEmpty ? macExtensionsText("mac.extensions.detail.no_description", "No description provided.") : item.detail)
                     .font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
                 Spacer()
-                if item.source == .builtIn || (item.source != .connectedHost && (item.kind == .skill || item.kind == .mcp)) {
+                if !(item.id.hasPrefix("plugin:") || item.id.hasPrefix("managed-mcp:plugin:")),
+                   item.source == .builtIn || (item.source != .connectedHost && (item.kind == .skill || item.kind == .mcp)) {
                     HStack(spacing: 8) {
                         Text(item.isEnabled ? macExtensionsText("mac.extensions.status.enabled", "Enabled") : macExtensionsText("mac.extensions.status.disabled", "Disabled"))
                             .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
@@ -1509,6 +1520,7 @@ struct MacExpertsAndSkillsCenterView: View {
     @State private var pluginError: String?
     @State private var expertsHasUnsavedChanges = false
     @State private var pendingExpertLeaveAction: (() -> Void)?
+    @State private var visitedTabs: Set<Tab> = []
 
     init(roomWorkspace: MacAgentRoomWorkspace, remoteHost: any MacRemoteHostManaging, skillsNavigation: MacExtensionsNavigationState,
          activeWorkspaceURL: URL? = nil, pluginLibrary: MacDesktopPluginLibrary? = nil, pluginLibraryError: String? = nil,
@@ -1527,26 +1539,58 @@ struct MacExpertsAndSkillsCenterView: View {
                 Spacer(minLength: 0)
             }.padding(.horizontal, MacDesignTokens.Layout.pageGutter).padding(.vertical, 10).background(MacDesignColor.canvas)
             Rectangle().fill(MacDesignColor.borderSubtle).frame(height: 1)
-            switch skillsNavigation.centerTab {
-            case .plugins:
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        MacRuntimePluginManagerView(library: pluginLibrary, libraryError: pluginLibraryError,
-                            openPage: onOpenPluginPage, openPairedHost: openPairedPlugins, openingPairedHost: openingPlugins)
-                        if openingPlugins {
-                            HStack(spacing: 8) { ProgressView().controlSize(.small); Text(String(localized: "Loading…")).font(.callout).foregroundStyle(.secondary) }.padding(.vertical, 6)
-                        }
-                        if let pluginError { Text(pluginError).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(MacDesignTokens.Layout.pageGutter)
+            ZStack {
+                if visitedTabs.contains(.plugins) || skillsNavigation.centerTab == .plugins {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            MacRuntimePluginManagerView(library: pluginLibrary, libraryError: pluginLibraryError,
+                                openPage: onOpenPluginPage, openPairedHost: openPairedPlugins, openingPairedHost: openingPlugins)
+                            if openingPlugins {
+                                HStack(spacing: 8) { ProgressView().controlSize(.small); Text(String(localized: "Loading…")).font(.callout).foregroundStyle(.secondary) }.padding(.vertical, 6)
+                            }
+                            if let pluginError { Text(pluginError).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(MacDesignTokens.Layout.pageGutter)
+                    }
+                    .opacity(skillsNavigation.centerTab == .plugins ? 1 : 0)
+                    .allowsHitTesting(skillsNavigation.centerTab == .plugins)
+                    .accessibilityHidden(skillsNavigation.centerTab != .plugins)
                 }
-            case .experts: MacExpertDirectoryManagementView(workspace: roomWorkspace, showsCloseButton: false, onUnsavedChangesChanged: { expertsHasUnsavedChanges = $0 })
-            case .skills: MacExtensionsCenterView(remoteHost: remoteHost, kinds: [.skill], showsPageHeader: false, navigation: skillsTabNavigation, activeWorkspaceURL: activeWorkspaceURL)
-            case .mcp: MacExtensionsCenterView(remoteHost: remoteHost, kinds: [.mcp], showsPageHeader: false, navigation: mcpNavigation, activeWorkspaceURL: activeWorkspaceURL)
-            case .tools: AppleCustomToolsAndToolsetsView()
+                if visitedTabs.contains(.experts) || skillsNavigation.centerTab == .experts {
+                    MacExpertDirectoryManagementView(workspace: roomWorkspace, showsCloseButton: false, onUnsavedChangesChanged: { expertsHasUnsavedChanges = $0 })
+                        .opacity(skillsNavigation.centerTab == .experts ? 1 : 0)
+                        .allowsHitTesting(skillsNavigation.centerTab == .experts)
+                        .accessibilityHidden(skillsNavigation.centerTab != .experts)
+                }
+                if visitedTabs.contains(.skills) || skillsNavigation.centerTab == .skills {
+                    MacExtensionsCenterView(remoteHost: remoteHost, kinds: [.skill], showsPageHeader: false, navigation: skillsTabNavigation, activeWorkspaceURL: activeWorkspaceURL)
+                        .opacity(skillsNavigation.centerTab == .skills ? 1 : 0)
+                        .allowsHitTesting(skillsNavigation.centerTab == .skills)
+                        .accessibilityHidden(skillsNavigation.centerTab != .skills)
+                }
+                if visitedTabs.contains(.mcp) || skillsNavigation.centerTab == .mcp {
+                    MacExtensionsCenterView(remoteHost: remoteHost, kinds: [.mcp], showsPageHeader: false, navigation: mcpNavigation, activeWorkspaceURL: activeWorkspaceURL)
+                        .opacity(skillsNavigation.centerTab == .mcp ? 1 : 0)
+                        .allowsHitTesting(skillsNavigation.centerTab == .mcp)
+                        .accessibilityHidden(skillsNavigation.centerTab != .mcp)
+                }
+                if visitedTabs.contains(.tools) || skillsNavigation.centerTab == .tools {
+                    AppleCustomToolsAndToolsetsView()
+                        .opacity(skillsNavigation.centerTab == .tools ? 1 : 0)
+                        .allowsHitTesting(skillsNavigation.centerTab == .tools)
+                        .accessibilityHidden(skillsNavigation.centerTab != .tools)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(.easeOut(duration: 0.18), value: skillsNavigation.centerTab)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(MacPageBackground())
-        .onAppear { skillsNavigation.leaveHandler = requestLeaveActiveTab }
+        .onAppear {
+            visitedTabs.insert(skillsNavigation.centerTab)
+            skillsNavigation.leaveHandler = requestLeaveActiveTab
+        }
+        .onChange(of: skillsNavigation.centerTab) { _, next in
+            visitedTabs.insert(next)
+        }
         .onDisappear { skillsNavigation.leaveHandler = nil; pendingExpertLeaveAction = nil }
         .confirmationDialog(String(localized: "Discard unsaved changes?"),
                             isPresented: Binding(get: { pendingExpertLeaveAction != nil }, set: { if !$0 { pendingExpertLeaveAction = nil } }), titleVisibility: .visible) {

@@ -145,6 +145,7 @@ final class IOSHostPermissionSession {
         onSubmissionFailure: @escaping (HostAgentPermissionRequest, Error) -> Void
     ) -> Task<Void, Never> {
         cancelActiveOnly()
+        submissionError = nil
         let token = UUID()
         interactionToken = token
         activeRequest = request

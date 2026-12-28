@@ -212,6 +212,37 @@ impl Reservation {
         self.settled = true;
         Ok(())
     }
+
+    /// Commit this reserved queue item inside an existing write transaction.
+    /// Caller MUST call `finish_tx_commit()` after the transaction commits.
+    pub(crate) fn commit_in_tx(&self, tx: &StoreTx<'_>) -> std::result::Result<(), StoreError> {
+        let k = key(&self.id);
+        let mut queue = decode(tx.get_kv(&k)?)?;
+        queue
+            .runner_admission(&self.item, &self.submission, "commit", "")
+            .map_err(|code| StoreError::Other(code.into()))?;
+        if queue.is_empty() {
+            tx.delete_kv(&k)?;
+        } else {
+            tx.set_kv(&k, &serde_json::to_value(&queue)?)?;
+        }
+        Ok(())
+    }
+
+    /// Mark an in-tx commit as settled and notify runtime observers of the queue change.
+    pub(crate) fn finish_tx_commit(mut self) {
+        self.settled = true;
+        self.runtime.note_queue_change(&self.id);
+    }
+
+    /// Commit a reserved queue item directly when no user message event is written.
+    pub(crate) fn commit(mut self) -> Result<()> {
+        self.queue().change(true, |q, _| {
+            q.runner_admission(&self.item, &self.submission, "commit", "")
+        })?;
+        self.settled = true;
+        Ok(())
+    }
 }
 
 impl Drop for Reservation {

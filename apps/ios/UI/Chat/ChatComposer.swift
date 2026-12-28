@@ -211,10 +211,12 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
             if context.coordinator.styledText != text || context.coordinator.styledMentions != mentionEditor.mentions {
                 context.coordinator.styledText = text
                 context.coordinator.styledMentions = mentionEditor.mentions
+                view.textStorage.beginEditing()
                 view.textStorage.addAttribute(.foregroundColor, value: inkColor, range: NSRange(location: 0, length: view.textStorage.length))
                 for mention in mentionEditor.mentions where NSMaxRange(mention.range) <= view.textStorage.length {
                     view.textStorage.addAttribute(.foregroundColor, value: view.tintColor as Any, range: mention.range)
                 }
+                view.textStorage.endEditing()
                 view.typingAttributes[.foregroundColor] = inkColor
             }
         }
@@ -236,11 +238,32 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: ChatPasteAwareTextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
         let lineHeight = uiView.font?.lineHeight ?? 20
+        let textValue = uiView.text ?? ""
+        let key = Coordinator.HeightCacheKey(
+            utf16Count: textValue.utf16.count,
+            textHash: textValue.hashValue,
+            widthBucket: Int((width * 2).rounded()),
+            lineHeightBucket: Int((lineHeight * 10).rounded()),
+            minimumHeightBucket: Int((minimumHeight * 10).rounded())
+        )
+        if let cached = context.coordinator.cachedHeight, cached.key == key {
+            return CGSize(width: width, height: cached.height)
+        }
         let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        return CGSize(width: width, height: max(minimumHeight, min(max(lineHeight + 20, measured), lineHeight * 5 + 20)))
+        let resolved = max(minimumHeight, min(max(lineHeight + 20, measured), lineHeight * 5 + 20))
+        context.coordinator.cachedHeight = (key, resolved)
+        return CGSize(width: width, height: resolved)
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
+        struct HeightCacheKey: Equatable {
+            let utf16Count: Int
+            let textHash: Int
+            let widthBucket: Int
+            let lineHeightBucket: Int
+            let minimumHeightBucket: Int
+        }
+        var cachedHeight: (key: HeightCacheKey, height: CGFloat)?
         var parent: ChatPasteAwareEditor
         init(parent: ChatPasteAwareEditor) { self.parent = parent }
 
@@ -432,7 +455,7 @@ struct ChatComposer<AccessControl: View>: View {
     let isEditable: Bool
     let isGenerating: Bool
     let focus: Binding<Bool>
-    let onBeginAttachFiles: () -> (Result<[URL], Error>) -> Void
+    let onBeginAttachFiles: (() -> (Result<[URL], Error>) -> Void)?
     let onRemoveAttachment: (UUID) -> Void
     let onSend: () -> Void
     let onStop: () -> Void
@@ -444,6 +467,8 @@ struct ChatComposer<AccessControl: View>: View {
     var mentionEditor = AppleMentionEditor()
     var draftOwner: ConversationComposerDraftStore.Owner? = nil
     var placeholderText: String? = nil
+    var onToggleSlashCommands: (() -> Void)? = nil
+    var isSlashCommandsVisible = false
     let accessControl: AccessControl
 
     @State private var showAttachmentImporter = false
@@ -459,7 +484,7 @@ struct ChatComposer<AccessControl: View>: View {
     }
 
     private var canSend: Bool {
-        isGenerating || (permissionReady && !isImportingAttachments && isEditable && (ComposerCommand.parse(inputText)?.command != nil || !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty))
+        isGenerating || (permissionReady && !isImportingAttachments && isEditable && (!inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty))
     }
 
     var body: some View {
@@ -485,7 +510,9 @@ struct ChatComposer<AccessControl: View>: View {
             VStack(spacing: 2) {
                 messageEditor.frame(maxWidth: .infinity).padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 2)
                 HStack(alignment: .center, spacing: 4) {
-                    attachmentButton
+                    if onBeginAttachFiles != nil {
+                        attachmentButton
+                    }
                     accessControl
                     Spacer(minLength: 4)
                     sendButton
@@ -521,8 +548,9 @@ struct ChatComposer<AccessControl: View>: View {
     private func handleSelectedPhotos(_ items: [PhotosPickerItem]) {
         guard !items.isEmpty else { return }
         selectedPhotoItems = []
-        let completion = attachmentCompletion ?? onBeginAttachFiles()
+        let completion = attachmentCompletion ?? onBeginAttachFiles?()
         attachmentCompletion = nil
+        guard let completion else { return }
         photoTransferTask?.cancel()
         photoTransferTask = Task {
             var urls: [URL] = []
@@ -559,8 +587,8 @@ struct ChatComposer<AccessControl: View>: View {
             }
             ChatPasteAwareEditor(
                 text: $inputText, isEditable: isEditable, focus: focus,
-                onPasteFiles: { onBeginAttachFiles()(.success($0)) },
-                onPasteFailure: { onBeginAttachFiles()(.failure($0)) },
+                onPasteFiles: { onBeginAttachFiles?()(.success($0)) },
+                onPasteFailure: { onBeginAttachFiles?()(.failure($0)) },
                 existingAttachmentNames: attachments.map(\.name),
                 mentionsVisible: mentionsVisible, mentionCommand: mentionCommand, mentionEditor: mentionEditor,
                 onMarkedTextChange: { if hasMarkedText != $0 { hasMarkedText = $0 } },
@@ -637,7 +665,8 @@ struct ChatComposer<AccessControl: View>: View {
 
     private func beginAttachmentPicker(present: @escaping () -> Void) {
         cancelAttachmentPicker()
-        attachmentCompletion = onBeginAttachFiles()
+        attachmentCompletion = onBeginAttachFiles?()
+        guard attachmentCompletion != nil else { return }
         dismissKeyboardForPicker()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
             guard attachmentCompletion != nil else { return }

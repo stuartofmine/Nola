@@ -965,6 +965,38 @@ export class StreamingMarkdownCache {
         this.lastParsedLength = mutableInput.length;
         this.totalParsedChars += mutableInput.length;
 
+        // O(1) fast path for an open fenced code block at the streaming tail:
+        // avoids running marked Lexer.lex twice per animation frame on growing code blocks.
+        if (streaming && mutableInput.length > 0) {
+            const fenceMatch = /^([`~]{3,})([^\n]*)\n([\s\S]*)$/.exec(mutableInput);
+            if (fenceMatch) {
+                const fence = fenceMatch[1];
+                const info = fenceMatch[2].trim();
+                const body = fenceMatch[3];
+                const fenceChar = fence[0];
+                const closingRe = new RegExp(`^ {0,3}${fenceChar}{${fence.length},}[ \\t]*$`, 'm');
+                if (!closingRe.test(body)) {
+                    const lang = info.split(/\s+/)[0] ?? '';
+                    const block: MarkdownBlock = { kind: 'code', language: lang, text: body };
+                    const stableBase = this.stableBlocks.length;
+                    this.blockIds.set(block, `${this.blockEpoch}:${stableBase}`);
+                    const metric = indexSingleBlock(block, this.stableTextLength, this.nodeOffsets);
+                    this.tailBlockMetrics = [metric];
+                    return (this.lastSnapshot = this.makeSnapshot(
+                        this.stableBlocksSnapshot,
+                        [block],
+                        this.stableMetricsSnapshot,
+                        [metric],
+                        this.stablePrefix,
+                        normalized,
+                        this.stableText,
+                        this.stableTextLength,
+                        metric.text,
+                    ));
+                }
+            }
+        }
+
         let lexer = new Lexer(markdownParser.defaults);
         if (this.stableLinkCount > 0) {
             Object.assign(lexer.tokens.links, this.stableLinks);
@@ -1368,6 +1400,8 @@ const HIGHLIGHTERS: Readonly<Record<string, (code: string) => string>> = {
  */
 export function highlightCode(code: string, lang?: string): string {
     if (!code) return '';
+    // Guard against main-thread stalls on huge logs/minified JSON dumps (>128 KiB).
+    if (code.length > 131072) return escapeHtml(code);
     const normalized = LANGUAGE_ALIASES[(lang ?? '').trim().toLowerCase()] ?? '';
     const cacheable = code.length <= 32768;
     const cacheKey = cacheable ? `${normalized}\0${code}` : '';

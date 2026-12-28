@@ -3052,3 +3052,28 @@
 "url_fetcher.error.http.access" = "無法讀取資料來源（HTTP %ld）。請確認該連結不需登入即可開啟。";
 "url_fetcher.error.http.retry" = "資料來源暫時無法使用（HTTP %ld）。請稍後再試。";
 "url_fetcher.error.http.other" = "無法讀取資料來源（HTTP %ld）。請檢查資料來源網址。";
+
+"chat.activity.thinking" = "正在思考";
+"chat.activity.responding" = "正在回覆";
+"a2ui.tabs" = "分頁";
+"chat.host_sheet.readonly_preview" = "目前為宿主機概覽（唯讀）。請開啟具體對話以切換該對話的工作區或模型。";
+"model.chatgpt.models_count" = "可用模型 (%lld)";
+"model.connections.api_cta" = "新增 API 模型";
+"model.connections.api_hide" = "收合設定";
+"model.connections.api_steps_hint" = "1. 選擇服務商或填寫位址  →  2. 填寫 API Key  →  3. 探索並啟用模型";
+
+/* Shared Apple & Handoff additions */
+"Tailcat remote tunnel is not enabled on this Nola Server. Enable Tailcat ingress and configure the helper on the host, then retry." = "此 Nola 伺服器未啟用 Tailcat 遠端隧道。請於伺服器端開啟 Tailcat 入口並設定輔助程式後重試。";
+"Tailcat tunnel timed out while starting on the host. Check the host's network connection and try again." = "伺服器端啟動 Tailcat 隧道逾時。請檢查伺服器網路連線後重試。";
+"The Tailcat helper on the host failed to start or verify. Check the helper path and SHA-256 configuration on the host." = "伺服器上的 Tailcat 輔助程式啟動或驗證失敗。請檢查伺服器端的輔助程式路徑與 SHA-256 設定。";
+"The host identity did not match during Tailcat verification. Remove the saved connection and pair again." = "Tailcat 驗證期間伺服器身分不符。請移除已儲存的連線後重新配對。";
+"The host reached its maximum number of active Tailcat sessions. Close unused sessions and try again." = "伺服器已達作用中 Tailcat 工作階段數量上限。請關閉未使用的工作階段後重試。";
+"Tailcat could not resolve the host or relay address (DNS). Check your network DNS settings and try again." = "Tailcat 無法解析伺服器或中繼位址（DNS）。請檢查網路 DNS 設定後重試。";
+"Tailcat failed TLS certificate verification. Check your system clock, network proxy, or firewall settings." = "Tailcat TLS 憑證驗證失敗。請檢查系統時間、網路代理或防火牆設定。";
+"Tailcat tunnel connection timed out. The first connection can take up to 30 seconds; check network reachability and retry." = "Tailcat 隧道連線逾時。首次連線最多可能需要 30 秒，請檢查網路連線狀況後重試。";
+"Network permission was denied for the Tailcat tunnel. Allow Local Network and VPN/network access in System Settings." = "Tailcat 隧道的網路權限遭到拒絕。請於「系統設定」中允許區域網路與 VPN/網路存取。";
+"Text extraction is not available for %@." = "%@ 不支援文字擷取。";
+"Nola could not update the clipboard." = "Nola 無法更新剪貼簿。";
+"Close" = "關閉";
+"Expand" = "展開";
+"common.more" = "更多";

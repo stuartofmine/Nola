@@ -52,6 +52,9 @@ struct ApplePermissionsAndDataView: View {
     @State private var isExporting = false; @State private var isClearingData = false
     @State private var localDataSize = "—"; @State private var operationMessage: String?; @State private var operationIsError = false
     #endif
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
     @State private var selectedTab: ApplePermissionsTab = .dataBoundary
     @State private var policy: AppleSecurityPolicyState
     @State private var isLoading = false; @State private var isRefreshing = false
@@ -81,6 +84,23 @@ struct ApplePermissionsAndDataView: View {
                     dataBoundarySections.disabled(policyLocked)
                     #if os(iOS)
                     localDataSection
+                    #elseif os(macOS)
+                    Section(String(localized: "mac.window.data_management")) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(String(localized: "mac.window.data_management"))
+                                    .font(.body.weight(.medium))
+                                Text(String(localized: "mac.settings.data_management.summary", defaultValue: "Back up, restore, or clear local Nola data."))
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(String(localized: "Open")) {
+                                openWindow(id: "data-management")
+                            }
+                            .buttonStyle(MacActionButtonStyle())
+                        }
+                    }
                     #endif
                 case .toolPermissions: toolPermissionsSections.disabled(policyLocked)
                 case .savedRules: savedRulesSections.disabled(policyLocked)

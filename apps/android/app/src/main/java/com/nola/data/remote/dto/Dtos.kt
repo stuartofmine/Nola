@@ -89,6 +89,7 @@ data class ExecutionBackendDto(
     @SerialName("display_name") val displayName: String,
     val availability: String = "available",
     val available: Boolean? = null,
+    @SerialName("policy_denied") val policyDenied: Boolean = false,
     @SerialName("executable_path") val executablePath: String? = null,
     val version: String? = null,
     val diagnostic: String? = null,
@@ -100,7 +101,9 @@ data class ExecutionBackendDto(
     @SerialName("usage_quota") val usageQuota: ExecutionBackendUsageQuotaDto? = null,
 ) {
     val availabilityState: ExecutionBackendAvailability
-        get() = when (availability) {
+        get() = if (policyDenied || availability == "policy_denied") {
+            ExecutionBackendAvailability.Unavailable
+        } else when (availability) {
             "available" -> ExecutionBackendAvailability.Available
             "not_installed" -> ExecutionBackendAvailability.NotInstalled
             "unauthenticated", "sign_in_required" -> ExecutionBackendAvailability.SignInRequired
@@ -130,15 +133,35 @@ data class ExecutionBackendCapabilitiesDto(
 )
 
 @Serializable
+data class ExecutionBackendUsageBucketDto(
+    val id: String? = null,
+    val group: String? = null,
+    val window: String? = null,
+    val label: String? = null,
+    @SerialName("remaining_percent") val remainingPercent: Double? = null,
+    @SerialName("used_percent") val usedPercent: Double? = null,
+    @SerialName("reset_time") val resetTime: String? = null,
+    @SerialName("reset_at") val resetAt: JsonElement? = null,
+)
+
+@Serializable
 data class ExecutionBackendUsageQuotaDto(
     val available: Boolean = false,
     val source: String? = null,
     val summary: String? = null,
     @SerialName("plan_type") val planType: String? = null,
     @SerialName("plan_name") val planName: String? = null,
+    val allowed: Boolean? = null,
+    @SerialName("limit_reached") val limitReached: Boolean? = null,
     @SerialName("used_percent") val usedPercent: Double? = null,
     @SerialName("remaining_percent") val remainingPercent: Double? = null,
+    @SerialName("window_seconds") val windowSeconds: Long? = null,
+    @SerialName("reset_after_seconds") val resetAfterSeconds: Long? = null,
+    @SerialName("has_credits") val hasCredits: Boolean? = null,
+    val unlimited: Boolean? = null,
+    @SerialName("credits_balance") val creditsBalance: String? = null,
     @SerialName("reset_at") val resetAt: JsonElement? = null,
+    val buckets: List<ExecutionBackendUsageBucketDto>? = null,
     val error: String? = null,
     @SerialName("queried_at_ms") val queriedAtMs: Long? = null,
 )

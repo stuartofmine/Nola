@@ -165,7 +165,7 @@ internal fun SoftwareUpdateControls() {
     val statusText = when (snapshot?.status) {
         "disabled", "unconfigured" -> R.string.software_update_status_disabled
         "up_to_date" -> R.string.software_update_status_up_to_date
-        "ahead" -> R.string.software_update_status_ahead
+        "ahead", "downgrade_rejected" -> R.string.software_update_status_ahead
         "available" -> R.string.software_update_status_available
         "unavailable" -> R.string.software_update_status_unavailable
         "incompatible_data" -> R.string.software_update_status_incompatible_data

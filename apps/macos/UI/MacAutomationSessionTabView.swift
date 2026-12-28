@@ -7,20 +7,24 @@ struct MacAutomationSessionTabView: View {
     let conversationID: String
     let fallbackTitle: String
     let onBackToAutomations: () -> Void
+    var onContinueInChat: ((String) -> Void)? = nil
     @Environment(\.locale) private var locale
     @State private var history: MacConversationWindowModel
     @State private var failed = false
+    @State private var branching = false
+    @State private var branchError: String?
     @State private var operation = Operation.latest
     @State private var requestID = 0
 
     private enum Operation { case latest, earlier, refresh }
 
     init(conversationID: String, fallbackTitle: String, history: MacConversationWindowModel,
-         onBackToAutomations: @escaping () -> Void) {
+         onBackToAutomations: @escaping () -> Void, onContinueInChat: ((String) -> Void)? = nil) {
         self.conversationID = conversationID
         self.fallbackTitle = fallbackTitle
         self._history = State(initialValue: history)
         self.onBackToAutomations = onBackToAutomations
+        self.onContinueInChat = onContinueInChat
     }
 
     private var relayLabel: AppleRelayText { AppleRelayText(locale) }
@@ -48,6 +52,11 @@ struct MacAutomationSessionTabView: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if let branchError, !branchError.isEmpty {
+                MacInlineNotice(message: branchError, kind: .failure)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 12)
+            }
             if failed && !history.messages.isEmpty {
                 MacInlineNotice(message: relayLabel("connections.automationUnavailable"), kind: .failure,
                                 actionTitle: String(localized: "common.retry"), action: { request(operation) })
@@ -129,6 +138,17 @@ struct MacAutomationSessionTabView: View {
                     .font(.system(size: 14, weight: .medium))
             }
             .buttonStyle(MacActionButtonStyle())
+            if !history.messages.isEmpty, onContinueInChat != nil {
+                Button {
+                    continueInChat()
+                } label: {
+                    Label(continueInChatLabel, systemImage: "bubble.left.and.bubble.right")
+                        .font(.system(size: 14, weight: .medium))
+                }
+                .buttonStyle(.nolaProminent)
+                .disabled(branching)
+                .accessibilityIdentifier("automation.session.continueInChat")
+            }
             Button { request(.refresh) } label: {
                 Label(AppleWorkerText(locale)("refresh"), systemImage: "arrow.clockwise")
                     .font(.system(size: 14, weight: .medium))
@@ -141,6 +161,37 @@ struct MacAutomationSessionTabView: View {
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .center)
         .background(MacDesignColor.canvas)
+    }
+
+    private var continueInChatLabel: String {
+        let lang = (locale.language.languageCode?.identifier ?? Locale.preferredLanguages.first ?? "en").lowercased()
+        if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") { return "在對話中繼續" }
+        if lang.hasPrefix("zh") { return "在对话中继续" }
+        if lang.hasPrefix("ja") { return "チャットで続ける" }
+        if lang.hasPrefix("ko") { return "대화에서 계속하기" }
+        if lang.hasPrefix("de") { return "Im Chat fortsetzen" }
+        if lang.hasPrefix("es") { return "Continuar en el chat" }
+        if lang.hasPrefix("fr") { return "Continuer dans le chat" }
+        if lang.hasPrefix("ru") { return "Продолжить в чате" }
+        return "Continue in Chat"
+    }
+
+    private func continueInChat() {
+        guard !branching, let onContinueInChat else { return }
+        branching = true
+        branchError = nil
+        let sourceID = conversationID
+        Task { @MainActor in
+            defer { branching = false }
+            do {
+                let nextID = try await Task.detached {
+                    try MacApplicationPort.shared.branchConversation(sourceID)
+                }.value
+                onContinueInChat(nextID)
+            } catch {
+                branchError = error.localizedDescription
+            }
+        }
     }
 
     private func request(_ action: Operation) {

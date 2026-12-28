@@ -301,10 +301,12 @@ pub fn validate_config(cfg: &AppliedConfig) -> Result<(), String> {
         if sel_conn.is_empty() || sel_model.is_empty() {
             return Err("default_model requires non-empty 'connection' and 'model'".into());
         }
-        let conn = cfg.llm.connections.iter().find(|c| c.id.trim() == sel_conn)
-            .ok_or_else(|| format!("default_model references unknown connection '{sel_conn}'"))?;
-        if !conn.models.is_empty() && !conn.models.iter().any(|m| m.id.trim() == sel_model) {
-            return Err(format!("default_model references unknown model '{sel_model}' in connection '{sel_conn}'"));
+        if !sel_conn.starts_with("chatgpt-plan:") {
+            let conn = cfg.llm.connections.iter().find(|c| c.id.trim() == sel_conn)
+                .ok_or_else(|| format!("default_model references unknown connection '{sel_conn}'"))?;
+            if !conn.models.is_empty() && !conn.models.iter().any(|m| m.id.trim() == sel_model) {
+                return Err(format!("default_model references unknown model '{sel_model}' in connection '{sel_conn}'"));
+            }
         }
     }
     Ok(())
@@ -414,11 +416,15 @@ pub(crate) fn prepare_model_edit(
     for conn in &mut persisted.llm.connections {
         if old.is_some() && changed_key != Some(conn.id.as_str()) { continue; }
         let key_name = vault_secret_key(&conn.id);
-        let has_cred_ref = persisted.connection_extras.get(&conn.id)
-            .and_then(|e| e.credential_ref.as_deref()).is_some_and(|s| !s.trim().is_empty());
+        let cred_ref = persisted.connection_extras.get(&conn.id)
+            .and_then(|e| e.credential_ref.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let managed_external_ref = cred_ref.is_some_and(|s| s.starts_with("plugin_setting:") || s.starts_with("env:"));
+        let has_cred_ref = cred_ref.is_some();
         match conn.api_key.as_deref().map(str::trim) {
             Some(raw) if !raw.is_empty() && !raw.starts_with("env:") => {
-                if !has_cred_ref {
+                if !managed_external_ref {
                     vault.set_secret(&key_name, raw)
                         .map_err(|e| format!("failed to store API key for '{}' in vault: {e}", conn.id))?;
                 }
@@ -480,6 +486,12 @@ fn hydrate_runtime_config(store: &Store, cfg: &mut AppliedConfig) {
         }
     }
     let Ok(vault) = open_vault_for_store(store) else { return };
+    let account_secret_for_conn = |conn_id: &str| -> Option<String> {
+        let rec = store.get_module_record::<Value>("model_connection", conn_id).ok().flatten()?;
+        let account_id = rec.get("account_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+        vault.get_secret(&format!("model_account_secret:{account_id}")).ok().flatten()
+            .filter(|s| !s.trim().is_empty())
+    };
     for conn in &mut cfg.llm.connections {
         if conn.api_key.as_deref().is_some_and(|v| !v.trim().is_empty()) { continue; }
         conn.api_key = match cfg.connection_extras.get(&conn.id).and_then(|ex| ex.credential_ref.as_deref()) {
@@ -492,8 +504,11 @@ fn hydrate_runtime_config(store: &Store, cfg: &mut AppliedConfig) {
                 });
                 grant.then(|| vault.get_secret(reference).ok().flatten()).flatten()
             }
-            Some(reference) => lookup_vault_credential_ref(&vault, reference),
-            None => vault.get_secret(&vault_secret_key(&conn.id)).ok().flatten(),
+            Some(reference) => lookup_vault_credential_ref(&vault, reference)
+                .or_else(|| vault.get_secret(&vault_secret_key(&conn.id)).ok().flatten().filter(|s| !s.trim().is_empty()))
+                .or_else(|| account_secret_for_conn(&conn.id)),
+            None => vault.get_secret(&vault_secret_key(&conn.id)).ok().flatten().filter(|s| !s.trim().is_empty())
+                .or_else(|| account_secret_for_conn(&conn.id)),
         };
     }
     for fb in cfg.fallbacks.iter_mut().chain(cfg.connection_extras.values_mut().flat_map(|ex| &mut ex.fallbacks)) {

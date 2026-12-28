@@ -69,6 +69,10 @@ final class MacExtensionsCatalogLoader: ObservableObject {
         isRefreshing = false
     }
 
+    static func invalidateSharedCache() {
+        sharedCache.removeAll()
+    }
+
     func load(includeLocal: Bool, includeHost: Bool, workspaceURL: URL?) async {
         let request = UUID()
         generation = request
@@ -93,14 +97,23 @@ final class MacExtensionsCatalogLoader: ObservableObject {
             }
         }
         var failures: [String] = []
+        let hostTask: Task<Result<[MacExtensionItem]?, Error>, Never>? = includeHost ? Task {
+            do { return .success(try await self.host()) } catch { return .failure(error) }
+        } : nil
+        defer { hostTask?.cancel() }
         if includeLocal {
             do {
-                let localItems = try await local(workspaceURL)
+                let localFetch = self.local
+                let removedFetch = self.removedSkills
+                let wantsRemoved = kinds.contains(.skill)
+                async let localItemsTask = localFetch(workspaceURL)
+                async let removedTask: Bool = wantsRemoved
+                    ? Task.detached(priority: .userInitiated, operation: removedFetch).value : false
+                let localItems = try await localItemsTask
                 guard generation == request, !Task.isCancelled else { return }
                 if items != localItems { items = localItems }
                 if !localItems.isEmpty || !includeHost { isLoading = false }
-                let removed = kinds.contains(.skill)
-                    ? try await Task.detached(priority: .userInitiated, operation: removedSkills).value : false
+                let removed = try await removedTask
                 guard generation == request, !Task.isCancelled else { return }
                 localKey = key
                 hasRemovedBuiltInSkills = removed
@@ -115,13 +128,13 @@ final class MacExtensionsCatalogLoader: ObservableObject {
                 failures.append(error.localizedDescription)
             }
         }
-        if includeHost {
-            do {
-                let remote = try await host()
+        if let hostTask {
+            switch await hostTask.value {
+            case .success(let remote):
                 guard generation == request, !Task.isCancelled else { return }
                 hostConfigured = remote != nil
                 if let remote { items.append(contentsOf: remote.filter { kinds.contains($0.kind) }) }
-            } catch {
+            case .failure(let error):
                 guard generation == request, !Task.isCancelled else { return }
                 failures.append(macRemoteHostUserFacingError(error))
             }

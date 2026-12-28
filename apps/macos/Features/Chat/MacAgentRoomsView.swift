@@ -173,6 +173,16 @@ struct MacUnifiedExpertTranscript: View {
                         compactionNavigationID = nil
                         compactionSourceNotice = nil
                         scrollController.reset(conversationID: model.selectedConversationID ?? "", viewportStore: viewportStore)
+                        let deadline = ContinuousClock.now + .milliseconds(400)
+                        while ContinuousClock.now < deadline {
+                            guard !Task.isCancelled else { return }
+                            scrollController.reconcileLayout()
+                            if scrollController.initialViewportReady { break }
+                            do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+                        }
+                        guard !Task.isCancelled else { return }
+                        scrollController.reconcileLayout()
+                        scrollController.markInitialViewportRevealed()
                     }
                     .task(id: [model.selectedConversationID ?? "", workspace.conversationAssociation?.roomID ?? ""] + visibleParentIDs) {
                         guard let owner = model.selectedConversationID else { return }
@@ -292,7 +302,8 @@ struct MacUnifiedExpertTranscript: View {
         if let owner {
             let parentID = model.selectedConversationID
             let isMatch = !model.transcriptSearchText.isEmpty
-                && message.text.localizedCaseInsensitiveContains(model.transcriptSearchText)
+                && (message.text.localizedCaseInsensitiveContains(model.transcriptSearchText)
+                    || model.transcriptJournalMatchIDs.contains(message.id))
             MacRoomCanonicalMessage(
                 model: owner,
                 message: message,

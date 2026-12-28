@@ -1023,9 +1023,26 @@ pub fn remove_managed_local_model_files(path_str: &str, models_dir: &Path) {
     if trimmed.is_empty() {
         return;
     }
-    let Ok(canon_models_dir) = fs::canonicalize(models_dir) else {
+    let mut allowed_roots: Vec<PathBuf> = Vec::new();
+    if let Ok(canon) = fs::canonicalize(models_dir) {
+        allowed_roots.push(canon);
+    }
+    for env_key in ["NOLA_HOME", "HOME", "USERPROFILE"] {
+        if let Ok(home) = std::env::var(env_key) {
+            let trimmed_home = home.trim();
+            if !trimmed_home.is_empty() {
+                let acq = nola_modules::local_models_plugins::acquisition_models_root(Path::new(trimmed_home));
+                if let Ok(canon) = fs::canonicalize(acq) {
+                    if !allowed_roots.contains(&canon) {
+                        allowed_roots.push(canon);
+                    }
+                }
+            }
+        }
+    }
+    if allowed_roots.is_empty() {
         return;
-    };
+    }
     let candidates = [
         PathBuf::from(trimmed),
         PathBuf::from(format!("{trimmed}.part")),
@@ -1043,13 +1060,13 @@ pub fn remove_managed_local_model_files(path_str: &str, models_dir: &Path) {
         let Ok(canon_parent) = fs::canonicalize(parent) else {
             continue;
         };
-        if !canon_parent.starts_with(&canon_models_dir) {
+        if !allowed_roots.iter().any(|root| canon_parent.starts_with(root)) {
             continue;
         }
         let Ok(canon_file) = fs::canonicalize(&candidate) else {
             continue;
         };
-        if !canon_file.starts_with(&canon_models_dir) {
+        if !allowed_roots.iter().any(|root| canon_file.starts_with(root)) {
             continue;
         }
         let _ = fs::remove_file(&candidate);
@@ -1164,7 +1181,7 @@ pub fn stop_local_models_everywhere(store: &Store, target: Option<&str>) -> Resu
     #[cfg(unix)]
     {
         let managed_models_dir = managed_local_models_dir().to_string_lossy().into_owned();
-        let managed_runtimes_dir = default_home_dir().join("runtimes").to_string_lossy().into_owned();
+        let managed_runtimes_dir = default_home_dir().join(".nola/runtimes").to_string_lossy().into_owned();
         let registered_paths: Vec<String> = records
             .iter()
             .filter_map(|r| r.str_any(&["path"]).filter(|p| !p.is_empty()).map(ToString::to_string))

@@ -952,20 +952,19 @@ private struct IOSBotsSettingsView: View {
         .navigationTitle(botCopy("title"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !localBots.isEmpty || !hostBots.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showsCreateSheet = true
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-                    .accessibilityLabel(botCopy("newBot"))
-                    .accessibilityIdentifier("settings.bots.add")
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showsCreateSheet = true
+                } label: {
+                    Image(systemName: "plus")
                 }
+                .accessibilityLabel(botCopy("newBot"))
+                .accessibilityIdentifier("settings.bots.add")
             }
         }
         .sheet(isPresented: $showsCreateSheet) {
             IOSBotSettingsEditorSheet(botID: nil) {
+                NotificationCenter.default.post(name: Notification.Name("NolaIOSBotDidChange"), object: nil)
                 Task { await loadBots() }
             }
             .environmentObject(container)
@@ -976,6 +975,7 @@ private struct IOSBotsSettingsView: View {
         )) {
             if let bid = editingBotID {
                 IOSBotSettingsEditorSheet(botID: bid) {
+                    NotificationCenter.default.post(name: Notification.Name("NolaIOSBotDidChange"), object: nil)
                     Task { await loadBots() }
                 }
                 .environmentObject(container)
@@ -1087,6 +1087,8 @@ private struct IOSBotsSettingsView: View {
             guard !Task.isCancelled, revision == loadRevision else { return }
             errorMessage = error.localizedDescription
         }
+        // Local bots are ready immediately; do not block local Bot creation while probing a remote Host.
+        if loadRevision == revision { loading = false }
 
         guard let host = activeHostCredentials() else {
             clearHostBots()
@@ -1109,7 +1111,6 @@ private struct IOSBotsSettingsView: View {
         } catch {
             guard !Task.isCancelled, revision == loadRevision else { return }
             clearHostBots()
-            if errorMessage == nil { errorMessage = String(localized: "model.web_host.error.unreachable") }
         }
     }
 
@@ -1637,6 +1638,7 @@ struct IOSBotSettingsEditorSheet: View {
             if settings != originalSettings {
                 let _: IOSBotUpsertResponse = try await runtime.executeMutationAsync(settings)
             }
+            NotificationCenter.default.post(name: Notification.Name("NolaIOSBotDidChange"), object: botID)
             onSaved?()
             dismiss()
         } catch IOSApplicationRuntimeError.rejected("bot_settings_changed") {
@@ -1655,6 +1657,7 @@ struct IOSBotSettingsEditorSheet: View {
             let _: IOSBotAck = try await container.applicationRuntime.executeMutationAsync(
                 IOSBotDeleteCommand(bot_id: botID)
             )
+            NotificationCenter.default.post(name: Notification.Name("NolaIOSBotDidChange"), object: botID)
             onSaved?()
             dismiss()
         } catch {

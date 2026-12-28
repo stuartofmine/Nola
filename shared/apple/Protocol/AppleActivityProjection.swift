@@ -6,7 +6,7 @@ import Foundation
 // Opening an existing run must not add it to the editable chat directory.
 nonisolated enum AppleActivityConversation {
     static func isAutomation(_ id: String) -> Bool {
-        id.hasPrefix("automation:") || id.hasPrefix("auto-")
+        id.hasPrefix("automation:") || id.hasPrefix("auto-") || id.hasPrefix("auto_")
     }
 }
 

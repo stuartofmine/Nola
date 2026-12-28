@@ -298,9 +298,9 @@
                     <option value="linux">Linux</option>
                 </select>
                 <select aria-label={t($locale, 'settings.relay.workerCap')} bind:value={workerCap} disabled={busy}>
-                    <option value="default">default</option>
-                    <option value="gui">gui</option>
-                    <option value="headless">headless</option>
+                    <option value="default">{t($locale, 'verifyRuntime.defaultCap')}</option>
+                    <option value="gui">{t($locale, 'verifyRuntime.guiCap')}</option>
+                    <option value="headless">{t($locale, 'verifyRuntime.headlessCap')}</option>
                 </select>
                 <button type="button" disabled={busy} onclick={() => void mintPairing('worker')}>
                     {t($locale, 'settings.relay.pairWorker')}
@@ -362,11 +362,17 @@
             {/if}
 
             <details class="relay-advanced">
-                <summary>{t($locale, 'settings.relay.advancedServers')}</summary>
-                <p class="muted">{t($locale, 'settings.relay.customRelaysHint')}</p>
+                <summary class="disclosure-toggle">{t($locale, 'settings.relay.advancedServers')}</summary>
+                <p class="custom-relay-hint">{t($locale, 'settings.relay.customRelaysHint')}</p>
                 <div class="advanced-fields">
-                    <input type="text" bind:value={customRelaysInput} placeholder="wss://r1.example.com/ws, wss://r2.example.com/ws" disabled={busy} />
-                    <input type="text" bind:value={customAppUrlInput} placeholder="https://app.nola.top" disabled={busy} />
+                    <label class="cmd-label">
+                        <span>{t($locale, 'settings.relay.customRelayAddresses')}</span>
+                        <input type="text" bind:value={customRelaysInput} placeholder="wss://r1.example.com/ws, wss://r2.example.com/ws" disabled={busy} />
+                    </label>
+                    <label class="cmd-label">
+                        <span>{t($locale, 'settings.relay.webAppURL')}</span>
+                        <input type="text" bind:value={customAppUrlInput} placeholder="https://app.nola.top" disabled={busy} />
+                    </label>
                     <div class="actions">
                         <button type="button" disabled={busy} onclick={() => void saveCustomRelays()}>{t($locale, 'settings.relay.saveServers')}</button>
                         <button type="button" disabled={busy} onclick={() => void resetRelays()}>{t($locale, 'settings.relay.resetServers')}</button>
@@ -384,7 +390,7 @@
                             <li class="device-item">
                                 <span class="device-meta">
                                     <strong>{dev.worker_node_id ?? dev.label}</strong>
-                                    <span class="role-badge">{dev.role}</span>
+                                    <span class="role-badge">{dev.role === 'worker' ? t($locale, 'settings.connections.share.roleWorkerE2EE') : dev.role === 'mobile' ? t($locale, 'settings.connections.share.roleMobileE2EE') : dev.role}</span>
                                     <code>{dev.device_id}</code>
                                 </span>
                                 <button type="button" class="danger-link" disabled={busy} onclick={() => void revokeDevice(dev.device_id)}>
@@ -407,6 +413,12 @@
         padding: 20px 24px;
         font-size: var(--text-body, 0.9375rem);
         line-height: 1.6;
+    }
+    .custom-relay-hint {
+        margin: 8px 0 4px;
+        color: var(--content);
+        font-size: 0.875rem;
+        line-height: 1.55;
     }
     .relay-card h2 { margin: 0; font-size: 1.125rem; font-weight: 600; color: var(--content); }
     .relay-card h3 { margin: 0 0 8px; font-size: 1rem; font-weight: 600; color: var(--content); }

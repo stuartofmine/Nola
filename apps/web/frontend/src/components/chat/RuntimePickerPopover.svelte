@@ -210,7 +210,7 @@
                     <div class="engine-strip" role="group" aria-label={t($locale, 'chatInspector.attributionExternalAgent')}>
                         <button type="button" class="engine-chip" aria-pressed={!isExternal} data-active={!isExternal || undefined} onclick={() => onSelectExecutionBackend('nola')}><span>Nola</span></button>
                         {#each externalBackends as backend (backend.id)}
-                            <button type="button" class="engine-chip" aria-pressed={executionBackend === backend.id} data-active={executionBackend === backend.id || undefined} disabled={!backend.available} onclick={() => onSelectExecutionBackend(backend.id)}>
+                            <button type="button" class="engine-chip" aria-pressed={executionBackend === backend.id} data-active={executionBackend === backend.id || undefined} disabled={!backend.available} title={!backend.available ? `${backend.display_name} · ${t($locale, 'plugin.runtimeMissing')}` : backend.display_name} onclick={() => onSelectExecutionBackend(backend.id)}>
                                 {#if backend.available}<span class="chip-dot" aria-hidden="true"></span>{/if}
                                 <span>{backend.display_name}</span>
                                 {#if typeof backend.usage_quota?.remaining_percent === 'number'}<span class="chip-quota tabular">{backend.usage_quota.remaining_percent}%</span>{/if}

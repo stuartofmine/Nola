@@ -528,6 +528,25 @@ impl SubagentManager {
                 let (parent_c, child_c) = (parent_cancel.clone(), Arc::clone(&cancel));
                 let mut child_ctx = child_ctx;
                 child_ctx.cancel = Some(Arc::clone(&cancel));
+                struct ChildSessionResourceGuard {
+                    session_id: String,
+                    shell: Arc<nola_tools::ShellExecutionPipeline>,
+                    pty: Arc<nola_tools::PtyManager>,
+                    browser: Arc<nola_tools::BrowserManager>,
+                }
+                impl Drop for ChildSessionResourceGuard {
+                    fn drop(&mut self) {
+                        self.shell.close_for_conversation(&self.session_id);
+                        self.pty.close_for_conversation(&self.session_id);
+                        self.browser.close_for_conversation(&self.session_id);
+                    }
+                }
+                let _child_resource_guard = ChildSessionResourceGuard {
+                    session_id: child_ctx.session_id.clone(),
+                    shell: Arc::clone(&child_ctx.shell),
+                    pty: Arc::clone(&child_ctx.pty),
+                    browser: Arc::clone(&child_ctx.browser),
+                };
                 struct CancelWatcherGuard { state: Arc<(Mutex<bool>, Condvar)> }
                 impl Drop for CancelWatcherGuard {
                     fn drop(&mut self) { if let Ok(mut d) = self.state.0.lock() { *d = true; } self.state.1.notify_all(); }

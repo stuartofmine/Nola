@@ -85,11 +85,20 @@
     let settling = $state(false), settleTimer: ReturnType<typeof setTimeout> | undefined;
     const snapshot = $derived(cache.update(source, streaming));
 
+    let scannedStableCount = 0;
+    let scannedResets = cache.prefixResets;
     $effect(() => {
         if (MermaidDiagramView && SvgDiagramView) return;
-        const found = detectDiagramBlocks(snapshot.blocks);
-        if (found.mermaid && !MermaidDiagramView) void loadMermaidDiagram().then(c => (MermaidDiagramView = c));
-        if (found.svg && !SvgDiagramView) void loadSvgDiagram().then(c => (SvgDiagramView = c));
+        if (cache.prefixResets !== scannedResets || snapshot.stableBlocks.length < scannedStableCount) {
+            scannedStableCount = 0;
+            scannedResets = cache.prefixResets;
+        }
+        const newStable = snapshot.stableBlocks.slice(scannedStableCount);
+        const foundStable = newStable.length > 0 ? detectDiagramBlocks(newStable) : { mermaid: false, svg: false };
+        scannedStableCount = snapshot.stableBlocks.length;
+        const foundTail = snapshot.tailBlocks.length > 0 ? detectDiagramBlocks(snapshot.tailBlocks) : { mermaid: false, svg: false };
+        if ((foundStable.mermaid || foundTail.mermaid) && !MermaidDiagramView) void loadMermaidDiagram().then(c => (MermaidDiagramView = c));
+        if ((foundStable.svg || foundTail.svg) && !SvgDiagramView) void loadSvgDiagram().then(c => (SvgDiagramView = c));
     });
     $effect.pre(() => {
         const currentSource = source;
@@ -173,8 +182,8 @@
     {@const widths = columnWidths(node)}
     <table style:min-width={widths.reduce((sum, width) => sum + width, 0) + 'em'}>
         <colgroup>{#each widths as width}<col style:width={width + 'em'} />{/each}</colgroup>
-        <thead><tr>{#each node.header as cell, i}<th scope="col" style:text-align={node.align[i] ?? 'left'}>{@render inlines(cell, live)}</th>{/each}</tr></thead>
-        <tbody>{#each node.rows as row}<tr>{#each row as cell, i}<td style:text-align={node.align[i] ?? 'left'}>{@render inlines(cell, live)}</td>{/each}</tr>{/each}</tbody>
+        <thead><tr>{#each node.header as cell, i}<th scope="col" style:text-align={node.align[i] ?? 'left'}>{@render inlines(cell, live && node.rows.length === 0)}</th>{/each}</tr></thead>
+        <tbody>{#each node.rows as row, rowIdx}<tr>{#each row as cell, i}<td style:text-align={node.align[i] ?? 'left'}>{@render inlines(cell, live && rowIdx === node.rows.length - 1)}</td>{/each}</tr>{/each}</tbody>
     </table>
 {/snippet}
 
@@ -213,7 +222,7 @@
         {:else if node.kind === 'code'}
             {#if node.language?.toLowerCase() === 'mermaid' && !blockLive && MermaidDiagramView}<MermaidDiagramView source={node.text} />
             {:else if node.language?.toLowerCase() === 'svg' && !blockLive && SvgDiagramView}<SvgDiagramView source={node.text} />
-            {:else}
+            {:else if !(blockLive && !node.text.trim())}
             {@const key = codeBlockKey(node, scope, blockIndex)}
             {@const wrapped = wrapOverrides[key] ?? false}
             <div class="code-block">

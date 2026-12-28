@@ -68,6 +68,7 @@ enum class RecoveryAction(val wireValue: String) {
     NONE("none"),
     RETRY("retry"),
     EDIT_AND_RETRY("edit_and_retry"),
+    COMPACT_AND_RETRY("compact_and_retry"),
     REFRESH_STATE("refresh_state"),
     SWITCH_MODEL("switch_model"),
     CONFIGURE_MODEL("configure_model"),

@@ -111,6 +111,21 @@ nonisolated enum IOSConversationSource: Sendable {
         return value.answer
     }
 
+    func promote(question: String, answer: String, locale: String) async throws -> ApplePromotedSideConversation {
+        let value: ApplePromotedSideConversation
+        switch self {
+        case .local(let runtime, let id):
+            value = try await runtime.executeMutationAsync(AppleContinuityCommand(
+                type: "conversation_side_question_promote", conversation_id: id,
+                locale: locale, question: question, answer: answer
+            ))
+        case .host(let client):
+            value = try await client.promoteSideQuestion(question: question, answer: answer, locale: locale)
+        }
+        guard !value.conversation_id.isEmpty else { throw AppleContinuityError.invalid }
+        return value
+    }
+
     func transcript(locale: String) async throws -> Data {
         var bytes = Data(), revision: UInt64?
         var offset: Int64 = 0

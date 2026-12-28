@@ -333,6 +333,8 @@ struct MacConversation: Identifiable, Hashable, Codable, Sendable {
     var botAvatarColor: String? = nil
     var botAvatarImage: String? = nil
     var botModelOverride: String? = nil
+    var botReasoningEffort: String? = nil
+    var botEnabled: Bool? = nil
 
     var botReplyIdentity: AppleBotReplyIdentity? {
         guard let id = botId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }

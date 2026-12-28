@@ -230,3 +230,140 @@ pub(crate) fn side_question(
     authorize(store, &row.id)?;
     Ok(answer.to_string())
 }
+
+pub(crate) fn promote_side_question(
+    store: &Store,
+    source_id: &str,
+    question_raw: &str,
+    answer_raw: &str,
+    workspace_fallback: &std::path::Path,
+    language: Option<&str>,
+) -> Result<Value, Error> {
+    let lang = locale(language);
+    let question = question_raw.trim();
+    let answer = answer_raw.trim();
+    if question.is_empty() || question.len() > 12_288 || answer.is_empty() || answer.len() > 128 * 1024 {
+        return Err(invalid_input(lang));
+    }
+    let source_row = store.get_session(source_id).map_err(storage)?;
+    if let Some(ref row) = source_row {
+        authorize(store, &row.id)?;
+    }
+
+    let now = now_ms();
+    let new_id = nola_types::new_id();
+    let single_line: String = question.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title: String = {
+        let truncated: String = single_line.chars().take(56).collect();
+        if truncated.is_empty() {
+            lang.pick([
+                "Side question",
+                "临时提问",
+                "臨時提問",
+                "ちょっと質問",
+                "별도 질문",
+                "Zwischenfrage",
+                "Pregunta aparte",
+                "Question en aparté",
+                "Отдельный вопрос",
+            ])
+            .to_owned()
+        } else if single_line.chars().count() > 56 {
+            format!("{truncated}…")
+        } else {
+            truncated
+        }
+    };
+
+    let workspace_root = source_row
+        .as_ref()
+        .map(|r| r.workspace_root.clone())
+        .filter(|w| !w.trim().is_empty())
+        .unwrap_or_else(|| workspace_fallback.display().to_string());
+    let model_connection = source_row.as_ref().and_then(|r| r.model_connection.clone());
+    let model_id = source_row.as_ref().and_then(|r| r.model_id.clone());
+
+    let new_session = nola_types::Session {
+        id: new_id.clone(),
+        title: title.clone(),
+        workspace_root,
+        model_connection,
+        model_id,
+        created_at_ms: now,
+        updated_at_ms: now + 1,
+    };
+    let user_msg_id = nola_types::new_id();
+    let assistant_msg_id = nola_types::new_id();
+    let source_meta = source_row
+        .as_ref()
+        .and_then(|r| store.get_kv(&crate::web_api::session_meta_key(&r.id)).ok().flatten());
+
+    store
+        .with_write_tx(|tx| {
+            tx.upsert_session(&new_session)?;
+            tx.append_event(
+                &new_id,
+                "user_message",
+                json!({
+                    "message_id": user_msg_id,
+                    "role": "user",
+                    "content": question,
+                    "text": question,
+                    "created_at_ms": now,
+                }),
+                nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE,
+            )?;
+            tx.append_event(
+                &new_id,
+                "assistant_message",
+                json!({
+                    "message_id": assistant_msg_id,
+                    "role": "assistant",
+                    "content": answer,
+                    "text": answer,
+                    "final_text": answer,
+                    "created_at_ms": now + 1,
+                }),
+                nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE,
+            )?;
+            tx.set_kv(
+                &format!("session_state:{new_id}"),
+                &json!({
+                    "history": [
+                        { "role": "user", "content": question, "media": [] },
+                        { "role": "assistant", "content": answer, "reasoning": null, "tool_calls": [] }
+                    ]
+                }),
+            )?;
+            let mut next_meta = json!({
+                "promoted_from_conversation_id": source_id,
+                "promoted_from_side_question": true,
+            });
+            if let Some(src_obj) = source_meta.as_ref().and_then(|v| v.as_object()) {
+                for key in [
+                    "execution_backend",
+                    "executionBackend",
+                    "permission_profile",
+                    "permissionProfile",
+                    "permissionModeRawValue",
+                    "execution_model",
+                    "executionModel",
+                ] {
+                    if let Some(val) = src_obj.get(key) {
+                        next_meta[key] = val.clone();
+                    }
+                }
+            }
+            tx.set_kv(&crate::web_api::session_meta_key(&new_id), &next_meta)?;
+            Ok(())
+        })
+        .map_err(storage)?;
+
+    crate::web_api::invalidate_read_caches(store.instance_id());
+    Ok(json!({
+        "ok": true,
+        "conversation_id": new_id,
+        "title": title,
+        "source_conversation_id": source_id,
+    }))
+}

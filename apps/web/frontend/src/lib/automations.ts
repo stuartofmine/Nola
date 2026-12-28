@@ -58,7 +58,7 @@ export interface Automation {
     nextScheduledAt?: string | null;
     oneShot?: boolean;
     enabled: boolean; updatedAt: string; scriptApproved: boolean | null;
-    scriptCwd: string | null; latestResult: { resultId: string; status: string; createdAt: string } | null;
+    scriptCwd: string | null; latestResult: { resultId: string; status: string; createdAt: string; conversationId?: string; runId?: string } | null;
     approvedCapabilities?: AutomationCapabilityDomain[];
     authorizationApproved?: boolean;
 }

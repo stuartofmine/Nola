@@ -1872,4 +1872,17 @@
     <string name="chat_queue_to_first">回到第一則</string>
     <string name="chat_queue_to_last">查看最後一則</string>
     <string name="host_model_inherited">跟隨電腦設定</string>
+    <string name="chat_btw_promote">提升為正式對話</string>
+    <string name="chat_btw_promoting">正在建立正式對話…</string>
+    <string name="chat_btw_promote_hint">問答不寫入目前對話，回答後可一鍵提升為正式對話</string>
+    <string name="chat_btw_promote_failed">無法建立正式對話，請稍後重試。</string>
+    <string name="chat_btw_copy_answer">複製回答</string>
+    <string name="chat_btw_copied">已複製</string>
+    <string name="chat_slash_commands">斜線指令</string>
+    <string name="host_sheet_readonly_preview">目前為宿主機概覽（唯讀）。請開啟具體對話以切換該對話的工作區或模型。</string>
+    <string name="scheduled_run_now">立即執行</string>
+    <string name="models_chatgpt_models_count">可用模型 (%1$d)</string>
+    <string name="models_connections_api_cta">新增 API 模型</string>
+    <string name="models_connections_api_hide">收合設定</string>
+    <string name="models_connections_api_steps_hint">1. 選擇服務商或填寫位址  →  2. 填寫 API Key  →  3. 探索並啟用模型</string>
 </resources>

@@ -110,7 +110,9 @@ export class ChatHandoff {
             this.read?.abort();
             if (!visible) void this.returnFromChat();
         } else if (this.available !== false && !this.lost) {
-            if (this.suspended && this.scope && !this.busy && !this.locked) this.checking = true;
+            if (this.suspended && this.scope && this.scope.transport === relayTransportRevision() && !this.busy && !this.locked) {
+                this.checking = true;
+            }
             this.suspended = false;
             void this.refresh();
         }
@@ -138,7 +140,10 @@ export class ChatHandoff {
 
     async refresh(manual = false) {
         const scope = this.scope;
-        if (!scope || scope.transport !== relayTransportRevision() || this.busy || !this.visible || document.hidden) return;
+        if (!scope || scope.transport !== relayTransportRevision() || this.busy || !this.visible || document.hidden) {
+            if (!scope || scope.transport !== relayTransportRevision()) this.checking = false;
+            return;
+        }
         this.read?.abort();
         const reader = new AbortController();
         this.read = reader;

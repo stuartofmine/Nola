@@ -216,6 +216,9 @@ impl ToolHandler for GlobTool {
             Ok(p) => p,
             Err(e) => return e,
         };
+        if pattern.len() > 512 {
+            return err_res("invalid_glob", "glob pattern exceeds 512 bytes");
+        }
         let matcher = match Glob::new(pattern).map(|g| g.compile_matcher()) {
             Ok(m) => m,
             Err(e) => return err_res("invalid_glob", format!("invalid glob '{pattern}': {e}")),
@@ -304,14 +307,25 @@ impl ToolHandler for GrepTool {
             Ok(p) => p,
             Err(e) => return e,
         };
+        if pattern.len() > 512 {
+            return err_res("invalid_glob", "glob pattern exceeds 512 bytes");
+        }
         let case_insensitive = args.get("case_insensitive").and_then(Value::as_bool).unwrap_or(false);
         let fixed_strings = args.get("fixed_strings").and_then(Value::as_bool).unwrap_or(false);
         let effective_pattern = if fixed_strings { regex::escape(pattern) } else { pattern.to_string() };
-        let re = match RegexBuilder::new(&effective_pattern).case_insensitive(case_insensitive).build() {
+        let re = match RegexBuilder::new(&effective_pattern)
+            .case_insensitive(case_insensitive)
+            .size_limit(2 * 1024 * 1024)
+            .dfa_size_limit(2 * 1024 * 1024)
+            .build()
+        {
             Ok(r) => r,
             Err(e) => return err_res("invalid_regex", format!("invalid regex '{pattern}': {e}")),
         };
         let include_matcher = match args.get("include").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            Some(pat) if pat.len() > 512 => {
+                return err_res("invalid_include_glob", "include glob exceeds 512 bytes");
+            }
             Some(pat) => match Glob::new(pat).map(|g| g.compile_matcher()) {
                 Ok(m) => Some(m),
                 Err(e) => return err_res("invalid_include_glob", format!("invalid include glob '{pat}': {e}")),

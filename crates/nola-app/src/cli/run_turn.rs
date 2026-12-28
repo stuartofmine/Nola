@@ -215,8 +215,15 @@ pub(super) fn handle_run_subcommand(
     } else if !rest.is_empty() {
         rest.join(" ")
     } else if !io::stdin().is_terminal() {
+        const MAX_STDIN_PROMPT_BYTES: u64 = 4 * 1024 * 1024;
         let mut buf = String::new();
-        io::stdin().read_to_string(&mut buf).map_err(|e| format!("failed to read stdin: {e}"))?;
+        io::stdin()
+            .take(MAX_STDIN_PROMPT_BYTES + 1)
+            .read_to_string(&mut buf)
+            .map_err(|e| format!("failed to read stdin: {e}"))?;
+        if buf.len() as u64 > MAX_STDIN_PROMPT_BYTES {
+            return Err(format!("stdin prompt exceeds {} MiB limit", MAX_STDIN_PROMPT_BYTES / (1024 * 1024)));
+        }
         if buf.trim().is_empty() { return Err("no prompt provided for `nola run`".into()); }
         buf
     } else {
@@ -333,6 +340,11 @@ pub(super) fn execute_agent_turn(
         }
     }
     let effective_session_id = session_id.unwrap_or_else(new_id);
+    if let Some(bot) = crate::bot_conversation::conversation_bot_record(store, &effective_session_id) {
+        if !bot.enabled {
+            return Err("bot_paused".into());
+        }
+    }
     let _turn_permit = crate::continuity::TurnPermit::reserve(store, &effective_session_id)
         .map_err(|(_, message)| message)?;
     let queued_text = overrides.as_ref().and_then(|o| o.queued_user_command_id.as_deref())
@@ -638,7 +650,12 @@ pub(super) fn execute_agent_turn(
     }).map_err(|e| e.user_friendly_message())?;
 
     ctx.pty.close_all();
+    ctx.shell.close_for_conversation(&ctx.session_id);
     if let Some(ref out_path) = opts.output_file { write_turn_output_file(out_path, &res.final_text)?; }
+    if res.cancelled {
+        if !json_mode && !res.final_text.is_empty() && !res.final_text.ends_with('\n') { println!(); }
+        return Ok(130);
+    }
     if let Some(reason) = res.stop_reason.as_deref() {
         eprintln!("{}", crate::tui::incomplete_turn_notice(reason, effective_lang.as_deref()));
         return Ok(1);

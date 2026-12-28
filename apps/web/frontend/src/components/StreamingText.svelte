@@ -6,13 +6,20 @@
 
     function runSharedTick(now: number) {
         sharedRafId = 0;
-        for (const ticker of activeTickers) {
-            if (!ticker(now)) {
-                activeTickers.delete(ticker);
+        try {
+            for (const ticker of [...activeTickers]) {
+                try {
+                    if (!ticker(now)) {
+                        activeTickers.delete(ticker);
+                    }
+                } catch {
+                    activeTickers.delete(ticker);
+                }
             }
-        }
-        if (activeTickers.size > 0) {
-            sharedRafId = requestAnimationFrame(runSharedTick);
+        } finally {
+            if (activeTickers.size > 0 && !sharedRafId) {
+                sharedRafId = requestAnimationFrame(runSharedTick);
+            }
         }
     }
 

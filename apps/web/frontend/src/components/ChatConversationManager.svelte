@@ -1,6 +1,7 @@
 <script module lang="ts">
     import type { ChatConversation } from '../lib/chatConversations';
-    let cachedConversations: ChatConversation[] = [], cachedConversationsLoaded = false;
+    import { relayTransportRevision } from '../lib/relayTransport';
+    let cachedConversations: ChatConversation[] = [], cachedConversationsLoaded = false, cachedConversationsRevision = -1;
 </script>
 
 <script lang="ts">
@@ -16,6 +17,7 @@
     import { committedConversationConfiguration } from '../lib/conversationConfigurationCommit';
     import { conversationErrorKey } from '../lib/conversationErrors';
     import { dismissibleDisclosure } from '../lib/dismissibleDisclosure';
+    import { botAccentColor, botAvatarInitial } from '../lib/expertBubbleColors';
     import { locale, t } from '../lib/i18n';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { mobileWorkspaceFilters } from '../lib/mobileWorkspace';
@@ -37,7 +39,13 @@
     let listElement: HTMLDivElement;
     let searchInput = $state<HTMLInputElement>();
     export function focusCreateEntry() { createButton?.focus(); }
-    let confirmation = $state<ConfirmationHandle>(), conversations = $state<ChatConversation[]>(cachedConversations), loaded = $state(cachedConversationsLoaded), loading = $state(false);
+    export function patchConversation(conversationId: string, patch: Partial<ChatConversation>) {
+        conversations = conversations.map(c => c.conversationId === conversationId ? { ...c, ...patch } : c);
+        cachedConversations = conversations;
+        cachedConversationsRevision = relayTransportRevision();
+    }
+    const cacheValid = cachedConversationsRevision === relayTransportRevision();
+    let confirmation = $state<ConfirmationHandle>(), conversations = $state<ChatConversation[]>(cacheValid ? cachedConversations : []), loaded = $state(cacheValid && cachedConversationsLoaded), loading = $state(false);
     const filters = mobileWorkspaceFilters(untrack(() => layout === 'page'));
     let query = $state(filters?.conversationQuery ?? ''), error = $state(''), renameError = $state(''), loadError = $state(''), title = $state('');
     let editingTarget = $state<{ id: string; baseline: string; expectedRevision: number } | null>(null);
@@ -290,7 +298,7 @@
         try {
             const result = await listV2Conversations(request.signal);
             if (current(captured) && version === loadVersion) {
-                conversations = cachedConversations = result; loadError = ''; loaded = cachedConversationsLoaded = true;
+                conversations = cachedConversations = result; loadError = ''; loaded = cachedConversationsLoaded = true; cachedConversationsRevision = relayTransportRevision();
                 const selected = result.find(i => i.conversationId === activeId);
                 if (selected) onchange?.({ type: 'refreshed', conversationId: selected.conversationId, conversation: selected });
             }
@@ -375,6 +383,7 @@
                     // doesn't start a second list fetch with the previous conversation owner.
                     const id = conversation.conversationId;
                     conversations = cachedConversations = [conversation, ...conversations.filter(item => item.conversationId !== id)];
+                    cachedConversationsRevision = relayTransportRevision();
                     if (initialQuery && query === initialQuery && !matchesSearch(conversation, query.trim().toLocaleLowerCase($locale))) query = '';
                     onselect(conversation, operation === 'create');
                     await tick();
@@ -489,8 +498,8 @@
                             {@const botDisplayName = conversation.botName || 'Bot'}
                             {@const rowTitle = labelFor(conversation)}
                             <span class="conv-bot-prefix" title={botDisplayName}>
-                                <span class="conv-bot-avatar" style:background={conversation.botAvatarImage ? 'transparent' : (({ blue: '#2563eb', indigo: '#4f46e5', teal: '#0d9488', emerald: '#059669', amber: '#d97706', rose: '#e11d48', violet: '#7c3aed', slate: '#475569' } as Record<string, string>)[(conversation.botAvatarColor ?? 'teal').toLowerCase()] ?? '#0d9488')} aria-hidden="true">
-                                    {#if conversation.botAvatarImage}<img src={conversation.botAvatarImage} alt="" />{:else}{botDisplayName.slice(0, 1).toUpperCase()}{/if}
+                                <span class="conv-bot-avatar" style:background={conversation.botAvatarImage ? 'transparent' : botAccentColor(conversation.botAvatarColor)} aria-hidden="true">
+                                    {#if conversation.botAvatarImage}<img src={conversation.botAvatarImage} alt="" />{:else}{botAvatarInitial(botDisplayName)}{/if}
                                 </span>
                                 <span class="conv-bot-name">{botDisplayName}</span>
                             </span>

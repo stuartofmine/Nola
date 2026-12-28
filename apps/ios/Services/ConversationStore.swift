@@ -41,6 +41,8 @@ nonisolated public struct Conversation: Identifiable, Codable {
     public var selectedModelInfo: ModelInfo?
     var botIdentity: AppleBotReplyIdentity? = nil
     var botModelOverride: String? = nil
+    var botReasoningEffort: String? = nil
+    var botEnabled: Bool? = nil
     public var configurationRevision: Int64? = nil
     public fileprivate(set) var agentRoomOwner: ConversationAgentRoomOwner? = nil
     public var appearsInOrdinaryHistory: Bool { agentRoomOwner == nil }
@@ -649,6 +651,14 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
                     ?? (fields["selectedModelId"] as? String)
                 let trimmedOverride = override?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 conversation.botModelOverride = trimmedOverride.isEmpty ? nil : trimmedOverride
+                let rawEffort = (fields["botReasoningEffort"] as? String)
+                    ?? (fields["bot_reasoning_effort"] as? String)
+                    ?? (fields["reasoningEffort"] as? String)
+                let trimmedEffort = rawEffort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                conversation.botReasoningEffort = trimmedEffort.isEmpty ? nil : trimmedEffort
+                if let enabled = (fields["botEnabled"] as? Bool) ?? (fields["bot_enabled"] as? Bool) {
+                    conversation.botEnabled = enabled
+                }
             }
         }
         conversation.configurationRevision = stored.configurationRevision

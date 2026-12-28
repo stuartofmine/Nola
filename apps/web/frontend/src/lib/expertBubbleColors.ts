@@ -23,6 +23,26 @@ export const expertAccentPalette: Record<ExpertBubbleColor, string> = {
     pink: '#C94B88',
 };
 
+const botColorAliases: Record<string, string> = {
+    ...expertAccentPalette,
+    indigo: '#4f46e5',
+    emerald: '#059669',
+    amber: '#d97706',
+    rose: '#e11d48',
+    violet: '#7c3aed',
+    slate: '#475569',
+};
+
+export function botAccentColor(color?: string | null): string {
+    return botColorAliases[(color ?? 'teal').trim().toLowerCase()] ?? expertAccentPalette.teal;
+}
+
+export function botAvatarInitial(name?: string | null): string {
+    const trimmed = (name ?? '').trim();
+    const first = Array.from(trimmed)[0];
+    return first ? first.toUpperCase() : 'B';
+}
+
 const storageKey = 'nola.experts.bubble-colors';
 const saved = new Map<string, ExpertBubbleColor>();
 const listeners = new Set<() => void>();

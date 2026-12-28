@@ -150,6 +150,13 @@ class ScheduledActionsViewModel @Inject constructor(
         }
     }
 
+    fun runNow(id: String) {
+        mutate(id) {
+            val existing = requireNotNull(repo.getById(id))
+            withContext(Dispatchers.IO) { scheduler.runNow(existing) }
+        }
+    }
+
     private fun mutate(id: String, operation: suspend () -> Unit) {
         if (id == _uiState.value.savingActionId || id in _uiState.value.busyActionIds) return
         _uiState.update {

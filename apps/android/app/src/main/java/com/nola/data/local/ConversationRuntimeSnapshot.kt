@@ -57,6 +57,7 @@ data class ConversationControlPatch(
     val clearModelOverride: Boolean = false,
     val reasoningEffort: String? = null,
     val clearReasoningEffort: Boolean = false,
+    val executionBackend: String? = null,
 ) {
     fun toJsonObject(): JsonObject = buildJsonObject {
         draftText?.let { put("draft_text", it) }
@@ -74,6 +75,7 @@ data class ConversationControlPatch(
         } else {
             reasoningEffort?.let { put("reasoning_effort", it) }
         }
+        executionBackend?.let { put("execution_backend", it) }
     }
 }
 
@@ -147,6 +149,8 @@ data class LiveTurnSnapshot(
     val reasoningEffort: String? = null,
     val stepCount: Int? = null,
     val replyProgress: com.nola.domain.model.ReplyProgress? = null,
+    val uiSurfaces: List<JsonElement> = emptyList(),
+    val expertReplies: List<JsonElement> = emptyList(),
 )
 
 data class BackgroundTaskSummary(
@@ -286,11 +290,13 @@ internal object ConversationRuntimeSnapshotDecoder {
                 updatedAtMs = it.long("updated_at_ms") ?: 0L,
                 replyAttribution = ReplyAttribution.parseOptionalFromMessageJson(
                     messageObj = it,
-                    fallbackExecutionBackend = obj.str("execution_backend"),
+                    fallbackExecutionBackend = it.str("execution_backend"),
                 ),
                 executionBackend = it.str("execution_backend"),
                 resolvedModel = it.str("resolved_model"),
                 reasoningEffort = it.str("reasoning_effort"),
+                uiSurfaces = (it["ui_surfaces"] as? JsonArray).orEmpty().toList(),
+                expertReplies = (it["expert_replies"] as? JsonArray).orEmpty().toList(),
                 stepCount = it.int("step_count"),
                 replyProgress = com.nola.domain.model.ReplyProgress.decode(it["reply_progress"]),
             )

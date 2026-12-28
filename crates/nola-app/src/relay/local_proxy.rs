@@ -650,11 +650,9 @@ impl RelayPeerSession {
                 }
             }
             self.connected.store(false, Ordering::Release);
-            // An open stream cannot resume mid-frame. Wake its reader so the
-            // mobile client can reconcile with a fresh snapshot.
-            self.pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, entry| {
-                !matches!(entry.sink, ReplySink::Stream { meta_tx: None, .. })
-            });
+            // Disconnect/failover invalidates all in-flight unary and streaming requests;
+            // drain every pending waiter so callers fail fast and reconcile instead of hanging 60s.
+            self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
     }
 

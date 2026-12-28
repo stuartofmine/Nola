@@ -42,7 +42,7 @@ This example needs `guide.txt` and `skills/guide-lookup/SKILL.md` beside the roo
 
 ## Install, configure and verify
 
-1. Use an isolated workspace, database and vault for tests. Inspect the package before execution. Call `plugin_manage` with `{"action":"install","source":"<absolute source directory>","runtime":"dsh","profile":"web"}`. Registration alone does not install the bundle.
+1. Use an isolated workspace, database and vault for tests. Inspect the package before execution. Call `plugin_manage` with `{"action":"install","source":"<absolute source directory>","runtime":"nola","profile":"native"}`. Registration alone does not install the bundle.
 2. Call `plugin_manage` with `{"action":"test","id":"guide"}` or use `plugin_test`. Check ok, errors, warnings, providers, pages and skills. This check alone cannot establish live connectivity.
 3. Inspect `plugin_configuration_get` or `GET /api/plugins/configuration?plugin_id=guide`. Review endpoints, MCP targets, sources and required fields. Have the user authorize via Configure plugin. Trusted clients submit plugin_id, the latest revision and values to `plugin_configuration_save` or `POST /api/plugins/configuration`. On conflict reload before editing. A blank saved secret retains its value. Verify stored field names and absence of plaintext.
 4. Check `plugin_model_providers_list` or `GET /api/plugins/model-providers`. Saving configuration registers bound providers. Only for separately activated providers without api_key_setting use `plugin_model_provider_activate` or `POST /api/plugins/model-providers/activate` with plugin_id and provider_id. Verify `GET /api/model-connections` and `GET /api/model-profiles`. Avoid duplicate standalone connections.

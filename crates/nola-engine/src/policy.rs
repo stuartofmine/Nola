@@ -1288,11 +1288,11 @@ fn normalize_readonly_executable(cmd_name: &str) -> Option<&str> {
 
 const ALWAYS_READONLY_CMDS: &[&str] = &[
     "ls", "pwd", "wc", "head", "tail", "cat", "stat", "file", "which", "type", "echo", "printf",
-    "true", ":", "false", "uname", "whoami", "id", "uniq", "cut", "tr", "grep", "egrep", "fgrep",
+    "true", ":", "false", "uname", "whoami", "id", "cut", "tr", "grep", "egrep", "fgrep",
     "ggrep", "dirname", "basename", "realpath", "readlink", "du", "df", "free", "cal", "sw_vers",
     "system_profiler", "arch", "nproc", "hostname", "nl", "column", "eza", "exa", "tree", "pt",
-    "rga", "ripgrep-all", "diff", "cmp", "comm", "paste", "fold", "rev", "tac", "od", "hexdump",
-    "xxd", "strings", "shasum", "sha256sum", "sha1sum", "md5", "md5sum", "cksum", "seq", "test",
+    "diff", "cmp", "comm", "paste", "fold", "rev", "tac", "od", "hexdump",
+    "strings", "shasum", "sha256sum", "sha1sum", "md5", "md5sum", "cksum", "seq", "test",
     "[", "expr", "uptime", "ps", "vm_stat", "lsof", "mdls", "mdfind", "otool", "nm", "size",
     "zcat", "gzcat", "bzcat", "xzcat", "zipinfo", "printenv", "readelf", "objdump", "ldd",
     "pgrep", "pstree", "ss", "jq",
@@ -1342,6 +1342,8 @@ const FORBIDDEN_FLAG_OR_EQ: &[(&str, &[&str])] = &[
     ("ack", &["--pager"]),
     ("date", &["-s", "--set"]),
     ("rg", &["--pre", "--pre-glob"]),
+    ("rga", &["--pre", "--pre-glob"]),
+    ("ripgrep-all", &["--pre", "--pre-glob"]),
     ("fd", &["-x", "-X", "--exec", "--exec-batch"]),
     ("fdfind", &["-x", "-X", "--exec", "--exec-batch"]),
 ];
@@ -1351,7 +1353,7 @@ const FORBIDDEN_FLAG_OR_EQ: &[(&str, &[&str])] = &[
 // Check the actual parsed arguments, never the user's prompt or a rendered preview.
 fn local_search_operands(base: &str, args: &[String], workspace: &Path) -> bool {
     let find = matches!(base, "find" | "gfind");
-    let recursive_search = matches!(base, "rg" | "ag" | "fd" | "fdfind" | "tree" | "du");
+    let recursive_search = matches!(base, "rg" | "rga" | "ripgrep-all" | "ag" | "fd" | "fdfind" | "tree" | "du");
     if !find && !recursive_search { return true; }
     if args.len() > 128 { return false; }
     let mut roots = find;
@@ -1462,9 +1464,48 @@ fn is_readonly_safe_segment(
                 || has_flag_or_eq(a, "--compress-program")
                 || has_short_flag(a, 'o')
         }),
+        "uniq" => is_readonly_safe_single_input_args(args, &["-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars", "--group"]),
+        "xxd" => {
+            !args.iter().any(|a| {
+                matches!(a.as_str(), "-r" | "-revert" | "--revert")
+                    || has_short_flag(a, 'r')
+            }) && is_readonly_safe_single_input_args(args, &["-c", "-g", "-l", "-o", "-s", "-cols", "-groupsize", "-len", "-seek"])
+        }
         "git" => is_readonly_safe_git_args(args, workspace_root),
         _ => false,
     }
+}
+
+/// Returns true when a tool whose 2nd positional operand is an output file (e.g. `uniq`, `xxd`)
+/// receives at most one positional operand (input file or stdin).
+fn is_readonly_safe_single_input_args(args: &[String], value_flags: &[&str]) -> bool {
+    let mut positionals = 0usize;
+    let mut expects_val = false;
+    let mut after_dd = false;
+    for a in args {
+        if expects_val {
+            expects_val = false;
+            continue;
+        }
+        if !after_dd {
+            if a == "--" {
+                after_dd = true;
+                continue;
+            }
+            if value_flags.contains(&a.as_str()) {
+                expects_val = true;
+                continue;
+            }
+            if a.starts_with('-') && a != "-" {
+                continue;
+            }
+        }
+        positionals += 1;
+        if positionals > 1 {
+            return false;
+        }
+    }
+    !expects_val
 }
 
 fn is_readonly_safe_tar_args(args: &[String]) -> bool {
@@ -1964,22 +2005,43 @@ fn is_readonly_safe_awk_args(args: &[String]) -> bool {
     }
     !lower.split(|c| matches!(c, ';' | '\n' | '{' | '}')).any(|stmt| {
         let s = stmt.trim();
-        let is_print = s == "print"
-            || ["print ", "print\t", "print(", "printf ", "printf\t", "printf("]
-                .iter()
-                .any(|p| s.starts_with(p));
-        is_print && has_top_level_gt(s)
+        let has_print = s
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|ident| matches!(ident, "print" | "printf"));
+        has_print && has_top_level_gt_after_print(s)
     })
 }
 
-fn has_top_level_gt(stmt: &str) -> bool {
+fn has_top_level_gt_after_print(stmt: &str) -> bool {
+    // Reject any `>` outside parentheses once a `print`/`printf` keyword appears in the statement,
+    // including compound forms like `if (1) print "x" > "evil.txt"`.
+    let bytes = stmt.as_bytes();
     let mut paren_depth = 0usize;
-    for ch in stmt.chars() {
-        match ch {
-            '(' => paren_depth += 1,
-            ')' => paren_depth = paren_depth.saturating_sub(1),
-            '>' if paren_depth == 0 => return true,
-            _ => {}
+    let mut saw_print = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => {
+                paren_depth += 1;
+                i += 1;
+            }
+            b')' => {
+                paren_depth = paren_depth.saturating_sub(1);
+                i += 1;
+            }
+            b'>' if paren_depth == 0 && saw_print => return true,
+            b if b.is_ascii_alphabetic() || b == b'_' => {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                if paren_depth == 0 && matches!(&stmt[start..i], "print" | "printf") {
+                    saw_print = true;
+                }
+            }
+            _ => {
+                i += 1;
+            }
         }
     }
     false
@@ -2319,6 +2381,9 @@ pub fn primary_resource_pattern(tool_name: &str, args: &Value, workspace_root: &
 }
 
 /// Persist an explicitly approved session target only when the policy can match it exactly.
+/// Sensitive-info approvals ARE allowed to persist for the current session (`session_id` scoped)
+/// so "Allow in this conversation" survives turn boundaries/restarts; destructive commands and
+/// protected workspace metadata (`.git/hooks`, `.nola/policy`) remain single-use.
 pub fn persist_session_target_approval(
     store: &Store,
     session_id: &str,
@@ -2328,15 +2393,13 @@ pub fn persist_session_target_approval(
 ) -> Result<(), StoreError> {
     if matches!(tool, "bash" | "pty_exec")
         && args["command"].as_str().is_some_and(|cmd| {
-            bash_command_sensitive_reason(cmd).is_some()
-                || dangerous_shell_command_reason(cmd).is_some()
+            dangerous_shell_command_reason(cmd).is_some()
         })
     {
         return Ok(());
     }
     if extract_file_paths(tool, args, workspace).iter().any(|p| {
-        is_sensitive_path_in_workspace(p, workspace, tool).is_some()
-            || is_protected_workspace_meta_path(Path::new(p), workspace).is_some()
+        is_protected_workspace_meta_path(Path::new(p), workspace).is_some()
     }) {
         return Ok(());
     }
@@ -3053,8 +3116,8 @@ fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
         (
             "local_model_manage",
             &[
-                "list", "status", "get", "inspect", "info", "search", "hardware", "engine_status",
-                "recommend", "download_status", "downloads", "list_downloads",
+                "list", "status", "get", "inspect", "info", "search", "search_hub", "hardware",
+                "engine_status", "recommend", "download_status", "downloads", "list_downloads",
                 "engine_setup_status", "running", "probe",
             ],
         ),
@@ -3128,6 +3191,8 @@ fn is_reversible_internal_action(tool_name: &str, args: &Value) -> bool {
         "bash_control" => action == "stop" && has_non_empty(&["job_id"]),
         "pty_exec" => action == "close" && has_non_empty(&["session_id", "id"]),
         "browser" => matches!(action.as_str(), "close_tab" | "stop"),
+        "local_model_manage" => action == "download_cancel" && has_non_empty(&["download_id", "id"]),
+        "verify_work" => action == "cancel" && has_non_empty(&["job_id", "id"]),
         "task_control" => {
             matches!(action.as_str(), "stop" | "send_message") && has_non_empty(&["task_id", "id"])
         }

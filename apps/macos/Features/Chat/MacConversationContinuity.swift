@@ -61,6 +61,18 @@ nonisolated enum MacConversationSource: Sendable {
         return value.answer
     }
 
+    func promote(question: String, answer: String, owner: String, locale: String) async throws -> ApplePromotedSideConversation {
+        let value: ApplePromotedSideConversation
+        if let client = try client(owner) {
+            value = try await client.promoteSideQuestion(question: question, answer: answer, locale: locale)
+        } else {
+            value = try await local(.init(type: "conversation_side_question_promote", conversation_id: owner,
+                                          locale: locale, question: question, answer: answer))
+        }
+        guard !value.conversation_id.isEmpty else { throw AppleContinuityError.invalid }
+        return value
+    }
+
     func export(_ owner: String, locale: String, to target: URL) async throws {
         let manager = FileManager.default
         let folder = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: target, create: true)
@@ -113,6 +125,7 @@ final class MacConversationContinuity {
         let source: MacConversationSource
         let prompt: String
         var answered: (() -> Void)? = nil
+        var onPromoted: (@MainActor (String) -> Void)? = nil
     }
 
     private(set) var localHolds: Set<String> = []
@@ -155,7 +168,10 @@ final class MacConversationContinuity {
             guard !Task.isCancelled, model.selectedConversationID == owner, model.composerQueueIsRemote else { return }
             update(state, remote: true)
         } else if !model.composerQueueIsRemote {
-            remoteHolds.remove(canonical(owner))
+            let ownerKey = canonical(owner)
+            if remoteHolds.contains(ownerKey) {
+                remoteHolds.remove(ownerKey)
+            }
         }
         guard !Task.isCancelled, model.selectedConversationID == owner else { return }
         let key = canonical(owner)
@@ -184,9 +200,10 @@ final class MacConversationContinuity {
         }
     }
 
-    func present(_ model: MacWorkspaceModel, owner: String, prompt: String = "") {
+    func present(_ model: MacWorkspaceModel, owner: String, prompt: String = "",
+                 onPromoted: (@MainActor (String) -> Void)? = nil) {
         guard owner == model.selectedConversationID, !locked(owner) else { return }
-        question = .init(owner: owner, source: model.continuitySource(for: owner), prompt: prompt)
+        question = .init(owner: owner, source: model.continuitySource(for: owner), prompt: prompt, onPromoted: onPromoted)
     }
 
     func copy(_ owner: String) {
@@ -242,12 +259,6 @@ struct MacConversationActions: View {
     var body: some View {
         let text = AppleContinuityText(locale)
         let state = model.continuity
-        if conversation.id == model.selectedConversationID && !state.locked(conversation.id) {
-            Button { state.present(model, owner: conversation.id) } label: {
-                Label(text("sideTitle") + "  /btw", systemImage: "bubble.left.and.text.bubble.right")
-            }
-            .accessibilityIdentifier("chat.sideQuestion.open")
-        }
         Button { state.copy(conversation.id) } label: {
             Label(text("copyID"), systemImage: "number")
         }
@@ -323,72 +334,251 @@ struct MacSideQuestionSheet: View {
     let item: MacConversationContinuity.Question
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
+    @Environment(\.colorScheme) private var colorScheme
     @State private var prompt = ""
     @State private var answer = ""
     @State private var problem: String?
     @State private var asking = false
+    @State private var promoting = false
+    @State private var copied = false
     @State private var started = false
     @State private var request: Task<Void, Never>?
     @FocusState private var focused: Bool
 
+    private var canSubmit: Bool {
+        !asking && !promoting && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
         let text = AppleContinuityText(locale)
         VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Image(systemName: "bubble.left.and.text.bubble.right").foregroundStyle(MacDesignColor.brand)
-                Text(text("sideTitle")).font(.title3.weight(.semibold))
-                Text(verbatim: "/btw").font(.body.monospaced()).foregroundStyle(.secondary)
-                Spacer()
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "bubble.left.and.text.bubble.right")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(MacDesignColor.brand)
+                    .frame(width: 36, height: 36)
+                    .background(
+                        MacDesignColor.brand.opacity(colorScheme == .dark ? 0.18 : 0.11),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(text("sideTitle"))
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Text(verbatim: "/btw")
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(MacDesignColor.subtleFill, in: Capsule())
+                            .overlay(Capsule().stroke(MacDesignColor.hairline, lineWidth: 1))
+                    }
+                    Text(text("sideHint"))
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 8)
+
                 Button { dismiss() } label: {
-                    Image(systemName: "xmark").frame(width: 22, height: 22)
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 28, height: 28)
                 }
                 .accessibilityLabel(text("close"))
                 .keyboardShortcut(.cancelAction)
                 .buttonStyle(MacActionButtonStyle())
             }
-            Text(text("sideHint")).font(.body).fixedSize(horizontal: false, vertical: true)
-            TextField(text("sidePrompt"), text: $prompt, axis: .vertical)
-                .font(.body).lineLimit(2...5).textFieldStyle(.roundedBorder).controlSize(.large)
-                .focused($focused).disabled(asking)
-                .accessibilityIdentifier("chat.sideQuestion.input")
-            if let problem {
-                Label(problem, systemImage: "exclamationmark.circle")
-                    .font(.body).foregroundStyle(MacDesignColor.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("chat.sideQuestion.error")
-            }
-            if !answer.isEmpty {
-                Divider()
-                ScrollView {
-                    Text(verbatim: answer).font(.body).lineSpacing(4).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("chat.sideQuestion.answer")
-                }
-                .frame(minHeight: 95, maxHeight: 255)
-            }
-            HStack {
-                if asking {
-                    ProgressView().controlSize(.small)
-                    Text(text("asking"))
-                } else if !answer.isEmpty {
+
+            // Composer-style input card with always-available inline send/re-ask button
+            VStack(alignment: .leading, spacing: 8) {
+                TextField(text("sidePrompt"), text: $prompt, axis: .vertical)
+                    .font(.system(size: 14))
+                    .lineLimit(2...5)
+                    .textFieldStyle(.plain)
+                    .focusEffectDisabled()
+                    .focused($focused)
+                    .disabled(asking || promoting)
+                    .onSubmit { submit() }
+                    .accessibilityIdentifier("chat.sideQuestion.input")
+
+                HStack(spacing: 8) {
+                    Text(verbatim: "⌘↵")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                    let submitTitle = problem == nil ? text("ask") : text("retry")
                     Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(answer, forType: .string)
-                    } label: { Label(text("copyAnswer"), systemImage: "doc.on.doc") }
-                    .buttonStyle(MacActionButtonStyle())
+                        submit()
+                    } label: {
+                        if asking {
+                            ProgressView().controlSize(.small)
+                                .frame(width: 16, height: 16)
+                        } else {
+                            HStack(spacing: 5) {
+                                Text(submitTitle)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 11.5, weight: .bold))
+                            }
+                            .padding(.horizontal, 4)
+                        }
+                    }
+                    .buttonStyle(.nolaProminent)
+                    .controlSize(.small)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!canSubmit)
+                    .accessibilityLabel(submitTitle)
+                    .accessibilityIdentifier("chat.sideQuestion.submit")
                 }
-                Spacer()
-                let submitTitle = problem == nil ? text("ask") : text("retry")
-                Button(submitTitle) { submit() }
-                .buttonStyle(.nolaProminent)
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(asking || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityIdentifier("chat.sideQuestion.submit")
+            }
+            .padding(14)
+            .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(
+                        focused
+                            ? MacDesignColor.brand.opacity(colorScheme == .dark ? 0.55 : 0.45)
+                            : MacDesignColor.hairline,
+                        lineWidth: focused ? 1.25 : 1
+                    )
+            )
+            .animation(.easeOut(duration: 0.14), value: focused)
+
+            if let problem {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(MacDesignColor.warning)
+                        .padding(.top, 1)
+                    Text(problem)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    MacDesignColor.warning.opacity(colorScheme == .dark ? 0.14 : 0.10),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(MacDesignColor.warning.opacity(0.32), lineWidth: 1)
+                )
+                .accessibilityIdentifier("chat.sideQuestion.error")
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            if asking || !answer.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 8) {
+                        Text(verbatim: "n")
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+                            .frame(width: 20, height: 20)
+                            .background(colorScheme == .dark ? Color.white : Color.black, in: Circle())
+                        Text(verbatim: "Nola")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if !answer.isEmpty && !asking {
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                copied = NSPasteboard.general.setString(answer, forType: .string)
+                            } label: {
+                                Label(
+                                    copied ? text("copiedAnswer") : text("copyAnswer"),
+                                    systemImage: copied ? "checkmark" : "doc.on.doc"
+                                )
+                                .font(.system(size: 11.5, weight: .medium))
+                                .contentTransition(.symbolEffect(.replace))
+                            }
+                            .buttonStyle(MacActionButtonStyle())
+                            .controlSize(.small)
+                            .accessibilityIdentifier("chat.sideQuestion.copy")
+                            .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+
+                    Rectangle().fill(MacDesignColor.hairline).frame(height: 1)
+
+                    if asking {
+                        MacSideQuestionThinkingSkeleton(label: text("asking"))
+                            .transition(.opacity)
+                    } else {
+                        ScrollView {
+                            MacMarkdownView(markdown: answer, isStreaming: false, animatesAppends: false)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(14)
+                                .accessibilityIdentifier("chat.sideQuestion.answer")
+                        }
+                        .frame(minHeight: 110, maxHeight: 320)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
+                }
+                .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(MacDesignColor.hairline, lineWidth: 1)
+                )
+                .transition(.opacity.combined(with: .move(edge: .bottom)).combined(with: .scale(scale: 0.985, anchor: .top)))
+            }
+
+            HStack(spacing: 10) {
+                if promoting {
+                    ProgressView().controlSize(.small)
+                    Text(text("promoting"))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                        .transition(.opacity)
+                } else {
+                    Label(
+                        answer.isEmpty ? text("sidePromoteHint") : text("sideNotSaved"),
+                        systemImage: answer.isEmpty ? "sparkles" : "eye.slash"
+                    )
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .contentTransition(.opacity)
+                }
+                Spacer(minLength: 8)
+                if !answer.isEmpty && !asking {
+                    Button {
+                        promoteToConversation()
+                    } label: {
+                        Label(text("promoteToConversation"), systemImage: "arrow.up.right.square")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .buttonStyle(.nolaProminent)
+                    .disabled(promoting)
+                    .accessibilityIdentifier("chat.sideQuestion.promote")
+                    .transition(.scale(scale: 0.92).combined(with: .opacity))
+                }
             }
         }
-        .padding(24).frame(width: 498)
+        .padding(22)
+        .frame(minWidth: 500, idealWidth: 540, maxWidth: 560)
         .foregroundStyle(.primary)
         .background(MacDesignColor.canvas)
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: asking)
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: answer.isEmpty)
+        .animation(.easeOut(duration: 0.20), value: problem)
+        .animation(.easeOut(duration: 0.18), value: promoting)
+        .animation(.easeOut(duration: 0.16), value: copied)
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.6))
+            copied = false
+        }
         .onAppear {
             guard !started else { return }
             started = true
@@ -400,10 +590,11 @@ struct MacSideQuestionSheet: View {
 
     private func submit() {
         let value = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty, !asking else { return }
+        guard !value.isEmpty, !asking, !promoting else { return }
         focused = false
         asking = true
         problem = nil
+        copied = false
         answer = ""
         request = Task {
             defer { asking = false }
@@ -416,5 +607,66 @@ struct MacSideQuestionSheet: View {
                 if !Task.isCancelled { problem = AppleContinuityText(locale)("answerFailed") }
             }
         }
+    }
+
+    private func promoteToConversation() {
+        let q = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let a = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, !a.isEmpty, !asking, !promoting else { return }
+        promoting = true
+        problem = nil
+        request = Task {
+            defer { promoting = false }
+            do {
+                let promoted = try await item.source.promote(question: q, answer: a, owner: item.owner, locale: locale.identifier)
+                try Task.checkCancellation()
+                dismiss()
+                item.onPromoted?(promoted.conversation_id)
+            } catch {
+                if !Task.isCancelled { problem = AppleContinuityText(locale)("promoteFailed") }
+            }
+        }
+    }
+}
+
+private struct MacSideQuestionThinkingSkeleton: View {
+    let label: String
+    @State private var pulse = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(label)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                bar(widthFraction: 0.92)
+                bar(widthFraction: 0.76)
+                bar(widthFraction: 0.52)
+            }
+            .accessibilityHidden(true)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
+    }
+
+    private func bar(widthFraction: CGFloat) -> some View {
+        GeometryReader { geo in
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(
+                    (colorScheme == .dark ? Color.white : Color.black)
+                        .opacity(pulse ? 0.12 : 0.05)
+                )
+                .frame(width: geo.size.width * widthFraction, height: 10)
+        }
+        .frame(height: 10)
     }
 }

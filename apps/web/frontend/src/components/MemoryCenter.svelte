@@ -76,6 +76,23 @@
         }
     }
     onMount(() => { void load(); return () => { disposed = true; }; });
+    const formatMemoryScope = (scope: string) => {
+        if (['global', 'workspace', 'conversation', 'turn'].includes(scope)) return t($locale, `memoryCenter.scope.${scope}`);
+        for (const prefix of ['workspace', 'conversation', 'turn'] as const) {
+            if (scope.startsWith(`${prefix}:`)) {
+                const suffix = scope.slice(prefix.length + 1).trim();
+                const base = t($locale, `memoryCenter.scope.${prefix}`);
+                return suffix ? `${base} · ${suffix}` : base;
+            }
+        }
+        return scope;
+    };
+    const formatMemorySource = (source: string) => {
+        const s = source.trim().toLowerCase();
+        if (s === 'explicit_user_memory_management' || s === 'manual' || s === 'user') return t($locale, 'memoryCenter.sourceManual');
+        if (s === 'auto_extracted' || s === 'extracted' || s === 'automatic') return t($locale, 'memoryCenter.sourceAuto');
+        return source;
+    };
 </script>
 <svelte:window onbeforeunload={event => { if (acceptsWorkspaceUnload(event) && (removing || promoting)) { event.preventDefault(); event.returnValue = ''; } }} />
 <ConfirmationDialog bind:this={confirmation} />
@@ -121,10 +138,10 @@
     {#if loaded}
         {#each visible.slice(0, shown) as record (record.id)}
             <article>
-                <div class="row between"><strong>{['global', 'workspace', 'conversation', 'turn'].includes(record.scope) ? t($locale, `memoryCenter.scope.${record.scope}`) : record.scope} · {memoryKinds.includes(record.kind) ? t($locale, `memoryCenter.kind.${record.kind}`) : record.kind}</strong></div>
+                <div class="row between"><strong>{formatMemoryScope(record.scope)} · {memoryKinds.includes(record.kind) ? t($locale, `memoryCenter.kind.${record.kind}`) : record.kind}</strong></div>
                 <p class="memory-content">{record.content}</p>
                 {#if record.summary}<p>{record.summary}</p>{/if}
-                <p class="muted">{t($locale, 'memoryCenter.source')}: {record.source} · {t($locale, 'memoryCenter.confidence')}: {percent.format(record.confidence)}</p>
+                <p class="muted">{t($locale, 'memoryCenter.source')}: {formatMemorySource(record.source)} · {t($locale, 'memoryCenter.confidence')}: {percent.format(record.confidence)}</p>
                 {#if record.tags.length}<p class="muted">{record.tags.join(' · ')}</p>{/if}
                 <div class="actions">
                     {#if record.scope !== 'global'}<button type="button" disabled={actionLocked} onclick={() => void promote(record)}>{t($locale, 'memoryCenter.promote')}</button>{/if}

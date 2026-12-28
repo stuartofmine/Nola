@@ -140,13 +140,37 @@ struct ChatBubble: View {
             if message.role == .user {
                 userMessage
             } else {
+                let livePresentation = ChatAssistantPresentation(
+                    message: message, streaming: isStreaming, retrieving: isRetrieving,
+                    awaitingInteraction: hasPendingUserQuestion || awaitingApproval
+                )
+                let showsHeaderActivity = livePresentation.active && !hasPendingUserQuestion && !awaitingApproval
+                let hasProcessBelow = !livePresentation.hasStartedText
+                    && livePresentation.segments.contains(where: { $0.kind == .process })
+                    && (livePresentation.activeReasoning != nil
+                        || !message.hostToolEvents.isEmpty
+                        || message.canonicalParts.contains {
+                            if case .tool = $0 { return true }
+                            if case .reasoning = $0 { return true }
+                            return false
+                        })
                 AppleReplyAttributionAccentContainer(attribution: message.replyAttribution) {
                     VStack(alignment: .leading, spacing: 8) {
-                        if let attribution = message.replyAttribution, !attribution.isDefaultNola {
-                            AppleReplyAttributionHeader(attribution: attribution, botIdentity: botIdentity)
-                        } else if assistantBubbleFill == nil {
-                            AppleConversationSignature(botIdentity: botIdentity).accessibilityHidden(true)
+                        HStack(alignment: .center, spacing: 8) {
+                            if let attribution = message.replyAttribution, !attribution.isDefaultNola {
+                                AppleReplyAttributionHeader(attribution: attribution, botIdentity: botIdentity)
+                            } else if assistantBubbleFill == nil {
+                                AppleConversationSignature(botIdentity: botIdentity).accessibilityHidden(true)
+                            }
+                            if showsHeaderActivity {
+                                IOSAssistantHeaderActivityBadge(
+                                    hasResponseText: livePresentation.hasStartedText,
+                                    compactDotOnly: hasProcessBelow
+                                )
+                            }
+                            Spacer(minLength: 0)
                         }
+                        .animation(.easeOut(duration: 0.16), value: showsHeaderActivity)
                         assistantMessage
                         if !displayedSourceReferences.isEmpty {
                             sourceReferenceCards(displayedSourceReferences).transition(.opacity)
@@ -760,8 +784,12 @@ struct ChatBubble: View {
         let preview = choice?.preview ?? true
         let activity = presentation.activity
         let hasReasoning = presentation.activeReasoning != nil
+        let hasTools = !message.hostToolEvents.isEmpty || parts.contains { if case .tool = $0 { return true }; return false }
+        let isLivePreAnswerPhase = presentation.active && !presentation.hasStartedText && (hasReasoning || hasTools)
         let expanded = Binding<Bool>(get: {
-            CorePresentationPolicy.replyDetailsOpen(activity: activity, hasReasoning: hasReasoning, choice: choice?.open)
+            if let explicit = choice?.open { return explicit }
+            if isLivePreAnswerPhase { return true }
+            return CorePresentationPolicy.replyDetailsOpen(activity: activity, hasReasoning: hasReasoning, choice: nil)
         }, set: { open in
             processChoice = (owner, open, !open && preview)
         })

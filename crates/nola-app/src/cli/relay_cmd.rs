@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! `nola relay` CLI subcommand for RFC-002 Distributed Relay management, QR pairing & loopback tunnel.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, IsTerminal, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -227,11 +227,18 @@ pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) 
             if !use_stdin {
                 return Err("provide the relay pairing URL via --stdin (never argv)".into());
             }
+            if std::io::stdin().is_terminal() {
+                eprint!("Paste relay pairing URL and press Enter: ");
+                let _ = std::io::Write::flush(&mut std::io::stderr());
+            }
             let mut raw = String::new();
             BufReader::new(std::io::stdin())
                 .take(8193)
                 .read_line(&mut raw)
                 .map_err(|e| format!("read stdin: {e}"))?;
+            if raw.trim().is_empty() {
+                return Err("no relay pairing URL provided on stdin".into());
+            }
             let parsed = parse_relay_pairing_url(raw.trim())?;
             let vault = crate::config::open_vault_for_store(store)?;
             let tunnel = RelayClientTunnel::start_in(parsed, port, &vault)?;

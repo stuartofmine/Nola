@@ -177,6 +177,11 @@ struct MacInspectorContextSummaryView: View {
             HStack(spacing: 6) {
                 if MacExecutionBackendPolicy.requiresNolaModel(model.executionBackend.id) {
                     Text(String(localized: "Window"))
+                    Text("·")
+                    let pct = Int((model.contextUsageFraction * 100.0).rounded())
+                    Text("\(pct)%")
+                        .fontDesign(.monospaced)
+                        .foregroundStyle(pct >= 85 ? MacDesignColor.danger : pct >= 75 ? MacDesignColor.warning : .secondary)
                     Spacer(minLength: 8)
                     Text(
                         model.contextUsageIsAvailable
@@ -194,6 +199,25 @@ struct MacInspectorContextSummaryView: View {
             }
             .font(.system(size: MacDesignTokens.Typography.inspectorCaption, weight: .medium))
             .foregroundStyle(.secondary)
+
+            if model.selectedConversationID != nil,
+               MacExecutionBackendPolicy.requiresNolaModel(model.executionBackend.id),
+               model.executionHost == .local {
+                HStack(spacing: 8) {
+                    Button {
+                        Task { _ = await model.compactSelectedConversation() }
+                    } label: {
+                        Label(String(localized: "Compact Context", table: "Chat"), systemImage: "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(MacActionButtonStyle())
+                    .controlSize(.small)
+                    .disabled(model.isSelectedConversationVisiblyRunning || model.selectedMessages.isEmpty)
+                    .accessibilityIdentifier("mac-inspector-compact-context")
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 2)
+            }
 
             if let usage = model.promptCacheUsage, usage.unreported_requests > 0 {
                 Text(String(localized: "Based on reported requests; some requests did not report cache usage.", table: "Chat"))

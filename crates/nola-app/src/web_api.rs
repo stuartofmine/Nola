@@ -22,7 +22,7 @@ mod messaging;
 pub(crate) use messaging::{list_messaging_channels, messaging_worker_settings, normalize_messaging_channel};
 mod workspace;
 pub use workspace::build_workspace_review;
-pub(crate) use workspace::{change_workspace, list_workspace_checkpoints, workspace_diff_summary, workspace_is_git_repository};
+pub(crate) use workspace::{change_workspace, list_workspace_checkpoints, restore_workspace_checkpoint, workspace_diff_summary, workspace_is_git_repository};
 
 pub fn ms_to_rfc3339(ms: i64) -> String {
     chrono::DateTime::<Utc>::from_timestamp_millis(ms).map(|dt| dt.to_rfc3339()).unwrap_or_else(|| Utc::now().to_rfc3339())
@@ -749,12 +749,17 @@ pub(crate) fn session_display_title(
     first_title: impl FnOnce() -> Option<String>,
 ) -> String {
     let manual = matches!(meta.str_any(&["titleSource"]), Some("user" | "manual"));
-    let bot_title = bot.id.is_some() && bot.name.as_deref().is_some_and(|name| {
+    let is_bot_default = meta.str_any(&["titleSource"]) == Some("bot_default");
+    let bot_title = is_bot_default || (bot.id.is_some() && bot.name.as_deref().is_some_and(|name| {
         !name.trim().is_empty() && s.title.trim().eq_ignore_ascii_case(name.trim())
-    });
-    if !manual && has_user_messages && bot_title {
-        if let Some(topic) = first_title().filter(|title| !title.trim().is_empty()) {
-            return topic;
+    }));
+    if !manual && bot_title {
+        if has_user_messages {
+            if let Some(topic) = first_title().filter(|title| !title.trim().is_empty()) {
+                return topic;
+            }
+        } else if let Some(live_name) = bot.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            return live_name.to_owned();
         }
     }
     s.title.clone()
@@ -791,12 +796,48 @@ fn session_header_json_inner(
     let is_archived = meta.bool_any(&["isArchived", "is_archived"]).unwrap_or(false);
     let revision = session_revision(meta);
     let config_rev = meta.i64_any(&["configurationRevision"]).unwrap_or(1).max(1);
+    let bot = crate::bot_conversation::BotIdentity::resolve(store, meta, &Value::Null);
+    let has_bot = bot.id.is_some();
+    let explicit_perm_flag = meta.bool_any(&["permissionProfileExplicit", "permission_profile_explicit"]).unwrap_or(false);
     let explicit_perm = meta.val_any(&["permissionProfile", "permission_profile"]);
-    let permission_profile = match explicit_perm {
-        Some(v) if !v.is_null() && v.as_str().map(str::trim) != Some("") => { normalize_permission_profile(v.as_str()) }
-        _ => preloaded_default_profile.unwrap_or_else(|| global_default_permission_profile(store)).as_canonical_str(),
+    let permission_profile = if !has_bot || explicit_perm_flag {
+        match explicit_perm {
+            Some(v) if !v.is_null() && v.as_str().map(str::trim) != Some("") => normalize_permission_profile(v.as_str()),
+            _ => bot.permission_profile.as_deref()
+                .map(|p| normalize_permission_profile(Some(p)))
+                .unwrap_or_else(|| preloaded_default_profile.unwrap_or_else(|| global_default_permission_profile(store)).as_canonical_str()),
+        }
+    } else {
+        bot.permission_profile.as_deref()
+            .map(|p| normalize_permission_profile(Some(p)))
+            .unwrap_or_else(|| preloaded_default_profile.unwrap_or_else(|| global_default_permission_profile(store)).as_canonical_str())
     };
-    let reasoning_effort = meta.str_or(&["reasoningEffort"], "automatic");
+    let explicit_effort_flag = meta.bool_any(&["reasoningEffortExplicit", "reasoning_effort_explicit"]).unwrap_or(false);
+    let reasoning_effort = if !has_bot || explicit_effort_flag {
+        meta.str_non_empty(&["reasoningEffort", "reasoning_effort"])
+            .or(bot.reasoning_effort.as_deref())
+            .unwrap_or("automatic")
+    } else {
+        bot.reasoning_effort.as_deref().unwrap_or("automatic")
+    };
+    let explicit_model_flag = meta.bool_any(&["modelExplicit", "model_explicit"]).unwrap_or(false);
+    let selected_model_id = if !has_bot || explicit_model_flag {
+        meta.str_non_empty(&["selectedModelId"])
+            .or(s.model_id.as_deref())
+            .or(bot.model.as_deref())
+            .unwrap_or("")
+    } else {
+        bot.model.as_deref().unwrap_or("")
+    };
+    let execution_backend = if meta.bool_any(&["executionBackendExplicit", "execution_backend_explicit"]).unwrap_or(false) {
+        meta.str_non_empty(&["execution_backend", "executionBackend"])
+            .or(bot.execution_backend.as_deref())
+            .unwrap_or("nola-v2")
+    } else if has_bot {
+        bot.execution_backend.as_deref().unwrap_or("nola-v2")
+    } else {
+        meta.str_non_empty(&["execution_backend", "executionBackend"]).unwrap_or("nola-v2")
+    };
     let knowledge = match preloaded_knowledge {
         Some(raw) => format_conversation_knowledge(raw),
         None => load_conversation_knowledge(store, &s.id),
@@ -816,26 +857,43 @@ fn session_header_json_inner(
             cached_conversation_preview(store, &s.id, preloaded_stamp)
         }).unwrap_or_default();
 
-    let bot = crate::bot_conversation::BotIdentity::resolve(store, meta, &Value::Null);
     let display_title = session_display_title(s, meta, &bot, last_user_ms.is_some(), || {
         store.first_user_value(&s.id, |_, payload| {
             Some(nola_engine::conversation_title::message_title(payload))
         }).ok().flatten().flatten()
     });
-    json!({
+    let mut out = json!({
         "conversationId": s.id, "id": s.id, "title": display_title, "preview": preview, "isPinned": is_pinned, "isArchived": is_archived, "is_archived": is_archived, "is_auto_archived": is_auto_archived,
         "createdAt": ms_to_rfc3339(s.created_at_ms), "updatedAt": ms_to_rfc3339(s.updated_at_ms),
         "lastUserMessageAt": last_user_ms.map(ms_to_rfc3339), "selectedModelSource": s.model_connection.as_deref().unwrap_or(""),
-        "selectedModelId": meta.str_non_empty(&["selectedModelId"]).or(s.model_id.as_deref()).unwrap_or(""),
-        "permissionProfile": permission_profile, "reasoningEffort": reasoning_effort, "executionBackend": meta.str_or(&["execution_backend", "executionBackend"], "nola-v2"), "revision": revision,
+        "selectedModelId": selected_model_id,
+        "permissionProfile": permission_profile, "reasoningEffort": reasoning_effort,
+        "executionBackend": execution_backend, "revision": revision,
         "configurationRevision": config_rev, "knowledge": knowledge, "workspace_root": s.workspace_root,
         "workspace_display_name": ws_display_name, "created_at_ms": s.created_at_ms, "updated_at_ms": s.updated_at_ms,
-        "last_user_message_at_ms": last_user_ms,
-        "botId": bot.id, "bot_id": bot.id, "botName": bot.name, "bot_name": bot.name,
-        "botAvatarColor": bot.color, "bot_avatar_color": bot.color,
-        "botAvatarImage": bot.image, "bot_avatar_image": bot.image,
-        "botModelOverride": bot.model, "bot_model_override": bot.model
-    })
+        "last_user_message_at_ms": last_user_ms
+    });
+    if let Some(map) = out.as_object_mut() {
+        map.insert("botId".into(), json!(bot.id));
+        map.insert("bot_id".into(), json!(bot.id));
+        map.insert("botName".into(), json!(bot.name));
+        map.insert("bot_name".into(), json!(bot.name));
+        map.insert("botAvatarColor".into(), json!(bot.color));
+        map.insert("bot_avatar_color".into(), json!(bot.color));
+        map.insert("botAvatarImage".into(), json!(bot.image));
+        map.insert("bot_avatar_image".into(), json!(bot.image));
+        map.insert("botModelOverride".into(), json!(bot.model));
+        map.insert("bot_model_override".into(), json!(bot.model));
+        map.insert("botReasoningEffort".into(), json!(bot.reasoning_effort));
+        map.insert("bot_reasoning_effort".into(), json!(bot.reasoning_effort));
+        map.insert("botPermissionProfile".into(), json!(bot.permission_profile));
+        map.insert("bot_permission_profile".into(), json!(bot.permission_profile));
+        map.insert("botExecutionBackend".into(), json!(bot.execution_backend));
+        map.insert("bot_execution_backend".into(), json!(bot.execution_backend));
+        map.insert("botEnabled".into(), json!(bot.enabled.unwrap_or(true)));
+        map.insert("bot_enabled".into(), json!(bot.enabled.unwrap_or(true)));
+    }
+    out
 }
 
 /// Alias explicitly returning the conversation configuration snapshot (including `knowledge` and `tokenUsage`).
@@ -1624,11 +1682,15 @@ type ProfilesCache = ResponseCache<u64, Value>;
 type ConversationsCache = ResponseCache<(u64, bool, bool, usize), Vec<u8>>;
 
 static SETTINGS_CACHE: OnceLock<Mutex<SettingsCache>> = OnceLock::new();
+static CAPABILITIES_SETTINGS_CACHE: OnceLock<Mutex<SettingsCache>> = OnceLock::new();
 static PROFILES_CACHE: OnceLock<Mutex<ProfilesCache>> = OnceLock::new();
 static CONVERSATIONS_CACHE: OnceLock<Mutex<ConversationsCache>> = OnceLock::new();
 
 pub(crate) fn invalidate_read_caches(instance_id: u64) {
     if let Some(cache) = SETTINGS_CACHE.get() {
+        cache.lock().unwrap_or_else(|err| err.into_inner()).invalidate(|(id, _)| *id == instance_id);
+    }
+    if let Some(cache) = CAPABILITIES_SETTINGS_CACHE.get() {
         cache.lock().unwrap_or_else(|err| err.into_inner()).invalidate(|(id, _)| *id == instance_id);
     }
     if let Some(cache) = PROFILES_CACHE.get() {
@@ -1643,6 +1705,13 @@ pub(crate) fn build_agent_settings_snapshot_cached_bytes(store: &Store, suite: &
     let key = (store.instance_id(), suite.workspace_root.clone());
     SettingsCache::read_infallible(store, SETTINGS_CACHE.get_or_init(SettingsCache::empty), key, || {
         serde_json::to_vec(&build_agent_settings_snapshot(store, suite)).unwrap_or_else(|_| b"{}".to_vec())
+    })
+}
+
+pub(crate) fn agent_capability_settings_snapshot_cached_bytes(store: &Store, suite: &ModulesSuite) -> Arc<Vec<u8>> {
+    let key = (store.instance_id(), suite.workspace_root.clone());
+    SettingsCache::read_infallible(store, CAPABILITIES_SETTINGS_CACHE.get_or_init(SettingsCache::empty), key, || {
+        serde_json::to_vec(&agent_capability_settings_snapshot(store, suite)).unwrap_or_else(|_| b"{}".to_vec())
     })
 }
 
@@ -1821,7 +1890,7 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         "uploaded_documents": saved.arr_any(&["uploaded_documents"]).cloned().unwrap_or_default(),
         "computer_use": {"feature_enabled": false, "token_configured": false, "connected": false, "available": false},
         "native_browser": {"feature_enabled": true, "token_configured": native_browser_token_configured, "connected": false, "available": true},
-        "execution_backends": crate::execution_backends::inventory(false)
+        "execution_backends": crate::execution_backends::apply_external_agents_policy(store, crate::execution_backends::inventory(false))
     });
     if let (Value::Object(fields), Value::Object(shared), Value::Object(more)) = (&mut snapshot, capabilities, extra) {
         fields.extend(shared);

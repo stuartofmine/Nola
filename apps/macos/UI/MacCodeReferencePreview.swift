@@ -346,6 +346,34 @@ enum MacCodeSyntaxHighlighter {
         return render(document, targetLine: targetLine, styles: Styles(resolveColors: false))
     }
 
+    static func attributedLines(
+        _ lines: [String],
+        startingAt firstLineNumber: Int,
+        lineNumberWidth: Int,
+        fileExtension: String,
+        appearance: NSAppearance? = nil
+    ) -> [NSAttributedString] {
+        func renderLines(styles: Styles) -> [NSAttributedString] {
+            let rules = Rules.cached(for: fileExtension)
+            return lines.enumerated().map { offset, source in
+                let result = NSMutableAttributedString()
+                let prefixText = NSAttributedString(
+                    string: String(format: "%\(lineNumberWidth)d  ", firstLineNumber + offset),
+                    attributes: styles.prefix
+                )
+                result.append(prefixText)
+                result.append(highlightedLine(source.isEmpty ? " " : source, rules: rules, styles: styles))
+                return result
+            }
+        }
+        if let appearance {
+            var resolved: [NSAttributedString] = []
+            appearance.performAsCurrentDrawingAppearance { resolved = renderLines(styles: Styles(resolveColors: true)) }
+            return resolved
+        }
+        return renderLines(styles: Styles(resolveColors: false))
+    }
+
     private static func render(_ document: MacCodeReferenceDocument, targetLine: Int?, styles: Styles) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let rules = Rules.cached(for: document.url.pathExtension)

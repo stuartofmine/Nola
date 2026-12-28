@@ -632,6 +632,30 @@ fn sign_out(store: &Store) -> Result<Value> {
             let _ = main_vault.delete_secret("siwc_refresh_token");
         }
     }
+    // Soft-delete any materialized `chatgpt-plan:*` profiles in SQLite and reset default chat model if it pointed to one.
+    let ts = nola_types::now_ms();
+    let _ = store.with_write_tx(|tx| {
+        let mut removed = Vec::new();
+        for mut row in tx.list_module_records::<Value>("model")? {
+            let id = row.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+            let is_plan = id.starts_with(SOURCE_PREFIX)
+                || row.get("provider").and_then(Value::as_str).is_some_and(|p| p.eq_ignore_ascii_case("chatgpt-plan") || p.eq_ignore_ascii_case("chatgpt"));
+            if is_plan && row.get("deleted_at_ms").is_none_or(Value::is_null) && !id.is_empty() {
+                removed.push(id.clone());
+                let next_rev = row.get("revision").and_then(Value::as_i64).unwrap_or(1).saturating_add(1);
+                row["enabled"] = json!(false);
+                row["selected"] = json!(false);
+                row["deleted_at_ms"] = json!(ts);
+                row["updated_at_ms"] = json!(ts);
+                row["revision"] = json!(next_rev);
+                tx.put_module_record("model", &id, &row)?;
+            }
+        }
+        if !removed.is_empty() {
+            crate::product_settings::reset_removed_chat_default(tx, removed.iter().map(String::as_str), ts)?;
+        }
+        Ok(())
+    });
     Ok(json!({"state":"signed_out","remoteRevoked":confirmed,"models":[]}))
 }
 pub(crate) fn handle(store: &Store, action: &str, body: &Value) -> (u16, Value) {
@@ -645,9 +669,15 @@ pub(crate) fn handle(store: &Store, action: &str, body: &Value) -> (u16, Value) 
             let _account = account_lock(store)?;
             let vault = vault(store)?;
             let mut account = read(&vault)?;
-            refresh(&vault, &mut account)?;
-            account.models = models(&account.subject, &account.access)?;
-            save(&vault,&account)?;
+            if account.plan_enabled() || !account.refresh.is_empty() {
+                refresh(&vault, &mut account)?;
+                account.models = models(&account.subject, &account.access)?;
+                save(&vault, &account)?;
+            } else if read_siwc_fallback(store).is_none() {
+                return Err("chatgpt_plan_reauthorization_required");
+            }
+            drop(_account);
+            drop(_guard);
             status(store)
         })(),
         _ => Err("invalid_operation"),

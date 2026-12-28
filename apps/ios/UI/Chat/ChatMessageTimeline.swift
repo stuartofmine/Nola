@@ -179,7 +179,7 @@ final class ChatTimelineGeometryUpdates: ObservableObject {
         guard !scheduled else { return }
         scheduled = true
         let token = generation
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(32)) { [weak self] in
             guard let self, self.generation == token else { return }
             self.scheduled = false
             let update = self.pending
@@ -280,11 +280,42 @@ final class ChatReadingPositions {
     var conversations: [UUID: Bookmark] = [:]
 }
 
+@MainActor
+private final class StreamingGrowthVelocityTracker {
+    private var samples: [(time: TimeInterval, height: CGFloat)] = []
+    private let windowSeconds: TimeInterval = 1.2
+    private let minSustainedSeconds: TimeInterval = 0.45
+    /// ~6 lines/sec on mobile (170 pt/s): slow/normal output stays below this and auto-follows;
+    /// fast walls of text exceed it and pause at one screenful so the user can read from the top.
+    private let readingPaceCeilingPtPerSec: CGFloat = 170
+
+    func reset() { samples.removeAll(keepingCapacity: true) }
+
+    func record(height: CGFloat, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard height.isFinite, height > 0 else { return }
+        samples.append((now, height))
+        let cutoff = now - windowSeconds
+        while samples.count > 2, let first = samples.first, first.time < cutoff {
+            samples.removeFirst()
+        }
+    }
+
+    func exceedsReadingPace(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        guard let oldest = samples.first, let newest = samples.last else { return false }
+        let span = newest.time - oldest.time
+        guard span >= minSustainedSeconds, now - newest.time <= 0.6 else { return false }
+        let growth = newest.height - oldest.height
+        guard growth > 40 else { return false }
+        return (growth / CGFloat(span)) > readingPaceCeilingPtPerSec
+    }
+}
+
 struct ChatMessageTimeline: View {
     @EnvironmentObject var container: ServiceContainer
     private let bottomAnchorID = "chat.timeline.end"
     @StateObject private var geometryUpdates = ChatTimelineGeometryUpdates()
     @State private var followState = ChatTimelineFollowButtonState()
+    @State private var velocityTracker = StreamingGrowthVelocityTracker()
     @State private var restoredReadingPosition = false
     @State private var learningMessage: ChatMessage?
     @State private var followGeneration: UInt64 = 0
@@ -433,8 +464,13 @@ struct ChatMessageTimeline: View {
                 onIsAtBottomChange: { isAtBottom in
                     if followState.isAtLatest != isAtBottom { followState.isAtLatest = isAtBottom }
                     geometryUpdates.distance = isAtBottom ? 0 : 100
-                    if isAtBottom && !userScrolling && reengageFollowAtLatestOnDeceleration && !shouldDisengageAutoFollowForReadingCeiling() {
+                    // If the user scrolled down and reached the bottom, unconditionally re-engage
+                    // live follow so slow tail output keeps flowing into view without manual swipes.
+                    if isAtBottom && !userScrolling && reengageFollowAtLatestOnDeceleration {
                         reengageFollowAtLatestOnDeceleration = false
+                        if activeAssistantMessageID != nil || ownerIsRunning {
+                            explicitLiveFollow = true
+                        }
                         followState.followsLatest = true
                     }
                 },
@@ -447,21 +483,27 @@ struct ChatMessageTimeline: View {
             ))
             .modifier(ChatUserScrollObserver(began: {
                 reengageFollowAtLatestOnDeceleration = false
-                explicitLiveFollow = false
                 userScrolling = true
                 followState.followsLatest = false
                 cancelFollow()
             }, ended: {
                 if userScrolling {
                     userScrolling = false
-                    followState.followsLatest = followState.isAtLatest && !shouldDisengageAutoFollowForReadingCeiling()
-                    if followState.followsLatest {
+                    if followState.isAtLatest {
                         reengageFollowAtLatestOnDeceleration = false
+                        if activeAssistantMessageID != nil || ownerIsRunning {
+                            explicitLiveFollow = true
+                        }
+                        followState.followsLatest = true
                         followMeasuredContent(with: proxy)
-                    } else if earlierControlVisible && hasEarlierHistory {
-                        triggerLoadEarlier(cancelFollowFirst: false)
-                    } else if #unavailable(iOS 18.0) {
-                        reengageFollowAtLatestOnDeceleration = true
+                    } else {
+                        explicitLiveFollow = false
+                        followState.followsLatest = false
+                        if earlierControlVisible && hasEarlierHistory {
+                            triggerLoadEarlier(cancelFollowFirst: false)
+                        } else {
+                            reengageFollowAtLatestOnDeceleration = true
+                        }
                     }
                 }
             }))
@@ -493,6 +535,7 @@ struct ChatMessageTimeline: View {
             .onChange(of: activeAssistantMessageID) { _, _ in
                 explicitLiveFollow = false
                 activeAssistantHeight = 0
+                velocityTracker.reset()
             }
             .overlay(alignment: .bottomTrailing) {
                 ChatLatestMessageFloatingButton(state: followState, hasMessages: !messages.isEmpty && pendingHostPermissionRequest == nil) {
@@ -528,6 +571,7 @@ struct ChatMessageTimeline: View {
         reengageFollowAtLatestOnDeceleration = false
         explicitLiveFollow = false
         activeAssistantHeight = 0
+        velocityTracker.reset()
         geometryUpdates.visibleMessageID = nil
         restoredReadingPosition = false
         followState.followsLatest = conversationID.flatMap { readingPositions?.conversations[$0]?.followsLatest } ?? true
@@ -580,6 +624,7 @@ struct ChatMessageTimeline: View {
             reengageFollowAtLatestOnDeceleration = false
             explicitLiveFollow = false
             activeAssistantHeight = 0
+            velocityTracker.reset()
             userScrolling = false
             followState.followsLatest = true
             cancelFollow()
@@ -607,7 +652,9 @@ struct ChatMessageTimeline: View {
             }
         } else {
             followState.followsLatest = true
-            scrollToLatest(with: proxy)
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { scrollToLatest(with: proxy) }
         }
     }
 
@@ -761,6 +808,7 @@ struct ChatMessageTimeline: View {
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                             if isActiveAssistant && height.isFinite {
                                 activeAssistantHeight = height
+                                velocityTracker.record(height: height)
                                 if shouldDisengageAutoFollowForReadingCeiling() && followState.followsLatest {
                                     followState.followsLatest = false
                                     reengageFollowAtLatestOnDeceleration = false
@@ -810,14 +858,20 @@ struct ChatMessageTimeline: View {
 
     private func shouldDisengageAutoFollowForReadingCeiling() -> Bool {
         guard (activeAssistantMessageID != nil || ownerIsRunning), !explicitLiveFollow, viewportHeight > 0 else { return false }
-        return activeAssistantHeight >= max(180, viewportHeight * 0.72)
+        guard activeAssistantHeight >= max(220, viewportHeight * 0.78) else { return false }
+        // Only auto-pause when output arrives significantly faster than human reading pace.
+        // Slow/normal output keeps auto-following smoothly so the user never has to swipe manually.
+        return velocityTracker.exceedsReadingPace()
     }
 
     private func updateFollowState(with proxy: ScrollViewProxy) {
-        let latest = geometryUpdates.distance <= 36
+        let latest = geometryUpdates.distance <= 44
         if followState.isAtLatest != latest { followState.isAtLatest = latest }
-        if latest && !userScrolling && reengageFollowAtLatestOnDeceleration && !shouldDisengageAutoFollowForReadingCeiling() {
+        if latest && !userScrolling && reengageFollowAtLatestOnDeceleration {
             reengageFollowAtLatestOnDeceleration = false
+            if activeAssistantMessageID != nil || ownerIsRunning {
+                explicitLiveFollow = true
+            }
             followState.followsLatest = true
         }
         followMeasuredContent(with: proxy)

@@ -220,10 +220,14 @@ public final class ModelDownloader: ObservableObject {
 
     private func syncDownloadedModelsWithSelectionManager(_ downloaded: Set<ModelType>) {
         #if os(iOS)
-        guard !downloaded.isEmpty else { return }
-        let existingLocalIDs = Set(ModelSelectionManager.getAvailableModels().filter(\.isLocal).map(\.id))
+        let downloadedIDs = Set(downloaded.map(\.rawValue))
+        let existingLocal = ModelSelectionManager.getAvailableModels().filter(\.isLocal)
+        let existingLocalIDs = Set(existingLocal.map(\.id))
         for model in downloaded where !existingLocalIDs.contains(model.rawValue) {
             ModelSelectionManager.addModel(model.canonicalModelInfo)
+        }
+        for stale in existingLocal where !downloadedIDs.contains(stale.id) {
+            ModelSelectionManager.removeModel(stale)
         }
         #endif
     }
@@ -435,7 +439,14 @@ public final class ModelDownloader: ObservableObject {
         guard !isCancelled else { return }
         if alreadyDownloaded {
             logger.log(.info, "ModelDownloader", "Model already downloaded")
-            await MainActor.run { downloadedModels.insert(model); incompleteModels.remove(model); currentDownloadingFile = nil; currentModel = nil; state = .downloaded }
+            await MainActor.run {
+                downloadedModels.insert(model)
+                incompleteModels.remove(model)
+                currentDownloadingFile = nil
+                currentModel = nil
+                state = .downloaded
+                syncDownloadedModelsWithSelectionManager(downloadedModels)
+            }
             return
         }
         guard hasEnoughDiskSpace(for: model) else {
@@ -558,12 +569,21 @@ public final class ModelDownloader: ObservableObject {
     }
 
     /// Delete a downloaded model
+    private nonisolated static func legacyHubModelPath(for model: ModelType) -> URL {
+        let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return cacheDir.appendingPathComponent("huggingface/models/\(model.rawValue)")
+    }
+
     public func deleteModel(_ model: ModelType) throws {
         let modelPath = getModelPath(for: model)
-        guard FileManager.default.fileExists(atPath: modelPath.path) else {
+        let legacyPath = Self.legacyHubModelPath(for: model)
+        let hasPrimary = FileManager.default.fileExists(atPath: modelPath.path)
+        let hasLegacy = FileManager.default.fileExists(atPath: legacyPath.path)
+        guard hasPrimary || hasLegacy else {
             logger.log(.warn, "ModelDownloader", "Model not found for deletion"); return
         }
-        try FileManager.default.removeItem(at: modelPath)
+        if hasPrimary { try FileManager.default.removeItem(at: modelPath) }
+        if hasLegacy { try? FileManager.default.removeItem(at: legacyPath) }
         finalizeModelDeletion(model)
     }
 
@@ -571,9 +591,13 @@ public final class ModelDownloader: ObservableObject {
     @MainActor
     public func deleteModelAsync(_ model: ModelType) async throws {
         let modelPath = getModelPath(for: model)
+        let legacyPath = Self.legacyHubModelPath(for: model)
         let deleted = try await Task.detached(priority: .userInitiated) {
-            guard FileManager.default.fileExists(atPath: modelPath.path) else { return false }
-            try FileManager.default.removeItem(at: modelPath)
+            let hasPrimary = FileManager.default.fileExists(atPath: modelPath.path)
+            let hasLegacy = FileManager.default.fileExists(atPath: legacyPath.path)
+            guard hasPrimary || hasLegacy else { return false }
+            if hasPrimary { try FileManager.default.removeItem(at: modelPath) }
+            if hasLegacy { try? FileManager.default.removeItem(at: legacyPath) }
             return true
         }.value
         guard deleted else { logger.log(.warn, "ModelDownloader", "Model not found for deletion"); return }

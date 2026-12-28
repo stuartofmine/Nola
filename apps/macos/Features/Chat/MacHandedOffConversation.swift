@@ -196,7 +196,6 @@ struct MacHandedOffConversation: View {
             }
             Spacer(minLength: 8)
             Menu {
-                Button(copy("sideTitle")) { session.actions.ask("") }
                 let actions = session.actions.continuity
                 let copyTitle = actions.copiedOwner == row.id ? copy("copiedID") : copy("copyID")
                 Button(copyTitle) { actions.copy(row.id) }
@@ -252,7 +251,12 @@ struct MacHandedOffConversation: View {
     private var composer: some View {
         @Bindable var session = session
         return VStack(alignment: .leading, spacing: 10) {
-            if let warning = session.warning {
+            if let serverError = session.serverError, !serverError.isEmpty {
+                MacInlineNotice(message: serverError, kind: .failure, actionTitle: copy("close")) {
+                    session.dismissServerError()
+                }
+                .accessibilityIdentifier("chat.handoff.serverError")
+            } else if let warning = session.warning {
                 HStack {
                     Label(copy(warning), systemImage: "exclamationmark.circle")
                     Spacer()

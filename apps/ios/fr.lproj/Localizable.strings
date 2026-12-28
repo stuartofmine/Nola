@@ -908,7 +908,7 @@
 "common.retry" = "Réessayer";
 "common.yes.zh" = "Oui";
 "data_source.capability.chat_context" = "Peut rejoindre le contexte du chat";
-"data_source.capability.local_only" = "Local-first";
+"data_source.capability.local_only" = "Local d’abord";
 "data_source.capability.notification" = "Peut notifier les résultats";
 "data_source.capability.scheduled_operation" = "Peut être utilisé par des opérations planifiées";
 "data_source.kind.api" = "API / JSON";
@@ -3295,3 +3295,28 @@
 "url_fetcher.error.http.access" = "Accès refusé (HTTP %ld). Vérifiez que le lien est accessible sans connexion à un compte.";
 "url_fetcher.error.http.retry" = "Source indisponible (HTTP %ld). Réessayez plus tard.";
 "url_fetcher.error.http.other" = "Impossible de lire la source (HTTP %ld). Vérifiez son URL.";
+
+"chat.activity.thinking" = "Réflexion en cours";
+"chat.activity.responding" = "Réponse en cours";
+"a2ui.tabs" = "Onglets";
+"chat.host_sheet.readonly_preview" = "Aperçu de l'hôte (lecture seule). Ouvrez une conversation pour changer son espace de travail ou son modèle.";
+"model.chatgpt.models_count" = "Modèles (%lld)";
+"model.connections.api_cta" = "Ajouter un modèle API";
+"model.connections.api_hide" = "Masquer la configuration";
+"model.connections.api_steps_hint" = "1. Choisissez un fournisseur ou saisissez l’URL  →  2. Saisissez la clé API  →  3. Découvrir et enregistrer";
+
+/* Shared Apple & Handoff additions */
+"Tailcat remote tunnel is not enabled on this Nola Server. Enable Tailcat ingress and configure the helper on the host, then retry." = "Le tunnel distant Tailcat n’est pas activé sur ce serveur Nola. Activez l’entrée Tailcat et configurez l’utilitaire sur l’hôte, puis réessayez.";
+"Tailcat tunnel timed out while starting on the host. Check the host's network connection and try again." = "Délai dépassé lors du démarrage du tunnel Tailcat sur l’hôte. Vérifiez la connexion réseau de l’hôte et réessayez.";
+"The Tailcat helper on the host failed to start or verify. Check the helper path and SHA-256 configuration on the host." = "L’utilitaire Tailcat sur l’hôte n’a pas pu démarrer ou être vérifié. Vérifiez son chemin et la configuration SHA-256 sur l’hôte.";
+"The host identity did not match during Tailcat verification. Remove the saved connection and pair again." = "L’identité de l’hôte ne correspondait pas lors de la vérification Tailcat. Supprimez la connexion enregistrée et associez-le à nouveau.";
+"The host reached its maximum number of active Tailcat sessions. Close unused sessions and try again." = "L’hôte a atteint le nombre maximal de sessions Tailcat actives. Fermez les sessions inutilisées et réessayez.";
+"Tailcat could not resolve the host or relay address (DNS). Check your network DNS settings and try again." = "Tailcat n’a pas pu résoudre l’adresse de l’hôte ou du relais (DNS). Vérifiez vos réglages DNS réseau et réessayez.";
+"Tailcat failed TLS certificate verification. Check your system clock, network proxy, or firewall settings." = "La vérification du certificat TLS par Tailcat a échoué. Vérifiez l’horloge système, le proxy réseau ou le pare-feu.";
+"Tailcat tunnel connection timed out. The first connection can take up to 30 seconds; check network reachability and retry." = "Délai dépassé lors de la connexion au tunnel Tailcat. La première connexion peut prendre jusqu’à 30 secondes ; vérifiez l’accessibilité réseau et réessayez.";
+"Network permission was denied for the Tailcat tunnel. Allow Local Network and VPN/network access in System Settings." = "L’autorisation réseau a été refusée pour le tunnel Tailcat. Autorisez l’accès au réseau local et VPN/réseau dans Réglages Système.";
+"Text extraction is not available for %@." = "L’extraction de texte n’est pas disponible pour %@.";
+"Nola could not update the clipboard." = "Nola n’a pas pu mettre à jour le presse-papiers.";
+"Close" = "Fermer";
+"Expand" = "Développer";
+"common.more" = "Plus";

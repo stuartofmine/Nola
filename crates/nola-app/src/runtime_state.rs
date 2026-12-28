@@ -86,6 +86,21 @@ pub(crate) fn permission_profile_for_turn(
         if tx.conversation_deleted(conversation_id)? {
             return Err(nola_store::StoreError::Other("conversation_deleted".into()));
         }
+        let meta_now = tx.get_kv(&key)?.unwrap_or_else(|| json!({}));
+        let explicit_perm = meta_now.bool_any(&["permissionProfileExplicit", "permission_profile_explicit"]).unwrap_or(false);
+        if let Some(bot_id) = crate::bot_conversation::binding_id(&|k| tx.get_kv(k), conversation_id)? {
+            if !explicit_perm {
+                if let Some(bot) = tx.get_module_record::<nola_modules::bots::BotRecord>(nola_modules::bots::KIND_BOT, &bot_id)? {
+                    if let Some(raw) = bot.permission_profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        if let Ok(profile) = PermissionProfile::parse_strict(raw) {
+                            return Ok(profile);
+                        }
+                    }
+                    // Live Bot inherits global/initial without freezing an explicit override.
+                    return Ok(initial);
+                }
+            }
+        }
         if let Some(profile) = stored_permission(&|key| tx.get_kv(key), conversation_id)? {
             return Ok(profile);
         }
@@ -138,6 +153,7 @@ fn write_explicit_permission(
         fields.insert("configurationRevision".into(), json!(next));
     }
     fields.insert("permissionProfile".into(), json!(profile.as_str()));
+    fields.insert("permissionProfileExplicit".into(), json!(true));
     fields.remove("permission_profile");
     mirror_permission(tx, conversation_id, Some(profile))
 }
@@ -184,30 +200,48 @@ pub(crate) fn read_control(
 ) -> Result<ConversationControlState, nola_store::StoreError> {
     let draft_kv = store.get_kv(&session_draft_key(conversation_id))?.unwrap_or_default();
     let meta_kv = store.get_kv(&session_meta_key(conversation_id))?.unwrap_or_default();
+    let live_bot = crate::bot_conversation::binding_id(&|k| store.get_kv(k), conversation_id)?
+        .and_then(|bot_id| store.get_module_record::<nola_modules::bots::BotRecord>(nola_modules::bots::KIND_BOT, &bot_id).ok().flatten());
+    let has_bot = live_bot.is_some();
+    let explicit_model = meta_kv.bool_any(&["modelExplicit", "model_explicit"]).unwrap_or(false);
+    let explicit_effort = meta_kv.bool_any(&["reasoningEffortExplicit", "reasoning_effort_explicit"]).unwrap_or(false);
+    let explicit_perm = meta_kv.bool_any(&["permissionProfileExplicit", "permission_profile_explicit"]).unwrap_or(false);
 
     let draft_text = draft_kv.str_or(&["draft_text"], "").to_string();
     let draft_attachments = draft_kv
         .arr_any(&["draft_attachments"])
         .cloned()
         .unwrap_or_default();
-    let model_override = draft_kv
-        .str_non_empty(&["model_override"])
-        .or_else(|| meta_kv.str_non_empty(&["selectedModelId", "selected_model_id"]))
-        .map(ToString::to_string)
-        .or_else(|| {
-            store
-                .get_session(conversation_id)
-                .ok()
-                .flatten()
-                .and_then(|s| s.model_id)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        });
-    let reasoning_effort = normalize_reasoning_effort(
+    let model_override = if has_bot && !explicit_model {
+        live_bot.as_ref().and_then(|b| b.model_override.as_deref())
+            .map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string)
+    } else {
         draft_kv
-            .str_non_empty(&["reasoning_effort"])
-            .or_else(|| meta_kv.str_non_empty(&["reasoningEffort", "reasoning_effort"])),
-    );
+            .str_non_empty(&["model_override"])
+            .or_else(|| meta_kv.str_non_empty(&["selectedModelId", "selected_model_id"]))
+            .map(ToString::to_string)
+            .or_else(|| {
+                store
+                    .get_session(conversation_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|s| s.model_id)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| live_bot.as_ref().and_then(|b| b.model_override.as_deref())
+                .map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+    };
+    let reasoning_effort = if has_bot && !explicit_effort {
+        normalize_reasoning_effort(live_bot.as_ref().and_then(|b| b.reasoning_effort.as_deref()))
+    } else {
+        normalize_reasoning_effort(
+            draft_kv
+                .str_non_empty(&["reasoning_effort"])
+                .or_else(|| meta_kv.str_non_empty(&["reasoningEffort", "reasoning_effort"]))
+                .or_else(|| live_bot.as_ref().and_then(|b| b.reasoning_effort.as_deref())),
+        )
+    };
     let persisted_cursor = draft_kv.u64_any(&["projection_cursor"]).unwrap_or(0);
     let projection = Store::conversation_projection_scope(conversation_id);
     let raw_seq = store.latest_event_sequence(conversation_id)?.max(0) as u64;
@@ -215,10 +249,17 @@ pub(crate) fn read_control(
     let live_seq = raw_seq.saturating_add(proj_seq);
     let updated_at_ms = draft_kv.i64_any(&["updated_at_ms"]).unwrap_or(0);
 
-    let permission_profile = match stored_permission(&|key| store.get_kv(key), conversation_id) {
-        Ok(Some(profile)) => profile,
-        Ok(None) => crate::web_api::permission_from_settings(store.get_kv("agent_settings")?),
-        Err(_) => PermissionProfile::Cautious,
+    let permission_profile = if has_bot && !explicit_perm {
+        live_bot.as_ref().and_then(|b| b.permission_profile.as_deref())
+            .map(str::trim).filter(|s| !s.is_empty())
+            .and_then(|raw| PermissionProfile::parse_strict(raw).ok())
+            .unwrap_or_else(|| crate::web_api::permission_from_settings(store.get_kv("agent_settings").ok().flatten()))
+    } else {
+        match stored_permission(&|key| store.get_kv(key), conversation_id) {
+            Ok(Some(profile)) => profile,
+            Ok(None) => crate::web_api::permission_from_settings(store.get_kv("agent_settings")?),
+            Err(_) => PermissionProfile::Cautious,
+        }
     }.as_canonical_str().to_owned();
     let plan_mode = decode_plan_mode(store.get_kv(&format!("plan_mode:{conversation_id}"))?);
 
@@ -733,6 +774,14 @@ fn commit_control<T>(
         .transpose()?;
     let model = field("model_override", "modelOverride");
     let reasoning = field("reasoning_effort", "reasoningEffort");
+    let execution_backend = match field("execution_backend", "executionBackend") {
+        None => None,
+        Some(value) if value.is_null() => Some(None),
+        Some(value) => match parse_execution_backend(value) {
+            Some(id) => Some(Some(id)),
+            None => return Err(("invalid_argument", "invalid execution_backend".into())),
+        },
+    };
     let patched_model_override: Option<Option<String>> = model.map(|raw| {
         raw.as_str()
             .map(str::trim)
@@ -777,7 +826,7 @@ fn commit_control<T>(
                     cursor.max(draft["projection_cursor"].as_u64().unwrap_or(0))
                 });
             }
-            if permission.is_some() || model.is_some() || reasoning.is_some() {
+            if permission.is_some() || model.is_some() || reasoning.is_some() || execution_backend.is_some() {
                 let meta_key = session_meta_key(conversation_id);
                 let mut meta = tx.get_kv(&meta_key)?.unwrap_or_else(|| json!({}));
                 if let Some(profile) = permission {
@@ -786,18 +835,30 @@ fn commit_control<T>(
                 let fields = meta.as_object_mut().ok_or_else(|| {
                     nola_store::StoreError::Other("invalid conversation metadata".into())
                 })?;
-                for (incoming, draft_key, meta_key, alias) in [
+                if let Some(next_backend) = &execution_backend {
+                    fields.remove("execution_backend");
+                    if let Some(id) = next_backend {
+                        fields.insert("executionBackend".into(), Value::String(id.to_string()));
+                        fields.insert("executionBackendExplicit".into(), json!(true));
+                    } else {
+                        fields.remove("executionBackend");
+                        fields.remove("executionBackendExplicit");
+                    }
+                }
+                for (incoming, draft_key, meta_key, alias, explicit_key) in [
                     (
                         model,
                         "model_override",
                         "selectedModelId",
                         "selected_model_id",
+                        "modelExplicit",
                     ),
                     (
                         reasoning,
                         "reasoning_effort",
                         "reasoningEffort",
                         "reasoning_effort",
+                        "reasoningEffortExplicit",
                     ),
                 ] {
                     if let Some(raw) = incoming {
@@ -813,8 +874,10 @@ fn commit_control<T>(
                         fields.remove(alias);
                         if let Some(value) = value {
                             fields.insert(meta_key.into(), Value::String(value));
+                            fields.insert(explicit_key.into(), json!(true));
                         } else {
                             fields.remove(meta_key);
+                            fields.remove(explicit_key);
                         }
                     }
                 }
@@ -1020,10 +1083,14 @@ pub(crate) fn configure_with_settings(
         if let Some(pin) = pinned {
             meta["isPinned"] = json!(pin);
         }
+        if let Some(archived) = body.bool_any(&["isArchived", "is_archived"]) {
+            meta["isArchived"] = json!(archived);
+        }
         if let Some(backend) = body.get("executionBackend").or_else(|| body.get("execution_backend")) {
             let backend = parse_execution_backend(backend)
                 .ok_or_else(|| abort("invalid_argument", "invalid execution_backend".into()))?;
             meta["executionBackend"] = json!(backend);
+            meta["executionBackendExplicit"] = json!(true);
             if let Some(fields) = meta.as_object_mut() { fields.remove("execution_backend"); }
         }
         if let Some(source) = body.str_any(&["selectedModelSource"]) {

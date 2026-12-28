@@ -36,6 +36,7 @@ nonisolated struct MacLocalSubmissionFailure: Equatable, Sendable {
     let submissionID: String
     let code: String
     let message: String
+    var recoveryAction: AppleRecoveryAction? = nil
 }
 
 /// Captured at submission, before context preparation or workspace restoration
@@ -161,11 +162,18 @@ final class MacWorkspaceModel {
             && a.configuration.expectedHostID == b.configuration.expectedHostID && a.clientID == b.clientID
     }
 
+    @ObservationIgnored private var cachedLocalSourceByConversation: [String: Bool] = [:]
+
     func isLocalConversationSource(_ conversationID: String) throws -> Bool {
+        if let cached = cachedLocalSourceByConversation[conversationID] { return cached }
         guard let canonicalRepository else { throw MacApplicationPortError.invalidResponse }
         switch try canonicalRepository.conversationSourceOwner(conversationID: conversationID) {
-        case .local: return true
-        case .remote: return false
+        case .local:
+            cachedLocalSourceByConversation[conversationID] = true
+            return true
+        case .remote:
+            cachedLocalSourceByConversation[conversationID] = false
+            return false
         case .unavailable: throw MacApplicationPortError.rejected(String(localized: "Unable to verify the source Host for this conversation."))
         }
     }
@@ -541,30 +549,48 @@ final class MacWorkspaceModel {
                conversations.first(where: { $0.id == id })?.isPersisted == true,
                id != newlyCreatedEmptyConversationID,
                messagesByConversation[id]?.isEmpty != false { scheduleLoadingIndicator(for: id, revision: requestedRevision) }
-            Task { @MainActor [weak self] in
-                guard let self, self.isPresentationAttached else { return }
-                if let id = self.selectedConversationID {
-                    Task { @MainActor [weak self] in
-                        await self?.restoreDraft(conversationID: id)
-                    }
-                    Task { @MainActor [weak self] in
-                        await self?.hydrateRuntimeSnapshot(conversationID: id)
-                    }
+            if let id = selectedConversationID {
+                let nextID = messagesByConversation[id]?.last(where: { $0.role == .assistant })?.id
+                if latestAssistantMessageIDByConversation[id] != nextID {
+                    latestAssistantMessageIDByConversation[id] = nextID
                 }
-                guard requestedRevision == self.conversationLoadRevision else { return }
-                // Transcript selection and workspace bookmark resolution run
-                // concurrently so slow Finder/XPC resolution never delays
-                // transcript display and transcript load never delays workspace
-                // restoration before sending.
-                await self.loadSelectedConversationIfNeeded()
-                guard requestedRevision == self.conversationLoadRevision else { return }
+            }
+            selectionSwitchTask?.cancel()
+            selectionSwitchTask = Task { @MainActor [weak self] in
+                guard let self, self.isPresentationAttached else { return }
+                let targetID = self.selectedConversationID
+                if let id = targetID {
+                    async let draftTask: Void = self.restoreDraft(conversationID: id)
+                    async let runtimeTask: Void = self.hydrateRuntimeSnapshot(conversationID: id)
+                    async let loadTask: Void = self.loadSelectedConversationIfNeeded()
+                    _ = await (draftTask, runtimeTask, loadTask)
+                } else {
+                    await self.loadSelectedConversationIfNeeded()
+                }
+                guard !Task.isCancelled, requestedRevision == self.conversationLoadRevision else { return }
                 self.startProjectionObservation(conversationID: self.selectedConversationID,
                     selectionRevision: requestedRevision)
                 self.startRemoteRunObservation()
             }
         }
     }
-    private(set) var messagesByConversation: [String: [MacChatMessage]]
+    @ObservationIgnored private var selectionSwitchTask: Task<Void, Never>?
+    private(set) var latestAssistantMessageIDByConversation: [String: UUID] = [:]
+    var selectedLatestAssistantMessageID: UUID? {
+        selectedConversationID.flatMap { latestAssistantMessageIDByConversation[$0] }
+    }
+    private(set) var messagesByConversation: [String: [MacChatMessage]] {
+        didSet {
+            // Keep latestAssistantMessageIDByConversation in sync without firing @Observable
+            // mutations on streaming text deltas (where the last assistant UUID is unchanged).
+            if let id = selectedConversationID {
+                let nextID = messagesByConversation[id]?.last(where: { $0.role == .assistant })?.id
+                if latestAssistantMessageIDByConversation[id] != nextID {
+                    latestAssistantMessageIDByConversation[id] = nextID
+                }
+            }
+        }
+    }
     private(set) var loadingConversationID: String? = nil
     private(set) var pendingLoadConversationID: String? = nil
     @ObservationIgnored private var pendingLoadingIndicatorTask: Task<Void, Never>?
@@ -643,10 +669,13 @@ final class MacWorkspaceModel {
             guard transcriptSearchText != oldValue else { return }
             transcriptSearchMatchIndex = 0
             transcriptSearchNavigationToken = UUID()
+            scheduleTranscriptJournalSearch()
         }
     }
     var transcriptSearchMatchIndex = 0
     var transcriptSearchNavigationToken = UUID()
+    private(set) var transcriptJournalMatchIDs: Set<UUID> = []
+    @ObservationIgnored private var transcriptJournalSearchTask: Task<Void, Never>?
     var conversationRecallQuery = "" {
         didSet {
             guard conversationRecallQuery != oldValue else { return }
@@ -1418,13 +1447,24 @@ final class MacWorkspaceModel {
         return localModelCatalogCache?.catalog
     }
 
-    var inheritsDefaultModel: Bool { selectedConversation?.modelSelectionID == nil }
+    var inheritsDefaultModel: Bool {
+        selectedConversation?.modelSelectionID == nil
+            && (selectedConversation?.botModelOverride?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
 
     var modelSelectionResolution: MacChatModelResolution {
-        let selection = selectedConversation?.modelSelectionID
-        guard selection == nil || MacChatModelOption.parse(selection) != nil else { return .invalidConfiguration }
-        let parsed = MacChatModelOption.parse(selection)
-        let intent: MacChatModelIntent = parsed.map { .explicit($0.configurationID ?? $0.modelID) } ?? .inherit
+        let explicitSelection = selectedConversation?.modelSelectionID
+        let parsed = MacChatModelOption.parse(explicitSelection)
+        guard explicitSelection == nil || parsed != nil else { return .invalidConfiguration }
+        let explicitProfileID: String? = {
+            if let parsed { return parsed.configurationID ?? parsed.modelID }
+            if let botOverride = selectedConversation?.botModelOverride?.trimmingCharacters(in: .whitespacesAndNewlines), !botOverride.isEmpty {
+                if let parsedBot = MacChatModelOption.parse(botOverride) { return parsedBot.configurationID ?? parsedBot.modelID }
+                return botOverride
+            }
+            return nil
+        }()
+        let intent: MacChatModelIntent = explicitProfileID.map { .explicit($0) } ?? .inherit
         if executionHost == .remote {
             if let parsed {
                 guard parsed.source == .connectedHost,
@@ -1548,7 +1588,14 @@ final class MacWorkspaceModel {
 
     func selectedExternalModel(in descriptor: MacRemoteExecutionBackend?) -> MacRemoteExecutionBackend.Model? {
         let backendID = descriptor?.id ?? executionBackend.id
-        if let selectedID = selectedConversation?.externalExecutionModelIDs?[backendID] {
+        let botOverrideModel: String? = {
+            guard selectedConversation?.botId != nil,
+                  selectedConversation?.executionBackendRawValue == backendID,
+                  let raw = selectedConversation?.botModelOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else { return nil }
+            return raw
+        }()
+        if let selectedID = selectedConversation?.externalExecutionModelIDs?[backendID] ?? botOverrideModel {
             // Discovery is optional display enrichment, never permission to
             // relabel an explicit saved model as the backend's default.
             return descriptor?.models.first(where: { $0.id == selectedID })
@@ -2172,6 +2219,23 @@ final class MacWorkspaceModel {
 
     func formattedCompactTokens(_ value: Int) -> String { compactContextValue(max(0, value)) }
 
+    @discardableResult
+    func compactSelectedConversation() async -> Bool {
+        guard let cid = selectedConversationID, !isSelectedConversationVisiblyRunning else { return false }
+        do {
+            let res = try await Task.detached(priority: .userInitiated) {
+                try MacApplicationPort.shared.executeSlashCommand(conversationID: cid, input: "/compact")
+            }.value
+            if res.ok {
+                _ = refreshCanonicalContextUsage(conversationID: cid)
+                return true
+            }
+            return false
+        } catch {
+            return false
+        }
+    }
+
     private func compactContextValue(_ value: Int) -> String {
         if value >= 1_000_000 { return String(format: "%.1fM", Double(value) / 1_000_000) }
         if value >= 1_000 { return String(format: "%.0fk", Double(value) / 1_000) }
@@ -2406,7 +2470,19 @@ final class MacWorkspaceModel {
     func presentSideQuestion(owner: String, prompt: String) {
         guard selectedConversationID == owner, !continuity.locked(owner) else { return }
         temporarySideInput = nil
-        continuity.present(self, owner: owner, prompt: prompt)
+        continuity.present(self, owner: owner, prompt: prompt) { [weak self] promotedID in
+            self?.openPromotedSideConversation(id: promotedID)
+        }
+    }
+
+    func openPromotedSideConversation(id: String) {
+        guard !id.isEmpty else { return }
+        reloadPersistentData()
+        ensureConversationPresent(id: id)
+        selectedConversationID = id
+        Task { @MainActor in
+            await loadSelectedConversationIfNeeded()
+        }
     }
 
     func composerQueue() -> AppleConversationQueue {
@@ -3286,7 +3362,8 @@ final class MacWorkspaceModel {
                 : hasFailedAttachments ? String(localized: "Remove failed attachments before sending.", table: "Chat")
                 : hasExtractingAttachments
                     ? String(localized: "Waiting for attachments to finish processing…", table: "Chat") : nil,
-            attachmentImportNotice: selectedAttachmentImportNotice, localToolsetsEnabled: executionHost == .local)
+            attachmentImportNotice: selectedAttachmentImportNotice,
+            localToolsetsEnabled: executionHost == .local && MacExecutionBackendPolicy.requiresNolaModel(executionBackend.id))
     }
 
     @discardableResult
@@ -3519,10 +3596,50 @@ final class MacWorkspaceModel {
         return workspaceURL?.lastPathComponent ?? String(localized: "Workspace")
     }
 
+    private func scheduleTranscriptJournalSearch() {
+        transcriptJournalSearchTask?.cancel()
+        transcriptJournalSearchTask = nil
+        let query = transcriptSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            if !transcriptJournalMatchIDs.isEmpty { transcriptJournalMatchIDs = [] }
+            return
+        }
+        let convID = selectedConversationID
+        let candidates: [(UUID, MacJournalMessageReference, String)] = selectedMessages.compactMap { msg in
+            guard let ref = msg.journalReference, !msg.text.localizedCaseInsensitiveContains(query) else { return nil }
+            return (msg.id, ref, msg.text)
+        }
+        guard !candidates.isEmpty else {
+            if !transcriptJournalMatchIDs.isEmpty { transcriptJournalMatchIDs = [] }
+            return
+        }
+        transcriptJournalSearchTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            if Task.isCancelled { return }
+            var matched = Set<UUID>()
+            for (msgID, ref, fallback) in candidates {
+                if Task.isCancelled { return }
+                if let body = try? await MacJournalTextRead.markdown(ref, historicalFallback: fallback),
+                   body.localizedCaseInsensitiveContains(query) {
+                    matched.insert(msgID)
+                }
+            }
+            if Task.isCancelled { return }
+            await MainActor.run { [weak self] in
+                guard let self, self.selectedConversationID == convID,
+                      self.transcriptSearchText.trimmingCharacters(in: .whitespacesAndNewlines) == query else { return }
+                self.transcriptJournalMatchIDs = matched
+                self.transcriptSearchNavigationToken = UUID()
+            }
+        }
+    }
+
     var transcriptMatchingMessageIDs: [UUID] {
         let query = transcriptSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
-        return selectedMessages.filter { $0.text.localizedCaseInsensitiveContains(query) }.map(\.id)
+        return selectedMessages.filter {
+            $0.text.localizedCaseInsensitiveContains(query) || transcriptJournalMatchIDs.contains($0.id)
+        }.map(\.id)
     }
 
     var transcriptMatchCount: Int { transcriptMatchingMessageIDs.count }
@@ -3670,11 +3787,28 @@ final class MacWorkspaceModel {
     func applySavedBot(_ bot: MacBotRecord) {
         var updated = conversations
         var changed = false
+        let normalizedBackend = bot.execution_backend?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveBackend = (normalizedBackend?.isEmpty == false ? normalizedBackend! : "nola")
+        let normalizedModel = bot.model_override?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveModel = (normalizedModel?.isEmpty == false ? normalizedModel : nil)
+        let normalizedPerm = bot.permission_profile?.trimmingCharacters(in: .whitespacesAndNewlines)
         for index in updated.indices where updated[index].botId == bot.id {
+            let backendChanged = updated[index].executionBackendRawValue != effectiveBackend
+            let modelChanged = updated[index].botModelOverride != effectiveModel
             updated[index].botName = bot.name
             updated[index].botAvatarColor = bot.avatar_color
             updated[index].botAvatarImage = bot.avatar_image
-            updated[index].botModelOverride = bot.model_override
+            updated[index].botModelOverride = effectiveModel
+            updated[index].executionBackendRawValue = effectiveBackend
+            if let perm = normalizedPerm, !perm.isEmpty {
+                updated[index].permissionModeRawValue = perm
+            }
+            if backendChanged || modelChanged {
+                updated[index].modelSelectionID = nil
+                if updated[index].externalExecutionModelIDs != nil {
+                    updated[index].externalExecutionModelIDs?[effectiveBackend] = nil
+                }
+            }
             changed = true
         }
         if changed { conversations = updated }
@@ -3825,7 +3959,12 @@ final class MacWorkspaceModel {
             guard activeConversationID != conversation.id else { return }
             do {
                 if conversation.isPersisted { try await localAgentRuntime.deleteSession(id: conversation.id) }
-                try canonicalRepository?.delete(conversationID: conversation.id)
+                if let repo = canonicalRepository {
+                    let targetID = conversation.id
+                    try await Task.detached(priority: .userInitiated) {
+                        try repo.delete(conversationID: targetID)
+                    }.value
+                }
                 commitConversationDeletion(conversation)
             } catch {
                 conversationOperationError = error.localizedDescription
@@ -3843,6 +3982,10 @@ final class MacWorkspaceModel {
         goalSubmissionAdmission[conversation.id] = nil
         conversations.removeAll { $0.id == conversation.id }
         messagesByConversation[conversation.id] = nil
+        latestAssistantMessageIDByConversation.removeValue(forKey: conversation.id)
+        cachedLocalSourceByConversation.removeValue(forKey: conversation.id)
+        let deletedConvID = conversation.id
+        Task { await browserJournalReader.evict(conversationID: deletedConvID) }
         v2SessionIDByConversation.removeValue(forKey: conversation.id)
         if selectedConversationID == conversation.id { v2CompactionSummary = nil }
         presentationOverlays[conversation.id] = nil
@@ -3877,7 +4020,10 @@ final class MacWorkspaceModel {
         residencyPolicy.remove(conversationID: conversation.id)
         conversationWindowCache.evict(conversationID: conversation.id)
         bookmarkStore.removeWorkspace(conversationID: conversation.id)
-        try? MacAppEnvironment.shared.removeSessionWorkspace(for: conversation.id)
+        let deletedWorkspaceConvID = conversation.id
+        Task.detached(priority: .utility) {
+            try? MacAppEnvironment.shared.removeSessionWorkspace(for: deletedWorkspaceConvID)
+        }
         if selectedConversationID == conversation.id {
             if let next = conversations.first {
                 selectedConversationID = next.id
@@ -3985,14 +4131,16 @@ final class MacWorkspaceModel {
         messagesByConversation[selectedConversationID] = archive.messages
         refreshBrowserFromLatestJournal(conversationID: selectedConversationID)
         if let index = conversations.firstIndex(where: { $0.id == selectedConversationID }) {
-            let currentTitle = conversations[index].title
-            let browser = conversations[index].browserSnapshot
-            conversations[index] = archive.conversation
+            let current = conversations[index]
+            var updated = archive.conversation
             if loadedDraftIDs.contains(selectedConversationID) || editedBrowserSnapshotIDs.contains(selectedConversationID) {
-                conversations[index].browserSnapshot = browser
+                updated.browserSnapshot = current.browserSnapshot
             }
-            if isDefaultConversationTitle(archive.conversation.title), !isDefaultConversationTitle(currentTitle) {
-                conversations[index].title = currentTitle
+            if isDefaultConversationTitle(updated.title), !isDefaultConversationTitle(current.title) {
+                updated.title = current.title
+            }
+            if current != updated {
+                conversations[index] = updated
             }
         }
         if let projectionUsage = archive.contextUsage, projectionUsage.windowTokens > 0 {
@@ -4671,6 +4819,7 @@ final class MacWorkspaceModel {
             runPermissionMode = runIsPlanMode ? .cautious : configuredMode
         } catch { recordPreDispatchFailure("invalid_permission_mode", String(localized: "Permissions"), error.localizedDescription); return }
         let externalModelID = selectedConversation?.externalExecutionModelIDs?[runExecutionBackend]
+            ?? selectedConversation?.botModelOverride
             ?? MacAssistantPreferences.preferredExternalModelID(for: runExecutionBackend)
         let runModelConfigurationID = MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend) ? runSelectedModel?.configurationID : nil
         let runModelProviderID = selectedConversation?.externalExecutionModelProviderIDs?[runExecutionBackend]
@@ -6546,7 +6695,9 @@ final class MacWorkspaceModel {
         v2DeltaFlushTask = Task { @MainActor [weak self] in
             do {
                 if !MacTranscriptScrollActivity.isScrolling(in: owner) {
-                    try await Task.sleep(for: .milliseconds(40))
+                    // 8ms (120Hz) micro-coalescing feeds the display-synced adaptive
+                    // stream pacer with near-zero latency while collapsing same-frame bursts.
+                    try await Task.sleep(for: .milliseconds(8))
                 }
                 try await MacTranscriptScrollActivity.yieldToScroll(in: owner)
             } catch { return }
@@ -6586,7 +6737,23 @@ final class MacWorkspaceModel {
         markRenderedMessageTerminal(conversationID: conversationID, messageID: assistantMessageID, status: status, failureDetail: errorMessage, createIfMissing: false)
         if status == .failed {
             let detail = errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? errorMessage! : String(localized: "Response failed", table: "Chat")
-            localSubmissionFailure = MacLocalSubmissionFailure(conversationID: conversationID, submissionID: submissionID, code: "run_failed", message: detail)
+            let lower = detail.lowercased()
+            let inferredAction: AppleRecoveryAction = if lower.contains("context") && (lower.contains("overflow") || lower.contains("too long") || lower.contains("length") || lower.contains("token")) {
+                .compactAndRetry
+            } else if lower.contains("401") || lower.contains("unauthorized") || lower.contains("api key") || lower.contains("login") {
+                .reauthenticate
+            } else if lower.contains("model") && (lower.contains("not found") || lower.contains("not configured") || lower.contains("unavailable")) {
+                .configureModel
+            } else {
+                .retry
+            }
+            localSubmissionFailure = MacLocalSubmissionFailure(
+                conversationID: conversationID,
+                submissionID: submissionID,
+                code: inferredAction == .compactAndRetry ? "context_overflow" : "run_failed",
+                message: detail,
+                recoveryAction: inferredAction
+            )
             updateActivity(title: String(localized: "Response failed", table: "Chat"), detail: detail, state: .failed)
         } else {
             updateActivity(title: String(localized: "Nola"), detail: String(localized: "Response cancelled", table: "Chat"), state: .completed)
@@ -7747,7 +7914,7 @@ final class MacWorkspaceModel {
         let lease = session.beginReveal()
         // A cumulative snapshot can arrive with an entire document. Bound replay
         // even when the observer receives the text before the terminal signal.
-        let batch = finishing ? session.terminalBatchSize : max(1, (session.pendingSegmentCount + 11) / 12)
+        let batch = finishing ? session.terminalBatchSize : max(1, (session.pendingSegmentCount + 7) / 8)
         while !Task.isCancelled, isPresentationAttached, assistantPresentationSessions[messageID] === session,
               let frame = session.nextFrame(lease: lease, segmentLimit: batch) {
             commitPresentationFrame(frame, conversationID: conversationID, messageID: messageID)

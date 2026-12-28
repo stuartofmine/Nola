@@ -13,6 +13,7 @@ import com.nola.core.str
 import com.nola.data.remote.api.RemoteSubmissionIdentity
 import com.nola.data.remote.api.HandoffStatus
 import com.nola.data.remote.api.TranscriptPage
+import com.nola.data.remote.api.decodePromotedSideConversation
 import com.nola.data.remote.api.decodeSideAnswer
 import com.nola.data.remote.api.RemoteSubmissionIntent
 import com.nola.data.remote.api.RemoteSubmissionReceipt
@@ -290,6 +291,16 @@ class AndroidApplicationRuntime(
         } finally {
             AgentCoreNative.nativeApplicationFree(retained)
         }
+    }
+
+    internal fun promoteSideQuestion(id: String, question: String, answer: String, locale: String): String {
+        val result = exec("conversation_side_question_promote") {
+            put("conversation_id", id)
+            put("question", question)
+            put("answer", answer)
+            put("locale", locale)
+        }.jsonObject
+        return decodePromotedSideConversation(result)
     }
     fun patchConversationControlState(conversationId: String, patch: ConversationControlPatch): ConversationRuntimeSnapshot =
         ConversationRuntimeSnapshotDecoder.decode(conversationId, exec("conversation_control_patch") { put("conversation_id", conversationId); put("patch", patch.toJsonObject()) })

@@ -153,7 +153,15 @@ extension ChatManager {
         }
         defer { if activeGenerationId == myGeneration { activeHostConversationId = nil } }
 
-        let uiParams = try roomPreparedModel?.parameters ?? generationParameters(for: model, conversationID: generationConversationId)
+        var uiParams = try roomPreparedModel?.parameters ?? generationParameters(for: model, conversationID: generationConversationId)
+        if roomPreparedModel == nil,
+           let conv = conversation(),
+           conv.botIdentity != nil,
+           (uiParams.reasoningPreference?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
+           let botEffort = conv.botReasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !botEffort.isEmpty, botEffort.lowercased() != "automatic" {
+            uiParams.reasoningPreference = botEffort
+        }
         let resolvedResponseStyle = roomPreparedModel?.parameters.responseStyle ?? responseStyle ?? conversation()?.promptResponseStyle ?? uiParams.responseStyle
         let thinkingEnabled = uiParams.showThinking
         guard ModelParameterLimits.remoteContextTokens.contains(uiParams.maxContextLength),
@@ -804,7 +812,9 @@ extension ChatManager {
         @MainActor func scheduleStreamFlush() {
             guard streamFlushTask == nil else { return }
             streamFlushTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(24))
+                // 8ms (120Hz) micro-coalescing feeds the display-synced adaptive
+                // stream pacer with near-zero latency while collapsing bursts.
+                try? await Task.sleep(for: .milliseconds(8))
                 if !Task.isCancelled { flushPendingStreamDeltas() }
             }
         }

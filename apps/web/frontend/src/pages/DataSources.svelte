@@ -14,6 +14,7 @@
     import { DataSourceError, newSourceId, parseSources, parseUsage, sourceDraft, sourcePayload, sourceReceipt, deletionReceipt, sourceState, disclosureKey, replaceSource, sourcePolicies, sourceKinds, imapProviderPresets, mobileInformationTabs } from '../lib/dataSources';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { locale, t } from '../lib/i18n';
+    import { slideTabs } from '../lib/slideTabs';
     import { latestRequest } from '../lib/latestRequest';
     import { resultTime } from '../lib/results';
     import { sourceKindLabel } from '../lib/sourceKindLabel';
@@ -582,7 +583,7 @@
     {/if}
     {#if viewportWidth > 760}
     <div class="data-toolbar">
-        <div class="data-tabs" role="tablist" aria-label={t($locale, 'data_sources.header.title')}>
+        <div class="data-tabs" use:slideTabs={tab} role="tablist" aria-label={t($locale, 'data_sources.header.title')}>
             {#each tabs as item, index}<button type="button" role="tab" id={`data-tab-${item}`} aria-controls={`data-panel-${item}`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} onclick={() => selectTab(item)} onkeydown={e => tabKey(e, index)}>{t($locale, tabLabel(item))}</button>{/each}
         </div>
         {#if hostedInWorkspace && tab === 'sources'}<div class="actions page-actions"><button type="button" class="primary" disabled={busy || !sourcesLoaded} onclick={() => edit()}>{t($locale, 'data_sources.action.add')}</button></div>{/if}

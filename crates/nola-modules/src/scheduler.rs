@@ -414,7 +414,11 @@ pub fn save_automation_result(
     tx.put_module_record("automation_result", key, result)?;
     if let Some(mut live) = tx.get_module_record::<Value>(KIND_AUTOMATION, id)? {
         live["latestResult"] = serde_json::json!({
-            "resultId": key, "status": result["status"], "createdAt": result["createdAt"]
+            "resultId": key,
+            "status": result["status"],
+            "createdAt": result["createdAt"],
+            "conversationId": result["conversationId"],
+            "runId": result["runId"],
         });
         tx.put_module_record(KIND_AUTOMATION, id, &live)?;
         update_automation_run_stats(tx, id, schedule, at, error.is_none(), error)?;

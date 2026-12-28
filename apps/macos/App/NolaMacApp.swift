@@ -597,11 +597,11 @@ private struct NolaMacCommands: Commands {
         }
 
         CommandMenu("Workspace") {
-            Button("mac.command.open_data_center") { openWindow(id: "data-center") }.keyboardShortcut("d", modifiers: [.command, .shift])
-            Button("mac.command.automations") { openWindow(id: "automation-center") }.keyboardShortcut("a", modifiers: [.command, .shift])
+            Button("mac.command.open_data_center") { MacMainChatNavigationHandoff.openSectionInMainWorkspace("memory", openWindow: openWindow) }.keyboardShortcut("d", modifiers: [.command, .shift])
+            Button("mac.command.automations") { MacMainChatNavigationHandoff.openSectionInMainWorkspace("automations", openWindow: openWindow) }.keyboardShortcut("a", modifiers: [.command, .shift])
             Divider()
-            Button("mac.window.model_center") { openWindow(id: "model-center") }.keyboardShortcut("m", modifiers: [.command, .shift])
-            Button("mac.command.extensions") { openWindow(id: "extensions-center") }.keyboardShortcut("e", modifiers: [.command, .shift])
+            Button("mac.window.model_center") { MacMainChatNavigationHandoff.openSectionInMainWorkspace("models", openWindow: openWindow) }.keyboardShortcut("m", modifiers: [.command, .shift])
+            Button("mac.command.extensions") { MacMainChatNavigationHandoff.openSectionInMainWorkspace("extensions", openWindow: openWindow) }.keyboardShortcut("e", modifiers: [.command, .shift])
             Button("System Access") { openWindow(id: "capability-center") }
             Divider()
             Button("mac.command.activity_center") { openWindow(id: "activity-center") }
@@ -704,6 +704,7 @@ struct MacSettingsView: View {
     @State private var pluginHooksEnabled = MacAssistantPreferences.pluginHooksEnabled
     @State private var externalAgentMcpBridgeEnabled = MacAssistantPreferences.externalAgentMcpBridgeEnabled
     @State private var userHooks: [MacCommandHook] = MacHooksStore.loadUserHooks()
+    @State private var pendingDeleteHookIndex: Int?
     @State private var newHookEvent = "PreToolUse"
     @State private var newHookMatcher = "*"
     @State private var newHookCommand = ""
@@ -1219,7 +1220,7 @@ struct MacSettingsView: View {
                             .accessibilityIdentifier("worker.pair.open")
 
                             Button {
-                                MacMainChatNavigationHandoff.openDeviceTasksTabInMainWorkspace(openWindow: openWindow)
+                                MacMainChatNavigationHandoff.openDeviceTasksTabInMainWorkspace(openWindow: openWindow, closeCallerSettingsWindow: !skipsAutomaticHostVerification)
                             } label: {
                                 Label(workerLabel("manageTasks"), systemImage: "arrow.up.right.square")
                             }
@@ -2710,23 +2711,52 @@ struct MacSettingsView: View {
                             Text(macL9(["开启后，已启用的插件目录中的 hooks.json 也会随生命周期事件触发。", "開啟後，已啟用外掛目錄中的 hooks.json 也會隨事件觸發。", "When enabled, hooks.json shipped inside enabled plugins will also run on lifecycle events.", "有効にすると、有効なプラグイン内の hooks.json も実行されます。", "활성화하면 사용 중인 플러그인의 hooks.json도 함께 실행됩니다.", "Wenn aktiviert, werden auch hooks.json aus aktivierten Plugins ausgeführt.", "Al activarse, también se ejecutarán los hooks.json de complementos habilitados.", "Si activé, les hooks.json des plugins activés seront également exécutés.", "При включении также будут выполняться hooks.json из включённых плагинов."])).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }.toggleStyle(.macSwitch).accessibilityIdentifier("settings.agent.plugin_hooks_enabled")
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
+            .animation(.spring(response: 0.24, dampingFraction: 0.86), value: hooksEnabled)
             Section {
                 if userHooks.isEmpty {
                     Text(macL9(["暂无自定义 Hook，可在下方添加或导入 JSON。", "尚無自訂 Hook，可在下方新增或匯入 JSON。", "No custom hooks yet. Add one below or import JSON.", "カスタム Hook はまだありません。下から追加または JSON をインポートしてください。", "사용자 지정 Hook이 없습니다. 아래에서 추가하거나 JSON을 가져오세요.", "Noch keine eigenen Hooks. Unten hinzufügen oder JSON importieren.", "Aún no hay hooks personalizados. Añade uno o importa JSON.", "Aucun hook personnalisé. Ajoutez-en un ou importez un JSON.", "Пользовательских хуков пока нет. Добавьте ниже или импортируйте JSON."])).font(.callout).foregroundStyle(.secondary)
                 } else {
-                    ForEach(Array(userHooks.enumerated()), id: \.offset) { idx, hook in
+                    let hookRows = userHooks.enumerated().map { (id: "\($0.offset):\($0.element.event):\($0.element.matcher):\($0.element.command)", idx: $0.offset, hook: $0.element) }
+                    ForEach(hookRows, id: \.id) { row in
+                        let idx = row.idx
+                        let hook = row.hook
                         HStack(spacing: 10) {
                             Text(verbatim: hook.event).font(.caption2.weight(.semibold)).padding(.horizontal, 7).padding(.vertical, 2.5).background(Color.accentColor.opacity(0.12), in: Capsule())
                             Text(verbatim: hook.matcher).font(.callout.monospaced()).foregroundStyle(.secondary)
                             Text(verbatim: hook.command).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
                             Spacer(minLength: 8)
                             Button(role: .destructive) {
+                                pendingDeleteHookIndex = idx
+                            } label: { Image(systemName: "trash").font(.callout) }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                                .help(String(localized: "Delete"))
+                                .accessibilityLabel(String(localized: "Delete"))
+                        }.padding(.vertical, 2)
+                    }
+                    .confirmationDialog(
+                        macL9(["删除该 Hook？", "刪除此 Hook？", "Delete this hook?", "この Hook を削除しますか？", "이 Hook을 삭제할까요?", "Diesen Hook löschen?", "¿Eliminar este hook?", "Supprimer ce hook ?", "Удалить этот хук?"]),
+                        isPresented: Binding(
+                            get: { pendingDeleteHookIndex != nil },
+                            set: { if !$0 { pendingDeleteHookIndex = nil } }
+                        ),
+                        titleVisibility: .visible
+                    ) {
+                        Button(String(localized: "Delete"), role: .destructive) {
+                            if let idx = pendingDeleteHookIndex, userHooks.indices.contains(idx) {
                                 var next = userHooks; next.remove(at: idx)
                                 do { try MacHooksStore.saveUserHooks(next); userHooks = next } catch { settingsError = error.localizedDescription }
-                            } label: { Image(systemName: "trash").font(.callout) }.buttonStyle(.plain).foregroundStyle(.secondary)
-                        }.padding(.vertical, 2)
+                            }
+                            pendingDeleteHookIndex = nil
+                        }
+                        Button(String(localized: "Cancel"), role: .cancel) { pendingDeleteHookIndex = nil }
+                    } message: {
+                        if let idx = pendingDeleteHookIndex, userHooks.indices.contains(idx) {
+                            Text(verbatim: "\(userHooks[idx].event) · \(userHooks[idx].command)")
+                        }
                     }
                 }
             } header: {
@@ -2853,7 +2883,9 @@ struct MacSettingsView: View {
             }.disabled(!notificationsEnabled)
         }
         Section(macSettingsText("mac.settings.section.related_tools", "Related Tools")) {
-            Button(macSettingsText("mac.settings.notifications.open_automations", "Open Automations")) { openWindow(id: "automation-center") }.buttonStyle(MacActionButtonStyle())
+            Button(macSettingsText("mac.settings.notifications.open_automations", "Open Automations")) {
+                MacMainChatNavigationHandoff.openSectionInMainWorkspace("automations", openWindow: openWindow, closeCallerSettingsWindow: true)
+            }.buttonStyle(MacActionButtonStyle())
             Button(macSettingsText("mac.settings.notifications.open_activity", "Open Activity Center")) { openWindow(id: "activity-center") }.buttonStyle(MacActionButtonStyle())
         }
     }
@@ -3291,13 +3323,32 @@ extension MacMainChatNavigationHandoff {
         )
     }
 
-    static func openDeviceTasksTabInMainWorkspace(openWindow: OpenWindowAction? = nil) {
+    static func openDeviceTasksTabInMainWorkspace(
+        openWindow: OpenWindowAction? = nil,
+        closeCallerSettingsWindow: Bool = false
+    ) {
         pendingPeerTab = .deviceTasks
-        focusOrOpenMainWorkspace(openWindow: openWindow, closeSettings: false)
+        focusOrOpenMainWorkspace(openWindow: openWindow, closeSettings: closeCallerSettingsWindow)
         NotificationCenter.default.post(
             name: .nolaMacOpenWorkspacePeerTab,
             object: nil,
             userInfo: ["tab": "deviceTasks"]
+        )
+    }
+
+    static var pendingWorkspaceSection: String?
+
+    static func openSectionInMainWorkspace(
+        _ sectionRawValue: String,
+        openWindow: OpenWindowAction? = nil,
+        closeCallerSettingsWindow: Bool = false
+    ) {
+        pendingWorkspaceSection = sectionRawValue
+        focusOrOpenMainWorkspace(openWindow: openWindow, closeSettings: closeCallerSettingsWindow)
+        NotificationCenter.default.post(
+            name: Notification.Name("NolaMacOpenWorkspaceSection"),
+            object: nil,
+            userInfo: ["section": sectionRawValue]
         )
     }
 

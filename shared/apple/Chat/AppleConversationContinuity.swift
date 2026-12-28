@@ -14,14 +14,50 @@ nonisolated struct AppleHostMessageWindow: Decodable, Sendable {
     struct Row: Decodable, Sendable {
         let id, role: String
         let content, reasoning, status, runID: String?
+        let modelID, executionBackend: String?
         let replyProgress: AppleReplyProgress?
         let createdAtMs: Int64?
+        let toolCalls: [AppleLiveTurnToolCall]?
+        let reply_attribution: AppleReplyAttribution?
+
         enum CodingKeys: String, CodingKey {
             case id, role, content, reasoning, status, toolCalls, reply_attribution, createdAtMs
             case replyProgress = "reply_progress", runID = "run_id"
+            case modelID = "model_id", executionBackend = "execution_backend"
         }
-        let toolCalls: [AppleLiveTurnToolCall]?
-        let reply_attribution: AppleReplyAttribution?
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            role = try c.decode(String.self, forKey: .role)
+            content = try? c.decodeIfPresent(String.self, forKey: .content)
+            reasoning = try? c.decodeIfPresent(String.self, forKey: .reasoning)
+            status = try? c.decodeIfPresent(String.self, forKey: .status)
+            runID = try? c.decodeIfPresent(String.self, forKey: .runID)
+            modelID = try? c.decodeIfPresent(String.self, forKey: .modelID)
+            executionBackend = try? c.decodeIfPresent(String.self, forKey: .executionBackend)
+            replyProgress = try? c.decodeIfPresent(AppleReplyProgress.self, forKey: .replyProgress)
+            createdAtMs = try? c.decodeIfPresent(Int64.self, forKey: .createdAtMs)
+            toolCalls = try? c.decodeIfPresent([AppleLiveTurnToolCall].self, forKey: .toolCalls)
+            let explicitAttr = try? c.decodeIfPresent(AppleReplyAttribution.self, forKey: .reply_attribution)
+            if let explicitAttr {
+                reply_attribution = explicitAttr
+            } else if role == "assistant", (modelID?.isEmpty == false || executionBackend?.isEmpty == false) {
+                let backend = executionBackend?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isExternal = backend != nil && backend != "nola" && !(backend?.isEmpty ?? true)
+                let kind: AppleReplyAttributionKind = isExternal ? .externalAgent : .nola
+                reply_attribution = AppleReplyAttribution(
+                    kind: kind,
+                    expertID: nil,
+                    expertName: nil,
+                    backendID: isExternal ? backend : nil,
+                    backendName: isExternal ? backend.map(AppleReplyAttribution.displayBackendName) : nil,
+                    modelID: modelID
+                )
+            } else {
+                reply_attribution = nil
+            }
+        }
     }
     let conversationId: String
     let messages: [Row]
@@ -29,7 +65,23 @@ nonisolated struct AppleHostMessageWindow: Decodable, Sendable {
 }
 
 nonisolated enum AppleContinuityError: Error {
-    case locked, expired, busy, unpaired, invalid, uncertain
+    case locked, expired, busy, unpaired, invalid, uncertain, serverError(String)
+
+    static func extractErrorMessage(_ object: [String: Any]?) -> String? {
+        guard let object else { return nil }
+        if let detail = object["error_detail"] as? [String: Any],
+           let msg = (detail["user_message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !msg.isEmpty {
+            return msg
+        }
+        for key in ["message", "error", "detail"] {
+            if let msg = (object[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !msg.isEmpty {
+                return msg
+            }
+        }
+        return nil
+    }
 
     static func decode(_ data: Data, token: String) -> Self {
         let detail = try? AppleRemoteHostHTTP.decodeMobileResponseObject(data, token: token)
@@ -38,7 +90,9 @@ nonisolated enum AppleContinuityError: Error {
         case "handoff_expired": return .expired
         case "conversation_busy", "queued_message_stale", "side_question_busy", "stale_run": return .busy
         case "host_identity_mismatch", "source_store_epoch_mismatch": return .unpaired
-        default: return .invalid
+        default:
+            if let message = extractErrorMessage(detail) { return .serverError(message) }
+            return .invalid
         }
     }
 }
@@ -249,7 +303,13 @@ nonisolated struct AppleHostConversationClient: Sendable {
         var ended = false
         try await AppleSSEFrameParser.consumeFrames(stream: stream) { raw in
             guard let frame = try AppleSSEFrameParser.decodeJSONFrame(raw, token: ep.token) else { return false }
-            if frame["type"] as? String == "error" { throw AppleContinuityError.uncertain }
+            let frameType = frame["type"] as? String
+            if frameType == "error" || frameType == "turn_failed" || frameType == "submission_rejected" {
+                if let message = AppleContinuityError.extractErrorMessage(frame) {
+                    throw AppleContinuityError.serverError(message)
+                }
+                throw AppleContinuityError.uncertain
+            }
             guard let event = AppleV2StreamEventPayload.decode(frame, defaultConversationID: owner) else { return false }
             switch event {
             case .sessionStarted(let id, _):
@@ -275,6 +335,14 @@ nonisolated struct AppleHostConversationClient: Sendable {
         return result
     }
 
+    func promoteSideQuestion(question: String, answer: String, locale: String) async throws -> ApplePromotedSideConversation {
+        if key != nil, !(await host.stillSelected) { throw AppleContinuityError.unpaired }
+        let data = try await read(request("side-question/promote", body: ["question": question, "answer": answer, "locale": locale], timeout: 20))
+        let result = try AppleJSONCodec.decoder.decode(ApplePromotedSideConversation.self, from: data)
+        guard result.source_host_id == host.hostID, !result.conversation_id.isEmpty else { throw AppleContinuityError.unpaired }
+        return result
+    }
+
     func transcript(offset: Int64, revision: UInt64?, locale: String) async throws -> AppleTranscriptPage {
         if key != nil, !(await host.stillSelected) { throw AppleContinuityError.unpaired }
         var query = [URLQueryItem(name: "offset", value: String(offset)), URLQueryItem(name: "limit", value: "65536"),
@@ -292,6 +360,7 @@ nonisolated struct AppleContinuityCommand: Encodable, Sendable {
     var conversation_id: String?
     var locale: String?
     var question: String?
+    var answer: String?
     var offset, limit: Int64?
     var revision: UInt64?
     var directory: Bool?
@@ -299,6 +368,12 @@ nonisolated struct AppleContinuityCommand: Encodable, Sendable {
 
 nonisolated struct AppleSideAnswer: Decodable, Sendable {
     let conversation_id, answer: String
+    let source_host_id: String?
+}
+
+nonisolated struct ApplePromotedSideConversation: Decodable, Sendable {
+    let conversation_id: String
+    let title: String?
     let source_host_id: String?
 }
 

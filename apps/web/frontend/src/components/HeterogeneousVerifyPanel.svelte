@@ -7,6 +7,7 @@
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { api, apiResponse, apiErrorFromPayload, ApiError, errorMessage } from '../lib/api';
+    import { isRelayTransportActive } from '../lib/relayTransport';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { locale, t } from '../lib/i18n';
@@ -91,6 +92,14 @@
     } = $props();
 
     const location = workspacePageLocation();
+    const canMintRelayWorker = $derived.by(() => {
+        if (typeof window === 'undefined' || isRelayTransportActive()) return false;
+        const h = window.location.hostname.toLowerCase();
+        return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
+    });
+    $effect(() => {
+        if (!canMintRelayWorker && pairMode === 'relay') pairMode = 'lan';
+    });
     let loading = $state(false);
     let resultsHeader = $state<HTMLElement>();
     let errorBanner = $state('');
@@ -966,10 +975,12 @@
                             <input type="radio" value="lan" bind:group={pairMode} />
                             {t($locale, 'settings.relay.modeLan')}
                         </label>
-                        <label class:chosen={pairMode === 'relay'}>
-                            <input type="radio" value="relay" bind:group={pairMode} />
-                            {t($locale, 'settings.relay.modeRelay')}
-                        </label>
+                        {#if canMintRelayWorker}
+                            <label class:chosen={pairMode === 'relay'}>
+                                <input type="radio" value="relay" bind:group={pairMode} />
+                                {t($locale, 'settings.relay.modeRelay')}
+                            </label>
+                        {/if}
                     </div>
                 </fieldset>
                 <fieldset class="os-picker" disabled={minting}>

@@ -199,7 +199,8 @@ fun ScheduledActionsScreen(
                                 Text(stringResource(R.string.scheduled_next_title), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(nextAction?.name ?: stringResource(R.string.scheduled_next_none), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 if (nextAction != null && nextTime != null) {
-                                    Text(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.getDefault()).format(Date(nextTime)),
+                                    val activeLocale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+                                    Text(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, activeLocale).format(Date(nextTime)),
                                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                                 }
                             }
@@ -260,6 +261,7 @@ fun ScheduledActionsScreen(
                         ScheduledActionCard(
                             action = action, nextTime = timestamps[action.id], latestResult = latestResult, isBusy = action.id in state.busyActionIds,
                             onToggle = { enabled -> viewModel.toggle(action.id, enabled) { ensureNotificationPermissionIfNeeded(enabled) } },
+                            onRunNow = { viewModel.runNow(action.id) },
                             onRequestEdit = { viewModel.beginEditing(); creatingAction = false; editingActionId = action.id },
                             onRequestDelete = { pendingDeleteId = action.id },
                             onResultClick = { latestResult?.let { selectedResultId = it.id } },
@@ -335,7 +337,7 @@ private fun ScheduledActionsFilterBar(
 @Composable
 fun ScheduledActionCard(
     action: ScheduledActionEntity, nextTime: Long?, latestResult: ExecutionResultEntity?, isBusy: Boolean = false,
-    onToggle: (Boolean) -> Unit, onRequestEdit: () -> Unit, onRequestDelete: () -> Unit, onResultClick: () -> Unit = {},
+    onToggle: (Boolean) -> Unit, onRunNow: () -> Unit = {}, onRequestEdit: () -> Unit, onRequestDelete: () -> Unit, onResultClick: () -> Unit = {},
 ) {
     var showMenu by remember(action.id) { mutableStateOf(false) }
     val needsAttention = latestResult?.let { scheduledResultNeedsAttention(it.status) } == true
@@ -418,7 +420,11 @@ fun ScheduledActionCard(
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onRunNow, enabled = !isBusy && !isRunning, modifier = Modifier.testTag("scheduled.run_now.${action.id}")) {
+                        Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text(stringResource(R.string.scheduled_run_now))
+                    }
+                    Spacer(Modifier.width(4.dp))
                     TextButton(onRequestEdit, enabled = !isBusy && !isRunning, modifier = Modifier.testTag("scheduled.edit.${action.id}")) {
                         Icon(Icons.Filled.Edit, null, Modifier.size(17.dp)); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.scheduled_edit))
                     }
@@ -662,8 +668,9 @@ private fun ScheduledActionEditorSheet(
     val isCronValid = remember(scheduleFrequency, cron) { scheduleFrequency != "custom_cron" || isValidCronExpression(cron) }
     val isTimeValid = timeValidation is ScheduleTimeValidation.Valid
     val isTimezoneValid = runCatching { ZoneId.of(timezone) }.isSuccess
-    val weekdayLabels = remember {
-        val names = DateFormatSymbols.getInstance(Locale.getDefault()).shortWeekdays
+    val activeLocale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val weekdayLabels = remember(activeLocale) {
+        val names = DateFormatSymbols.getInstance(activeLocale).shortWeekdays
         (1..7).map { isoDay -> isoDay to names[(isoDay % 7) + 1] }
     }
     val requestDismiss = { if (!isSaving) { if (isDirty) showDiscardConfirmation = true else onDismiss() } }

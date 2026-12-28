@@ -305,7 +305,8 @@ class SettingsViewModel @Inject constructor(
                 emptyList()
             }
             ensureActive()
-            _uiState.update { it.copy(bots = local) }
+            // Local bots are ready immediately; do not keep spinner blocking or spam top-level errors if Host is offline.
+            _uiState.update { it.copy(bots = local, botsLoading = false) }
             try {
                 val host = prefs.pairedWebHost() ?: return@launch
                 val remote = withContext(Dispatchers.IO) {
@@ -318,7 +319,7 @@ class SettingsViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                _uiState.update { it.copy(botsError = it.botsError ?: context.getString(R.string.models_error_host_unreachable)) }
+                // Paired Host is offline; keep local bots usable without spamming an error banner.
             } finally {
                 if (isActive) _uiState.update { it.copy(botsLoading = false) }
             }

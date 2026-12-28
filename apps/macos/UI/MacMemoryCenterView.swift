@@ -103,9 +103,11 @@ struct MacMemoryCenterView: View {
         return LazyVStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    MacSectionLabel(LocalizedStringKey(macMemoryText("mac.memory.title", "Long-term Memory")))
+                    Text(macMemoryText("mac.memory.title", "Long-term Memory"))
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.primary)
                     Text(macMemoryText("mac.memory.subtitle", "Review what Nola carries across conversations, where it came from, and which version is active."))
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -134,6 +136,7 @@ struct MacMemoryCenterView: View {
                     .foregroundStyle(.tertiary)
                 TextField(macMemoryText("mac.memory.search", "Search memory"), text: $query)
                     .textFieldStyle(.plain)
+                    .focusEffectDisabled()
                 if !query.isEmpty {
                     Button { query = "" } label: {
                         Image(systemName: "xmark.circle.fill")
@@ -148,11 +151,11 @@ struct MacMemoryCenterView: View {
             .frame(height: 36)
             .background(
                 MacDesignColor.subtleFill,
-                in: Capsule(style: .continuous)
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
             )
             .overlay {
-                Capsule(style: .continuous)
-                    .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(MacDesignColor.hairline, lineWidth: 1)
             }
 
             if let notice {

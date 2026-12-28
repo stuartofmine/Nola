@@ -336,8 +336,9 @@ internal fun ActivityScreen(
                             NolaBadge(text = stringResource(activityStatus(value.entry.status)), tint = activityStatusTint(value.entry.status))
                             NolaBadge(text = stringResource(activitySource(value.entry.source)), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        val detailDateFormat = remember(java.util.Locale.getDefault()) {
-                            DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                        val activeLocale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0] ?: java.util.Locale.getDefault()
+                        val detailDateFormat = remember(activeLocale) {
+                            DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, activeLocale)
                         }
                         if (value.entry.created_at_ms > 0) Text(
                             detailDateFormat.format(Date(value.entry.created_at_ms)),
@@ -854,8 +855,10 @@ private fun ActivityBriefingRow(
     }
 }
 
+@Composable
 private fun activityInlineActionLabel(actionId: String): String {
-    val tag = java.util.Locale.getDefault().toLanguageTag().lowercase()
+    val activeLocale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0] ?: java.util.Locale.getDefault()
+    val tag = activeLocale.toLanguageTag().lowercase()
     val idx = when {
         tag.startsWith("zh-hant") || tag.startsWith("zh-tw") || tag.startsWith("zh-hk") || tag.startsWith("zh-mo") -> 1
         tag.startsWith("zh") -> 0

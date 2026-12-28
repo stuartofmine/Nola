@@ -371,16 +371,15 @@ nonisolated struct MacAssistantTextNode: Identifiable, Codable, Hashable, Sendab
 }
 
 nonisolated enum MacStreamingPresentationTiming {
-    // Streamdown's useful constraint is a short reveal with bounded visual
-    // debt: presentation should stay close to transport instead of building a
-    // long typewriter queue. Keep the same contract in native SwiftUI.
-    static let semanticStepMilliseconds = 48
-    static let burstStepMilliseconds = 20
+    // 60 Hz fluid presentation cadence with bounded visual debt so tokens glide
+    // smoothly without 300ms buffering freezes or giant chunk dumps.
+    static let semanticStepMilliseconds = 16
+    static let burstStepMilliseconds = 16
     static let revealDuration = AppleStreamingRevealTiming.duration
     // Non-text diagram entrance only; glyph ink uses the shared wave renderer.
     static let initialRevealOpacity = 0.7
-    static let revealStagger = 0.02
-    static let maximumRevealBacklog = 0.32
+    static let revealStagger = 0.016
+    static let maximumRevealBacklog = 0.16
 
     static func revealStarts(
         for ids: [UUID],
@@ -406,8 +405,7 @@ nonisolated enum MacStreamingPresentationTiming {
     }
 
     static func stepMilliseconds(queuedSegments: Int) -> Int {
-        if queuedSegments >= 12 { return burstStepMilliseconds }
-        if queuedSegments >= 4 { return 32 }
+        _ = queuedSegments
         return semanticStepMilliseconds
     }
 }
@@ -1805,7 +1803,7 @@ nonisolated struct MacPacedStreamBuffer {
     private var pending = ""
     var bufferedText: String { pending }
 
-    init(minimumLength: Int = 8, maximumLength: Int = 24) {
+    init(minimumLength: Int = 2, maximumLength: Int = 6) {
         self.minimumLength = max(1, minimumLength)
         self.maximumLength = max(self.minimumLength, maximumLength)
     }

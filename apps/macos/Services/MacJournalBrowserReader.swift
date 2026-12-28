@@ -20,9 +20,22 @@ actor MacJournalBrowserReader {
         let owner: MacJournalOwnerKey
         let partID: String
     }
+    private static let maxTrackedOwners = 8
+    private static let maxCachedBodies = 64
     private var states: [MacJournalOwnerKey: State] = [:]
+    private var ownerOrder: [MacJournalOwnerKey] = []
     private var bodies: [MacJournalFieldReadKey: MacAgentTraceJSONValue] = [:]
+    private var bodyOrder: [MacJournalFieldReadKey] = []
     private var updates: [ToolKey: (MacJournalOwnerKey, Update)] = [:]
+
+    func evict(conversationID: String) {
+        let doomed = Set(states.keys.filter { $0.identity.conversation_id == conversationID })
+        for key in doomed { states.removeValue(forKey: key) }
+        ownerOrder.removeAll { doomed.contains($0) }
+        updates = updates.filter { !doomed.contains($0.value.0) }
+        bodies = bodies.filter { $0.key.identity.conversation_id != conversationID }
+        bodyOrder.removeAll { $0.identity.conversation_id == conversationID }
+    }
 
     func read(_ reference: MacJournalMessageReference) async throws -> [Update] {
         let identity = reference.cursor.identity
@@ -51,6 +64,13 @@ actor MacJournalBrowserReader {
             return current(owner)
         }
         states[owner] = State(reference: reference, parts: parts)
+        ownerOrder.removeAll { $0 == owner }
+        ownerOrder.append(owner)
+        while ownerOrder.count > Self.maxTrackedOwners {
+            let evicted = ownerOrder.removeFirst()
+            states.removeValue(forKey: evicted)
+            updates = updates.filter { $0.value.0 != evicted }
+        }
         updates = updates.filter { $0.value.0 != owner }
         updates.merge(next, uniquingKeysWith: { _, latest in latest })
         return current(owner)
@@ -83,6 +103,12 @@ actor MacJournalBrowserReader {
         if field == "tool_output_text" { value = .string(display) }
         else { value = try JSONDecoder().decode(MacAgentTraceJSONValue.self, from: Data(display.utf8)) }
         bodies[key] = value
+        bodyOrder.removeAll { $0 == key }
+        bodyOrder.append(key)
+        while bodyOrder.count > Self.maxCachedBodies {
+            let evicted = bodyOrder.removeFirst()
+            bodies.removeValue(forKey: evicted)
+        }
         return value
     }
 }

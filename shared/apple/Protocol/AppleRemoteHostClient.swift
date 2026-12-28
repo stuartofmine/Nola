@@ -74,10 +74,11 @@ nonisolated enum AppleRemoteHostURL {
         origin.query = req?.query; origin.fragment = req?.fragment; return origin.url
     }
 
-    static func hostSettingsURL(baseURL: URL, useMobilePrefix: Bool, modelsOnly: Bool = false) -> URL {
+    static func hostSettingsURL(baseURL: URL, useMobilePrefix: Bool, modelsOnly: Bool = false, view: String? = nil) -> URL {
         let base = endpointURL(baseURL: baseURL, path: "agent/settings", useMobilePrefix: useMobilePrefix)
-        guard modelsOnly, var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return base }
-        c.queryItems = [URLQueryItem(name: "view", value: "models")]; return c.url ?? base
+        let effectiveView = view ?? (modelsOnly ? "models" : nil)
+        guard let effectiveView, !effectiveView.isEmpty, var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return base }
+        c.queryItems = [URLQueryItem(name: "view", value: effectiveView)]; return c.url ?? base
     }
 
     private static func ipv4Octets(_ host: String) -> [Int]? {
@@ -680,8 +681,8 @@ nonisolated enum AppleRemoteHostAPI {
         return url
     }
 
-    static func fetchSettingsObject(endpoint: AppleRemoteHostEndpoint, modelsOnly: Bool = false, timeout: TimeInterval = 20) async throws -> [String: Any] {
-        try await AppleRemoteHostHTTP.sendJSONObject(endpoint: endpoint, url: AppleRemoteHostURL.hostSettingsURL(baseURL: endpoint.baseURL, useMobilePrefix: endpoint.useMobilePrefix, modelsOnly: modelsOnly), timeout: timeout, mobileCryptoHeader: false)
+    static func fetchSettingsObject(endpoint: AppleRemoteHostEndpoint, modelsOnly: Bool = false, view: String? = nil, timeout: TimeInterval = 20) async throws -> [String: Any] {
+        try await AppleRemoteHostHTTP.sendJSONObject(endpoint: endpoint, url: AppleRemoteHostURL.hostSettingsURL(baseURL: endpoint.baseURL, useMobilePrefix: endpoint.useMobilePrefix, modelsOnly: modelsOnly, view: view), timeout: timeout, mobileCryptoHeader: false)
     }
 
     private static func v2Post(endpoint: AppleRemoteHostEndpoint, path: String, jsonBody: [String: Any]? = nil, rawBodyData: Data? = nil) async throws -> Data {

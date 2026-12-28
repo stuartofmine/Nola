@@ -302,7 +302,14 @@ private struct MacExternalAgentsUsageView: View {
                     Text(String(localized: "External Agents")).font(.title3.weight(.semibold))
                     Spacer()
                     Button { Task { await catalogStore.refresh(forceRefresh: true, withUsage: true) } } label: {
-                        Label(String(localized: "Refresh External Agents"), systemImage: "arrow.clockwise")
+                        HStack(spacing: 6) {
+                            if catalogStore.isLoading {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            Text(String(localized: "Refresh External Agents"))
+                        }
                     }.disabled(catalogStore.isLoading)
                 }
                 if let errorMessage = catalogStore.lastError { Text(errorMessage).font(.callout).foregroundStyle(.red) }
@@ -538,7 +545,7 @@ private struct MacExternalAgentCardView: View {
                                 ForEach(efforts, id: \.self) { level in
                                     let isActive = activeEffort?.caseInsensitiveCompare(level) == .orderedSame
                                     Button { withAnimation(.easeOut(duration: 0.16)) { selectEffort(level) } } label: {
-                                        Text(verbatim: level).font(.caption.weight(isActive ? .semibold : .regular))
+                                        Text(verbatim: localizedReasoningEffortLabel(level)).font(.caption.weight(isActive ? .semibold : .regular))
                                             .foregroundStyle(isActive ? accentColor : secondaryInk)
                                             .padding(.horizontal, 9).padding(.vertical, 4)
                                             .background(isActive ? accentColor.opacity(0.14) : Color.primary.opacity(0.06), in: Capsule())
@@ -579,7 +586,7 @@ private struct MacExternalAgentCardView: View {
                                                         .foregroundStyle(isSelected ? accentColor : primaryInk).lineLimit(1).truncationMode(.tail)
                                                     Spacer(minLength: 6)
                                                     if !item.reasoningEfforts.isEmpty {
-                                                        Text(verbatim: item.reasoningEfforts.joined(separator: " · ")).font(.caption2).foregroundStyle(secondaryInk).lineLimit(1)
+                                                        Text(verbatim: item.reasoningEfforts.map(localizedReasoningEffortLabel).joined(separator: " · ")).font(.caption2).foregroundStyle(secondaryInk).lineLimit(1)
                                                     }
                                                 }
                                                 .padding(.horizontal, 10).padding(.vertical, 6)
@@ -636,5 +643,23 @@ private struct MacExternalAgentCardView: View {
             enabledModelIDs = MacAssistantPreferences.enabledExternalModelIDs(for: backend.id)
             preferredEffort = MacAssistantPreferences.preferredExternalReasoningEffort(for: backend.id)
         }
+    }
+
+    private func localizedReasoningEffortLabel(_ raw: String) -> String {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key: String
+        switch normalized {
+        case "automatic", "auto", "default": key = "reasoning.effort.automatic"
+        case "none", "off": key = "reasoning.effort.none"
+        case "minimal", "min": key = "reasoning.effort.minimal"
+        case "low": key = "reasoning.effort.low"
+        case "medium", "med": key = "reasoning.effort.medium"
+        case "high": key = "reasoning.effort.high"
+        case "xhigh", "extra_high", "extra-high", "ultra": key = "reasoning.effort.xhigh"
+        case "max", "maximum": key = "reasoning.effort.max"
+        default: return raw
+        }
+        let localized = Bundle.main.localizedString(forKey: key, value: nil, table: "Reasoning")
+        return localized == key ? raw : localized
     }
 }

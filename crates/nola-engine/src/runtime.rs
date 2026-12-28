@@ -1302,11 +1302,38 @@ impl ConversationRuntime {
         self.conversations.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    const MAX_IDLE_CONVERSATIONS: usize = 256;
+
+    fn evict_idle_conversations_locked(map: &mut BTreeMap<String, ConversationEntry>, keep_id: &str) {
+        if map.len() <= Self::MAX_IDLE_CONVERSATIONS {
+            return;
+        }
+        let mut idle: Vec<(i64, String)> = map
+            .iter()
+            .filter(|(id, e)| {
+                id.as_str() != keep_id
+                    && !e.is_active()
+                    && e.live_turn.is_none()
+                    && e.queued_vec().is_empty()
+            })
+            .map(|(id, e)| (e.updated_at_ms, id.clone()))
+            .collect();
+        let excess = map.len().saturating_sub(Self::MAX_IDLE_CONVERSATIONS);
+        if idle.is_empty() || excess == 0 {
+            return;
+        }
+        idle.sort_by_key(|(ts, _)| *ts);
+        for (_, id) in idle.into_iter().take(excess) {
+            map.remove(&id);
+        }
+    }
+
     fn entry_mut<'a>(
         map: &'a mut BTreeMap<String, ConversationEntry>,
         conversation_id: &str,
     ) -> &'a mut ConversationEntry {
         if !map.contains_key(conversation_id) {
+            Self::evict_idle_conversations_locked(map, conversation_id);
             map.insert(conversation_id.to_string(), ConversationEntry::new());
         }
         map.get_mut(conversation_id).expect("inserted entry")

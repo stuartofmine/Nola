@@ -41,7 +41,7 @@ struct MacInspectorDataSourcesView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button {
-                    openWindow(id: "data-center")
+                    MacMainChatNavigationHandoff.openSectionInMainWorkspace("memory", openWindow: openWindow)
                 } label: {
                     Text(String(localized: "Manage", table: "Chat"))
                         .font(.system(size: MacDesignTokens.Typography.inspectorCaption, weight: .medium))
