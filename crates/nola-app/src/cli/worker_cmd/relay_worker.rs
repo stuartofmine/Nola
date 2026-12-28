@@ -273,7 +273,7 @@ impl WorkerRelayClient {
             .unwrap_or_default();
 
         // Phase 2: Try nola-tailcat P2P direct bundle stream first (0 bytes relay blob traffic).
-        if let (Some((child, mut stdin, mut stdout, _)), Some(tc_src)) = (
+        if let (Some((child, mut stdin, stdout, _)), Some(tc_src)) = (
             tailcat_proc,
             data_sources.iter().find(|s| s["type"] == "tailcat"),
         ) {
@@ -303,12 +303,7 @@ impl WorkerRelayClient {
                     .write_all(b"\n")
                     .and_then(|_| stdin.flush())
                     .map_err(|e| e.to_string())?;
-                let mut line = String::new();
-                stdout
-                    .by_ref()
-                    .take(64 * 1024)
-                    .read_line(&mut line)
-                    .map_err(|e| e.to_string())?;
+                let line = read_line_with_timeout(stdout, Duration::from_secs(60))?.0;
                 let ev: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
                 if ev["event"] == "fetched" {
                     Ok(())
@@ -407,6 +402,29 @@ impl Drop for BundleHelper {
 
 type BundleClient = (BundleHelper, std::process::ChildStdin, BufReader<std::process::ChildStdout>, String);
 
+fn read_line_with_timeout(
+    mut reader: BufReader<std::process::ChildStdout>,
+    timeout: Duration,
+) -> Result<(String, BufReader<std::process::ChildStdout>), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("nola-tailcat-read".into())
+        .spawn(move || {
+            let mut line = String::new();
+            let res = reader
+                .by_ref()
+                .take(64 * 1024)
+                .read_line(&mut line)
+                .map(|_| (line, reader))
+                .map_err(|e| e.to_string());
+            let _ = tx.send(res);
+        });
+    match rx.recv_timeout(timeout) {
+        Ok(res) => res,
+        Err(_) => Err("timed out waiting for nola-tailcat helper response".into()),
+    }
+}
+
 fn start_tailcat_bundle_client(
     helper_path: &Path,
     expected_sha256: Option<&str>,
@@ -421,19 +439,14 @@ fn start_tailcat_bundle_client(
     let mut child = BundleHelper(child);
     let mut stdin = child.0.stdin.take().ok_or("missing bundle_client stdin")?;
     let stdout = child.0.stdout.take().ok_or("missing bundle_client stdout")?;
-    let mut reader = BufReader::new(stdout);
+    let reader = BufReader::new(stdout);
     let init = json!({ "version": 1, "kind": "bundle_client" });
     serde_json::to_writer(&mut stdin, &init).map_err(|e| e.to_string())?;
     stdin
         .write_all(b"\n")
         .and_then(|_| stdin.flush())
         .map_err(|e| e.to_string())?;
-    let mut line = String::new();
-    reader
-        .by_ref()
-        .take(64 * 1024)
-        .read_line(&mut line)
-        .map_err(|e| e.to_string())?;
+    let (line, reader) = read_line_with_timeout(reader, Duration::from_secs(15))?;
     let parsed: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
     if parsed["event"] != "identity" {
         return Err("bundle_client identity failed".into());

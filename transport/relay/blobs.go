@@ -241,6 +241,11 @@ func (b *BlobStore) handleBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if role == "worker" && strings.HasPrefix(blobID, "b_wrk_") && !strings.HasPrefix(blobID, "b_"+env.DeviceID+"_") {
+		http.Error(w, "blob_device_scope_denied", http.StatusForbidden)
+		return
+	}
+
 	switch r.Method {
 	case http.MethodPut:
 		if role != "desktop" && role != "worker" {

@@ -448,6 +448,7 @@ pub(crate) fn run_external_agent_as_engine_turn<F, S>(
     model: Option<&str>,
     reasoning_effort: Option<&str>,
     external_session_id: Option<&str>,
+    turn_policy: crate::execution_backends::ExternalTurnPolicy,
     cancel: &Arc<AtomicBool>,
     emit_turn_completed: bool,
     mut on_event: F,
@@ -565,10 +566,12 @@ where
             prompt_text,
             workspace,
             db_path.as_deref(),
+            Some(conv_id),
             model,
             reasoning_effort,
             sid_opt,
             enable_mcp_bridge,
+            turn_policy,
             cancel,
             |ev| match ev {
                 crate::execution_backends::ExternalAgentStreamEvent::TextDelta(delta) => {
@@ -679,7 +682,7 @@ where
                 && !cancel.load(std::sync::atomic::Ordering::Acquire)
                 && {
                     let lower = msg.to_ascii_lowercase();
-                    lower.contains("session")
+                    (lower.contains("session") || lower.contains("thread"))
                         && (lower.contains("not found")
                             || lower.contains("invalid")
                             || lower.contains("expired")
@@ -687,8 +690,8 @@ where
                             || lower.contains("no conversation"))
                 } =>
         {
-            // Stale external CLI session: evict persisted session ID and retry fresh once.
-            let _ = store.delete_kv(&format!("conv_ext_session:{conv_id}:{backend}"));
+            // Stale external CLI session/thread: evict canonical persisted session key and retry fresh once.
+            let _ = store.delete_kv(&crate::execution_backends::external_session_kv_key(conv_id, backend));
             active_sid_for_run = None;
             run_prompt = build_external_agent_history_prompt(store, conv_id, prompt, false, 0);
             if let Some(knowledge_block) = crate::web_api::conversation_knowledge_block(store, conv_id) {

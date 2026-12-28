@@ -873,11 +873,28 @@ impl ExternalAgentOrchestrator {
             let run_res = if item.backend == "nola" {
                 run_nola_native_work_item(store, run_conv_id.as_deref(), &mut item, prompt, &workspace_dir, cancel)
             } else {
+                let active_cfg = crate::config::load_active_config(store);
+                let resolved_policy = crate::turn_context::resolve_turn_policy(
+                    store,
+                    &active_cfg,
+                    run_conv_id.as_deref(),
+                    None,
+                    None,
+                );
+                crate::turn_context::ensure_external_agent_allowed(&resolved_policy)?;
                 let enable_mcp_bridge = crate::execution_backends::conversation_mcp_bridge_enabled(store, run_conv_id.as_deref().unwrap_or_default());
                 let db_path = store.database_path().ok().flatten();
+                let plan_mode = run_conv_id
+                    .as_deref()
+                    .map(|cid| crate::runtime_state::load_conversation_control_state(store, cid).plan_mode)
+                    .unwrap_or(false);
+                let ext_policy = crate::execution_backends::ExternalTurnPolicy {
+                    permission_profile: resolved_policy.effective_permission_profile,
+                    plan_mode,
+                };
                 run_external_agent_turn(
-                    &item.backend, prompt, &workspace_dir, db_path.as_deref(), item.model.as_deref(), item.reasoning_effort.as_deref(),
-                    item.external_session_id.as_deref(), enable_mcp_bridge, cancel,
+                    &item.backend, prompt, &workspace_dir, db_path.as_deref(), run_conv_id.as_deref(), item.model.as_deref(), item.reasoning_effort.as_deref(),
+                    item.external_session_id.as_deref(), enable_mcp_bridge, ext_policy, cancel,
                     |ev| if let ExternalAgentStreamEvent::SessionStarted(sid) = ev { captured_sid = Some(sid); },
                 ).map(|r| r.final_text)
             };

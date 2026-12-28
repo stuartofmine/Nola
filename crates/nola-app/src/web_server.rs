@@ -154,8 +154,9 @@ impl Drop for WebhookTurnGuard {
     fn drop(&mut self) { ACTIVE_WEBHOOK_TURNS.fetch_sub(1, Ordering::AcqRel); }
 }
 
-fn is_mobile_bot_client(req: &Request) -> bool {
-    header_value(req, "x-nola-mobile-auth").is_some()
+fn is_mobile_bot_client(req: &Request, is_relay_ingress: bool) -> bool {
+    is_relay_ingress
+        || header_value(req, "x-nola-mobile-auth").is_some()
         || req.headers().iter().any(|header| {
             let name = header.field.as_str().as_str();
             let value = header.value.as_str().trim();
@@ -294,7 +295,9 @@ fn classify_request_pool(method: &Method, url: &str, accept_header: Option<&str>
     let normalized = raw_path.strip_prefix("/api/mobile/").map(|rest| format!("/api/{rest}"));
     let path = normalized.as_deref().unwrap_or(raw_path);
     if path == "/api/health" || path == "/api/chat/slash-commands" || path == "/api/chat/slash-commands/execute" || path.ends_with("/cancel")
+    || path == "/api/chat/agent/v2/device-tool"
     || (path.starts_with("/api/chat/conversations/") && (path.ends_with("/runtime-state") || path.ends_with("/runtime-snapshot") || path.ends_with("/handoff")
+    || path.ends_with("/permission") || path.ends_with("/user-input") || path.ends_with("/device-tool")
     || path.contains("/approvals/") || path.contains("/questions/"))) { return RequestPool::Control; }
     let accepts_sse = accept_header.is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
     if accepts_sse || (*method == Method::Get && (path == "/api/native-browser/host/poll" || (path.starts_with("/api/chat/conversations/")
@@ -1067,8 +1070,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
             }
         }
-        // Local browser handoff only. Never allow a paired phone, remote
-        // workstation or proxy to obtain the host's enrollment capability.
+        // Local browser / local desktop app only. Never allow a paired phone, remote
+        // LAN/Tailcat client, or relay peer to mutate host relay identity or pairings.
         (Method::Post, "/api/relay/account-link") => {
             if is_relay_ingress || tailcat.ingress || !is_loopback_host_header
                 || !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback())
@@ -1082,7 +1085,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, "/api/relay/config") => {
-            if is_relay_ingress {
+            if is_relay_ingress || tailcat.ingress || !is_loopback_host_header
+                || !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback())
+            {
                 reply_err(req, 403, "relay_admin_local_only", crypto_tok);
             } else {
                 match crate::relay::cmd_relay_configure(&store, &body) {
@@ -1096,7 +1101,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, "/api/relay/pairings") => {
-            if is_relay_ingress {
+            if is_relay_ingress || tailcat.ingress || !is_loopback_host_header
+                || !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback())
+            {
                 reply_err(req, 403, "relay_admin_local_only", crypto_tok);
             } else {
                 match crate::relay::cmd_relay_pair_create(&store, &body) {
@@ -1109,7 +1116,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, p) if p.starts_with("/api/relay/pairings/") && p.ends_with("/revoke") => {
-            if is_relay_ingress {
+            if is_relay_ingress || tailcat.ingress || !is_loopback_host_header
+                || !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback())
+            {
                 reply_err(req, 403, "relay_admin_local_only", crypto_tok);
             } else {
                 let device_id = strip_id(p, "/api/relay/pairings/", "/revoke");
@@ -1123,7 +1132,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, "/api/relay/rotate") => {
-            if is_relay_ingress {
+            if is_relay_ingress || tailcat.ingress || !is_loopback_host_header
+                || !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback())
+            {
                 reply_err(req, 403, "relay_admin_local_only", crypto_tok);
             } else {
                 match crate::relay::cmd_relay_pair_revoke(&store, &json!({ "rotate_identity": true })) {
@@ -2082,37 +2093,37 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             core_err_msg(req, "worktree_fanout_cleanup", merged);
         }
         (Method::Get, "/api/bots/capabilities/catalog") => {
-            if header_value(&req, "x-nola-mobile-auth").is_some() {
+            if is_relay_ingress || header_value(&req, "x-nola-mobile-auth").is_some() {
                 return reply_err(req, 403, "mobile_bot_mutation_forbidden", crypto_tok);
             }
             core_command(req, "bot_capability_catalog", json!({"bot_id":parse_query_str(query,"bot_id")}));
         }
         (Method::Get, "/api/bots/context/latest") => {
-            let mobile = is_mobile_bot_client(&req);
+            let mobile = is_mobile_bot_client(&req, is_relay_ingress);
             core_command(req, "bot_context_get", json!({
                 "conversation_id": parse_query_str(query, "conversation_id"), "mobile_client": mobile
             }));
         }
         (Method::Get, "/api/bots") => {
-            let mobile_header = is_mobile_bot_client(&req);
+            let mobile_header = is_mobile_bot_client(&req, is_relay_ingress);
             let mobile_only = mobile_header
                 || parse_query_str(query, "mobile_only").is_some_and(|v| matches!(v.as_str(), "1" | "true"));
             let tag = parse_query_str(query, "tag");
             core_command(req, "bots_list", json!({"mobile_only": mobile_only, "tag": tag}));
         }
         (Method::Post, "/api/bots") => {
-            if req_authenticated && header_value(&req, "x-nola-mobile-auth").is_some() {
+            if req_authenticated && (is_relay_ingress || header_value(&req, "x-nola-mobile-auth").is_some()) {
                 return reply_err(req, 403, "mobile_bot_mutation_forbidden", crypto_tok);
             }
             core_err_msg(req, "bot_upsert", body);
         }
         (Method::Get, p) if p.starts_with("/api/bots/") && !p["/api/bots/".len()..].contains('/') => {
-            let mobile_client = is_mobile_bot_client(&req);
+            let mobile_client = is_mobile_bot_client(&req, is_relay_ingress);
             let bid = percent_decode_path(p.trim_start_matches("/api/bots/"));
             core_command(req, "bot_get", json!({"bot_id": bid, "mobile_client": mobile_client}));
         }
         (Method::Put | Method::Patch, p) if p.starts_with("/api/bots/") && !p["/api/bots/".len()..].contains('/') => {
-            if req_authenticated && header_value(&req, "x-nola-mobile-auth").is_some() {
+            if req_authenticated && (is_relay_ingress || header_value(&req, "x-nola-mobile-auth").is_some()) {
                 return reply_err(req, 403, "mobile_bot_mutation_forbidden", crypto_tok);
             }
             let bid = percent_decode_path(p.trim_start_matches("/api/bots/"));
@@ -2120,14 +2131,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             core_err_msg(req, "bot_upsert", merged);
         }
         (Method::Delete, p) if p.starts_with("/api/bots/") && !p["/api/bots/".len()..].contains('/') => {
-            if req_authenticated && header_value(&req, "x-nola-mobile-auth").is_some() {
+            if req_authenticated && (is_relay_ingress || header_value(&req, "x-nola-mobile-auth").is_some()) {
                 return reply_err(req, 403, "mobile_bot_mutation_forbidden", crypto_tok);
             }
             let bid = percent_decode_path(p.trim_start_matches("/api/bots/"));
             core_err_msg(req, "bot_delete", json!({"bot_id": bid}));
         }
         (Method::Get, p) if p.starts_with("/api/bots/") && p.contains("/docs/") => {
-            let mobile_client = is_mobile_bot_client(&req);
+            let mobile_client = is_mobile_bot_client(&req, is_relay_ingress);
             let rest = p.trim_start_matches("/api/bots/");
             if let Some((raw_id, raw_doc)) = rest.split_once("/docs/") {
                 core_command(
@@ -2140,10 +2151,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Put | Method::Post, p) if p.starts_with("/api/bots/") && p.contains("/docs/") => {
-            if req_authenticated && header_value(&req, "x-nola-mobile-auth").is_some() {
+            if req_authenticated && (is_relay_ingress || header_value(&req, "x-nola-mobile-auth").is_some()) {
                 return reply_err(req, 403, "mobile_bot_mutation_forbidden", crypto_tok);
             }
-            let mobile_client = is_mobile_bot_client(&req);
+            let mobile_client = is_mobile_bot_client(&req, is_relay_ingress);
             let rest = p.trim_start_matches("/api/bots/");
             if let Some((raw_id, raw_doc)) = rest.split_once("/docs/") {
                 let mut merged = with_body_field(&body, "bot_id", json!(percent_decode_path(raw_id)));
@@ -2155,7 +2166,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, p) if p.starts_with("/api/bots/") && p.ends_with("/conversations") => {
-            let mobile_client = is_mobile_bot_client(&req);
+            let mobile_client = is_mobile_bot_client(&req, is_relay_ingress);
             let bid = percent_decode_path(
                 p.trim_start_matches("/api/bots/")
                     .trim_end_matches("/conversations")
@@ -2787,9 +2798,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     return reply_err_msg(req, 400, "invalid_permission_profile", err, crypto_tok);
                 }
             }
-            // Native clients sign both the canonical and the /mobile alias routes.
+            // Native clients sign both the canonical and the /mobile alias routes, and
+            // relay-bridged mobile clients arrive via authenticated loopback relay ingress.
             // A detached observer must not cancel a paired, Host-owned generation.
-            let paired_mobile = req_authenticated && header_value(&req, "x-nola-mobile-auth").is_some();
+            let paired_mobile = req_authenticated && (header_value(&req, "x-nola-mobile-auth").is_some() || is_relay_ingress);
             handle_sse_chat_turn(
                 req, store.clone(), Arc::clone(&suite), Arc::clone(conversation_runtime),
                 Arc::clone(browser_manager), Arc::clone(mcp_manager), Arc::clone(pty_manager),

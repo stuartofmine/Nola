@@ -174,6 +174,7 @@ nonisolated struct AppleWorkerRelayInvitation: Equatable, Sendable {
 @Observable
 final class AppleWorkerPairing {
     private let client: AppleRemoteHostEndpoint
+    private let relayClient: AppleRemoteHostEndpoint
     private var generation = 0
     private(set) var entries: [AppleWorkerAccess] = []
     private var relayNames: Set<String> = []
@@ -200,8 +201,9 @@ final class AppleWorkerPairing {
     private(set) var actionFailed = false
     var draft = AppleWorkerTarget()
 
-    init(client: AppleRemoteHostEndpoint) {
+    init(client: AppleRemoteHostEndpoint, relayClient: AppleRemoteHostEndpoint? = nil) {
         self.client = client
+        self.relayClient = relayClient ?? client
     }
 
     var target: AppleWorkerTarget {
@@ -307,8 +309,8 @@ final class AppleWorkerPairing {
             ]
             let reply = try await AppleRemoteHostHTTP.sendDecodable(
                 RelayPairReply.self,
-                endpoint: client,
-                url: client.url(path: "relay/pairings", useMobilePrefix: false),
+                endpoint: relayClient,
+                url: relayClient.url(path: "relay/pairings", useMobilePrefix: false),
                 method: "POST",
                 timeout: 15,
                 jsonBody: payload,

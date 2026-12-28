@@ -552,7 +552,8 @@ struct MacServerRelayWorkspacePage: View {
     }
 
     private func endpoint(_ info: MacManagedNolaServerInfo) -> AppleRemoteHostEndpoint {
-        AppleRemoteHostEndpoint(baseURL: info.origin, token: info.accessToken, clientName: "NolaMac", useMobilePrefix: false)
+        let baseURL = info.origin.port.flatMap { URL(string: "http://127.0.0.1:\($0)") } ?? info.origin
+        return AppleRemoteHostEndpoint(baseURL: baseURL, token: info.accessToken, clientName: "NolaMac", useMobilePrefix: false)
     }
 
     private func load(info: MacManagedNolaServerInfo) async {

@@ -14,6 +14,7 @@ import (
 	"log"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
@@ -176,6 +177,49 @@ func VerifyCapTicket(pub ed25519.PublicKey, expectedRoomID, expectedRole, expect
 	return &payload, nil
 }
 
+const maxCachedDesktopNonces = 16384
+
+type desktopNonceCache struct {
+	mu      sync.Mutex
+	entries map[string]int64
+}
+
+var globalDesktopNonces = &desktopNonceCache{
+	entries: make(map[string]int64),
+}
+
+func (c *desktopNonceCache) checkAndRecord(scope, roomID, deviceID, nonce string, now time.Time) bool {
+	nowMs := now.UnixMilli()
+	expiryMs := nowMs + int64(MaxClockSkewMs*2)
+	key := scope + ":" + roomID + ":" + deviceID + ":" + nonce
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if exp, exists := c.entries[key]; exists && exp > nowMs {
+		return false
+	}
+	if len(c.entries) >= maxCachedDesktopNonces {
+		for k, exp := range c.entries {
+			if exp <= nowMs {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= maxCachedDesktopNonces {
+			// Evict oldest arbitrary entries if still at cap.
+			removed := 0
+			for k := range c.entries {
+				delete(c.entries, k)
+				removed++
+				if removed >= maxCachedDesktopNonces/4 {
+					break
+				}
+			}
+		}
+	}
+	c.entries[key] = expiryMs
+	return true
+}
+
 // VerifyNatsAuthEnvelope statelessly verifies a NATS CONNECT auth_token envelope.
 func VerifyNatsAuthEnvelope(env *AuthEnvelope, now time.Time) (ed25519.PublicKey, error) {
 	if env.Proto != SupportedProto {
@@ -204,6 +248,9 @@ func VerifyNatsAuthEnvelope(env *AuthEnvelope, now time.Time) (ed25519.PublicKey
 		msg := fmt.Sprintf("nola-relay-auth-v1\ndesktop\n%s\n%s\n%d\n%s", env.RoomID, env.DeviceID, env.TsMs, env.Nonce)
 		if !ed25519.Verify(pub, []byte(msg), sig) {
 			return nil, errors.New("invalid_desktop_signature")
+		}
+		if !globalDesktopNonces.checkAndRecord("nats", env.RoomID, env.DeviceID, env.Nonce, now) {
+			return nil, errors.New("replayed_desktop_nonce")
 		}
 		return pub, nil
 	case "mobile", "worker":
@@ -247,6 +294,9 @@ func VerifyBlobAuthEnvelope(env *AuthEnvelope, method, roomID, blobID string, no
 		msg := fmt.Sprintf("nola-relay-blob-v1\n%s\n%s\n%s\n%d\n%s", method, roomID, blobID, env.TsMs, env.Nonce)
 		if !ed25519.Verify(pub, []byte(msg), sig) {
 			return "", errors.New("invalid_desktop_signature")
+		}
+		if !globalDesktopNonces.checkAndRecord("blob:"+method+":"+blobID, roomID, env.DeviceID, env.Nonce, now) {
+			return "", errors.New("replayed_desktop_nonce")
 		}
 		return "desktop", nil
 	case "mobile", "worker":
@@ -411,10 +461,11 @@ func (s *AuthCalloutService) authorize(req *jwt.AuthorizationRequestClaims, now 
 		)
 	case "worker":
 		uc.Pub.Allow.Add(
-			prefix+".results.>",
+			prefix+".results."+env.DeviceID,
 		)
 		uc.Sub.Allow.Add(
-			prefix+".jobs.>",
+			prefix+".jobs."+env.DeviceID,
+			prefix+".jobs.dispatch",
 		)
 	default:
 		return "", errors.New("unsupported_role")

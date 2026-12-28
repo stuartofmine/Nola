@@ -1030,10 +1030,14 @@ fn run_canonical_mac_host_turn(
     let run_res = if is_external_turn {
         let ext_backend = turn_execution_backend.unwrap_or("codex");
         let norm_effort = run_cfg.route.reasoning_effort.as_deref().and_then(normalize_reasoning_effort);
+        let ext_policy = crate::execution_backends::ExternalTurnPolicy {
+            permission_profile: run_cfg.policy.profile,
+            plan_mode: run_cfg.policy.plan_mode,
+        };
         crate::turn_context::run_external_agent_as_engine_turn(
             store, conv_id, ext_backend, &effective_prompt,
             if run_cfg.auto_recall_memory { prompt } else { "" }, workspace, ov.execution_model.as_deref(),
-            norm_effort.as_deref(), ov.external_session_id.as_deref(), &cancel, false, on_event,
+            norm_effort.as_deref(), ov.external_session_id.as_deref(), ext_policy, &cancel, false, on_event,
             |sid| emit_line(&json!({"type": "status", "title": ext_backend, "detail": "external_session_started", "text": sid, "session_id": conv_id})),
         ).map(|(res, model)| { if model.is_some() { external_reported_model = model; } res })
     } else {

@@ -54,6 +54,7 @@ final class MacConnectionSharing {
     let info: MacManagedNolaServerInfo
     let worker: AppleWorkerPairing
     private let endpoint: AppleRemoteHostEndpoint
+    private let localAdminEndpoint: AppleRemoteHostEndpoint
     private var revision = 0
     private var refreshing = false
     private(set) var status: MacConnRelayStatusPayload?
@@ -92,7 +93,9 @@ final class MacConnectionSharing {
     init(info: MacManagedNolaServerInfo) {
         self.info = info
         endpoint = AppleRemoteHostEndpoint(baseURL: info.origin, token: info.accessToken, clientName: "NolaMac", useMobilePrefix: false)
-        worker = AppleWorkerPairing(client: endpoint)
+        let loopbackURL = info.origin.port.flatMap { URL(string: "http://127.0.0.1:\($0)") } ?? info.origin
+        localAdminEndpoint = AppleRemoteHostEndpoint(baseURL: loopbackURL, token: info.accessToken, clientName: "NolaMac", useMobilePrefix: false)
+        worker = AppleWorkerPairing(client: endpoint, relayClient: localAdminEndpoint)
     }
 
     // Keep a single module-resolution bitmap for the lifetime of this invitation.
@@ -174,12 +177,10 @@ final class MacConnectionSharing {
     private nonisolated struct AccountLink: Decodable, Sendable { let proof: String }
 
     func linkAccount(_ session: WebAuthenticationSession) async {
-        guard ready, let room = status?.room_id, let port = info.origin.port,
-              let local = URL(string: "http://127.0.0.1:\(port)") else { return }
+        guard ready, let room = status?.room_id, info.origin.port != nil else { return }
         await change {
-            let host = AppleRemoteHostEndpoint(baseURL: local, token: info.accessToken, clientName: "NolaMac", useMobilePrefix: false)
             let link = try await AppleRemoteHostHTTP.sendDecodable(
-                AccountLink.self, endpoint: host, url: host.url(path: "relay/account-link"),
+                AccountLink.self, endpoint: localAdminEndpoint, url: localAdminEndpoint.url(path: "relay/account-link"),
                 method: "POST", timeout: 10, jsonBody: [:], encryptBody: true
             )
             let parts = link.proof.split(separator: ".")
@@ -204,7 +205,7 @@ final class MacConnectionSharing {
         guard ready, mobile == nil, let room = status?.room_id else { return }
         await change {
             let result = try await AppleRemoteHostHTTP.sendDecodable(
-                MacConnRelayPairPayload.self, endpoint: endpoint, url: endpoint.url(path: "relay/pairings"),
+                MacConnRelayPairPayload.self, endpoint: localAdminEndpoint, url: localAdminEndpoint.url(path: "relay/pairings"),
                 method: "POST", timeout: 15, jsonBody: ["role": "mobile", "auto_enable": true], encryptBody: true
             )
             guard result.ok, result.role == "mobile", result.room_id == room,
@@ -232,7 +233,7 @@ final class MacConnectionSharing {
                   (97...122).contains($0) || $0 == 45 || $0 == 95 }) else { actionFailed = true; return }
         await change {
             let receipt = try await AppleRemoteHostHTTP.sendDecodable(
-                Receipt.self, endpoint: endpoint, url: endpoint.url(path: "relay/pairings/\(device.id)/revoke"),
+                Receipt.self, endpoint: localAdminEndpoint, url: localAdminEndpoint.url(path: "relay/pairings/\(device.id)/revoke"),
                 method: "POST", timeout: 15, jsonBody: [:], encryptBody: true
             )
             guard receipt.ok, receipt.revoked == true, receipt.device_id == device.id else {
@@ -249,7 +250,7 @@ final class MacConnectionSharing {
         guard ready, status?.room_id == roomID else { actionFailed = true; return }
         await change {
             let receipt = try await AppleRemoteHostHTTP.sendDecodable(
-                Receipt.self, endpoint: endpoint, url: endpoint.url(path: "relay/rotate"),
+                Receipt.self, endpoint: localAdminEndpoint, url: localAdminEndpoint.url(path: "relay/rotate"),
                 method: "POST", timeout: 15, jsonBody: [:], encryptBody: true
             )
             guard receipt.ok, receipt.rotated == true, let room = receipt.room_id,
@@ -267,7 +268,7 @@ final class MacConnectionSharing {
         guard ready else { return }
         await change {
             let value = try await AppleRemoteHostHTTP.sendDecodable(
-                MacConnRelayStatusPayload.self, endpoint: endpoint, url: endpoint.url(path: "relay/config"),
+                MacConnRelayStatusPayload.self, endpoint: localAdminEndpoint, url: localAdminEndpoint.url(path: "relay/config"),
                 method: "POST", timeout: 15, jsonBody: payload, encryptBody: true
             )
             let updated = try value.validated()

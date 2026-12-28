@@ -197,7 +197,10 @@ class WebRelayClient {
     private natsBuf: Uint8Array = new Uint8Array(0);
     private connected = false;
     private activeRelayIndex = 0;
-    private txSeq = 1;
+    private txSeq = Math.max(1, Date.now() * 1000);
+    private rxHighest = 0;
+    private rxSeen: number[] = [];
+    private rxSeenSet = new Set<number>();
     private lastError: string | null = null;
     private disposed = false;
     private connectPromise?: Promise<void>;
@@ -495,7 +498,7 @@ class WebRelayClient {
             throw new RelayUnavailableError('Relay connection interrupted');
         }
         if (!this.sessionKey) throw new Error('Relay session key not ready');
-        this.txSeq = Math.max(this.txSeq + 1, Date.now() * 1000);
+        this.txSeq += 1;
         const seq = this.txSeq;
         const frame = await sealRelayFrame(
             this.sessionKey,
@@ -574,6 +577,20 @@ class WebRelayClient {
         }
     }
 
+    private acceptInboundSeq(seq: number): boolean {
+        if (!Number.isSafeInteger(seq) || seq <= 0) return false;
+        if (this.rxSeenSet.has(seq)) return false;
+        if (this.rxHighest > 256 && seq <= this.rxHighest - 256) return false;
+        if (seq > this.rxHighest) this.rxHighest = seq;
+        if (this.rxSeen.length >= 256) {
+            const evicted = this.rxSeen.shift();
+            if (evicted !== undefined) this.rxSeenSet.delete(evicted);
+        }
+        this.rxSeen.push(seq);
+        this.rxSeenSet.add(seq);
+        return true;
+    }
+
     private async handleNatsPayload(subject: string, rawBytes: Uint8Array) {
         if (!this.sessionKey) return;
         let frame: RelayEncryptedFrame;
@@ -583,6 +600,7 @@ class WebRelayClient {
         let msg: Record<string, unknown>;
         try {
             const plain = await openRelayFrame(this.sessionKey, subject, frame);
+            if (!this.acceptInboundSeq(frame.seq)) return;
             msg = JSON.parse(td.decode(plain));
         } catch { return; }
 
@@ -677,7 +695,15 @@ class WebRelayClient {
             bodyB64 = base64StdEncode(new Uint8Array(options.body));
         }
 
-        const isApprove = path.includes('/approvals/') || path.includes('/questions/');
+        const cleanPath = path.split('?', 1)[0] ?? path;
+        const normalizedPath = cleanPath.startsWith('/api/mobile/') ? `/api/${cleanPath.slice('/api/mobile/'.length)}` : cleanPath;
+        const isApprove = normalizedPath === '/api/chat/agent/v2/device-tool'
+            || (normalizedPath.startsWith('/api/chat/conversations/')
+                && (normalizedPath.endsWith('/permission')
+                    || normalizedPath.endsWith('/user-input')
+                    || normalizedPath.endsWith('/device-tool')
+                    || normalizedPath.includes('/approvals/')
+                    || normalizedPath.includes('/questions/')));
         const subject = isApprove
             ? `nola.r.${this.pairing.roomId}.approve`
             : `nola.r.${this.pairing.roomId}.cmd`;
